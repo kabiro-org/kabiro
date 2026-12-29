@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import {
   buildKnowledgeContext,
   prepareBuildRun,
 } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
 import {
-  projectResearchTools,
   readResearch,
+  registerProjectResearchTools,
   searchResearch,
 } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
@@ -19,7 +21,6 @@ import {
   withEnv,
   withTestDb,
 } from "../fixtures/integration-helpers";
-import { fixtureValue } from "../fixtures/value";
 
 test(
   "indexed research, code reads, Epic confirmation, and Build Knowledge freezing enforce roles & scope",
@@ -95,22 +96,35 @@ test(
       ).toContain("No matching");
 
       let allowed = true;
-      const search = fixtureValue(
-        projectResearchTools(db, {
-          projectID: o.projectID,
-          userID: o.userID,
-          signal: new AbortController().signal,
-          authorize: async () => {
-            if (!allowed) throw new Error("revoked");
-          },
-        }).find((t) => t.name === "search_project"),
-        "search_project",
+      const server = new McpServer({ name: "research-test", version: "1" });
+      registerProjectResearchTools(server, db, {
+        projectID: o.projectID,
+        userID: o.userID,
+        signal: new AbortController().signal,
+        authorize: async () => {
+          if (!allowed) throw new Error("revoked");
+        },
+      });
+      const handler = createMcpHandler(() => server, { responseMode: "json" });
+      const client = new Client({ name: "research-test", version: "1" });
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL("https://research.invalid/mcp"), {
+          fetch: (input, init) => handler.fetch(new Request(input, init)),
+        }),
       );
-      expect(JSON.parse((await search.run({ query: "Starter preview" })).content)).toContainEqual(
+      const result = await client.callTool({
+        name: "search_project",
+        arguments: { query: "Starter preview" },
+      });
+      const text = result.content.find((p) => p.type === "text");
+      expect(JSON.parse(text?.type === "text" ? text.text : "null")).toContainEqual(
         expect.objectContaining({ id: activePageID, source: "knowledge" }),
       );
       allowed = false;
-      await expect(search.run({ query: "Starter preview" })).rejects.toThrow("revoked");
+      expect(
+        await client.callTool({ name: "search_project", arguments: { query: "Starter preview" } }),
+      ).toMatchObject({ isError: true });
+      await client.close();
 
       // 3. Code reads cache blobs, block secrets, and enforce developer role.
       let [inventories, reads] = [0, 0];

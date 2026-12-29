@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { ClientError } from "@opencode/client";
+import {
+  ClientError,
+  type SessionMessageAssistant,
+  type SessionMessageAssistantTool,
+} from "@opencode/client";
 import { createAgentFollower, firstChangedLine } from "./follow-agent";
 import {
   activityNavigation,
@@ -25,7 +29,34 @@ const toolPart = (
   name: string,
   state: Record<string, unknown>,
   extra: Record<string, unknown> = {},
-) => ({ type: "tool", name, state, time: { created: 1 }, ...extra });
+): SessionMessageAssistantTool => ({
+  type: "tool",
+  id: "0",
+  name,
+  state: {
+    status: "completed",
+    input: {},
+    content: [{ type: "text", text: "" }],
+    ...state,
+    ...(typeof state["error"] === "string" && {
+      error: { type: "ToolError", message: state["error"] },
+    }),
+  } as SessionMessageAssistantTool["state"],
+  time: { created: 1 },
+  ...extra,
+});
+const assistant = (
+  id: string,
+  content: SessionMessageAssistant["content"],
+  created = 1,
+): SessionMessageAssistant => ({
+  id,
+  type: "assistant",
+  agent: "build",
+  model: { providerID: "kabiro", id: "test" },
+  time: { created },
+  content,
+});
 
 describe("agent turn classification, projection, path/error invariants & pagination", () => {
   test.each(["aborted", "unavailable"] as const)(
@@ -363,18 +394,72 @@ describe("agent turn classification, projection, path/error invariants & paginat
   test("native idle failures without assistant messages remain visible", () => {
     expect(
       projectOpenCodeSession(
-        { data: [{ ...idle("failed", provErr), time: { created: 1 } }] },
+        {
+          data: [
+            {
+              id: "idle-new",
+              type: "idle",
+              outcome: "failed",
+              error: { type: "ProviderError", message: "model rejected" },
+              time: { created: 1 },
+            },
+          ],
+        },
         { format: "timeline" },
       ).messages,
     ).toMatchObject([{ role: "assistant", text: "model rejected", activity: { status: "error" } }]);
   });
 
+  test("native messages preserve text/tool order, reasoning, shell and admitted input boundaries", () => {
+    const reply = assistant(
+      "reply",
+      [
+        { type: "reasoning", text: "Inspect first", time: { created: 3 } },
+        { type: "text", text: "Before" },
+        toolPart("read", { status: "running", input: { path: "src/main.ts" } }),
+        { type: "text", text: "After" },
+      ],
+      3,
+    );
+    reply.tokens = { input: 10, output: 2, reasoning: 1, cache: { read: 3, write: 4 } };
+    const page = {
+      data: [
+        reply,
+        {
+          id: "shell",
+          type: "shell" as const,
+          shellID: "sh",
+          command: "bun test",
+          status: "exited" as const,
+          exit: 0,
+          time: { created: 2 },
+          output: { output: "Passed", cursor: 0, size: 6, truncated: false },
+        },
+        { id: "bootstrap", type: "user" as const, text: "Hidden context", time: { created: 1 } },
+      ],
+    };
+    const projected = projectOpenCodeSession(page, {
+      includeReasoning: true,
+      admittedInputs: new Map([["bootstrap", null]]),
+    });
+    expect(projected.contextTokens).toBe(15);
+    expect(projected.messages.map((m) => [m.role, m.text])).toEqual([
+      ["tool", "bun test"],
+      ["reasoning", "Inspect first"],
+      ["assistant", "Before"],
+      ["tool", "Read src/main.ts"],
+      ["assistant", "After"],
+    ]);
+    expect(projected.messages[0]?.activity).toMatchObject({
+      status: "completed",
+      detail: "Passed",
+    });
+    expect(projected.messages[3]?.activity?.navigation).toBeUndefined();
+  });
+
   test("projects tools/todos, gates paths/diffs, redacts errors, and tracks follower", () => {
-    const asst = (id: string, content: unknown[]) =>
-      projectOpenCodeSession(
-        { data: [{ id, type: "assistant", time: { created: 1 }, content }] },
-        { format: "timeline" },
-      ).messages;
+    const asst = (id: string, content: SessionMessageAssistant["content"]) =>
+      projectOpenCodeSession({ data: [assistant(id, content)] }, { format: "timeline" }).messages;
     const diffMsgs = asst("diff", [
       toolPart("edit", {
         status: "completed",
@@ -394,8 +479,10 @@ describe("agent turn classification, projection, path/error invariants & paginat
           {
             id: "a1",
             type: "assistant",
+            agent: "build",
+            model: { providerID: "kabiro", id: "test" },
             time: { created: 2 },
-            tokens: { input: 100, output: 20 },
+            tokens: { input: 100, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
             content: [
               { type: "text", text: "Done" },
               toolPart("edit", {
@@ -459,6 +546,8 @@ describe("agent turn classification, projection, path/error invariants & paginat
         {
           id: "a1",
           type: "assistant",
+          agent: "build",
+          model: { providerID: "kabiro", id: "test" },
           time: { created: 100 },
           content: [
             toolPart("todowrite", {

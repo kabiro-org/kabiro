@@ -1,6 +1,6 @@
 import type { VerificationDiagnosis, VerificationReceipt } from "#domain/agent-execution";
 import { redactSecrets } from "#domain/schema-primitives";
-import type { ForgeRepository } from "./contracts";
+import type { ActionRunState, ForgeRepository } from "./contracts";
 import { actionsPath, excerptBytes, type ForgeTransport } from "./forge-http";
 
 type JobRes = {
@@ -38,133 +38,117 @@ export function createForgejoDiagnostics(transport: ForgeTransport, credential: 
   const act = <T>(repo: ForgeRepository, sub: string) =>
     transport.json<T>(`${actionsPath(repo)}/${sub}`);
 
-  async function diagnoseFailedJob(repo: ForgeRepository, item: JobRes) {
-    const detail = await act<JobRes>(repo, `jobs/${item.id}`);
-    if (detail.status !== "failure") return { status: "pending" as const };
-    const steps = detail.steps ?? [];
-    const last = Math.max(0, ...steps.map((s) => s.number));
-    const failure = steps.find((s) => s.status === "failure" && s.number > 0 && s.number < last);
-    const name = clean(item.name, 200);
-    if (!failure)
-      return {
-        status: "execution-failed" as const,
-        entry: { id: item.id, attempt: item.attempt, name },
-      };
-    const res = await transport.response(
-      `${actionsPath(repo)}/jobs/${item.id}/logs?attempt=${item.attempt}&step=${failure.number}`,
-      { headers: { accept: "text/plain" } },
-    );
-    const output = tailUtf8(sanitizeOutput(await res.text(), credential), 2_400);
-    if (!output.trim()) throw new Error("Failed step output is unavailable");
-    return {
-      status: "check-failed" as const,
-      entry: {
-        id: item.id,
-        attempt: item.attempt,
-        name,
-        step: failure.number,
-        stepName: clean(failure.name, 200),
-        output,
-      },
-    };
-  }
-
   return {
-    async observeVerification(
+    /** The caller's exact run read is reused; one job-list and one detail read per job. */
+    async readVerificationEvidence(
       repo: ForgeRepository,
-      runID: number,
+      run: ActionRunState,
       commit: string,
-    ): Promise<VerificationReceipt> {
+    ): Promise<{ receipt: VerificationReceipt; diagnosis: VerificationDiagnosis | null }> {
       const receipt: VerificationReceipt = {
         commit,
-        runId: runID,
+        runId: run.id,
         workflow: "kabiro-verification.yml",
         status: "unknown",
         complete: false,
         jobs: [],
         changes: null,
       };
+      const diagnosis = (
+        kind: VerificationDiagnosis["kind"],
+        summary: string,
+      ): VerificationDiagnosis => ({ kind, summary, jobs: [] });
+      const unavailable = () =>
+        diagnosis(
+          "unavailable",
+          "Verification failed, but its exact failed-step diagnosis is unavailable. No automatic code correction was started.",
+        );
+      if (
+        run.commitSha !== commit ||
+        run.workflowID !== receipt.workflow ||
+        run.event !== "pull_request"
+      )
+        return { receipt, diagnosis: unavailable() };
+      receipt.status = mapStatus(run.status);
+      let details: JobRes[];
       try {
-        const current = await act<{ status: string }>(repo, `runs/${runID}`);
-        receipt.status = mapStatus(current.status);
-        const listed = await act<JobRes[]>(repo, `runs/${runID}/jobs`);
-        if (!listed.length) return receipt;
-        const details = await Promise.all(listed.map((j) => act<JobRes>(repo, `jobs/${j.id}`)));
-        receipt.complete = TERMINAL.has(current.status);
-        for (const d of details) {
-          const steps = d.steps ?? [];
-          receipt.complete &&=
-            TERMINAL.has(d.status) &&
-            steps.length > 0 &&
-            steps.every((s) => TERMINAL.has(s.status)) &&
-            (current.status !== "success" || d.status === "success" || d.status === "skipped");
-          receipt.jobs.push({
-            id: d.id,
-            attempt: d.attempt,
-            name: clean(d.name, 120),
-            status: mapStatus(d.status),
-            steps: steps.map((s) => ({
-              number: s.number,
-              name: clean(s.name, 120),
-              status: mapStatus(s.status),
-            })),
+        const listed = await act<JobRes[]>(repo, `runs/${run.id}/jobs`);
+        details = await Promise.all(listed.map((j) => act<JobRes>(repo, `jobs/${j.id}`)));
+        receipt.complete =
+          listed.length > 0 &&
+          TERMINAL.has(run.status) &&
+          details.every((d) => {
+            const steps = d.steps ?? [];
+            return (
+              TERMINAL.has(d.status) &&
+              steps.length > 0 &&
+              steps.every((s) => TERMINAL.has(s.status)) &&
+              (run.status !== "success" || d.status === "success" || d.status === "skipped")
+            );
           });
-        }
+        receipt.jobs = details.map((d) => ({
+          id: d.id,
+          attempt: d.attempt,
+          name: clean(d.name, 120),
+          status: mapStatus(d.status),
+          steps: (d.steps ?? []).map((s) => ({
+            number: s.number,
+            name: clean(s.name, 120),
+            status: mapStatus(s.status),
+          })),
+        }));
       } catch {
         receipt.complete = false;
+        return { receipt, diagnosis: run.status === "failure" ? unavailable() : null };
       }
-      return receipt;
-    },
-    async diagnoseVerification(
-      repo: ForgeRepository,
-      runID: number,
-    ): Promise<VerificationDiagnosis> {
-      try {
-        const current = await act<{ status: string }>(repo, `runs/${runID}`);
-        if (current.status === "cancelled" || current.status === "skipped")
-          return {
-            kind: current.status,
-            summary: `Verification was ${current.status}. No application defect was established.`,
-            jobs: [],
-          };
-        const listed = await act<JobRes[]>(repo, `runs/${runID}/jobs`);
-        if (!listed.length) throw new Error("Verification jobs are unavailable");
-        if (!TERMINAL.has(current.status) || listed.some((j) => !TERMINAL.has(j.status)))
-          return {
-            kind: "pending",
-            summary: "Waiting for the exact Verification jobs to finish.",
-            jobs: [],
-          };
-        const failed = listed.filter((j) => j.status === "failure");
-        if (current.status !== "failure" || !failed.length)
-          throw new Error("No failed workflow step was established");
-        const diagnosed = await Promise.all(failed.map((j) => diagnoseFailedJob(repo, j)));
-        if (diagnosed.some((d) => d.status === "pending"))
-          return {
-            kind: "pending",
-            summary: "The Verification job changed while its diagnosis was being read.",
-            jobs: [],
-          };
-        const settled = diagnosed as Array<{
-          status: "execution-failed" | "check-failed";
-          entry: VerificationDiagnosis["jobs"][number];
-        }>;
-        const jobs = settled.map((d) => d.entry);
-        const execFailed = settled.some((d) => d.status === "execution-failed");
+      if (run.status === "cancelled" || run.status === "skipped")
         return {
-          kind: execFailed ? "execution-failed" : "check-failed",
-          summary: execFailed
-            ? "Verification could not execute its checks successfully. Inspect the runner or job setup; no automatic code correction was started."
-            : `Verification failed in ${excerptBytes(jobs.map((i) => `${i.name}: ${i.stepName}`).join("; "), 850)}.`,
-          jobs,
+          receipt,
+          diagnosis: diagnosis(
+            run.status,
+            `Verification was ${run.status}. No application defect was established.`,
+          ),
+        };
+      if (run.status !== "failure") return { receipt, diagnosis: null };
+      if (details.some((j) => !TERMINAL.has(j.status)))
+        return {
+          receipt,
+          diagnosis: diagnosis("pending", "Waiting for the exact Verification jobs to finish."),
+        };
+      const failed = details.filter((j) => j.status === "failure");
+      if (!failed.length) return { receipt, diagnosis: unavailable() };
+      try {
+        const jobs = await Promise.all(
+          failed.map(async (job) => {
+            const steps = job.steps ?? [];
+            const last = Math.max(0, ...steps.map((s) => s.number));
+            const step = steps.find(
+              (s) => s.status === "failure" && s.number > 0 && s.number < last,
+            );
+            const entry = { id: job.id, attempt: job.attempt, name: clean(job.name, 200) };
+            if (!step) return entry;
+            const res = await transport.response(
+              `${actionsPath(repo)}/jobs/${job.id}/logs?attempt=${job.attempt}&step=${step.number}`,
+              { headers: { accept: "text/plain" } },
+            );
+            const output = tailUtf8(sanitizeOutput(await res.text(), credential), 2_400);
+            if (!output.trim()) throw new Error("Failed step output is unavailable");
+            return { ...entry, step: step.number, stepName: clean(step.name, 200), output };
+          }),
+        );
+        const executionFailed = jobs.some((j) => !("step" in j));
+        return {
+          receipt,
+          diagnosis: {
+            kind: executionFailed ? "execution-failed" : "check-failed",
+            summary: executionFailed
+              ? "Verification could not execute its checks successfully. Inspect the runner or job setup; no automatic code correction was started."
+              : `Verification failed in ${excerptBytes(jobs.map((j) => `${j.name}: ${"stepName" in j ? j.stepName : ""}`).join("; "), 850)}.`,
+            jobs,
+          },
         };
       } catch {
-        return {
-          kind: "unavailable",
-          summary:
-            "Verification failed, but its exact failed-step diagnosis is unavailable. No automatic code correction was started.",
-          jobs: [],
-        };
+        return { receipt, diagnosis: unavailable() };
       }
     },
     async readVerificationLog(

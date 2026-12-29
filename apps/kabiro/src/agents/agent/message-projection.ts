@@ -1,3 +1,10 @@
+import type {
+  SessionMessageAssistantTool,
+  SessionMessageInfo,
+  SessionMessageShell,
+  SessionMessagesResponse,
+  SessionMessageUser,
+} from "@opencode/client";
 import { asRecord } from "#domain/schema-primitives";
 import {
   plainErrorMessage,
@@ -60,45 +67,6 @@ export function readableError(value: unknown, context?: "tool" | "browser") {
 type ActivityNavigation = NonNullable<NonNullable<AgentMessage["activity"]>["navigation"]>;
 type ActivityStatus = NonNullable<AgentMessage["activity"]>["status"];
 
-type RawOpenCodeMessage = {
-  id: string;
-  type?: string;
-  outcome?: string;
-  role?: string;
-  text?: string;
-  time?: { created?: number; completed?: number; ran?: number };
-  error?: { message?: string; name?: string; data?: { message?: string } };
-  metadata?: Record<string, unknown>;
-  content?: ReadonlyArray<Record<string, unknown>>;
-  parts?: ReadonlyArray<Record<string, unknown>>;
-  status?: string;
-  exit?: number | string;
-  output?: { output?: string };
-  command?: string;
-};
-
-type CanonicalTool = {
-  id?: string;
-  name: string;
-  status: string;
-  hasState: boolean;
-  input?: unknown;
-  filePath?: string;
-  contentText: string;
-  output?: string;
-  diff?: string;
-  metadata?: Record<string, unknown>;
-  error?: unknown;
-  createdAt?: number;
-};
-
-const ACTIVITY_STATUSES = new Set<ActivityStatus>([
-  "pending",
-  "streaming",
-  "running",
-  "completed",
-  "error",
-]);
 const TODO_STATUS: Record<string, AgentTodoItem["status"]> = {
   done: "completed",
   complete: "completed",
@@ -111,100 +79,6 @@ const TODO_STATUS: Record<string, AgentTodoItem["status"]> = {
 };
 const isTodoTool = (n: string) =>
   /(?:^|_)(?:todowrite|todo_write|update_plan)$/.test(n.toLowerCase());
-
-function extractTool(part: Record<string, unknown>): CanonicalTool | null {
-  const name = asStr(part["name"]) ?? asStr(part["tool"]);
-  if (!name) return null;
-  const st = asRecord(part["state"]);
-  const metadata = asRecord(st?.["metadata"]);
-  const created = asRecord(part["time"])?.["created"];
-  const filePath = objStr(st?.["input"], "filePath") ?? objStr(st?.["input"], "path");
-  const contentText = Array.isArray(st?.["content"])
-    ? st["content"]
-        .filter((i): i is { type: "text"; text: string } => {
-          const r = asRecord(i);
-          return (
-            r?.["type"] === "text" && typeof r["text"] === "string" && Boolean(r["text"].trim())
-          );
-        })
-        .map((i) => i.text.trim())
-        .join("\n")
-    : "";
-  const id = asStr(part["id"]);
-  const output = asStr(st?.["output"]);
-  const diff = asStr(metadata?.["diff"]);
-  return {
-    ...(id && { id }),
-    name,
-    status: asStr(st?.["status"]) ?? "completed",
-    hasState: Boolean(st),
-    ...(st?.["input"] !== undefined && { input: st["input"] }),
-    ...(filePath && { filePath }),
-    contentText,
-    ...(output && { output }),
-    ...(diff && { diff }),
-    ...(metadata && { metadata }),
-    ...(st?.["error"] !== undefined && { error: st["error"] }),
-    ...(typeof created === "number" && { createdAt: created }),
-  };
-}
-
-function usageTotal(raw: unknown): number {
-  const u = asRecord(raw);
-  if (!u) return 0;
-  const n = (k: string) => (typeof u[k] === "number" ? (u[k] as number) : 0);
-  const cache = asRecord(u["cache"]);
-  return (
-    (n("input") || n("inputTokens")) +
-    (n("output") || n("outputTokens")) +
-    (typeof cache?.["read"] === "number" ? (cache["read"] as number) : n("cachedInputTokens"))
-  );
-}
-
-function extractCanonical(item: RawOpenCodeMessage) {
-  const rawRole = item.type ?? item.role;
-  if (rawRole !== "user" && rawRole !== "assistant") return null;
-  const role: "user" | "assistant" = rawRole;
-  const textParts = role === "user" && item.text?.trim() ? [item.text] : [];
-  const reasoningParts: string[] = [];
-  const tools: CanonicalTool[] = [];
-  const blocks: Array<{ type: "text"; text: string } | { type: "tool"; tool: CanonicalTool }> = [];
-  const parts = item.content ?? item.parts ?? [];
-  for (const part of parts) {
-    if (part["type"] === "text" && typeof part["text"] === "string") {
-      textParts.push(part["text"]);
-      blocks.push({ type: "text", text: part["text"] });
-    } else if (part["type"] === "reasoning" && typeof part["text"] === "string") {
-      if (part["text"].trim()) reasoningParts.push(part["text"]);
-    } else if (part["type"] === "tool") {
-      const tool = extractTool(part);
-      if (tool) {
-        tools.push(tool);
-        blocks.push({ type: "tool", tool });
-      }
-    }
-  }
-  const rec = item as Record<string, unknown>;
-  const tokens =
-    usageTotal(rec["tokens"]) ||
-    usageTotal(rec["usage"]) ||
-    parts.reduce(
-      (acc, p) =>
-        p["type"] === "step-finish"
-          ? usageTotal(p["tokens"]) || usageTotal(p["usage"]) || acc
-          : acc,
-      0,
-    );
-  return {
-    role,
-    textParts,
-    reasoningParts,
-    tools,
-    blocks,
-    errorText: item.error?.data?.message ?? item.error?.message ?? "",
-    tokens,
-  };
-}
 
 export function activityNavigation(
   name: string,
@@ -270,26 +144,19 @@ function parseTodoList(list: readonly unknown[]): AgentTodoItem[] {
   return items;
 }
 
-function nativeMessageItems(page: unknown): unknown[] {
-  const items = Array.isArray(page) ? page : asRecord(page)?.["data"];
-  return Array.isArray(items) ? items : [];
-}
-
-export function extractOpenCodeTodos(page: unknown): AgentTodoItem[] {
-  const assistantTools = nativeMessageItems(page)
+export function extractOpenCodeTodos(page: Pick<SessionMessagesResponse, "data">): AgentTodoItem[] {
+  const assistantTools = page.data
     .flatMap((entry, index) => {
-      const raw = asRecord(entry) as RawOpenCodeMessage | null;
-      const ex = raw ? extractCanonical(raw) : null;
-      return ex?.role === "assistant"
-        ? [{ created: raw?.time?.created ?? 0, index, tools: ex.tools }]
+      return entry.type === "assistant"
+        ? [{ created: entry.time.created, index, tools: entry.content }]
         : [];
     })
     .sort((a, b) => a.created - b.created || a.index - b.index)
     .flatMap((m) => m.tools);
   let latest: AgentTodoItem[] = [];
   for (const t of assistantTools) {
-    if (!isTodoTool(t.name) || t.status === "streaming" || t.status === "error") continue;
-    const inp = asRecord(t.input);
+    if (t.type !== "tool" || !isTodoTool(t.name) || t.state.status !== "completed") continue;
+    const inp = t.state.input;
     const list = Array.isArray(inp?.["todos"])
       ? inp["todos"]
       : Array.isArray(inp?.["plan"])
@@ -336,40 +203,40 @@ const makeToolActivity = (
 
 function toTimelineTool(
   messageID: string,
-  tool: CanonicalTool,
-  ordinal: number,
+  tool: SessionMessageAssistantTool,
   checkoutDirectory?: string,
 ): AgentMessage[] {
-  if (
-    !tool.hasState ||
-    tool.createdAt === undefined ||
-    !ACTIVITY_STATUSES.has(tool.status as ActivityStatus)
-  )
-    return [];
-  const status = tool.status as ActivityStatus;
+  const state = tool.state;
+  const status = state.status;
   const browserAction = tool.name.startsWith("kabiro_browser_browser_")
     ? tool.name.slice(23)
     : undefined;
-  const input = status === "streaming" ? null : tool.input;
-  const errText =
-    !tool.contentText && status === "error" && tool.error
-      ? readableError(tool.error, browserAction ? "browser" : "tool")
+  const input = state.status === "streaming" ? null : state.input;
+  const contentText =
+    "content" in state
+      ? (state.content ?? [])
+          .flatMap((p) => (p.type === "text" && p.text.trim() ? [p.text.trim()] : []))
+          .join("\n")
       : "";
-  const detail = tool.contentText
-    ? { text: bounded(tool.contentText, 4_000), truncated: tool.contentText.length > 4_000 }
+  const errText =
+    !contentText && state.status === "error"
+      ? readableError(state.error, browserAction ? "browser" : "tool")
+      : "";
+  const detail = contentText
+    ? { text: bounded(contentText, 4_000), truncated: contentText.length > 4_000 }
     : errText
       ? { text: bounded(errText, 1_000), truncated: errText.length > 1_000 }
       : null;
   return [
     makeToolActivity(
-      `${messageID}:tool:${tool.id ?? ordinal}`,
+      `${messageID}:tool:${tool.id}`,
       browserAction ? "browser" : tool.name,
       status,
       toolSummary(browserAction ?? tool.name, input),
-      tool.createdAt,
+      tool.time.created,
       detail,
-      status === "completed"
-        ? activityNavigation(tool.name, input, tool.metadata, checkoutDirectory)
+      state.status === "completed"
+        ? activityNavigation(tool.name, input, state.metadata, checkoutDirectory)
         : undefined,
     ),
   ];
@@ -382,7 +249,7 @@ type ProjectTimelineOptions = {
   stripUserPrefix?: ((raw: string) => string) | undefined;
 };
 
-function projectShellItem(item: RawOpenCodeMessage, created: number): AgentMessage[] {
+function projectShellItem(item: SessionMessageShell, created: number): AgentMessage[] {
   const status: ActivityStatus =
     item.status === "running"
       ? "running"
@@ -392,10 +259,10 @@ function projectShellItem(item: RawOpenCodeMessage, created: number): AgentMessa
   const detail = item.output?.output?.trim();
   return [
     makeToolActivity(
-      item.id as string,
+      item.id,
       "shell",
       status,
-      item.command as string,
+      item.command,
       created,
       detail ? { text: bounded(detail, 4_000), truncated: detail.length > 4_000 } : null,
     ),
@@ -403,54 +270,54 @@ function projectShellItem(item: RawOpenCodeMessage, created: number): AgentMessa
 }
 
 function projectUserItem(
-  item: RawOpenCodeMessage,
-  ex: NonNullable<ReturnType<typeof extractCanonical>>,
+  item: SessionMessageUser,
   created: number,
   options: ProjectTimelineOptions,
 ): AgentMessage[] {
-  const raw = typeof item.text === "string" ? item.text : ex.textParts.join("\n").trim();
-  if (!raw && typeof item.text !== "string") return [];
-  const admitted =
-    options.admittedInputs?.get(item.id as string) ?? asStr(item.metadata?.["kabiroUserText"]);
+  const raw = item.text;
+  const admitted = options.admittedInputs?.has(item.id)
+    ? options.admittedInputs.get(item.id)
+    : asStr(item.metadata?.["kabiroUserText"]);
   if (admitted === null || (admitted === undefined && item.metadata?.["kabiroBootstrap"] === true))
     return [];
   const text = admitted ?? (options.stripUserPrefix ? options.stripUserPrefix(raw) : raw);
   return text.trim()
-    ? [{ id: item.id as string, role: "user", text: bounded(text, 8_000), at: created }]
+    ? [{ id: item.id, role: "user", text: bounded(text, 8_000), at: created }]
     : [];
 }
 
 function projectTimelineItem(
-  item: RawOpenCodeMessage,
+  item: SessionMessageInfo,
   options: ProjectTimelineOptions,
 ): AgentMessage[] {
-  if (typeof item.id !== "string") return [];
   if (item.type === "idle" && item.outcome === "failed")
     return [
       {
         id: item.id,
         role: "assistant",
         text: readableError(item.error) ?? "OpenCode execution failed.",
-        at: item.time?.created ?? 0,
+        at: item.time.created,
         activity: { name: "OpenCode", status: "error" },
       },
     ];
-  const created = typeof item.time?.created === "number" ? item.time.created : 0;
-  if (item.type === "shell" && item.command) return projectShellItem(item, created);
-  const ex = extractCanonical(item);
-  if (!ex) return [];
-  if (ex.role === "user") return projectUserItem(item, ex, created, options);
+  const created = item.time.created;
+  if (item.type === "shell") return projectShellItem(item, created);
+  if (item.type === "user") return projectUserItem(item, created, options);
+  if (item.type !== "assistant") return [];
   const out: AgentMessage[] = [];
   const reasoning = options.includeReasoning
-    ? capTrimmed(ex.reasoningParts.join("\n\n"), 8_000)
+    ? capTrimmed(
+        item.content.flatMap((p) => (p.type === "reasoning" ? [p.text] : [])).join("\n\n"),
+        8_000,
+      )
     : undefined;
   if (reasoning)
     out.push({ id: `${item.id}:reasoning`, role: "reasoning", text: reasoning, at: created });
-  let [textOrd, toolOrd] = [0, 0];
-  for (const b of ex.blocks) {
+  let textOrd = 0;
+  for (const b of item.content) {
     if (b.type === "tool") {
-      out.push(...toTimelineTool(item.id, b.tool, toolOrd++, options.checkoutDirectory));
-    } else if (b.text.trim()) {
+      out.push(...toTimelineTool(item.id, b, options.checkoutDirectory));
+    } else if (b.type === "text" && b.text.trim()) {
       out.push({
         id: `${item.id}:text:${textOrd++}`,
         role: "assistant",
@@ -460,18 +327,18 @@ function projectTimelineItem(
       });
     }
   }
-  if (!textOrd && ex.errorText)
+  if (!textOrd && item.error)
     out.push({
       id: `${item.id}:error`,
       role: "assistant",
-      text: `Error: ${ex.errorText}`,
+      text: `Error: ${readableError(item.error)}`,
       at: created,
     });
   return out;
 }
 
 export function projectOpenCodeSession(
-  page: unknown,
+  page: Pick<SessionMessagesResponse, "data">,
   options: {
     format?: "timeline";
     limit?: number;
@@ -481,11 +348,10 @@ export function projectOpenCodeSession(
     stripUserPrefix?: ((raw: string) => string) | undefined;
   } = {},
 ): { messages: AgentMessage[]; contextTokens: number | null } {
-  const raw = nativeMessageItems(page).filter((v): v is RawOpenCodeMessage =>
-    Boolean(v && typeof v === "object"),
+  const items = page.data.slice(0, options.limit ?? 100).reverse();
+  const tokens = items.map((m) =>
+    m.type === "assistant" && m.tokens ? m.tokens.input + m.tokens.output + m.tokens.cache.read : 0,
   );
-  const items = raw.slice(0, options.limit ?? 100).reverse();
-  const tokens = items.map((m) => extractCanonical(m)?.tokens ?? 0);
   return {
     messages: items.flatMap((m) => projectTimelineItem(m, options)),
     contextTokens: tokens.findLast((t) => t > 0) ?? null,

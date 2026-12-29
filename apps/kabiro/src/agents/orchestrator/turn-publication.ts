@@ -1,3 +1,4 @@
+import { AIError } from "@opencode/ai";
 import { and, eq } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { ticket } from "#db/schema";
@@ -22,10 +23,27 @@ import {
   readConversation,
 } from "../conversations/api";
 import type { createModelsController } from "../models/api";
-import { knownModelRejection } from "../models/execution-policy";
 import type { createSkillController } from "../skills/api";
 import { ProjectAgentOutputError } from "./adapter";
 import { ProjectContextLimitError } from "./context";
+
+export function knownModelRejection(cause: unknown): boolean {
+  const statuses = [400, 401, 403, 404, 413, 422, 429];
+  const tags = ["InvalidRequest", "Authentication", "RateLimit", "QuotaExceeded", "ContentPolicy"];
+  for (let i = 0, cur = cause; i < 8 && cur && typeof cur === "object"; i++) {
+    if (
+      cur instanceof AIError &&
+      (tags.includes(cur.reason._tag) ||
+        (typeof cur.status === "number" && statuses.includes(cur.status)))
+    )
+      return true;
+    const rec = cur as Record<string, unknown>;
+    const status = rec["statusCode"] ?? rec["status"];
+    if (typeof status === "number" && statuses.includes(status)) return true;
+    cur = rec["cause"];
+  }
+  return false;
+}
 
 export type ProjectAgentDatabase = ReturnType<typeof createDatabase>;
 export type ProjectResponseObserver = {

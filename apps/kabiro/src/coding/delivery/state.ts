@@ -238,7 +238,7 @@ export const verificationColumns = {
 };
 
 export async function observeCandidateChecks(
-  forge: Pick<ForgeClient, "listActionRuns" | "observeVerification" | "diagnoseVerification"> &
+  forge: Pick<ForgeClient, "listActionRuns" | "readVerificationEvidence"> &
     Partial<Pick<ForgeClient, "getActionRun">>,
   repositoryURL: string,
   candidate: {
@@ -263,12 +263,12 @@ export async function observeCandidateChecks(
           skipped: "failed",
           running: "running",
         }[run?.status ?? ""] ?? "pending");
-  const [receipt, failure] = await Promise.all([
-    run && repo && !listed ? forge.observeVerification(repo, run.id, candidate.commitSHA) : null,
-    run && repo && !listed && state === "failed" && !candidate.executionError
-      ? forge.diagnoseVerification(repo, run.id)
-      : null,
-  ]);
+  const evidence =
+    run && repo && !listed && !candidate.cancelledAt && !candidate.executionError
+      ? await forge.readVerificationEvidence(repo, run, candidate.commitSHA)
+      : null;
+  const receipt = evidence?.receipt ?? null;
+  const failure = candidate.executionError ? null : (evidence?.diagnosis ?? null);
   if (state === "succeeded" && receipt && (receipt.status !== "success" || !receipt.complete))
     state = "pending";
   const diagnosis: DiagnosisMeta = candidate.executionError
@@ -307,6 +307,10 @@ async function findVerificationRun(
     run.workflowID === "kabiro-verification.yml" &&
     run.event === "pull_request" &&
     (candidate.actionRunID == null || run.id === candidate.actionRunID);
+  if (!listed && exactLookup && candidate.actionRunID != null && forge.getActionRun) {
+    const exact = await forge.getActionRun(repo, candidate.actionRunID).catch(() => null);
+    return exact && matches(exact) ? exact : undefined;
+  }
   const runs = listed ?? (await forge.listActionRuns(repo, candidate.commitSHA).catch(() => []));
   const run = runs.find(matches);
   if (run || !exactLookup || candidate.actionRunID == null || !forge.getActionRun) return run;

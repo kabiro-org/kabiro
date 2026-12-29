@@ -1,7 +1,5 @@
 export {
-  compileSourceToolSchema,
-  defineZodMcpTool,
-  type MCPSourceTool,
   readLatestChangeChecks,
   readProjectReleasesSummary,
+  registerSourceTool,
 } from "./sources";

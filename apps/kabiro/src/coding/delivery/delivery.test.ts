@@ -5,11 +5,11 @@ import type { VerificationJobView } from "./contracts";
 import { createDeliveryController } from "./controller";
 import type { DeliveryState } from "./state";
 import {
+  checkReadyForDelivery,
   extractVerificationJobs,
   observeCandidateChecks,
   prNum,
   projectDeliveryStatus,
-  checkReadyForDelivery,
 } from "./state";
 import { createDeliveryVerification } from "./verification";
 
@@ -169,7 +169,7 @@ test.each(["success", "failure", "cancelled", "skipped"])(
   },
 );
 
-test.each(["success", "running"])(
+test.each(["success", "running", "failure"])(
   "persisted run outside the recent list retains %s status",
   async (status) => {
     const commitSHA = "a".repeat(40);
@@ -188,11 +188,8 @@ test.each(["success", "running"])(
             url: "https://forge.invalid/runs/42",
           };
         },
-        observeVerification: async () => {
+        readVerificationEvidence: async () => {
           throw new Error("Summary should not read receipts");
-        },
-        diagnoseVerification: async () => {
-          throw new Error("Summary should not diagnose");
         },
       },
       "https://forge.invalid/owned/project.git",
@@ -200,7 +197,9 @@ test.each(["success", "running"])(
       [],
     );
     expect(calls).toEqual([42]);
-    expect(observed.state).toBe(status === "success" ? "succeeded" : "running");
+    expect(observed.state).toBe(
+      status === "success" ? "succeeded" : status === "failure" ? "failed" : "running",
+    );
   },
 );
 
@@ -289,18 +288,18 @@ test.each<{
             url: "https://forge.invalid/runs/1",
           },
         ],
-        observeVerification: async () => ({
-          commit: commitSHA,
-          runId: 1,
-          workflow: "kabiro-verification.yml",
-          status,
-          complete,
-          jobs: [],
-          changes: null,
+        readVerificationEvidence: async () => ({
+          receipt: {
+            commit: commitSHA,
+            runId: 1,
+            workflow: "kabiro-verification.yml",
+            status,
+            complete,
+            jobs: [],
+            changes: null,
+          },
+          diagnosis: null,
         }),
-        diagnoseVerification: async () => {
-          throw new Error("No failure was listed");
-        },
       },
       "https://forge.invalid/owned/project.git",
       { commitSHA, actionRunID: 1 },

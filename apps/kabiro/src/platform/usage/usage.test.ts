@@ -102,15 +102,17 @@ describe("Relay usage extraction & recording", () => {
 
 describe("AI SDK usage sink & month bounds", () => {
   test("records provider counters, settles unobserved failures, and computes month bounds", async () => {
-    const [entries, settled]: [UsageEntry[], string[]] = [[], []];
-    const abort = new AbortController();
+    const entries: UsageEntry[] = [];
+    let settled = 0;
     const sink = {
       begin: async () => {},
       record: async (e: UsageEntry) => void entries.push(e),
-      settle: async (o: UsageEntry["outcome"]) => void settled.push(o),
+      settle: async () => {
+        settled++;
+      },
     };
 
-    const anthropic = createModelUsage(sink, "anthropic", abort.signal);
+    const anthropic = createModelUsage(sink, "anthropic");
     await anthropic.begin();
     await anthropic.onStepFinish({
       finishReason: "stop",
@@ -124,16 +126,14 @@ describe("AI SDK usage sink & month bounds", () => {
         },
       } as never,
     });
-    await anthropic.finish(false);
-    expect([entries[0]?.counters, settled]).toEqual([
-      { input: 160, output: 45, cacheRead: 30 },
-      ["completed"],
-    ]);
+    await anthropic.finish();
+    await anthropic.finish();
+    expect([entries[0]?.counters, settled]).toEqual([{ input: 160, output: 45, cacheRead: 30 }, 1]);
 
-    const failed = createModelUsage(sink, "openai", abort.signal);
+    const failed = createModelUsage(sink, "openai");
     await failed.begin();
-    await failed.finish(true);
-    expect([entries.length, settled.at(-1)]).toEqual([1, "failed"]);
+    await failed.finish();
+    expect([entries.length, settled]).toEqual([1, 2]);
 
     expect(monthLocalBounds("2026-12")).toEqual({
       startLocal: "2026-12-01 00:00:00",

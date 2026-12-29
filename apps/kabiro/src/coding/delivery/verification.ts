@@ -216,8 +216,7 @@ export function createDeliveryVerification(
     ForgeClient,
     | "getFile"
     | "listActionRuns"
-    | "diagnoseVerification"
-    | "observeVerification"
+    | "readVerificationEvidence"
     | "registerEphemeralRunner"
     | "deleteRunner"
   >,

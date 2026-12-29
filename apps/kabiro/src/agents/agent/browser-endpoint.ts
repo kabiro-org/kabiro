@@ -9,13 +9,12 @@ import {
 } from "#domain/agent-execution";
 import { attachmentToolCallInput, attachmentURL } from "#domain/conversation";
 import { candidateReviewCallInput } from "#domain/review";
-import { compileSourceToolSchema } from "../../integrations/mcp/api";
 import type { createAttachmentTools } from "../../planning/attachments/api";
 import { json } from "../../platform/server/http";
 import { createScopedMcpHandler } from "../../platform/server/mcp-http";
 import { CommandError } from "../../shared/command-error";
 import { activeRuns } from "../active-runs";
-import { projectResearchTools } from "../orchestrator/research-service";
+import { registerProjectResearchTools } from "../orchestrator/research-service";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createCandidateReviewController } from "./candidate-review";
 import { truncateUtf8 } from "./message-projection";
@@ -101,13 +100,16 @@ export function createBuildBrowserEndpoint(
     database: ReturnType<typeof createDatabase>;
   },
 ) {
-  const handleMcp = createScopedMcpHandler<readonly ToolDef[]>(
-    (tools) => {
+  const handleMcp = createScopedMcpHandler<{
+    tools: readonly ToolDef[];
+    registerSources(server: McpServer): void;
+  }>(
+    (scope) => {
       const server = new McpServer(
         { name: "kabiro-build-browser", version: "1" },
         { instructions: INSTRUCTIONS },
       );
-      for (const tool of tools ?? [])
+      for (const tool of scope?.tools ?? [])
         server.registerTool(
           tool.name,
           {
@@ -117,6 +119,7 @@ export function createBuildBrowserEndpoint(
           },
           async (args) => (await tool.execute((args ?? {}) as Record<string, unknown>)) as never,
         );
+      scope?.registerSources(server);
       return server;
     },
     { maxRequestBodySize: 128_000, unwrapSseToJson: true },
@@ -144,54 +147,45 @@ export function createBuildBrowserEndpoint(
       review?.tools(turnID) ?? [],
       verification?.tools(turnID) ?? [],
     ]);
-    const sourceTools =
-      sources && run && (run.kind === "build" || run.kind === "repair")
-        ? projectResearchTools(sources.database, {
-            projectID: run.projectId,
-            userID: run.userId,
-            authorize,
-            signal: request.signal,
-            ...(attachments && {
-              discoveredAttachments: async (ids) => {
-                await attachments.discover(turnID, ids.map(attachmentURL).join("\n"));
-              },
-            }),
-          })
-        : [];
+    const registerSources = (server: McpServer) => {
+      if (sources && run && (run.kind === "build" || run.kind === "repair"))
+        registerProjectResearchTools(server, sources.database, {
+          projectID: run.projectId,
+          userID: run.userId,
+          authorize,
+          signal: request.signal,
+          ...(attachments && {
+            discoveredAttachments: async (ids) => {
+              await attachments.discover(turnID, ids.map(attachmentURL).join("\n"));
+            },
+          }),
+        });
+    };
 
-    return handleMcp(request, [
-      ...bindToolGroup(buildBrowserToolCatalogue, buildBrowserCallInput, async (call) => {
-        if (authorized.session.state === "closed")
-          throw new CommandError("forbidden", "No active Build browser authority");
-        const result = await controller.call(authorized.session, call, request.signal);
-        await review?.observeBrowser(turnID, call, result);
-        return browserMcpResult(result);
-      }),
-      ...(review
-        ? bindToolGroup(reviewTools, candidateReviewCallInput, (c) => review.call(turnID, c))
-        : []),
-      ...(attachments
-        ? bindToolGroup(attachments.tools(), attachmentToolCallInput, (c) =>
-            attachments.call(turnID, c),
-          )
-        : []),
-      ...(verification
-        ? bindToolGroup(verificationTools, verificationToolCallInput, (c) =>
-            verification.call(turnID, c),
-          )
-        : []),
-      ...sourceTools.map(
-        (tool): ToolDef => ({
-          name: tool.name,
-          description: tool.description,
-          inputSchema: compileSourceToolSchema(tool),
-          readOnly: true,
-          execute: async (args) => {
-            const { content, isError } = await tool.run(args);
-            return { content: [{ type: "text", text: content }], isError };
-          },
+    return handleMcp(request, {
+      registerSources,
+      tools: [
+        ...bindToolGroup(buildBrowserToolCatalogue, buildBrowserCallInput, async (call) => {
+          if (authorized.session.state === "closed")
+            throw new CommandError("forbidden", "No active Build browser authority");
+          const result = await controller.call(authorized.session, call, request.signal);
+          await review?.observeBrowser(turnID, call, result);
+          return browserMcpResult(result);
         }),
-      ),
-    ]);
+        ...(review
+          ? bindToolGroup(reviewTools, candidateReviewCallInput, (c) => review.call(turnID, c))
+          : []),
+        ...(attachments
+          ? bindToolGroup(attachments.tools(), attachmentToolCallInput, (c) =>
+              attachments.call(turnID, c),
+            )
+          : []),
+        ...(verification
+          ? bindToolGroup(verificationTools, verificationToolCallInput, (c) =>
+              verification.call(turnID, c),
+            )
+          : []),
+      ],
+    });
   };
 }

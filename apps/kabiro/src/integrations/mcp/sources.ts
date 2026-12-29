@@ -1,70 +1,46 @@
+import type { McpServer } from "@modelcontextprotocol/server";
 import { and, desc, eq } from "drizzle-orm";
-import { z } from "zod";
+import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { projectRelease, verification } from "#db/schema";
 
 type MCPDb = ReturnType<typeof createDatabase>["db"];
 
-export type MCPSourceTool = {
-  name: string;
-  description: string;
-  inputSchema: Record<string, unknown>;
-  zodSchema?: z.ZodType;
-  run(args: Record<string, unknown>): Promise<{ content: string; isError: boolean }>;
-};
-
-export const compileSourceToolSchema = (tool: MCPSourceTool): z.ZodType => {
-  if (tool.zodSchema) return tool.zodSchema;
-  return z.fromJSONSchema(tool.inputSchema as Parameters<typeof z.fromJSONSchema>[0]);
-};
-
-export function defineZodMcpTool<T extends z.ZodType>(
+export function registerSourceTool<O>(
+  server: McpServer,
   scope: { authorize(): Promise<void>; signal: AbortSignal },
   spec: {
     name: string;
     description: string;
-    schema: T;
-    maxChars?: number | undefined;
-    execute: (args: z.output<T>) => Promise<unknown>;
+    schema: z.ZodType<O>;
+    execute: (args: O) => Promise<unknown>;
   },
-): MCPSourceTool {
-  let cachedJsonSchema: Record<string, unknown> | undefined;
-  return {
-    name: spec.name,
-    description: spec.description,
-    get inputSchema() {
-      if (!cachedJsonSchema) {
-        const { $schema: _, ...rest } = z.toJSONSchema(spec.schema, { io: "input" }) as Record<
-          string,
-          unknown
-        >;
-        cachedJsonSchema = rest;
-      }
-      return cachedJsonSchema;
+) {
+  return server.registerTool(
+    spec.name,
+    {
+      description: spec.description,
+      inputSchema: spec.schema,
+      annotations: { readOnlyHint: true },
     },
-    zodSchema: spec.schema,
-    async run(args) {
+    async (args): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> => {
       scope.signal.throwIfAborted();
       await scope.authorize();
-      const parsed = spec.schema.safeParse(args ?? {});
-      if (!parsed.success)
-        return {
-          content: parsed.error.issues.map((i) => i.message).join("; ") || "Invalid input",
-          isError: true,
-        };
       try {
-        const out = JSON.stringify(await spec.execute(parsed.data));
+        const out = JSON.stringify(await spec.execute(spec.schema.parse(args)));
         scope.signal.throwIfAborted();
         return {
-          content: spec.maxChars === undefined ? out : out.slice(0, spec.maxChars),
-          isError: false,
+          content: [{ type: "text", text: out }],
         };
       } catch (cause) {
         if (scope.signal.aborted) throw cause;
-        return { content: cause instanceof Error ? cause.message : String(cause), isError: true };
+        return {
+          content: [{ type: "text", text: cause instanceof Error ? cause.message : String(cause) }],
+          isError: true,
+        };
       }
     },
-  };
+  );
 }
 
 export async function readLatestChangeChecks(

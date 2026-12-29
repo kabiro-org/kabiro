@@ -185,20 +185,23 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
             status: "success",
           },
         ],
-        observeVerification: async () => ({
-          status: "success",
-          complete: true,
-          jobs: [
-            {
-              id: 3,
-              name: "verify",
-              status: "success",
-              steps: [
-                { number: 0, name: "Set up job", status: "success" },
-                { number: 1, name: "Run checkout checks", status: "success" },
-              ],
-            },
-          ],
+        readVerificationEvidence: async () => ({
+          receipt: {
+            status: "success",
+            complete: true,
+            jobs: [
+              {
+                id: 3,
+                name: "verify",
+                status: "success",
+                steps: [
+                  { number: 0, name: "Set up job", status: "success" },
+                  { number: 1, name: "Run checkout checks", status: "success" },
+                ],
+              },
+            ],
+          },
+          diagnosis: null,
         }),
       }),
     },

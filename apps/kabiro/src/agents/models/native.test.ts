@@ -3,8 +3,8 @@ import { anthropic } from "@opencode/ai/providers/anthropic";
 import { openai } from "@opencode/ai/providers/openai";
 import { createRoot, createSignal, flush } from "solid-js";
 import { withEnv } from "../../../../../test/fixtures/integration-helpers";
+import { knownModelRejection } from "../orchestrator/turn-publication";
 import { modelEnvironment } from "./controller";
-import * as ep from "./execution-policy";
 import * as nm from "./native";
 
 test.each(["system", "project", "personal"] as const)(
@@ -88,8 +88,8 @@ test("catalogue, endpoint validation, execution bounds, and env defaults", async
   ).toBe(priv.endpoint);
 
   expect([
-    ep.knownModelRejection({ cause: { statusCode: 429 } }),
-    ep.knownModelRejection({ statusCode: 503 }),
+    knownModelRejection({ cause: { statusCode: 429 } }),
+    knownModelRejection({ statusCode: 503 }),
   ]).toEqual([true, false]);
 
   const envRecord = Object.fromEntries(

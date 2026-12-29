@@ -16,14 +16,12 @@ type UsageTotals = { input: number; output: number; cacheRead: number };
 export type UsageEntry = {
   eventID: string;
   source: "step" | "title" | "compaction" | "unobserved";
-  outcome: "completed" | "failed" | "interrupted" | "unknown";
   counters: UsageCounters;
-  occurredAt: string;
 };
 export type ModelUsageSink = {
   begin(): Promise<void>;
   record(entry: UsageEntry): Promise<void>;
-  settle(outcome: UsageEntry["outcome"]): Promise<void>;
+  settle(): Promise<void>;
 };
 
 type Database = Pick<ReturnType<typeof createDatabase>, "db">;
@@ -159,11 +157,7 @@ export function recordedModelUsage({ db }: Database, input: UsageOperation): Mod
   };
 }
 
-export function createModelUsage(
-  sink: ModelUsageSink | undefined,
-  provider: string,
-  signal: AbortSignal,
-) {
+export function createModelUsage(sink: ModelUsageSink | undefined, provider: string) {
   let [ordinal, started, finished] = [0, false, false];
   return {
     async begin() {
@@ -175,14 +169,12 @@ export function createModelUsage(
       await sink?.record({
         eventID: `step:${++ordinal}`,
         source: "step",
-        outcome: step.finishReason === "error" ? "failed" : "completed",
         counters: modelCounters(step.usage, provider),
-        occurredAt: new Date().toISOString(),
       });
     },
-    async finish(failed = false) {
+    async finish() {
       if (!started || finished) return;
-      await sink?.settle(signal.aborted ? "interrupted" : failed ? "failed" : "completed");
+      await sink?.settle();
       finished = true;
     },
   };

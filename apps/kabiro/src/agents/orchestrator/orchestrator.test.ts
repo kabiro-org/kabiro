@@ -1,11 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { isStructuredOutputFailure } from "#domain/conversation";
-import { uid, withEnv } from "../../../../../test/fixtures/integration-helpers";
+import {
+  chatCompletionResponse,
+  createMockOpenAIServer,
+  uid,
+  withEnv,
+} from "../../../../../test/fixtures/integration-helpers";
 import type { ConversationEntry } from "../conversations/store";
 import { installationPlanningConnection } from "../models/api";
 import {
   extractStreamingOutputMessage,
+  generateProjectResponse,
   ProjectAgentOutputError,
   parseProjectAgentOutput,
   projectAgentProviderOutputFor,
@@ -36,6 +42,82 @@ const mkEntry = (ordinal: number, over: Partial<ConversationEntry> = {}): Conver
 });
 
 describe("orchestrator citations, context bounds, schemas, and resolution", () => {
+  test.each(["success", "missing", "bounded", "admission", "abort"] as const)(
+    "native model loop preserves %s and once-per-step usage",
+    async (mode) => {
+      let requests = 0,
+        admitted = 0,
+        recorded = 0,
+        settled = 0;
+      const model = createMockOpenAIServer((body) => {
+        requests++;
+        return chatCompletionResponse(
+          body.stream,
+          { id: `reply-${requests}`, created: 1, model: "kabiro-test" },
+          mode === "missing"
+            ? { content: "No structured answer" }
+            : {
+                toolCalls: [
+                  {
+                    id: `tool-${requests}`,
+                    type: "function",
+                    function:
+                      mode === "bounded"
+                        ? { name: "searchProject", arguments: '{"query":"find sources"}' }
+                        : {
+                            name: "generate_object",
+                            arguments:
+                              '{"output":{"kind":"answer","message":"Done","citations":[]}}',
+                          },
+                  },
+                ],
+              },
+        );
+      });
+      const abort = new AbortController();
+      if (mode === "abort") abort.abort();
+      try {
+        const response = generateProjectResponse({
+          mode: "plan",
+          modelId: "kabiro-test",
+          connection: { provider: "openai", baseURL: model.baseURL, apiKey: "test" },
+          prompt: "Help plan",
+          history: [],
+          signal: abort.signal,
+          research: {
+            search: async () => [],
+            read: async () => {
+              throw new Error("Unexpected read");
+            },
+          },
+          usageSink: {
+            begin: async () => {
+              admitted++;
+              if (mode === "admission") throw new Error("Allowance denied");
+            },
+            record: async () => {
+              recorded++;
+            },
+            settle: async () => {
+              settled++;
+            },
+          },
+        });
+        if (mode === "success")
+          expect(await response).toMatchObject({ kind: "answer", message: "Done" });
+        else if (mode === "missing" || mode === "bounded")
+          await expect(response).rejects.toBeInstanceOf(ProjectAgentOutputError);
+        else await expect(response).rejects.toBeDefined();
+        const expected = mode === "bounded" ? 20 : mode === "success" || mode === "missing" ? 1 : 0;
+        expect(requests).toBe(expected);
+        expect(recorded).toBe(expected);
+        expect(admitted).toBe(mode === "abort" ? 0 : 1);
+        expect(settled).toBe(expected > 0 ? 1 : 0);
+      } finally {
+        await model.dispose();
+      }
+    },
+  );
   test.each([
     ['{"output":{"kind":"answer"', undefined],
     ['{"output":{"kind":"answer","message":"Hello', "Hello"],

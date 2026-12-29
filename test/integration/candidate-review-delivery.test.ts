@@ -365,12 +365,37 @@ describe("Candidate review, visual review, integration, delivery & verification 
                   status: kind === "checks" ? "failure" : "success",
                 },
               ],
-              diagnoseVerification: async () => ({
-                kind: "check-failed",
-                summary: "Test failed",
-                jobs: [
-                  { id: 1, attempt: 1, name: "checks", step: 1, stepName: "test", output: "Crash" },
-                ],
+              readVerificationEvidence: async (
+                _repo: unknown,
+                run: { id: number; status: string },
+                commit: string,
+              ) => ({
+                receipt: {
+                  commit,
+                  runId: run.id,
+                  workflow: "kabiro-verification.yml",
+                  status: run.status,
+                  complete: true,
+                  jobs: [],
+                  changes: null,
+                },
+                diagnosis:
+                  run.status === "failure"
+                    ? {
+                        kind: "check-failed",
+                        summary: "Test failed",
+                        jobs: [
+                          {
+                            id: 1,
+                            attempt: 1,
+                            name: "checks",
+                            step: 1,
+                            stepName: "test",
+                            output: "Crash",
+                          },
+                        ],
+                      }
+                    : null,
               }),
             }),
           },
@@ -891,7 +916,18 @@ describe("Candidate review, visual review, integration, delivery & verification 
             status: "failure",
           },
         ];
-        forge.diagnoseVerification = async () => diag as never;
+        forge.readVerificationEvidence = async (_repo, run, commit) => ({
+          receipt: {
+            commit,
+            runId: run.id,
+            workflow: "kabiro-verification.yml",
+            status: "failure",
+            complete: true,
+            jobs: [],
+            changes: null,
+          },
+          diagnosis: diag as never,
+        });
         const repair = await prepareBuildRun(
           f.database,
           f.changeID,
