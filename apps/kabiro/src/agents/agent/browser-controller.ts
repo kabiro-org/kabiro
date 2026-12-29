@@ -36,7 +36,7 @@ type BrowserNativeClient = Pick<
   Partial<
     Pick<
       ReturnType<typeof createSubstrateBrowsers>,
-      "openRecordingStream" | "inspect" | "httpObservations" | "recover"
+      "openRecordingStream" | "inspect" | "httpObservations"
     >
   >;
 type BrowserSession = {
@@ -435,12 +435,10 @@ export function createBuildBrowserController(
       await closeMatching((s) => s.turnID === turnID);
     },
     closeChange: (changeID: string) => closeMatching((s) => s.changeID === changeID),
-    async recover(attemptID?: string) {
-      await closeMatching((s) =>
+    recover: (attemptID?: string) =>
+      closeMatching((s) =>
         attemptID === undefined ? true : s.attemptID === attemptID && s.state === "closed",
-      );
-      await native.recover?.(attemptID);
-    },
+      ),
     close: cleanupWatch.close,
   };
 }
