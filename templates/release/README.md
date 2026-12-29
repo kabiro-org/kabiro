@@ -2,11 +2,11 @@
 
 Adaptable Kubernetes release example (source-only Projects need no release config).
 
-Copy `release.json` → `.kabiro/release.json`, `kabiro-release.yml` → `.forgejo/workflows/kabiro-release.yml`,
+Add a `"release"` section to `.kabiro/system.json` (e.g. `{ "schemaVersion": 1, "images": ["web"], "chart": "app" }`), and copy `kabiro-release.yml` → `.forgejo/workflows/kabiro-release.yml`,
 `publish.mjs` → `.kabiro/publish.mjs`, and `chart/` → `deploy/chart/`, then adapt build, port, and health checks.
 Requires an HTTPS Forgejo public origin with trusted TLS; the runner uses Node's proxy/CA trust without relaxing TLS.
 
-- `release.json` declares `images`, optional `chart`, and/or `files` (generic package uploads at
+- The `release` object in `.kabiro/system.json` declares `images`, optional `chart`, and/or `files` (generic package uploads at
   `/api/packages/{owner}/generic/{name}/{version}/{filename}`).
 - The `publish` workflow builds the image, reads back its immutable digest, stamps `deploy/chart/values.yaml`,
   and pushes the Helm OCI chart last. Never reuse versions or add production credentials to the workflow.

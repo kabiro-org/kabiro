@@ -45,7 +45,7 @@ A Thread bound to a Workspace where a coding agent plans, edits files, runs comm
 _Avoid_: Personal Coding Session, IDE Chat
 
 **Context Chip**:
-A visible, removable object reference attached to a Composer draft — passive from the current view or explicitly pinned — representing a Ticket, Draft, Epic, Wiki page, System Studio node, Release, Incident, or Workspace file.
+A standalone, removable floating bubble rendered directly above the Composer — passive from the current view (omitted for empty unsaved drafts) or explicitly pinned — representing a Ticket, Draft, Epic, Wiki page, System Studio node, Release, Incident, or Workspace file.
 _Avoid_: StudioFocus, ActiveFile, Focus Pill
 
 ### Workspaces & Feedback

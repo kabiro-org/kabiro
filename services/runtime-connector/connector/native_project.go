@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -125,7 +126,7 @@ func fetchRuntimeBootstrap(ctx context.Context, entry nativeProject, actorUID st
 					return runtimeBootstrapResponse{}, errors.New("native bootstrap response exceeds its bound")
 				}
 				if res, err = protocol.DecodeStrictJSON[runtimeBootstrapResponse](bytes.NewReader(content)); err != nil {
-					return runtimeBootstrapResponse{}, errors.New("native bootstrap response is invalid")
+					return runtimeBootstrapResponse{}, fmt.Errorf("native bootstrap response is invalid: %w", err)
 				}
 				break
 			}

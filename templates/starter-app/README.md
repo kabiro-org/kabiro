@@ -11,7 +11,7 @@ Tests require `DATABASE_URL` and a 32+ char `BETTER_AUTH_SECRET`.
 
 ## Native runtime & environment
 
-`.kabiro/actor-template.json` runs `work` and `postgres` on the Actor's loopback network using the
+`.kabiro/system.json` (`runtime`) runs `work` and `postgres` on the Actor's loopback network using the
 installation's digest-pinned `starter-work` / `starter-postgres` images (`KABIRO_STARTER_IMAGES` override).
 Configure in the Project Environment (literal values, no `${...}` interpolation):
 
