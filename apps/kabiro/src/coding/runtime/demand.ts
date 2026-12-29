@@ -7,7 +7,7 @@ import {
   resolveAuthorizedWorkspaceIn,
 } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
-import { sleepAbortable } from "./app-headers";
+import { waitAbortable } from "../../shared/event-stream";
 import type { createRuntimeController } from "./controller";
 import type { RuntimeHub } from "./hub";
 
@@ -52,7 +52,7 @@ export async function waitForRuntimeCondition(
         : remaining;
     await (options.sleep?.(waitMS) ??
       options.hub?.waitForUpdate?.(options.workspaceID, waitMS, options.signal) ??
-      sleepAbortable(waitMS, options.signal));
+      (options.signal ? waitAbortable(options.signal, waitMS) : Bun.sleep(waitMS)));
     if (delayMS !== undefined)
       delayMS = Math.min(
         options.nextDelayMS ? options.nextDelayMS(delayMS) : delayMS,

@@ -1,15 +1,16 @@
 import { existsSync } from "node:fs";
 import type { ServerWebSocket } from "bun";
 import { RuntimeParentOperationError } from "#domain/runtime";
+import { createManagedEventStream, waitAbortable } from "../../shared/event-stream";
 import {
   appRuntimeHeaders,
   appRuntimeSocketContext,
   assertSafeChannelAndPath,
   filterRuntimeHeaders,
   isAppProcessName,
+  postActorOperation,
   resolveRouterEndpoint,
   scopeAppCookies,
-  sleepAbortable,
   validateLocalListenURL,
 } from "./app-headers";
 import { SUBSTRATE_CONTROL_DEFAULTS } from "./substrate-control";
@@ -365,7 +366,7 @@ export class RuntimeHub {
           }
           if (!isActive()) break;
           this.#markDisconnected(id, r);
-          await sleepAbortable(backoffMS, abort.signal);
+          await waitAbortable(abort.signal, backoffMS);
           backoffMS = Math.min(backoffMS * 2, 5_000);
         }
       } finally {
@@ -499,60 +500,42 @@ export class RuntimeHub {
     subscribe: (id: string, owner: RuntimeSessionOwner, signal?: AbortSignal): Response => {
       if (signal?.aborted) return new Response(null, { status: 499 });
       const enc = new TextEncoder();
-      let entry: {
-        send: (ev: RuntimeProcessEvent) => void;
-        close: () => void;
-        owner: RuntimeSessionOwner;
-      };
-      let heartbeat: ReturnType<typeof setTimeout> | undefined;
-      let closed = false;
-      const cleanup = () => {
-        if (closed) return;
-        closed = true;
-        clearTimeout(heartbeat);
-        signal?.removeEventListener("abort", entry.close);
-        const set = this.#processListeners.get(id);
-        set?.delete(entry);
-        if (set?.size === 0) this.#processListeners.delete(id);
-        this.#gcRuntime(id);
-      };
+      const ctrl = new AbortController();
+      const streamSignal = signal ? AbortSignal.any([signal, ctrl.signal]) : ctrl.signal;
       return new Response(
-        new ReadableStream<Uint8Array>({
-          start: (controller) => {
-            const enqueue = (text: string) => {
-              if (closed) return;
-              try {
-                controller.enqueue(enc.encode(text));
-              } catch {
-                cleanup();
-              }
-            };
-            entry = {
-              owner,
-              send: (ev) => enqueue(`data: ${JSON.stringify(ev)}\n\n`),
-              close: () => {
-                cleanup();
-                try {
-                  controller.close();
-                } catch {}
-              },
-            };
-            const set = this.#processListeners.get(id) ?? new Set();
-            this.#processListeners.set(id, set);
-            set.add(entry);
-            entry.send({ type: "snapshot", processes: this.processes(id) });
-            const ping = () => {
-              if (closed) return;
-              heartbeat = setTimeout(() => {
-                enqueue(": ping\n\n");
-                ping();
-              }, 20_000);
-              heartbeat.unref?.();
-            };
-            ping();
-            signal?.addEventListener("abort", entry.close, { once: true });
-          },
-          cancel: cleanup,
+        createManagedEventStream<Uint8Array>(streamSignal, (stream) => {
+          let heartbeat: ReturnType<typeof setTimeout> | undefined;
+          const sendText = (text: string) => {
+            try {
+              stream.enqueue(enc.encode(text));
+            } catch {
+              stream.close();
+            }
+          };
+          const entry = {
+            owner,
+            send: (ev: RuntimeProcessEvent) => sendText(`data: ${JSON.stringify(ev)}\n\n`),
+            close: () => stream.close(),
+          };
+          const set = this.#processListeners.get(id) ?? new Set();
+          this.#processListeners.set(id, set);
+          set.add(entry);
+          stream.onClose(() => {
+            clearTimeout(heartbeat);
+            set.delete(entry);
+            if (set.size === 0) this.#processListeners.delete(id);
+            this.#gcRuntime(id);
+          });
+          entry.send({ type: "snapshot", processes: this.processes(id) });
+          const ping = () => {
+            if (stream.isClosed()) return;
+            heartbeat = setTimeout(() => {
+              sendText(": ping\n\n");
+              ping();
+            }, 20_000);
+            heartbeat.unref?.();
+          };
+          ping();
         }),
         { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } },
       );
@@ -661,22 +644,7 @@ export class RuntimeHub {
     timeoutMS = 60_000,
   ): Promise<ParentOperationResult> {
     if (!this.#runtimes.get(id)?.connected) throw new Error("Runtime is not connected");
-    const ep = await this.#endpoint(id);
-    const res = await fetch(`${ep.baseURL}/operation`, {
-      method: "POST",
-      headers: { ...ep.headers, "content-type": "application/json" },
-      body: JSON.stringify({ type: "operation-request", ...op }),
-      ...(ep.tls ? { tls: ep.tls } : {}),
-      signal: AbortSignal.timeout(timeoutMS),
-    });
-    if (!res.ok) throw new Error(`Runtime operation failed (${res.status})`);
-    const parsed = (await res.json()) as ConnectorMessage;
-    if (parsed.error) throw new RuntimeParentOperationError(op.action, parsed.error);
-    return {
-      ...(parsed.commitSha !== undefined ? { commitSHA: parsed.commitSha } : {}),
-      ...(parsed.remoteSha !== undefined ? { remoteSHA: parsed.remoteSha } : {}),
-      ...(parsed.data !== undefined ? { data: parsed.data } : {}),
-    };
+    return postActorOperation(await this.#endpoint(id), op, AbortSignal.timeout(timeoutMS));
   }
 
   open(socket: WS) {

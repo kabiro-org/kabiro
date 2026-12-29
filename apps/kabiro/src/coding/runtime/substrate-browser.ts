@@ -9,8 +9,9 @@ import { computeTierResources } from "#domain/usage";
 import { timingSafeEqualString } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
 import { admitComputeIn, policyIn } from "../../platform/usage/api";
+import { waitAbortable } from "../../shared/event-stream";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
-import { resolveRouterEndpoint, sleepAbortable } from "./app-headers";
+import { postActorOperation, resolveRouterEndpoint } from "./app-headers";
 import { appRuntimeSocketContext, type RuntimeHub } from "./hub";
 import {
   cachedPersistentControl,
@@ -178,27 +179,22 @@ export async function connectSubstrateBrowser(
     } catch (cause) {
       if (signal?.aborted || attempt >= 5) throw cause;
     }
-    await sleepAbortable(CONNECT_RETRY_DELAYS_MS[Math.min(attempt - 1, 3)] ?? 500, signal);
+    const delay = CONNECT_RETRY_DELAYS_MS[Math.min(attempt - 1, 3)] ?? 500;
+    await (signal ? waitAbortable(signal, delay) : Bun.sleep(delay));
     signal?.throwIfAborted();
   }
 
   return {
     async operation(operation: SubstrateBrowserOperation, callSignal?: AbortSignal) {
-      const response = await callActor(
-        "/operation",
-        operation.action === "browser-call" ? 60_000 : 45_000,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ type: "operation-request", ...operation }),
-        },
-        callSignal,
+      if (closed)
+        throw new Error("Native Browser connection ended; do not replay unknown operations");
+      const res = await postActorOperation(
+        { baseURL, headers: authHeaders, tls },
+        operation,
+        callSignalFor(operation.action === "browser-call" ? 60_000 : 45_000, callSignal),
+        "Native Browser operation was not confirmed; do not replay it",
       );
-      if (!response.ok)
-        throw new Error("Native Browser operation was not confirmed; do not replay it");
-      const parsed = (await response.json()) as { data?: string; error?: string };
-      if (parsed.error) throw new RuntimeParentOperationError(operation.action, parsed.error);
-      return parsed.data === undefined ? {} : { data: parsed.data };
+      return res.data === undefined ? {} : { data: res.data };
     },
     async openRecordingStream(maxBytes: number, callSignal?: AbortSignal) {
       const response = await callActor("/recording", 45_000, {}, callSignal);

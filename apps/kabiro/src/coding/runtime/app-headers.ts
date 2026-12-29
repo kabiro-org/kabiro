@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { RuntimeParentOperationError } from "#domain/runtime";
 import { kabiroRequestURL } from "../../platform/server/http";
 
 export type RouterTLS = {
@@ -63,19 +64,32 @@ export const forgeActorOrigin = (repositoryURL: string): string =>
       repositoryURL,
   ).origin;
 
-export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
-  if (!signal) return Bun.sleep(ms);
-  if (signal.aborted) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    timer.unref?.();
-    signal.addEventListener("abort", done, { once: true });
+export async function postActorOperation(
+  endpoint: { baseURL: string; headers: Record<string, string>; tls?: RouterTLS | undefined },
+  op: { operationId: string; action: string } & Record<string, unknown>,
+  signal: AbortSignal,
+  failureMessage?: string,
+): Promise<{ commitSHA?: string; remoteSHA?: string; data?: string }> {
+  const res = await fetch(`${endpoint.baseURL}/operation`, {
+    method: "POST",
+    headers: { ...endpoint.headers, "content-type": "application/json" },
+    body: JSON.stringify({ type: "operation-request", ...op }),
+    ...(endpoint.tls ? { tls: endpoint.tls } : {}),
+    signal,
   });
+  if (!res.ok) throw new Error(failureMessage ?? `Runtime operation failed (${res.status})`);
+  const parsed = (await res.json()) as {
+    commitSha?: string;
+    remoteSha?: string;
+    data?: string;
+    error?: string;
+  };
+  if (parsed.error) throw new RuntimeParentOperationError(op.action, parsed.error);
+  return {
+    ...(parsed.commitSha !== undefined ? { commitSHA: parsed.commitSha } : {}),
+    ...(parsed.remoteSha !== undefined ? { remoteSHA: parsed.remoteSha } : {}),
+    ...(parsed.data !== undefined ? { data: parsed.data } : {}),
+  };
 }
 
 const SCOPED_APP_PATH =

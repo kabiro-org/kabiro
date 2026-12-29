@@ -18,6 +18,7 @@ export function waitAbortable(
       resolve();
     };
     const timer = setTimeout(finish, ms);
+    (timer as { unref?: () => void }).unref?.();
     signal.addEventListener("abort", finish, { once: true });
     online?.addEventListener("online", finish, { once: true });
   });
