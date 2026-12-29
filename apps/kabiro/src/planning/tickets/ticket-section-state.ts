@@ -133,7 +133,7 @@ export const sameRequirement = (a: RequirementContent, b: RequirementContent) =>
     na.nonGoals.every((v, i) => v === nb.nonGoals[i])
   );
 };
-export const isActiveTurnState = (s?: string) => hasIn(s, "pending", "dispatching", "running");
+export const isActiveTurnState = (s?: string) => s === "running";
 export const effectiveOpenReviewThreads = (live?: number, delivery?: number) => live ?? delivery;
 export const resolveTicketStageLabelKey = (stage: TicketPhaseStage) => STAGE_LABELS[stage];
 
@@ -276,18 +276,7 @@ export function deriveTicketBuildStatus(o: {
   const checks = verPending || ver === "running";
   const review =
     hasIn(rev, "pending", "running") || (ver === "succeeded" && !rev && f.committed && !f.busy);
-  if (
-    f.trashed ||
-    f.terminal ||
-    !(
-      f.busy ||
-      checks ||
-      review ||
-      f.correction ||
-      hasIn(c?.state, "starting", "working", "verifying")
-    )
-  )
-    return undefined;
+  if (f.trashed || f.terminal || !(f.busy || checks || review || f.correction)) return undefined;
   const activePhase: BuildPhaseId =
     firstMatch<BuildPhaseId>([
       [

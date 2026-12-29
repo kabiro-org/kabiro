@@ -188,4 +188,40 @@ try {
     const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
   });
+
+  test.each(["b", undefined])(
+    "read overrides do not survive a scope round trip through %s",
+    async (between) => {
+      const readsPath = new URL("./reads.ts", import.meta.url).pathname;
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "--conditions=development",
+          "--conditions=browser",
+          "--no-env-file",
+          "-e",
+          `
+      import assert from "node:assert/strict";
+      import { createRoot, createSignal, flush, untrack } from "solid-js";
+      import { createAsyncRead } from ${JSON.stringify(readsPath)};
+      let read, setScope; let calls = 0;
+      const dispose = createRoot(end => {
+        const [scope, update] = createSignal({ id: "a" }); setScope = update;
+        read = createAsyncRead({ scope, fallbackError: "Failed", fetch: async ({ id }) => ({ id, count: ++calls }) });
+        return end;
+      });
+      flush(); await Bun.sleep(0); flush();
+      read.mutate({ id: "a", count: 99 }); flush(); assert.equal(untrack(read.data).count, 99);
+      setScope({ id: "a" }); flush(); assert.equal(untrack(read.data).count, 99); assert.equal(calls, 1);
+      setScope(${between === undefined ? "undefined" : JSON.stringify({ id: between })}); flush(); await Bun.sleep(0); flush();
+      setScope({ id: "a" }); flush(); await Bun.sleep(0); flush();
+      assert.equal(untrack(read.data).id, "a"); assert.notEqual(untrack(read.data).count, 99); dispose();
+    `,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+      expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+    },
+  );
 });

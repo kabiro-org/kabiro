@@ -104,6 +104,110 @@ describe("voice HTTP routes", () => {
 });
 
 describe("voice dictation lifecycle", () => {
+  test.each(["cancel", "finish"] as const)(
+    "same-turn start/%s does not leave subscribers active",
+    async (stop) => {
+      await runBrowserCondition(`
+        import assert from "node:assert/strict";
+        import { createRoot, flush } from "solid-js";
+        import { useVoiceDictation } from ${JSON.stringify(voiceInputPath)};
+        const permission = Promise.withResolvers(); let dispose, stopped = 0; const states = [];
+        globalThis.MediaRecorder = class { static isTypeSupported = () => true; };
+        globalThis.window = { addEventListener() {}, removeEventListener() {} };
+        globalThis.navigator = { mediaDevices: { getUserMedia: () => permission.promise } };
+        globalThis.fetch = () => Promise.resolve(Response.json({ available: true, mode: "cluster" }));
+        const voice = createRoot(end => { dispose = end; return useVoiceDictation({ disabled: () => false, contextHint: () => undefined, onTranscript() {}, onStateChange: value => states.push(value) }); });
+        flush(); await Bun.sleep(0); flush(); voice.start(); voice[${JSON.stringify(stop)}](); flush();
+        assert.equal(voice.phase(), "idle"); assert.notEqual(states.at(-1), true);
+        permission.resolve({ getTracks: () => [{ stop() { stopped++; } }] }); await Bun.sleep(0); flush(); assert.equal(stopped, 1); dispose();
+      `);
+    },
+  );
+
+  test.each(["resolve", "reject"] as const)(
+    "stale permission %s cannot reset a replacement recording",
+    async (outcome) => {
+      await runBrowserCondition(`
+        import assert from "node:assert/strict";
+        import { createRoot, flush } from "solid-js";
+        import { useVoiceDictation } from ${JSON.stringify(voiceInputPath)};
+        const gates = [Promise.withResolvers(), Promise.withResolvers()]; let requests = 0, stopped = 0, dispose;
+        globalThis.MediaRecorder = class { state = "inactive"; static isTypeSupported = () => true; start() { this.state = "recording"; } stop() { this.state = "inactive"; this.onstop?.(); } };
+        globalThis.window = { addEventListener() {}, removeEventListener() {} };
+        globalThis.navigator = { mediaDevices: { getUserMedia: () => gates[requests++].promise } };
+        globalThis.fetch = () => Promise.resolve(Response.json({ available: true, mode: "cluster" }));
+        const voice = createRoot(end => { dispose = end; return useVoiceDictation({ disabled: () => false, contextHint: () => undefined, onTranscript() {} }); });
+        flush(); await Bun.sleep(0); flush(); voice.start(); flush(); voice.cancel(); flush(); voice.start(); flush();
+        gates[1].resolve({ getTracks: () => [{ stop() { stopped++; } }] }); await Bun.sleep(0); flush();
+        assert.equal(voice.phase(), "recording");
+        if (${JSON.stringify(outcome)} === "resolve") gates[0].resolve({ getTracks: () => [{ stop() { stopped++; } }] });
+        else gates[0].reject(new Error("stale denial"));
+        await Bun.sleep(0); flush(); assert.equal(voice.phase(), "recording"); assert.equal(voice.notice(), "");
+        dispose(); assert.equal(stopped, ${outcome === "resolve" ? 2 : 1});
+      `);
+    },
+  );
+
+  test.each(["cancel", "finish", "dispose"] as const)(
+    "mode=%s invalidates pending microphone permission and blocks overlapping starts",
+    async (mode) => {
+      await runBrowserCondition(`
+        import assert from "node:assert/strict";
+        import { createRoot, flush } from "solid-js";
+        import { useVoiceDictation } from ${JSON.stringify(voiceInputPath)};
+        let tracks = 0, starts = 0;
+        const permission = Promise.withResolvers();
+        globalThis.MediaRecorder = class { static isTypeSupported = () => true; start() { throw new Error("must not start"); } };
+        globalThis.window = { addEventListener() {}, removeEventListener() {} };
+        globalThis.navigator = { mediaDevices: { getUserMedia() { starts++; return permission.promise; } } };
+        globalThis.fetch = () => Promise.resolve(Response.json({ available: true, mode: "cluster" }));
+        let dispose; const transcripts = [];
+        const voice = createRoot((end) => { dispose = end; return useVoiceDictation({ disabled: () => false, contextHint: () => undefined, onTranscript: (t) => transcripts.push(t) }); });
+        flush(); await Bun.sleep(0); flush();
+        voice.start(); voice.start(); flush();
+        assert.equal(starts, 1);
+        assert.equal(voice.phase(), "starting");
+        if (${JSON.stringify(mode)} === "dispose") dispose(); else voice[${JSON.stringify(mode)}]();
+        flush();
+        permission.resolve({ getTracks: () => [{ stop() { tracks++; } }] });
+        await Bun.sleep(0); flush();
+        assert.equal(tracks, 1);
+        assert.deepEqual(transcripts, []);
+        if (${JSON.stringify(mode)} !== "dispose") { assert.equal(voice.phase(), "idle"); dispose(); }
+      `);
+    },
+  );
+
+  test.each(["cancel", "dispose"] as const)(
+    "%s aborts transcription and ignores late results",
+    async (mode) => {
+      await runBrowserCondition(`
+      import assert from "node:assert/strict";
+      import { createRoot, flush } from "solid-js";
+      import { useVoiceDictation } from ${JSON.stringify(voiceInputPath)};
+      const response = Promise.withResolvers(); let signal, dispose;
+      globalThis.MediaRecorder = class {
+        state = "inactive"; mimeType = "audio/webm"; static isTypeSupported = () => true;
+        start() { this.state = "recording"; }
+        stop() { this.state = "inactive"; this.ondataavailable({ data: new Blob(["audio"]) }); this.onstop(); }
+      };
+      globalThis.window = { addEventListener() {}, removeEventListener() {} };
+      globalThis.navigator = { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } };
+      globalThis.fetch = (u, init) => String(u).includes("/status") ? Promise.resolve(Response.json({ available: true, mode: "cluster" })) : (signal = init.signal, response.promise);
+      const transcripts = [], states = [];
+      const voice = createRoot((end) => { dispose = end; return useVoiceDictation({ disabled: () => false, contextHint: () => undefined, onTranscript: (t) => transcripts.push(t), onStateChange: (s) => states.push(s) }); });
+      flush(); await Bun.sleep(0); flush(); voice.start(); await Bun.sleep(0); flush(); voice.finish(); flush();
+      assert.equal(voice.phase(), "transcribing");
+      if (${JSON.stringify(mode)} === "dispose") dispose(); else voice.cancel();
+      flush(); const stateCount = states.length;
+      assert.equal(signal.aborted, true);
+      response.resolve(Response.json({ text: "late transcript" })); await Bun.sleep(0); flush();
+      assert.deepEqual(transcripts, []); assert.equal(states.length, stateCount);
+      if (${JSON.stringify(mode)} !== "dispose") dispose();
+    `);
+    },
+  );
+
   test.each(["cancel", "finish", "dispose"] as const)(
     "mode=%s stops microphone tracks cleanly",
     async (mode) => {

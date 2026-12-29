@@ -53,6 +53,37 @@ const modelOf = (over: Partial<ModelInput> = {}) => {
   };
 };
 
+test.each(["pending", "dispatching", "completed", "failed", "stopped", undefined])(
+  "ticket turn state %s is not active",
+  (turn) => expect(state.isActiveTurnState(turn)).toBe(false),
+);
+
+test.each(["starting", "working", "verifying"])(
+  "legacy change state %s does not create build activity",
+  (legacy) => {
+    const m = modelOf({
+      change: ch({ state: legacy, headSha: SHA }),
+      delivery: { verificationState: "succeeded", reviewState: "passed" },
+    });
+    expect(m.status.buildStatus).toBeUndefined();
+  },
+);
+
+test.each([
+  [{ verificationState: "pending" }, "checks"],
+  [{ verificationState: "runner-starting" }, "checks"],
+  [{ verificationState: "succeeded", reviewState: "pending" }, "review"],
+  [{ correctionState: "running" }, "code"],
+] as const)("canonical delivery state %o keeps activity visible", (delivery, activePhase) => {
+  const m = modelOf({ change: ch({ headSha: SHA }), delivery });
+  expect(m.status.buildStatus?.activePhase).toBe(activePhase);
+});
+
+test("canonical workspace starting state remains visible", () => {
+  const m = modelOf({ change: ch({ runtimeState: "starting", deliveryState: "building" }) });
+  expect(m.status.buildStatus?.activePhase).toBe("workspace");
+});
+
 test("ticket model, actions, status, recovery, markdown, stages, and drafts", () => {
   const ids = ["restore", "revision", "deliver", "follow-up", "implement"] as const;
   let pool: Array<{ id: state.TicketActionId }> = ["interview", ...ids]

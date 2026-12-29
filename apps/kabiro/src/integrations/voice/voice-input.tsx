@@ -94,6 +94,27 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
           </span>
         </Show>
 
+        <Show when={voice.phase() === "starting"}>
+          <fieldset
+            class="voice-recording-pill m-0 inline-flex h-[var(--control-height)] items-center gap-1.5 rounded-pill border border-line-subtle bg-accent py-0 pr-1 pl-2 font-sans text-xs font-medium leading-none text-river-deep"
+            aria-label={t("voice.ariaRecordingControls")}
+          >
+            <span
+              class="voice-live-dot size-1.5 flex-none animate-pulse rounded-full bg-river-deep motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              class="voice-pill-action voice-pill-cancel inline-grid size-6 min-h-6 min-w-6 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-ink-muted shadow-none hover:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] hover:text-ink [&_svg]:size-[13px]"
+              aria-label={t("voice.ariaCancel")}
+              title={t("voice.cancelTitle")}
+              onClick={voice.cancel}
+            >
+              <Icon name="close" />
+            </button>
+          </fieldset>
+        </Show>
+
         <Show when={voice.phase() === "recording"}>
           <fieldset
             class="voice-recording-pill m-0 inline-flex h-[var(--control-height)] items-center gap-1.5 rounded-pill border border-line-danger bg-danger-surface py-0 pr-1 pl-2 font-sans text-xs font-medium leading-none text-danger"

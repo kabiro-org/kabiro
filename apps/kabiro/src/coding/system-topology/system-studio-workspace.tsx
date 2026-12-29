@@ -40,6 +40,15 @@ const ReleaseSettings = lazy(() =>
 
 export type SystemStudioTab = "topology" | "releases" | "signals";
 
+export async function openWorkspaceWithDraft(
+  openWorkspace: () => Promise<void>,
+  seedDraft: () => void,
+  canSeed: () => boolean,
+) {
+  await openWorkspace();
+  if (canSeed()) seedDraft();
+}
+
 const TABS = [
   { id: "topology", icon: "system", labelKey: "desktop.systemNavTopology" },
   { id: "releases", icon: "release", labelKey: "common.releases" },
@@ -65,6 +74,7 @@ export function SystemStudioWorkspace(props: {
     coding,
     windowState,
     selectedProjectID,
+    personalWorkspaceID,
     requestComposer,
     commands: { project, runtime, space },
   } = useDesktopShell();
@@ -316,10 +326,20 @@ export function SystemStudioWorkspace(props: {
                               type="button"
                               variant="primary"
                               size="sm"
-                              onClick={() => {
-                                coding.setDraft(t("desktop.systemMapWithKabiroPrompt"));
-                                void space.openPersonalIDE();
-                              }}
+                              onClick={() =>
+                                void openWorkspaceWithDraft(
+                                  () => space.openPersonalIDE(),
+                                  () => {
+                                    coding.setDraft(t("desktop.systemMapWithKabiroPrompt"));
+                                  },
+                                  () =>
+                                    selectedProjectID() === props.projectID &&
+                                    windowState.desktopSpace() === "ide" &&
+                                    Boolean(personalWorkspaceID()) &&
+                                    coding.sessionKey().startsWith(`${personalWorkspaceID()}:`) &&
+                                    !coding.draft()?.trim(),
+                                )
+                              }
                             >
                               <Icon name="ide" />
                               <span>{t("desktop.systemMapWithKabiro")}</span>

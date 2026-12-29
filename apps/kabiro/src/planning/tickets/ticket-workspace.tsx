@@ -417,13 +417,7 @@ function TicketDocument(props: { current: TicketDetail }) {
 
   const [selectedTab, setSelectedTab] = scopedSignal<TicketTabID>(
     () => `${tk().id}:${change()?.id ?? ""}:${s.inbox.feedbackID() ?? ""}`,
-    () =>
-      hasReviewView()
-        ? "review"
-        : s.presentation.agentTurnBusy() ||
-            (change() && ["starting", "working", "verifying"].includes(change()?.state ?? ""))
-          ? "activity"
-          : "spec",
+    () => (hasReviewView() ? "review" : buildStatus() ? "activity" : "spec"),
   );
   const activeTab = (): TicketTabID =>
     tabs().some((tab) => tab.id === selectedTab())

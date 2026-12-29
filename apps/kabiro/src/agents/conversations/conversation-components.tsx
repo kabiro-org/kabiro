@@ -431,17 +431,25 @@ type ActionChip = {
   readonly entryId: string;
   readonly icon: IconName;
   readonly label: string;
-  readonly citation: ConversationEntry["citations"][number];
+  readonly citation?: ConversationEntry["citations"][number];
 };
 
-function summarizeActionChips(entries: readonly ConversationEntry[]): ActionChip[] {
+export function summarizeActionChips(entries: readonly ConversationEntry[]): ActionChip[] {
   const seen = new Set<string>();
   const chips: ActionChip[] = [];
   for (const entry of entries) {
     const cit = entry.citations.find(
       (c) => c.source === "ticket" || c.source === "epic" || c.source === "knowledge",
     );
-    if (!cit) continue;
+    if (!cit) {
+      chips.push({
+        key: `action:${entry.id}`,
+        entryId: entry.id,
+        icon: "check",
+        label: cleanActionText(entry.body) || t("common.done"),
+      });
+      continue;
+    }
     const key = `${cit.source}:${cit.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -466,15 +474,32 @@ export function KabiroActionGroup(props: {
       <div class="kabiro-action-chips my-1 flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 px-1">
         <For each={chips()} keyed={(c) => c.key}>
           {(chip) => (
-            <button
-              type="button"
-              id={`conversation-entry-${chip().entryId}`}
-              class="inline-flex min-h-6 max-w-full cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-subpane px-2.5 py-0.5 text-xs font-medium text-ink-soft transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted hover:[&_svg]:text-river-deep"
-              onClick={() => props.onCitation(chip().citation)}
+            <Show
+              when={chip().citation}
+              fallback={
+                <span
+                  id={`conversation-entry-${chip().entryId}`}
+                  class="inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-pill border border-line-subtle bg-subpane px-2.5 py-0.5 text-xs font-medium text-ink-soft [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted"
+                >
+                  <Icon name={chip().icon} />
+                  <span class="max-w-[220px] truncate" title={chip().label}>
+                    {chip().label}
+                  </span>
+                </span>
+              }
             >
-              <Icon name={chip().icon} />
-              <span class="max-w-[220px] truncate">{chip().label}</span>
-            </button>
+              {(citation) => (
+                <button
+                  type="button"
+                  id={`conversation-entry-${chip().entryId}`}
+                  class="inline-flex min-h-6 max-w-full cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-subpane px-2.5 py-0.5 text-xs font-medium text-ink-soft transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted hover:[&_svg]:text-river-deep"
+                  onClick={() => props.onCitation(citation())}
+                >
+                  <Icon name={chip().icon} />
+                  <span class="max-w-[220px] truncate">{chip().label}</span>
+                </button>
+              )}
+            </Show>
           )}
         </For>
       </div>

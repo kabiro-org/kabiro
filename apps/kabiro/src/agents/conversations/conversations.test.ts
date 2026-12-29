@@ -29,6 +29,104 @@ const mkStream = (events: ConversationStreamEvent[], close = true) =>
     },
   });
 
+test("action chips retain non-cited actions and preserve cited deduplication", async () => {
+  const path = new URL("./conversation-components.tsx", import.meta.url).pathname;
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--jsx-runtime=classic",
+      "--conditions=browser",
+      "--no-env-file",
+      "-e",
+      `
+    import assert from "node:assert/strict";
+    import { summarizeActionChips } from ${JSON.stringify(path)};
+    const entry = (id, body, citations = []) => ({ id, kind: "kabiroAction", body, citations, payload: {} });
+    for (const body of ["Opened System Studio", "**Updated settings**[^1]", ""]) {
+      const chips = summarizeActionChips([entry("action", body)]);
+      assert.equal(chips.length, 1); assert.equal(chips[0].citation, undefined);
+      assert.ok(chips[0].label.length > 0);
+      if (body) assert.equal(chips[0].label, body.replace(/\\*\\*/g, "").replace(/\\[\\^1\\]/g, ""));
+    }
+    const citation = { source: "ticket", id: "t1", label: "Ticket 1" };
+    const chips = summarizeActionChips([entry("one", "Created ticket", [citation]), entry("two", "Updated ticket", [citation]), entry("three", "Opened view"), entry("four", "Opened view")]);
+    assert.equal(chips.length, 3); assert.equal(chips[0].citation, citation); assert.equal(chips[0].icon, "ticket");
+    assert.equal(new Set(chips.map(c => c.key)).size, 3);
+  `,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+});
+
+test("Map with Kabiro seeds only after workspace selection on first and repeat opens", async () => {
+  const path = new URL("../../coding/system-topology/system-studio-workspace.tsx", import.meta.url)
+    .pathname;
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--jsx-runtime=classic",
+      "--conditions=browser",
+      "--no-env-file",
+      "-e",
+      `
+    import assert from "node:assert/strict";
+    import { createRoot, createSignal, flush } from "solid-js";
+    import { openWorkspaceWithDraft } from ${JSON.stringify(path)};
+    const dispose = createRoot(end => {
+      const [workspace, select] = createSignal("none");
+      const [draft, setDraft] = createSignal(() => { workspace(); return ""; });
+      globalThis.fixture = { workspace, select, draft, setDraft }; return end;
+    });
+    const { workspace, select, draft, setDraft } = globalThis.fixture;
+    for (const first of [true, false]) {
+      const opened = Promise.withResolvers();
+      const mapping = openWorkspaceWithDraft(async () => { select("personal"); await opened.promise; }, () => setDraft("Map the system"), () => workspace() === "personal" && !draft().trim());
+      flush(); if (first) assert.equal(draft(), "");
+      opened.resolve(); await mapping; flush(); assert.equal(draft(), "Map the system");
+    }
+    await assert.rejects(openWorkspaceWithDraft(async () => { throw new Error("open failed"); }, () => setDraft("wrong"), () => true));
+    flush(); assert.equal(draft(), "Map the system"); dispose();
+  `,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+});
+
+test.each(["edit", "workspace"])(
+  "delayed Map with Kabiro preserves intervening %s",
+  async (change) => {
+    const path = new URL(
+      "../../coding/system-topology/system-studio-workspace.tsx",
+      import.meta.url,
+    ).pathname;
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--jsx-runtime=classic",
+        "--conditions=browser",
+        "--no-env-file",
+        "-e",
+        `
+    import assert from "node:assert/strict";
+    import { openWorkspaceWithDraft } from ${JSON.stringify(path)};
+    const opened = Promise.withResolvers(); let workspace = "personal", draft = "";
+    const mapping = openWorkspaceWithDraft(() => opened.promise, () => draft = "Map the system", () => workspace === "personal" && !draft.trim());
+    if (${JSON.stringify(change)} === "edit") draft = "User typed while IDE opened"; else workspace = "ticket";
+    opened.resolve(); await mapping;
+    assert.equal(draft, ${JSON.stringify(change === "edit" ? "User typed while IDE opened" : "")});
+  `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+  },
+);
+
 describe("conversation stream, timeline, activity grouping & diagnostics", () => {
   test("streamConversation delivers answer/progress, handles heartbeats/errors/timeouts, and observeConversationStream reconnects", async () => {
     const answers: string[] = [];

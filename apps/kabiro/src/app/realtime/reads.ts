@@ -344,13 +344,13 @@ export function createAsyncRead<T, Scope = string>(
   const owner = useKabiroReadStatus();
   const stableScope = createMemo(options.scope, { equals: shallowEqual });
   const isNeedsAuth = createMemo(() => owner?.connection().name === "needs-auth");
-  let [disposed, targetEpoch, initialConsumed] = [false, 0, false];
+  let [disposed, initialConsumed] = [false, false];
   onCleanup(() => {
     disposed = true;
   });
 
-  const targetState = createMemo<{ scope: Scope | undefined; epoch: number }>(
-    () => ({ scope: isNeedsAuth() ? undefined : stableScope(), epoch: ++targetEpoch }),
+  const targetState = createMemo<{ scope: Scope | undefined }>(
+    () => ({ scope: isNeedsAuth() ? undefined : stableScope() }),
     { equals: (a, b) => shallowEqual(a.scope, b.scope) },
   );
   const empty: ReadSnap<T, Scope> = { scope: undefined, value: undefined, error: "" };
@@ -385,7 +385,10 @@ export function createAsyncRead<T, Scope = string>(
   let skipInit = initValue !== undefined;
   const initSnap: ReadSnap<T, Scope> =
     initValue !== undefined ? { scope: initTarget.scope, value: initValue, error: "" } : empty;
-  const [override, setOverride] = createSignal<{ epoch: number; value: T | undefined }>();
+  const [override, setOverride] = createSignal<{
+    target: ReturnType<typeof targetState>;
+    value: T | undefined;
+  }>();
 
   const errSnap = (target: Scope, prev: ReadSnap<T, Scope>, cause: unknown): ReadSnap<T, Scope> => {
     emitError(cause, target);
@@ -419,10 +422,11 @@ export function createAsyncRead<T, Scope = string>(
 
   const resource = createDeferred<ReadSnap<T, Scope>>(
     (prev = initSnap) => {
-      const { scope: target, epoch } = targetState();
+      const currentTarget = targetState();
+      const { scope: target } = currentTarget;
       const ov = override();
       if (target === undefined) return empty;
-      if (ov && ov.epoch === epoch) return { scope: target, value: ov.value, error: "" };
+      if (ov && ov.target === currentTarget) return { scope: target, value: ov.value, error: "" };
       if (skipInit && shallowEqual(target, initTarget.scope)) {
         skipInit = false;
         return initSnap;
@@ -502,7 +506,7 @@ export function createAsyncRead<T, Scope = string>(
     },
     mutate(next) {
       const cur = untrack(targetState);
-      if (!disposed && cur.scope !== undefined) setOverride({ epoch: cur.epoch, value: next });
+      if (!disposed && cur.scope !== undefined) setOverride({ target: cur, value: next });
     },
     optimistic(next) {
       const cur = untrack(targetState);
