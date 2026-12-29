@@ -4,9 +4,9 @@ import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import {
   createModelConnections,
+  createModelSettingsController,
   type StoredModelConnection,
-} from "../../apps/kabiro/src/agents/models/connections";
-import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
+} from "../../apps/kabiro/src/agents/models/controller";
 import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
 import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/platform/server/http";
 import {

@@ -7,7 +7,12 @@ import { model as openaiResponsesModel } from "@opencode/ai/providers/openai/res
 import { type ModelConnectionMetadata, type ModelProvider, modelIdInput } from "#domain/models";
 import { readBoundedJSON } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
-import type { ResolvedModelConnection } from "./inference-contracts";
+
+export type ResolvedModelConnection = {
+  provider: ModelProvider;
+  baseURL?: string;
+  apiKey: string;
+};
 
 const nativeEndpoints = {
   openai: "https://api.openai.com/v1",

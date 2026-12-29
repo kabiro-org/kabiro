@@ -18,7 +18,7 @@ import { codeReadInput, type codeReadResult } from "../../planning/knowledge/con
 import { createModelUsage, type ModelUsageSink } from "../../platform/usage/api";
 import type { ConversationEntry } from "../conversations/api";
 import { type ModelToolDef, runModelLoop } from "../models/execution-policy";
-import type { ResolvedModelConnection } from "../models/inference-contracts";
+import type { ResolvedModelConnection } from "../models/api";
 import { createNativeModel } from "../models/native";
 import { invokedSkills, nativeSkillId } from "../skills/api";
 import {

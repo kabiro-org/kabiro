@@ -3,7 +3,7 @@ import {
   plainFailureMessage,
   unreachableMessage,
 } from "../../shared/command-error";
-import { asRecord } from "../models/inference-contracts";
+import { asRecord } from "#domain/schema-primitives";
 import type { AgentMessage, AgentTodoItem } from "./contracts";
 import { firstChangedLine } from "./follow-agent";
 

@@ -11,10 +11,15 @@ import type { UsageCounters } from "#domain/usage";
 import { json, maximumHTTPRequestBytes, readBoundedRequestBody } from "../../platform/server/http";
 import { extractRelayUsage, mergeUsageCounters, recordRelayUsage } from "../../platform/usage/api";
 import { activeRuns, timingSafeEqualString } from "../active-runs";
-import { createDefaultModelConnections, type createModelConnections } from "./connections";
-import { readModelEnv } from "./controller";
-import { isRecord } from "./inference-contracts";
+import {
+  createDefaultModelConnections,
+  type createModelConnections,
+  readModelEnv,
+} from "./controller";
 import { providerAuthHeaders } from "./native";
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
 
 const GOOGLE_RELAY_SUFFIX = /^models\/([A-Za-z0-9._-]+):(streamGenerateContent|generateContent)$/;
 const MAX_TAP_BUFFER = 131_072;

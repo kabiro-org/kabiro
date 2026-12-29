@@ -1,45 +1,72 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
+  codingReasoningInput,
+  type InheritedModelSettingsView,
   type ModelConnectionView,
+  type ModelProvider,
   type ModelRole,
   type ModelSettingsView,
   modelProvider,
   modelRoles,
+  type PersonalModelSettings,
+  type PlanningReasoning,
+  type ProjectModelSettings as ProjectModelInput,
+  planningReasoningInput,
 } from "#domain/models";
-import { formatNumber, t } from "../../app/i18n/client";
+import { formatNumber, type TranslationKey, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
-  createSettingsDraftStore,
   SETTINGS_BODY_CLASS,
   SettingsAuthorityBadge,
   SettingsCard,
   SettingsCardSkeleton,
   SettingsErrorBanner,
   SettingsField,
+  type SettingsScopeOption,
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
 import { rpc } from "../../platform/rpc/client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
-import {
-  AUTHORITY_KEYS,
-  availableModelsForRole,
-  type Catalogue,
-  type ConnectionDraft,
-  connectionLabel,
-  describeRoleAccessStatus,
-  initialRoleDraft,
-  type ModelScope,
-  modelScopeOptions,
-  REASONING_KEYS,
-  type RoleDraftState,
-  type RoleSelection,
-  reasoningSchemaFor,
-} from "./connection-state";
-import { ProjectModelSettings } from "./project-settings";
+
+type ModelScope = "system" | "project" | "personal";
+type Catalogue = Awaited<ReturnType<typeof rpc.getModelConnections>>;
+type RoleDraft = {
+  connectionID: string;
+  model: string;
+  custom: boolean;
+  reasoning: PlanningReasoning;
+  dirty: boolean;
+};
+
+const REASONING_KEYS: Record<PlanningReasoning, TranslationKey> = {
+  low: "common.low",
+  medium: "common.medium",
+  high: "common.high",
+  xhigh: "settingsCore.modelsReasoningXhigh",
+  max: "settingsCore.modelsReasoningMax",
+};
+const AUTHORITY_KEYS: Record<ModelScope, TranslationKey> = {
+  system: "settingsCore.authorityKabiroAdmin",
+  project: "settingsCore.modelsAuthorityProjectLabel",
+  personal: "settingsCore.modelsAuthorityPersonalLabel",
+};
+
+const roleLabel = (r: ModelRole) => t(r === "planning" ? "common.planning" : "common.build");
+const reasoningSchema = (r: ModelRole) =>
+  r === "planning" ? planningReasoningInput : codingReasoningInput;
+const connectionLabel = (c: {
+  provider: ModelProvider;
+  endpoint: string | null;
+  connectionID: string;
+}) => {
+  const host = c.endpoint ? new URL(c.endpoint).host : c.provider;
+  return `${host.endsWith(".openai.azure.com") ? `Azure · ${host.replace(/\.openai\.azure\.com$/, "")}` : host} · ${c.connectionID.slice(0, 6)}`;
+};
 
 const SelectField = (p: {
   id: string;
@@ -61,57 +88,250 @@ const SelectField = (p: {
   </SettingsField>
 );
 
+function ProjectModelSettings(props: { projectID: string; management: boolean }) {
+  const query = createAsyncRead<InheritedModelSettingsView, string>({
+    scope: () => props.projectID,
+    fetch: (id, signal) => rpc.getProjectModels(id, signal),
+    fallbackError: t("settingsCore.modelsLoadFailed"),
+  });
+  const action = createSettingsAction({ fallbackError: t("settingsCore.modelsSaveFailed") });
+  const [edits, setEdits] = createSignal<{
+    planningModelId?: string | null;
+    buildModelId?: string | null;
+  }>({});
+  createChangeEffect(
+    () => `${props.projectID}:${props.management}`,
+    () => {
+      setEdits({});
+      action.reset();
+    },
+    { defer: true },
+  );
+  const saved = () => {
+    const v = query.data();
+    return v ? (props.management ? v.project : v.personal) : undefined;
+  };
+  const canEdit = () => !props.management || query.data()?.canManageProject === true;
+  const fieldOf = (r: ModelRole) => (r === "planning" ? "planningModelId" : "buildModelId");
+  const currentVal = (r: ModelRole) => {
+    const f = fieldOf(r);
+    return f in edits() ? (edits()[f] ?? null) : (saved()?.[f] ?? null);
+  };
+  const dirty = () =>
+    Boolean(
+      saved() &&
+        (currentVal("planning") !== saved()?.planningModelId ||
+          currentVal("build") !== saved()?.buildModelId),
+    );
+  const setModel = (r: ModelRole, id: string | null) => {
+    setEdits((prev) => ({ ...prev, [fieldOf(r)]: id }));
+    action.reset();
+  };
+
+  return (
+    <div class={SETTINGS_BODY_CLASS}>
+      <Show
+        when={query.data()}
+        fallback={
+          query.loading() || !(action.error() || query.error()) ? (
+            <SettingsCardSkeleton rows={2} hasFooter label={t("settingsCore.modelsLoading")} />
+          ) : (
+            <p class="model-settings-error" role="status">
+              {t("settingsCore.modelsLoadUnavailable")}
+            </p>
+          )
+        }
+      >
+        {(cur) => (
+          <form
+            class="grid gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const base = saved();
+              if (!canEdit() || !base) return;
+              const id = props.projectID;
+              const payload = {
+                version: base.version,
+                planningModelId: currentVal("planning"),
+                buildModelId: currentVal("build"),
+              };
+              void action
+                .run(
+                  () =>
+                    props.management
+                      ? rpc.saveProjectModels({ id, input: payload as ProjectModelInput })
+                      : rpc.savePersonalModels({ id, input: payload as PersonalModelSettings }),
+                  { notice: "saved", isCurrent: () => id === props.projectID },
+                )
+                .then((res) => {
+                  if (res.ok && !action.disposed() && id === props.projectID) {
+                    query.mutate(res.value);
+                    setEdits({});
+                  }
+                });
+            }}
+          >
+            <SettingsCard
+              title={t(
+                props.management
+                  ? "settingsCore.modelsProjectDefaultsTitle"
+                  : "settingsCore.modelsPersonalOverridesTitle",
+              )}
+              description={t(
+                props.management
+                  ? "settingsCore.modelsProjectDefaultsDescription"
+                  : "settingsCore.modelsPersonalOverridesDescription",
+              )}
+              footerHint={
+                <span role="status">
+                  {t(
+                    action.notice()
+                      ? "settingsCore.modelsSettingsSaved"
+                      : "settingsCore.modelsAppliesNewWork",
+                  )}
+                </span>
+              }
+              footer={
+                <Show when={canEdit()}>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="md"
+                    disabled={action.busy() || !dirty()}
+                  >
+                    {t(action.busy() ? "common.saving" : "settingsCore.modelsSaveButton")}
+                  </Button>
+                </Show>
+              }
+            >
+              <div class="settings-rows">
+                <For each={modelRoles} keyed={(r) => r}>
+                  {(role) => (
+                    <section
+                      class="settings-row model-role-row"
+                      aria-label={t("settingsCore.modelsRoleConfigAria", {
+                        role: roleLabel(role()),
+                      })}
+                    >
+                      <div class="settings-row-copy">
+                        <label for={`${role()}-project-model`}>
+                          <strong>{roleLabel(role())}</strong>
+                        </label>
+                        <span class="text-xs text-ink-muted">
+                          {
+                            (props.management ? cur().projectEffective : cur().effective)[role()]
+                              .modelId
+                          }
+                        </span>
+                      </div>
+                      <div class="settings-row-control flex items-center gap-2">
+                        <ChoiceSelect
+                          id={`${role()}-project-model`}
+                          value={currentVal(role()) ?? ""}
+                          disabled={action.busy() || !canEdit()}
+                          options={[
+                            { value: "", label: t("settingsCore.modelsUseInheritedDefault") },
+                            ...cur().system.models.map((id) => ({ value: id, label: id })),
+                          ]}
+                          onChange={(v) => setModel(role(), v || null)}
+                        />
+                        <Show when={canEdit()}>
+                          <Button
+                            variant="quiet"
+                            size="md"
+                            disabled={action.busy() || currentVal(role()) == null}
+                            onClick={() => setModel(role(), null)}
+                          >
+                            {t("common.reset")}
+                          </Button>
+                        </Show>
+                      </div>
+                    </section>
+                  )}
+                </For>
+              </div>
+            </SettingsCard>
+          </form>
+        )}
+      </Show>
+      <SettingsErrorBanner
+        error={action.error() || query.error()}
+        retryLabel={t("settingsCore.reloadSettings")}
+        disabled={action.busy()}
+        onRetry={() => {
+          action.clearError();
+          void query.reload().then(() => setEdits({}));
+        }}
+      />
+    </div>
+  );
+}
+
 function ModelRoleRow(props: {
   role: ModelRole;
   data: Catalogue;
   settings: ModelSettingsView;
   disabled: boolean;
   saving: boolean;
-  registerReset: (fn: () => void) => () => void;
-  onSave: (selection: RoleSelection) => Promise<boolean>;
+  resetTick: number;
+  onSave: (sel: {
+    connectionID: string;
+    modelId: string;
+    reasoningEffort?: PlanningReasoning;
+  }) => Promise<boolean>;
 }) {
-  const base = createMemo(() => initialRoleDraft(props.data, props.settings, props.role));
-  const form = createSettingsDraftStore({
-    scope: () => props.role,
-    source: base,
-    toDraft: (v) => (v ? { ...v } : initialRoleDraft(props.data, props.settings, props.role)),
-    isDirty: (d) => d.dirty,
+  const base = createMemo<RoleDraft>(() => {
+    const active = props.data.roles.find((e) => e.role === props.role)?.active;
+    const avail = props.data.connections.filter((e) => e.configured);
+    return {
+      connectionID:
+        active?.connectionID ?? (avail.length === 1 ? avail[0]?.connectionID : undefined) ?? "",
+      model: active?.modelId ?? "",
+      custom: false,
+      reasoning:
+        props.role === "planning"
+          ? (props.settings.reasoning.planning ?? "medium")
+          : props.settings.reasoning.build,
+      dirty: false,
+    };
   });
+  const [edits, setEdits] = createSignal<Partial<RoleDraft>>({});
   const [savedNotice, setSavedNotice] = createSignal(false);
-  onCleanup(
-    props.registerReset(() => {
+  createChangeEffect(
+    () => props.resetTick,
+    () => {
+      setEdits({});
       setSavedNotice(false);
-      form.sync(base());
-    }),
+    },
+    { defer: true },
   );
+  const draft = () => ({ ...base(), ...edits() });
 
   const label = () =>
     t(props.role === "build" ? "common.coding" : "settingsCore.modelsRolePlanningKnowledge");
   const active = () => props.data.roles.find((e) => e.role === props.role);
-  const conn = () => props.data.connections.find((e) => e.connectionID === form.draft.connectionID);
+  const conn = () => props.data.connections.find((e) => e.connectionID === draft().connectionID);
   const openai = () => conn()?.provider === "openai";
   const configured = () => Boolean(active()?.active);
-  const primary = () => form.draft.dirty || !configured();
-  const patch = (p: Partial<RoleDraftState>) => {
+  const primary = () => draft().dirty || !configured();
+  const patch = (p: Partial<RoleDraft>) => {
     setSavedNotice(false);
-    form.patch({ ...p, dirty: true });
+    setEdits((cur) => ({ ...cur, ...p, dirty: true }));
   };
-
-  const onSubmit = (e: SubmitEvent) => {
-    e.preventDefault();
-    const d = form.draft;
-    const modelId = d.model.trim();
-    void props
-      .onSave({
-        connectionID: d.connectionID,
-        modelId,
-        ...(openai() ? { reasoningEffort: d.reasoning } : {}),
-      })
-      .then((ok) => {
-        if (!ok) return;
-        form.patch({ dirty: false, custom: false, model: modelId });
-        setSavedNotice(true);
-      });
+  const modelOptions = () => {
+    const act = active()?.active;
+    const prov = conn()?.provider;
+    const actProv = props.data.connections.find(
+      (e) => e.connectionID === act?.connectionID,
+    )?.provider;
+    return [
+      ...new Set([
+        ...(draft().model ? [draft().model] : []),
+        ...(act?.modelId && actProv === prov ? [act.modelId] : []),
+        ...(conn()?.discoveredModels ?? []),
+        ...(props.data.providers.find((e) => e.provider === prov)?.models ?? []),
+      ]),
+    ];
   };
 
   return (
@@ -122,10 +342,28 @@ function ModelRoleRow(props: {
       <header class="grid gap-1">
         <h3 class="m-0 text-sm font-semibold text-ink">{label()}</h3>
         <small class={["text-xs", configured() ? "font-medium text-success" : "text-ink-muted"]}>
-          {describeRoleAccessStatus(active())}
+          {t(configured() ? "common.active" : "common.notConfigured")}
         </small>
       </header>
-      <form class="grid gap-3" onSubmit={onSubmit}>
+      <form
+        class="grid gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const d = draft();
+          const modelId = d.model.trim();
+          void props
+            .onSave({
+              connectionID: d.connectionID,
+              modelId,
+              ...(openai() ? { reasoningEffort: d.reasoning } : {}),
+            })
+            .then((ok) => {
+              if (!ok) return;
+              setEdits({});
+              setSavedNotice(true);
+            });
+        }}
+      >
         <div
           class={[
             "grid min-w-0 gap-3 @max-[560px]/workspace:grid-cols-1",
@@ -135,7 +373,7 @@ function ModelRoleRow(props: {
           <SelectField
             id={`${props.role}-connection`}
             label={t("settingsCore.modelsConnectionLabel")}
-            value={form.draft.connectionID}
+            value={draft().connectionID}
             disabled={props.disabled}
             options={[
               { value: "", label: t("settingsCore.modelsChooseConnection") },
@@ -148,17 +386,11 @@ function ModelRoleRow(props: {
           <SelectField
             id={`${props.role}-model`}
             label={t("common.model")}
-            value={form.draft.custom ? "__custom" : form.draft.model}
+            value={draft().custom ? "__custom" : draft().model}
             disabled={props.disabled || !conn()}
             options={[
               { value: "", label: t("settingsCore.modelsChooseModel") },
-              ...availableModelsForRole({
-                data: props.data,
-                role: props.role,
-                model: form.draft.model,
-                provider: conn()?.provider,
-                connectionID: form.draft.connectionID,
-              }).map((id) => ({ value: id, label: id })),
+              ...modelOptions().map((id) => ({ value: id, label: id })),
               { value: "__custom", label: t("settingsCore.modelsOtherModelOption") },
             ]}
             onChange={(v) => patch({ custom: v === "__custom", model: v === "__custom" ? "" : v })}
@@ -167,17 +399,17 @@ function ModelRoleRow(props: {
             <SelectField
               id={`${props.role}-reasoning`}
               label={t("settingsCore.modelsReasoningLabel")}
-              value={form.draft.reasoning}
+              value={draft().reasoning}
               disabled={props.disabled}
-              options={reasoningSchemaFor(props.role).options.map((value) => ({
-                value,
-                label: t(REASONING_KEYS[value]),
+              options={reasoningSchema(props.role).options.map((v) => ({
+                value: v,
+                label: t(REASONING_KEYS[v]),
               }))}
-              onChange={(v) => patch({ reasoning: reasoningSchemaFor(props.role).parse(v) })}
+              onChange={(v) => patch({ reasoning: reasoningSchema(props.role).parse(v) })}
             />
           </Show>
         </div>
-        <Show when={form.draft.custom}>
+        <Show when={draft().custom}>
           <SettingsField
             for={`${props.role}-custom-model`}
             label={t("settingsCore.modelsCustomModelLabel")}
@@ -185,7 +417,7 @@ function ModelRoleRow(props: {
             <Input
               id={`${props.role}-custom-model`}
               class="w-full"
-              value={form.draft.model}
+              value={draft().model}
               disabled={props.disabled}
               required
               placeholder={t("settingsCore.modelsCustomModelPlaceholder")}
@@ -198,7 +430,7 @@ function ModelRoleRow(props: {
             type="submit"
             variant={primary() ? "primary" : "quiet"}
             size={primary() ? "md" : "sm"}
-            disabled={props.disabled || !conn() || !form.draft.model.trim()}
+            disabled={props.disabled || !conn() || !draft().model.trim()}
           >
             {t(props.saving ? "common.saving" : "settingsCore.modelsSaveButton")}
           </Button>
@@ -233,20 +465,17 @@ function SystemModelSettings(props: {
     fallbackError: t("settingsCore.modelsLoadFailed"),
   });
   const action = createSettingsAction({ fallbackError: t("settingsCore.modelsSaveFailed") });
-  const resetters = new Set<() => void>();
-  const registerReset = (fn: () => void) => {
-    resetters.add(fn);
-    return () => resetters.delete(fn);
-  };
-  const [draft, setDraft] = createSignal<ConnectionDraft | null>(null);
+  const [resetTick, setResetTick] = createSignal(0);
+  const [draft, setDraft] = createSignal<{
+    target?: ModelConnectionView | undefined;
+    provider: ModelProvider;
+    apiKey: string;
+    endpoint: string;
+  } | null>(null);
   const [savingRole, setSavingRole] = createSignal<ModelRole | null>(null);
-  const patch = (p: Partial<ConnectionDraft>) => setDraft((c) => (c ? { ...c, ...p } : null));
   const error = () => action.error() || sysQ.error();
   const disabled = () => action.busy() || savingRole() !== null;
-
-  onCleanup(() => {
-    setDraft(null);
-  });
+  onCleanup(() => setDraft(null));
 
   const beginEdit = (target?: ModelConnectionView) => {
     setDraft({
@@ -258,12 +487,15 @@ function SystemModelSettings(props: {
     action.reset();
   };
 
-  async function selectRole(role: ModelRole, selection: RoleSelection): Promise<boolean> {
+  async function selectRole(
+    role: ModelRole,
+    sel: { connectionID: string; modelId: string; reasoningEffort?: PlanningReasoning },
+  ) {
     const cur = sysQ.data();
     if (disabled() || !cur) return false;
     action.clearError();
     const selected = cur.data.connections.find(
-      (e) => e.connectionID === selection.connectionID && e.configured,
+      (e) => e.connectionID === sel.connectionID && e.configured,
     );
     if (!selected) {
       action.setError(t("settingsCore.modelsChooseSavedConnectionError"));
@@ -274,8 +506,8 @@ function SystemModelSettings(props: {
       await rpc.selectModelRole({
         connectionID: selected.connectionID,
         role,
-        modelId: selection.modelId,
-        ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+        modelId: sel.modelId,
+        ...(sel.reasoningEffort ? { reasoningEffort: sel.reasoningEffort } : {}),
       });
       if (!action.disposed()) {
         await sysQ.reload();
@@ -294,35 +526,6 @@ function SystemModelSettings(props: {
     return false;
   }
 
-  const saveConnection = (e: SubmitEvent) => {
-    e.preventDefault();
-    const d = draft();
-    if (disabled() || !d) return;
-    void action
-      .run(
-        async () => {
-          await rpc.saveModelConnection({
-            connectionID: d.target?.connectionID ?? crypto.randomUUID(),
-            version: d.target?.version ?? 0,
-            provider: d.provider,
-            endpoint: d.endpoint.trim() || null,
-            apiKey: d.apiKey,
-          });
-          if (!action.disposed()) await sysQ.reload();
-        },
-        {
-          notice: "saved",
-          onError: (c) =>
-            action.setError(
-              c instanceof Error
-                ? plainErrorMessage(c.message)
-                : t("settingsCore.modelsSaveConnectionFailed"),
-            ),
-        },
-      )
-      .then((res) => res.ok && !action.disposed() && setDraft(null));
-  };
-
   return (
     <div class={SETTINGS_BODY_CLASS}>
       <section
@@ -340,7 +543,7 @@ function SystemModelSettings(props: {
           {(cur) => (
             <>
               <div class="model-defaults grid divide-y divide-line-subtle border-y border-line-subtle bg-transparent">
-                <For each={modelRoles} keyed={(role) => role}>
+                <For each={modelRoles} keyed={(r) => r}>
                   {(role) => (
                     <ModelRoleRow
                       role={role()}
@@ -348,7 +551,7 @@ function SystemModelSettings(props: {
                       settings={cur().settings}
                       disabled={disabled()}
                       saving={savingRole() === role()}
-                      registerReset={registerReset}
+                      resetTick={resetTick()}
                       onSave={(sel) => selectRole(role(), sel)}
                     />
                   )}
@@ -418,7 +621,34 @@ function SystemModelSettings(props: {
                   {(form) => (
                     <form
                       class="mt-3 grid gap-3 rounded-sm border border-line-subtle bg-subpane p-4"
-                      onSubmit={saveConnection}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const d = draft();
+                        if (disabled() || !d) return;
+                        void action
+                          .run(
+                            async () => {
+                              await rpc.saveModelConnection({
+                                connectionID: d.target?.connectionID ?? crypto.randomUUID(),
+                                version: d.target?.version ?? 0,
+                                provider: d.provider,
+                                endpoint: d.endpoint.trim() || null,
+                                apiKey: d.apiKey,
+                              });
+                              if (!action.disposed()) await sysQ.reload();
+                            },
+                            {
+                              notice: "saved",
+                              onError: (c) =>
+                                action.setError(
+                                  c instanceof Error
+                                    ? plainErrorMessage(c.message)
+                                    : t("settingsCore.modelsSaveConnectionFailed"),
+                                ),
+                            },
+                          )
+                          .then((res) => res.ok && !action.disposed() && setDraft(null));
+                      }}
                     >
                       <div class="grid grid-cols-[minmax(9rem,0.45fr)_1fr] gap-3 max-[640px]:grid-cols-1">
                         <SelectField
@@ -430,7 +660,9 @@ function SystemModelSettings(props: {
                             value: p.provider,
                             label: p.label,
                           }))}
-                          onChange={(v) => patch({ provider: modelProvider.parse(v) })}
+                          onChange={(v) =>
+                            setDraft((c) => (c ? { ...c, provider: modelProvider.parse(v) } : null))
+                          }
                         />
                         <SettingsField
                           for="connection-key"
@@ -444,7 +676,9 @@ function SystemModelSettings(props: {
                             spellcheck={false}
                             value={form().apiKey}
                             disabled={disabled()}
-                            onValueChange={(apiKey) => patch({ apiKey })}
+                            onValueChange={(apiKey) =>
+                              setDraft((c) => (c ? { ...c, apiKey } : null))
+                            }
                           />
                         </SettingsField>
                       </div>
@@ -458,7 +692,9 @@ function SystemModelSettings(props: {
                           type="url"
                           value={form().endpoint}
                           disabled={disabled()}
-                          onValueChange={(endpoint) => patch({ endpoint })}
+                          onValueChange={(endpoint) =>
+                            setDraft((c) => (c ? { ...c, endpoint } : null))
+                          }
                         />
                       </SettingsField>
                       <Show when={error()}>
@@ -503,7 +739,7 @@ function SystemModelSettings(props: {
           onRetry={() => {
             action.clearError();
             void sysQ.reload().then(() => {
-              if (!action.disposed()) for (const fn of resetters) fn();
+              if (!action.disposed()) setResetTick((n) => n + 1);
             });
           }}
         />
@@ -521,7 +757,35 @@ export function ModelSettings(props: {
   scope?: ModelScope | undefined;
   onModelsChanged?: (() => Promise<void>) | undefined;
 }) {
-  const scopes = createMemo(() => modelScopeOptions(props));
+  const scopes = createMemo<SettingsScopeOption<ModelScope>[]>(() => [
+    ...(props.systemManager
+      ? [
+          {
+            id: "system" as const,
+            label: t("settingsCore.modelsScopeKabiroDefaults"),
+            hint: t("settingsCore.modelsScopeKabiroDefaultsHint"),
+          },
+        ]
+      : []),
+    ...(props.project && props.projectManager
+      ? [
+          {
+            id: "project" as const,
+            label: t("common.projectNamed", { name: props.project.name }),
+            hint: t("common.projectScopeHint"),
+          },
+        ]
+      : []),
+    ...(props.project && props.developer !== false
+      ? [
+          {
+            id: "personal" as const,
+            label: t("settingsCore.modelsScopePersonal"),
+            hint: t("settingsCore.modelsScopePersonalHint", { name: props.project.name }),
+          },
+        ]
+      : []),
+  ]);
   const fallback = createMemo<ModelScope>(() =>
     props.scope && scopes().some((i) => i.id === props.scope)
       ? props.scope

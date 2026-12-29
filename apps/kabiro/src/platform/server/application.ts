@@ -17,9 +17,12 @@ import {
   ORCHESTRATOR_FORGE_EVENTS,
 } from "../../agents/agent/triggers";
 import { createVerificationTools } from "../../agents/agent/verification-tools";
-import { createOpenBaoModelSecrets, readRoleConnectionReference } from "../../agents/models/api";
-import { createModelConnections } from "../../agents/models/connections";
-import { createModelSettingsController } from "../../agents/models/controller";
+import {
+  createModelConnections,
+  createModelSettingsController,
+  createOpenBaoModelSecrets,
+  readRoleConnectionReference,
+} from "../../agents/models/api";
 import { createModelRelay } from "../../agents/models/relay";
 import { createProjectAgentController } from "../../agents/orchestrator/controller";
 import { createSkillController } from "../../agents/skills/controller";

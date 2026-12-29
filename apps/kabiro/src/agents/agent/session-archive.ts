@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { ticket } from "#db/schema";
-import { asRecord } from "../models/inference-contracts";
+import { asRecord } from "#domain/schema-primitives";
 import { type AgentMessage, agentMessageSchema } from "./contracts";
 import { projectOpenCodeSession } from "./message-projection";
 import type { createOpenCodeClient } from "./opencode-adapter";

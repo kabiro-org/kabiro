@@ -1,9 +1,7 @@
 import { expect, test } from "bun:test";
 import { anthropic } from "@opencode/ai/providers/anthropic";
 import { openai } from "@opencode/ai/providers/openai";
-import type { ModelConnectionView } from "#domain/models";
 import { withEnv } from "../../../../../test/fixtures/integration-helpers";
-import * as cs from "./connection-state";
 import { modelEnvironment } from "./controller";
 import * as ep from "./execution-policy";
 import * as nm from "./native";
@@ -56,38 +54,4 @@ test("catalogue, endpoint validation, execution bounds, and env defaults", async
       undefined,
     ]);
   });
-});
-
-test("connection-state labels, role access status, and available models", () => {
-  const sample: ModelConnectionView = {
-    connectionID: "abcdef123456",
-    version: 3,
-    provider: "openai",
-    endpoint: "https://my-resource.openai.azure.com/openai/v1",
-    configured: true,
-    discoveredModels: ["proxy-alpha", "gpt-5.4"],
-  };
-  const role = {
-    role: "planning" as const,
-    active: { connectionID: sample.connectionID, modelId: "custom" },
-  };
-  expect([
-    cs.connectionLabel(sample),
-    cs.describeRoleAccessStatus(undefined),
-    cs.describeRoleAccessStatus(role),
-  ]).toEqual(["Azure · my-resource · abcdef", "Not configured", "Active"]);
-  const data: cs.Catalogue = {
-    providers: [{ provider: "openai", label: "OpenAI", models: ["gpt-5.4", "gpt-4.1"] }],
-    connections: [sample],
-    roles: [role],
-  };
-  expect(
-    cs.availableModelsForRole({
-      data,
-      role: "planning",
-      model: "",
-      provider: "openai",
-      connectionID: sample.connectionID,
-    }),
-  ).toEqual(["custom", "proxy-alpha", "gpt-5.4", "gpt-4.1"]);
 });

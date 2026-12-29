@@ -1,13 +1,12 @@
 export {
+  codingReasoningIn,
   createDefaultModelConnections,
   createModelConnections,
+  createModelSettingsController,
   createOpenBaoModelSecrets,
   installationPlanningConnection,
-  readRoleConnectionReference,
-  resolveRoleModelConnection,
-} from "./connections";
-export {
-  codingReasoningIn,
-  createModelSettingsController,
   modelEnvironment,
+  readRoleConnectionReference,
+  type ResolvedModelConnection,
+  resolveRoleModelConnection,
 } from "./controller";
