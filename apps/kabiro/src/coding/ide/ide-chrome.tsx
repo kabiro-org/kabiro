@@ -16,6 +16,7 @@ import type { ConsoleTab } from "./ide-console";
 import type { IDEDiagnostic } from "./ide-lsp";
 import type { QuickOpenMode } from "./ide-quick-open";
 import type { IDEThemeMode } from "./ide-theme";
+import type { DiffPayload } from "./ide-workspace-ui";
 
 export type IDEPrefs = {
   sidebarOpen: boolean;
@@ -36,16 +37,11 @@ export type OpenEditorTab = {
   readonly version: string;
   readonly dirty: boolean;
   readonly binary: boolean;
-  readonly loading: boolean;
-  readonly unloaded?: boolean | undefined;
+  readonly loadState: "unloaded" | "loading" | "ready";
   readonly saving: boolean;
   readonly conflict: boolean;
   readonly error?: string | undefined;
-  readonly diffOriginal?: string | undefined;
-  readonly diffModified?: string | undefined;
-  readonly diffReadOnly?: boolean | undefined;
-  readonly diffLabel?: string | undefined;
-  readonly diffMode?: boolean | undefined;
+  readonly diff?: DiffPayload | undefined;
 };
 
 export type EditorHandle = {

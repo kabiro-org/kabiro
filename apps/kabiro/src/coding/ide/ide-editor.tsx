@@ -25,7 +25,7 @@ import {
 } from "./ide-client";
 import { detectLanguage, imageMimeType, isMarkdownPath, isSvgPath } from "./ide-languages";
 import { toWorkspaceURI } from "./ide-lsp";
-import { defineKabiroMonacoThemes, monacoThemeName } from "./ide-theme";
+import { monacoThemeName } from "./ide-theme";
 
 const activeDiffEditors = new Set<MonacoNS.editor.IStandaloneDiffEditor>();
 const TAB_DRAG_MIME = "application/x-kabiro-ide-tab";
@@ -191,14 +191,13 @@ function MonacoEditorSurface(props: {
   let gutterDecs: MonacoNS.editor.IEditorDecorationsCollection | undefined;
   let origModel: MonacoNS.editor.ITextModel | undefined;
   let roModModel: MonacoNS.editor.ITextModel | undefined;
-  let [origKey, roModKey, activeTabId, activePath] = ["", "", "", ""];
+  let [activeTabId, activePath] = ["", ""];
   let pendingJump: { tabId: string; line: number; column: number } | undefined;
   const viewStates = new Map<string, MonacoNS.editor.ICodeEditorViewState | null>();
   const [editorReady, setEditorReady] = createSignal(false);
-  const [diffMounted, setDiffMounted] = createSignal(false);
   const [diffReady, setDiffReady] = createSignal(false);
 
-  const activeEd = () => (props.tab?.diffMode ? diffEditor?.getModifiedEditor() : editor);
+  const activeEd = () => (props.tab?.diff ? diffEditor?.getModifiedEditor() : editor);
   const reveal = (ed: MonacoNS.editor.ICodeEditor | undefined, line: number, column: number) => {
     if (!ed) return false;
     ed.revealLineInCenter(line);
@@ -250,20 +249,6 @@ function MonacoEditorSurface(props: {
   });
 
   createChangeEffect(
-    () => Boolean(props.tab?.diffMode),
-    (need) => need && !diffMounted() && setDiffMounted(true),
-  );
-
-  createChangeEffect(
-    () => ({ m: ide.monaco(), theme: ide.theme(), themeRev: ide.state.themeRevision }),
-    (o) => {
-      if (!o.m) return;
-      defineKabiroMonacoThemes(o.m);
-      o.m.editor.setTheme(monacoThemeName(o.theme));
-    },
-  );
-
-  createChangeEffect(
     () => ({
       fontSize: ide.prefs.fontSize,
       tabSize: ide.prefs.tabSize,
@@ -271,7 +256,7 @@ function MonacoEditorSurface(props: {
       wordWrap: ide.prefs.wordWrap,
       inlineDiff: props.inlineDiff,
       canWrite: ide.canWrite(),
-      diffReadOnly: Boolean(props.tab?.diffReadOnly),
+      diffReadOnly: Boolean(props.tab?.diff?.readOnly),
       codeReady: editorReady(),
       diffReady: diffReady(),
     }),
@@ -365,11 +350,10 @@ function MonacoEditorSurface(props: {
     origModel?.dispose();
     roModModel?.dispose();
     origModel = roModModel = undefined;
-    origKey = roModKey = "";
   };
 
   createChangeEffect(
-    () => (ide.monaco() && diffMounted() ? ide.monaco() : undefined),
+    () => (props.tab?.diff ? ide.monaco() : undefined),
     (m) => {
       if (!m || !diffHost) return;
       const diff = m.editor.createDiffEditor(diffHost, {
@@ -394,19 +378,16 @@ function MonacoEditorSurface(props: {
     },
   );
 
-  const swapModel = (
+  const updateDiffModel = (
     m: typeof MonacoNS,
-    cur: MonacoNS.editor.ITextModel | undefined,
-    curKey: string,
+    model: MonacoNS.editor.ITextModel | undefined,
     text: string,
     lang: string,
-    tabId: string,
-    stale: MonacoNS.editor.ITextModel[],
   ) => {
-    const key = `${tabId}\0${lang}\0${text}`;
-    if (cur && curKey === key) return [cur, curKey] as const;
-    if (cur) stale.push(cur);
-    return [m.editor.createModel(text, lang), key] as const;
+    if (!model) return m.editor.createModel(text, lang);
+    if (model.getValue() !== text) model.setValue(text);
+    if (model.getLanguageId() !== lang) m.editor.setModelLanguage(model, lang);
+    return model;
   };
 
   const bindDiffTab = (
@@ -416,38 +397,20 @@ function MonacoEditorSurface(props: {
   ) => {
     if (!diffEditor) return;
     const lang = detectLanguage(tab.path).monacoId;
-    const stale: MonacoNS.editor.ITextModel[] = [];
-    [origModel, origKey] = swapModel(
-      m,
-      origModel,
-      origKey,
-      tab.diffOriginal ?? "",
-      lang,
-      tab.id,
-      stale,
-    );
-    let nextMod: MonacoNS.editor.ITextModel;
-    if (!tab.diffReadOnly && liveModel) {
-      if (roModModel) stale.push(roModModel);
-      roModModel = undefined;
-      roModKey = "";
-      nextMod = liveModel;
-    } else {
-      [roModModel, roModKey] = swapModel(
-        m,
-        roModModel,
-        roModKey,
-        tab.diffModified ?? "",
-        lang,
-        tab.id,
-        stale,
-      );
+    origModel = updateDiffModel(m, origModel, tab.diff?.original ?? "", lang);
+    const oldReadOnly = roModModel;
+    let nextMod = liveModel;
+    if (tab.diff?.readOnly || !nextMod) {
+      roModModel = updateDiffModel(m, roModModel, tab.diff?.modified ?? "", lang);
       nextMod = roModModel;
     }
     const cur = diffEditor.getModel();
     if (!cur || cur.original !== origModel || cur.modified !== nextMod)
       diffEditor.setModel({ original: origModel, modified: nextMod });
-    for (const s of stale) s.dispose();
+    if (oldReadOnly && oldReadOnly !== nextMod) {
+      roModModel = undefined;
+      oldReadOnly.dispose();
+    }
     queueMicrotask(() => diffEditor?.layout());
   };
 
@@ -476,12 +439,8 @@ function MonacoEditorSurface(props: {
         id: tab?.id,
         kind: tab?.kind,
         binary: tab?.binary,
-        loading: tab?.loading,
-        unloaded: tab?.unloaded,
-        diffMode: tab?.diffMode,
-        diffReadOnly: tab?.diffReadOnly,
-        diffOriginal: tab?.diffOriginal,
-        diffModified: tab?.diffModified,
+        loadState: tab?.loadState,
+        diff: tab?.diff && { ...tab.diff },
         codeReady: editorReady(),
         diffReady: diffReady(),
         previewOpen: props.previewOpen,
@@ -489,7 +448,7 @@ function MonacoEditorSurface(props: {
     },
     ({ m, codeReady, diffReady: dReady, previewOpen }) => {
       const tab = props.tab;
-      if (!m || !tab || tab.binary || tab.loading || tab.unloaded || previewOpen) {
+      if (!m || !tab || tab.binary || tab.loadState !== "ready" || previewOpen) {
         if (activeTabId && editor?.getModel()) viewStates.set(activeTabId, editor.saveViewState());
         activeTabId = activePath = "";
         clearDiffModels();
@@ -501,8 +460,8 @@ function MonacoEditorSurface(props: {
       activeTabId = tab.id;
       activePath = tab.path;
       const liveModel = tab.kind === "file" ? ide.ensureModel(tab.path) : undefined;
-      if (tab.diffMode && dReady) bindDiffTab(m, tab, liveModel);
-      else if (!tab.diffMode && liveModel && codeReady) bindCodeTab(m, tab, liveModel);
+      if (tab.diff && dReady) bindDiffTab(m, tab, liveModel);
+      else if (!tab.diff && liveModel && codeReady) bindCodeTab(m, tab, liveModel);
       if (pendingJump?.tabId === tab.id && reveal(activeEd(), pendingJump.line, pendingJump.column))
         pendingJump = undefined;
     },
@@ -519,8 +478,8 @@ function MonacoEditorSurface(props: {
         ready &&
         ide.monaco() &&
         tab?.kind === "file" &&
-        !tab.diffMode &&
-        !tab.loading &&
+        !tab.diff &&
+        tab.loadState === "ready" &&
         activeTabId === tab.id
       )
         applyGutter(ide.monaco(), hunks);
@@ -534,12 +493,12 @@ function MonacoEditorSurface(props: {
       <div
         ref={codeHost}
         class="absolute inset-0"
-        hidden={!props.tab || props.tab.binary || Boolean(props.tab.diffMode) || props.previewOpen}
+        hidden={!props.tab || props.tab.binary || Boolean(props.tab.diff) || props.previewOpen}
       />
       <div
         ref={diffHost}
         class="absolute inset-0"
-        hidden={!props.tab || props.tab.binary || !props.tab.diffMode || props.previewOpen}
+        hidden={!props.tab || props.tab.binary || !props.tab.diff || props.previewOpen}
       />
       <Show when={props.previewOpen && props.tab && !props.tab.binary ? props.tab : undefined}>
         {(tab) => (
@@ -589,7 +548,7 @@ function MonacoEditorSurface(props: {
           />
         </Show>
       </Show>
-      <Show when={props.tab?.loading || props.tab?.unloaded}>
+      <Show when={props.tab && props.tab.loadState !== "ready"}>
         <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-subpane/60 text-xs text-ink-muted">
           Loading {baseName(props.tab?.path ?? "")}…
         </div>
@@ -627,7 +586,7 @@ export function IDEEditorPane(props: {
     return Boolean(
       tab?.kind === "file" &&
         !tab.binary &&
-        (ide.gitModifiedPaths().has(normalizePath(tab.path)) || tab.diffMode),
+        (ide.gitModifiedPaths().has(normalizePath(tab.path)) || tab.diff),
     );
   };
   const canPreview = () => {
@@ -750,9 +709,9 @@ export function IDEEditorPane(props: {
                       <span class="flex-none text-[10px] font-normal text-ink-faint">{f()}</span>
                     )}
                   </Show>
-                  <Show when={tab().diffMode}>
+                  <Show when={tab().diff}>
                     <span class="rounded-xs bg-accent px-1 text-[9.5px] text-river-deep">
-                      {tab().diffLabel ?? "Diff"}
+                      {tab().diff?.label ?? "Diff"}
                     </span>
                   </Show>
                   <Show when={tab().dirty}>
@@ -831,7 +790,7 @@ export function IDEEditorPane(props: {
               {isPreviewOpen() ? "Source" : t("common.preview")}
             </IDETinyBtn>
           </Show>
-          <Show when={activeTab()?.diffMode && !isPreviewOpen()}>
+          <Show when={activeTab()?.diff && !isPreviewOpen()}>
             <IDEIconBtn
               icon="chevron-left"
               label="Previous change"
@@ -856,9 +815,9 @@ export function IDEEditorPane(props: {
             <IDEIconBtn
               icon="git-diff"
               label={t(
-                activeTab()?.diffMode ? "workspace.ideExitDiff" : "workspace.ideCompareWithHead",
+                activeTab()?.diff ? "workspace.ideExitDiff" : "workspace.ideCompareWithHead",
               )}
-              active={Boolean(activeTab()?.diffMode)}
+              active={Boolean(activeTab()?.diff)}
               onClick={() => activeTab() && void ide.toggleDiff(activeTab()?.id ?? "")}
             />
           </Show>
@@ -984,7 +943,7 @@ export function IDEEditorPane(props: {
                   );
                 }}
               </For>
-              <Show when={tab().diffMode && tab().diffReadOnly}>
+              <Show when={tab().diff?.readOnly}>
                 <span class="ms-2 rounded-xs bg-code px-1 text-[10px] text-ink-muted">
                   Read-only diff
                 </span>

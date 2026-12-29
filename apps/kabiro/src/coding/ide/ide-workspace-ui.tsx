@@ -112,18 +112,12 @@ export async function resolveDiffPayload(
 
 export const applyDiff = (tab: OpenEditorTab, d: DiffPayload): OpenEditorTab => ({
   ...tab,
-  diffMode: true,
-  diffOriginal: d.original,
-  diffModified: d.modified,
-  diffReadOnly: d.readOnly,
-  diffLabel: d.label,
+  diff: d,
 });
 
 export const clearDiff = (tab: OpenEditorTab): OpenEditorTab => ({
   ...tab,
-  diffMode: false,
-  diffReadOnly: false,
-  diffModified: undefined,
+  diff: undefined,
 });
 
 export function buildIDECommands(opts: {

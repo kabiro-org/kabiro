@@ -31,6 +31,7 @@ import {
 import {
   computeGitGutterHunks,
   createWorkspaceIDEClient,
+  fileReloadDisposition,
   normalizePath,
   type SourceChange,
   type SourceEntry,
@@ -49,6 +50,7 @@ import { createIDELspManager, type IDELspManager, toWorkspaceURI } from "../ide/
 import { loadMonaco } from "../ide/ide-monaco";
 import { IDEQuickOpen, type QuickOpenMode } from "../ide/ide-quick-open";
 import { IDEGitSidebar, IDESearchSidebar } from "../ide/ide-sidebars";
+import { defineKabiroMonacoThemes, monacoThemeName } from "../ide/ide-theme";
 import {
   applyDiff,
   buildIDECommands,
@@ -202,7 +204,7 @@ function WorkspaceIDESession(
   const patchState = (p: Partial<IDEWorkspaceState>) => setState((s) => Object.assign(s, p));
   const [ensuredBoot, setEnsuredBoot] = createSignal(false);
 
-  type FileDoc = { saved: string; pending?: string; selfSavedAt?: number; resave?: boolean };
+  type FileDoc = { saved: string; pending?: string; saving?: Promise<boolean> | undefined };
   const docs = new Map<string, FileDoc>();
   const getDoc = (path: string): FileDoc => {
     const existing = docs.get(path);
@@ -414,13 +416,6 @@ function WorkspaceIDESession(
     patchPrefs({ sidebarOpen: true });
     props.setSidebarTab(tab);
   };
-  const markSelfMutation = (paths: readonly string[]) => {
-    const now = Date.now();
-    for (const p of paths) {
-      const clean = normalizePath(p);
-      if (clean) getDoc(clean).selfSavedAt = now;
-    }
-  };
 
   const runningApp = createMemo(() =>
     state.processes.find((p) => p.state === "running" && p.name.startsWith("app")),
@@ -515,6 +510,15 @@ function WorkspaceIDESession(
     };
   });
 
+  createChangeEffect(
+    () => ({ m: props.monaco, theme: resolvedTheme(), revision: state.themeRevision }),
+    ({ m, theme }) => {
+      if (!m) return;
+      defineKabiroMonacoThemes(m);
+      m.editor.setTheme(monacoThemeName(theme));
+    },
+  );
+
   async function loadPackageScripts(files: readonly string[]) {
     if (!files.includes("package.json")) return;
     try {
@@ -537,8 +541,7 @@ function WorkspaceIDESession(
     version: "",
     dirty: false,
     binary: false,
-    loading: !unloaded,
-    ...(unloaded ? { unloaded: true } : {}),
+    loadState: unloaded ? "unloaded" : "loading",
     saving: false,
     conflict: false,
   });
@@ -598,7 +601,7 @@ function WorkspaceIDESession(
       onAgentTurnComplete: () => {
         scheduleGitRefresh();
         for (const tab of state.tabs)
-          if (!tab.dirty && !tab.binary && !tab.loading && !tab.unloaded)
+          if (!tab.dirty && !tab.binary && tab.loadState === "ready")
             void reloadFile(tab.path, true);
       },
       draftRequest: () => state.agentDraftRequest,
@@ -701,7 +704,7 @@ function WorkspaceIDESession(
   const syncTabForFileEvent = (ev: SourceChange) => {
     if (ev.kind === "resync") {
       for (const tab of state.tabs)
-        if (tab.kind === "file" && !tab.dirty && !tab.saving && !tab.binary && !tab.unloaded)
+        if (tab.kind === "file" && !tab.binary && tab.loadState === "ready")
           void reloadFile(tab.path, true);
       return;
     }
@@ -709,12 +712,7 @@ function WorkspaceIDESession(
       ? state.tabs.find((t) => t.kind === "file" && t.path === ev.path)
       : undefined;
     if (!open) return;
-    if (
-      (ev.kind === "updated" || ev.kind === "added") &&
-      !open.dirty &&
-      !open.saving &&
-      !open.unloaded
-    )
+    if ((ev.kind === "updated" || ev.kind === "added") && open.loadState === "ready")
       void reloadFile(ev.path, true);
     else if (ev.kind === "deleted") {
       if (!open.dirty) forceCloseTab(open.id);
@@ -728,12 +726,6 @@ function WorkspaceIDESession(
   };
 
   const onFileEvent = (ev: SourceChange) => {
-    if (
-      ev.kind !== "resync" &&
-      ev.path &&
-      Date.now() - (docs.get(ev.path)?.selfSavedAt ?? 0) < 3_000
-    )
-      return;
     if (ev.kind === "resync" || ev.kind === "added" || ev.kind === "deleted") {
       debounce("sse-tree", 250, () => {
         refreshFilesAndGit();
@@ -773,7 +765,7 @@ function WorkspaceIDESession(
       });
       rt.lsp = localLsp;
       for (const tab of state.tabs)
-        if (tab.kind === "file" && !tab.binary && !tab.loading && !tab.unloaded)
+        if (tab.kind === "file" && !tab.binary && tab.loadState === "ready")
           openTabInLsp(localLsp, tab.path);
       return () => {
         localLsp.dispose();
@@ -833,8 +825,8 @@ function WorkspaceIDESession(
       for (const id of [primary, secondary]) {
         const t = findTab(id);
         if (t?.kind !== "file") continue;
-        if (t.unloaded) void ensureTabLoaded(t.id);
-        else if (!t.binary && !t.loading) void refreshGutter(t.path);
+        if (t.loadState === "unloaded") void ensureTabLoaded(t.id);
+        else if (!t.binary && t.loadState === "ready") void refreshGutter(t.path);
       }
     },
   );
@@ -911,7 +903,7 @@ function WorkspaceIDESession(
         s.tabs = s.tabs.map((t) => (t.id === id ? applyDiff(t, diff) : t));
       else
         s.tabs.push(
-          applyDiff({ ...makeFileTab(path, false), id, kind: "diff", loading: false }, diff),
+          applyDiff({ ...makeFileTab(path, false), id, kind: "diff", loadState: "ready" }, diff),
         );
     });
     selectTargetPane(id, undefined, undefined, undefined, undefined, true);
@@ -948,6 +940,20 @@ function WorkspaceIDESession(
       });
   }
 
+  function applyFileContent(path: string, file: Awaited<ReturnType<typeof c.readFile>>) {
+    getDoc(path).saved = file.content;
+    setModelBuffer(path, file.content);
+    updateTab(path, (tab) => ({
+      ...tab,
+      version: file.version,
+      binary: file.binary,
+      loadState: "ready",
+      dirty: false,
+      conflict: false,
+      error: undefined,
+    }));
+  }
+
   async function fetchFileTab(path: string, opts?: { openDiff?: boolean; diffScope?: DiffScope }) {
     getDoc(path).saved = "";
     try {
@@ -955,19 +961,8 @@ function WorkspaceIDESession(
       if (rt.disposed || !findTab(path)) return;
       const diff = opts?.openDiff ? await loadDiff(path, opts.diffScope) : undefined;
       if (rt.disposed || !findTab(path)) return;
-      getDoc(path).saved = file.content;
-      setModelBuffer(path, file.content);
-      updateTab(path, (tab) => {
-        const loaded: OpenEditorTab = {
-          ...tab,
-          version: file.version,
-          dirty: false,
-          binary: file.binary,
-          loading: false,
-          unloaded: false,
-        };
-        return diff ? applyDiff(loaded, diff) : loaded;
-      });
+      applyFileContent(path, file);
+      if (diff) updateTab(path, (tab) => applyDiff(tab, diff));
       if (!file.binary) {
         openTabInLsp(rt.lsp, path);
         void refreshGutter(path);
@@ -976,8 +971,7 @@ function WorkspaceIDESession(
       if (!rt.disposed)
         updateTab(path, (t) => ({
           ...t,
-          loading: false,
-          unloaded: false,
+          loadState: "ready",
           error: cause instanceof Error ? plainErrorMessage(cause.message) : "Could not read file.",
         }));
     }
@@ -985,8 +979,8 @@ function WorkspaceIDESession(
 
   function ensureTabLoaded(tabId: string, opts?: { openDiff?: boolean; diffScope?: DiffScope }) {
     const tab = findTab(tabId);
-    if (tab?.kind !== "file" || !tab.unloaded) return Promise.resolve();
-    updateTab(tabId, (t) => ({ ...t, unloaded: false, loading: true }));
+    if (tab?.kind !== "file" || tab.loadState !== "unloaded") return Promise.resolve();
+    updateTab(tabId, (t) => ({ ...t, loadState: "loading" }));
     return fetchFileTab(tab.path, opts);
   }
 
@@ -1017,54 +1011,60 @@ function WorkspaceIDESession(
         s.tabs.push(makeFileTab(path, false));
       });
       pendingLoad = fetchFileTab(path, opts);
-    } else if (existing.unloaded) pendingLoad = ensureTabLoaded(existing.id, opts);
+    } else if (existing.loadState === "unloaded") pendingLoad = ensureTabLoaded(existing.id, opts);
     selectTargetPane(path, path, beside, opts?.line, opts?.column, opts?.skipRecord);
     if (pendingLoad) return pendingLoad;
     if (opts?.openDiff) {
       const diff = await loadDiff(path, opts.diffScope, opts.deleted);
       if (!rt.disposed) updateTab(path, (t) => applyDiff(t, diff));
-    } else if (existing?.diffMode) updateTab(path, clearDiff);
+    } else if (existing?.diff) updateTab(path, clearDiff);
   }
 
-  const shouldSkipCleanReload = (path: string, altBefore: number | undefined, version: string) => {
-    const cur = findTab(path);
-    const altNow = getWorkspaceModel(props.monaco, c.workspaceID, path)?.getAlternativeVersionId();
-    return Boolean(
-      !cur ||
-        cur.saving ||
-        cur.dirty ||
-        altNow !== altBefore ||
-        (version && version === cur.version),
-    );
-  };
-
   async function reloadFile(path: string, onlyIfClean = false) {
+    const doc = docs.get(path);
+    if (doc?.saving) await doc.saving;
     const prevTab = findTab(path);
-    if (prevTab?.unloaded) return onlyIfClean ? undefined : ensureTabLoaded(path);
+    if (!prevTab || rt.disposed) return;
+    if (prevTab.loadState === "unloaded") return onlyIfClean ? undefined : ensureTabLoaded(path);
+    const savedVersion = prevTab.version;
     const altBefore = getWorkspaceModel(
       props.monaco,
       c.workspaceID,
       path,
     )?.getAlternativeVersionId();
-    try {
-      const file = await c.readFile(path, undefined, onlyIfClean ? prevTab?.version : undefined);
-      if (rt.disposed || file.notModified) return;
-      if (onlyIfClean && shouldSkipCleanReload(path, altBefore, file.version)) return;
-      getDoc(path).saved = file.content;
-      setModelBuffer(path, file.content);
-      updateTab(path, (t) => ({
-        ...t,
-        version: file.version,
-        dirty: false,
-        conflict: false,
-        error: undefined,
-      }));
-      rt.lsp?.changeDocument(path, detectLanguage(path).lspId);
-      void refreshGutter(path);
-    } catch (cause) {
-      if (!onlyIfClean && !rt.disposed)
-        showNotice(cause instanceof Error ? cause.message : "Could not reload file.", "error");
+    const file = await c
+      .readFile(path, undefined, onlyIfClean ? savedVersion : undefined)
+      .catch((cause) => {
+        if (!onlyIfClean && !rt.disposed)
+          showNotice(cause instanceof Error ? cause.message : "Could not reload file.", "error");
+        return undefined;
+      });
+    const current = findTab(path);
+    if (!file || rt.disposed || !current) return;
+    // A save begun during the read owns the next convergence check.
+    if (onlyIfClean && docs.get(path)?.saving) return void reloadFile(path, true);
+    const disposition = onlyIfClean
+      ? fileReloadDisposition(
+          current.version,
+          file,
+          current.dirty ||
+            getWorkspaceModel(props.monaco, c.workspaceID, path)?.getAlternativeVersionId() !==
+              altBefore,
+          savedVersion,
+        )
+      : "reload";
+    switch (disposition) {
+      case "retry":
+        return void reloadFile(path, true);
+      case "unchanged":
+        return;
+      case "conflict":
+        updateTab(path, (t) => ({ ...t, conflict: true }));
+        return;
     }
+    applyFileContent(path, file);
+    rt.lsp?.changeDocument(path, detectLanguage(path).lspId);
+    void refreshGutter(path);
   }
 
   const formatTab = async (path: string) => {
@@ -1077,58 +1077,62 @@ function WorkspaceIDESession(
     await h?.format().catch(() => {});
   };
 
-  const finishResave = (path: string, d: FileDoc) => {
-    if (!d.resave || rt.disposed) return;
-    d.resave = false;
-    const latest = findTab(path);
-    if (latest && !latest.saving && !latest.conflict && latest.dirty) void saveFile(path);
-  };
-
   async function saveFile(path: string, forceOverwrite = false, format = false): Promise<boolean> {
-    const tab = findTab(path);
-    if (tab?.kind !== "file" || tab.binary || tab.unloaded || tab.diffReadOnly || !canWrite())
-      return true;
-    if (format && !forceOverwrite && prefs.formatOnSave) await formatTab(path);
-    clearTimer(`save:${path}`);
     const d = getDoc(path);
-    if (tab.saving) {
-      d.resave = true;
-      return false;
+    if (d.saving) {
+      await d.saving;
+      if (rt.disposed || findTab(path)?.conflict) return false;
+      return saveFile(path, forceOverwrite, format);
     }
-    const content = readBuffer(path);
-    if (!forceOverwrite && content === d.saved) return true;
-    updateTab(path, (t) => ({ ...t, saving: true, error: undefined }));
-    d.selfSavedAt = Date.now();
-    try {
-      const res = await c.writeFile(path, content, forceOverwrite ? "" : tab.version);
-      if (rt.disposed) return false;
-      d.selfSavedAt = Date.now();
-      d.saved = content;
-      const stillDirty = readBuffer(path) !== content;
-      updateTab(path, (t) => ({
-        ...t,
-        version: res.version,
-        dirty: stillDirty,
-        saving: false,
-        conflict: false,
-      }));
-      rt.lsp?.saveDocument(path, detectLanguage(path).lspId);
-      scheduleGitRefresh();
-      void refreshGutter(path);
-      return !stillDirty;
-    } catch (cause) {
-      delete d.selfSavedAt;
-      if (rt.disposed) return false;
-      updateTab(path, (t) => ({
-        ...t,
-        saving: false,
-        conflict: cause instanceof APIRequestError && cause.status === 409,
-        error: cause instanceof Error ? plainErrorMessage(cause.message) : "Could not save file.",
-      }));
-      return false;
-    } finally {
-      finishResave(path, d);
-    }
+    let tab = findTab(path);
+    if (
+      tab?.kind !== "file" ||
+      tab.binary ||
+      tab.loadState !== "ready" ||
+      tab.diff?.readOnly ||
+      !canWrite()
+    )
+      return true;
+    clearTimer(`save:${path}`);
+    const shouldFormat = format && !forceOverwrite && prefs.formatOnSave;
+    const save = async () => {
+      try {
+        if (shouldFormat) await formatTab(path);
+        tab = findTab(path);
+        if (!tab || rt.disposed) return false;
+        const content = readBuffer(path);
+        if (!forceOverwrite && content === d.saved) return true;
+        updateTab(path, (t) => ({ ...t, saving: true, error: undefined }));
+        const res = await c.writeFile(path, content, forceOverwrite ? "" : tab.version);
+        if (rt.disposed) return false;
+        d.saved = content;
+        const stillDirty = readBuffer(path) !== content;
+        updateTab(path, (t) => ({
+          ...t,
+          version: res.version,
+          dirty: stillDirty,
+          saving: false,
+          conflict: false,
+        }));
+        rt.lsp?.saveDocument(path, detectLanguage(path).lspId);
+        scheduleGitRefresh();
+        void refreshGutter(path);
+        return !stillDirty;
+      } catch (cause) {
+        if (rt.disposed) return false;
+        updateTab(path, (t) => ({
+          ...t,
+          saving: false,
+          conflict: cause instanceof APIRequestError && cause.status === 409,
+          error: cause instanceof Error ? plainErrorMessage(cause.message) : "Could not save file.",
+        }));
+        return false;
+      } finally {
+        d.saving = undefined;
+      }
+    };
+    d.saving = Promise.resolve().then(save);
+    return d.saving;
   }
 
   function handleContentChange(
@@ -1193,7 +1197,7 @@ function WorkspaceIDESession(
       setState((s) => {
         delete s.gutterHunks[p];
       });
-      if (!target.unloaded) {
+      if (target.loadState !== "unloaded") {
         rt.lsp?.closeDocument(p, detectLanguage(p).lspId);
         disposeWorkspaceModel(props.monaco, c.workspaceID, p);
       }
@@ -1237,8 +1241,8 @@ function WorkspaceIDESession(
   async function toggleDiff(tabId: string) {
     const tab = findTab(tabId);
     if (tab?.kind !== "file") return;
-    if (tab.unloaded) return ensureTabLoaded(tabId, { openDiff: true });
-    if (tab.diffMode) return updateTab(tabId, clearDiff);
+    if (tab.loadState === "unloaded") return ensureTabLoaded(tabId, { openDiff: true });
+    if (tab.diff) return updateTab(tabId, clearDiff);
     const diff = await loadDiff(tab.path);
     if (!rt.disposed) updateTab(tabId, (t) => applyDiff(t, diff));
   }
@@ -1247,7 +1251,7 @@ function WorkspaceIDESession(
     const matches = (p: string) => p === path || p.startsWith(`${path}/`);
     const rw = (p: string) => (p === path ? nextPath : `${nextPath}${p.slice(path.length)}`);
     for (const tab of state.tabs) {
-      if (tab.kind !== "file" || !matches(tab.path) || tab.unloaded) continue;
+      if (tab.kind !== "file" || !matches(tab.path) || tab.loadState === "unloaded") continue;
       const [renamed, content] = [rw(tab.path), readBuffer(tab.path)];
       getDoc(renamed).saved = docs.get(tab.path)?.saved ?? "";
       docs.delete(tab.path);
@@ -1257,7 +1261,7 @@ function WorkspaceIDESession(
       paneHandles.primary?.evictViewState(tab.id);
       paneHandles.secondary?.evictViewState(tab.id);
       clearPathTimers(tab.path);
-      if (!tab.binary && !tab.loading) openTabInLsp(rt.lsp, renamed);
+      if (!tab.binary && tab.loadState === "ready") openTabInLsp(rt.lsp, renamed);
     }
     setState((s) => {
       s.tabs = s.tabs.map((t) =>
@@ -1279,7 +1283,6 @@ function WorkspaceIDESession(
     path: string,
     nextPath?: string,
   ) {
-    markSelfMutation(nextPath ? [path, nextPath] : [path]);
     refreshFilesAndGit();
     if (kind === "delete") {
       const matches = (p: string) => p === path || p.startsWith(`${path}/`);
@@ -1385,7 +1388,7 @@ function WorkspaceIDESession(
     if (!rt.lsp) return;
     rt.lsp.restart(lspId);
     for (const tab of state.tabs)
-      if (tab.kind === "file" && !tab.binary && !tab.loading && !tab.unloaded)
+      if (tab.kind === "file" && !tab.binary && tab.loadState === "ready")
         openTabInLsp(rt.lsp, tab.path, lspId);
     showNotice(lspId ? `Restarted ${lspId} language server.` : "Restarted language servers.");
   };
@@ -1516,11 +1519,10 @@ function WorkspaceIDESession(
         .catch(() => {}),
     onFileMutated: handleFileMutated,
     onFilesReplaced: (paths) => {
-      markSelfMutation(paths);
       refreshFilesAndGit();
       for (const p of paths) {
         const tab = findTab(p);
-        if (tab && !tab.unloaded) void reloadFile(p, true);
+        if (tab?.loadState === "ready") void reloadFile(p, true);
       }
     },
     showNotice,

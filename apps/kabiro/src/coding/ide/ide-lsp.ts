@@ -108,8 +108,11 @@ const CAPS = {
     definition: { linkSupport: true },
     documentSymbol: { hierarchicalDocumentSymbolSupport: true },
     references: {},
+    documentHighlight: {},
     rename: { prepareSupport: true },
     formatting: {},
+    rangeFormatting: {},
+    onTypeFormatting: {},
     codeAction: {
       codeActionLiteralSupport: {
         codeActionKind: { valueSet: ["quickfix", "refactor", "source"] },
@@ -252,9 +255,6 @@ class LanguageConnection {
   docs = new Map<string, DocEntry>();
   closed = false;
   retryAfter = 0;
-  everConnected = false;
-  bootFailures = 0;
-  permUnavail = false;
   incrementalSync = false;
 
   constructor(
@@ -267,7 +267,7 @@ class LanguageConnection {
   ) {}
 
   get unavailable() {
-    return this.closed || this.permUnavail || Date.now() < this.retryAfter;
+    return this.closed || Date.now() < this.retryAfter;
   }
 
   private rejectPending(msg: string) {
@@ -306,62 +306,44 @@ class LanguageConnection {
     if (this.unavailable) return Promise.resolve(false);
     if (this.ready) return this.ready;
     this.onState(this.lspId, "connecting");
-    this.ready = new Promise<boolean>((resolve) => {
-      const ws = new WebSocket(this.socketURL);
-      this.ws = ws;
-      let settled = false;
-      const done = (ok: boolean) => {
-        if (settled) return;
-        settled = true;
-        if (!ok) {
-          this.ready = undefined;
-          if (!this.everConnected && ++this.bootFailures >= 2) {
-            this.permUnavail = true;
-            this.docs.clear();
-          } else this.retryAfter = Date.now() + 15_000;
-        } else {
-          this.everConnected = true;
-          this.bootFailures = this.retryAfter = 0;
-        }
-        this.onState(this.lspId, ok ? "ready" : "unavailable");
-        resolve(ok);
-      };
-      ws.onopen = () =>
-        this.ws === ws &&
-        void this.request("initialize", { capabilities: CAPS })
-          .then((res) => {
-            if (this.ws !== ws) return;
-            const sync = (
-              res as { capabilities?: { textDocumentSync?: number | { change?: number } } } | null
-            )?.capabilities?.textDocumentSync;
-            this.incrementalSync = sync === 2 || (typeof sync === "object" && sync?.change === 2);
-            this.notify("initialized", {});
-            for (const [uri, doc] of this.docs) this.sendOpen(uri, doc);
-            done(true);
-          })
-          .catch(() => {
-            if (this.ws === ws) ws.close();
-            done(false);
-          });
-      ws.onmessage = (ev) => this.ws === ws && typeof ev.data === "string" && this.onMsg(ev.data);
-      ws.onerror = () => this.ws === ws && done(false);
-      ws.onclose = () => {
-        if (this.ws !== ws) return;
-        for (const doc of this.docs.values()) {
-          clearTimeout(doc.timer);
-          doc.timer = undefined;
-          doc.opened = false;
-        }
-        this.rejectPending("LSP closed");
-        if (!settled) done(false);
-        else if (!this.closed) {
-          this.ready = undefined;
-          this.retryAfter = Date.now() + 15_000;
-          this.onState(this.lspId, "unavailable");
-        }
-      };
-    });
-    return this.ready;
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    this.ready = promise;
+    const ws = new WebSocket(this.socketURL);
+    this.ws = ws;
+    ws.onopen = () =>
+      this.ws === ws &&
+      void this.request("initialize", { capabilities: CAPS })
+        .then((res) => {
+          if (this.ws !== ws) return;
+          const sync = (
+            res as { capabilities?: { textDocumentSync?: number | { change?: number } } } | null
+          )?.capabilities?.textDocumentSync;
+          this.incrementalSync = sync === 2 || (typeof sync === "object" && sync?.change === 2);
+          this.notify("initialized", {});
+          for (const [uri, doc] of this.docs) this.sendOpen(uri, doc);
+          this.retryAfter = 0;
+          this.onState(this.lspId, "ready");
+          resolve(true);
+        })
+        .catch(() => {
+          if (this.ws === ws) ws.close();
+        });
+    ws.onmessage = (ev) => this.ws === ws && typeof ev.data === "string" && this.onMsg(ev.data);
+    ws.onerror = () => this.ws === ws && ws.close();
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      for (const doc of this.docs.values()) {
+        clearTimeout(doc.timer);
+        doc.timer = undefined;
+        doc.opened = false;
+      }
+      this.rejectPending("LSP closed");
+      this.ready = undefined;
+      this.retryAfter = Date.now() + 15_000;
+      if (!this.closed) this.onState(this.lspId, "unavailable");
+      resolve(false);
+    };
+    return promise;
   }
 
   private onMsg(rawText: string) {
@@ -420,7 +402,8 @@ class LanguageConnection {
   }
 
   request(method: string, params: Record<string, unknown>): Promise<unknown> {
-    if (this.ws?.readyState !== WebSocket.OPEN) return Promise.reject(new Error("LSP not open"));
+    if (this.closed || this.ws?.readyState !== WebSocket.OPEN)
+      return Promise.reject(new Error("LSP not open"));
     const id = this.nextID++;
     return new Promise((resolve, reject) => {
       const t = setTimeout(
@@ -450,7 +433,7 @@ class LanguageConnection {
   }
 
   async syncOpen(path: string, languageId: string) {
-    if (this.closed || this.permUnavail) return;
+    if (this.closed) return;
     const uri = toWorkspaceURI(this.wsID, path);
     const prev = this.docs.get(uri);
     this.docs.set(uri, {
@@ -510,7 +493,6 @@ class LanguageConnection {
       doc.opened = false;
     }
     this.ws?.close();
-    this.ws = undefined;
     this.rejectPending("LSP disposed");
   }
 }
@@ -697,6 +679,41 @@ export function createIDELspManager(options: {
             }),
           ),
       }),
+      L.registerDocumentHighlightProvider(monacoId, {
+        provideDocumentHighlights: async (model, pos) =>
+          (
+            await posReq<Array<{ range: LspRange; kind?: number }>>(
+              lspId,
+              model,
+              pos,
+              "textDocument/documentHighlight",
+            )
+          )?.map((item) => ({ range: toRange(item.range), kind: item.kind ?? 1 })) ?? [],
+      }),
+      L.registerDocumentSymbolProvider(monacoId, {
+        provideDocumentSymbols: async (model) => {
+          const symbols =
+            (await req<RawSym[]>(lspId, model, "textDocument/documentSymbol", {})) ?? [];
+          const map = (nodes: RawSym[]): monaco.languages.DocumentSymbol[] =>
+            nodes.flatMap((node) => {
+              const range = node.range ?? node.location?.range;
+              return node.name && range
+                ? [
+                    {
+                      name: node.name,
+                      detail: node.containerName ?? "",
+                      kind: (node.kind ?? 13) - 1,
+                      tags: [],
+                      range: toRange(range),
+                      selectionRange: toRange(node.selectionRange ?? range),
+                      children: map(node.children ?? []),
+                    },
+                  ]
+                : [];
+            });
+          return map(symbols);
+        },
+      }),
       L.registerRenameProvider(monacoId, {
         resolveRenameLocation: async (model, pos) => {
           const res = await posReq<{
@@ -727,6 +744,25 @@ export function createIDELspManager(options: {
             ? res.map((te) => ({ range: toRange(te.range), text: te.newText }))
             : [];
         },
+      }),
+      L.registerDocumentRangeFormattingEditProvider(monacoId, {
+        provideDocumentRangeFormattingEdits: async (model, range, options) =>
+          (
+            await req<LspEdit[]>(lspId, model, "textDocument/rangeFormatting", {
+              range: toLspRange(range),
+              options,
+            })
+          )?.map((edit) => ({ range: toRange(edit.range), text: edit.newText })) ?? [],
+      }),
+      L.registerOnTypeFormattingEditProvider(monacoId, {
+        autoFormatTriggerCharacters: [";", "}", "\n"],
+        provideOnTypeFormattingEdits: async (model, pos, ch, options) =>
+          (
+            await posReq<LspEdit[]>(lspId, model, pos, "textDocument/onTypeFormatting", {
+              ch,
+              options,
+            })
+          )?.map((edit) => ({ range: toRange(edit.range), text: edit.newText })) ?? [],
       }),
       L.registerCodeActionProvider(monacoId, {
         provideCodeActions: async (model, range, ctx) =>

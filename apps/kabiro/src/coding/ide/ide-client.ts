@@ -23,6 +23,17 @@ export type SourceChange = {
   readonly isDir?: boolean;
 };
 
+export function fileReloadDisposition(
+  savedVersion: string,
+  disk: { version: string; notModified?: boolean },
+  modified: boolean,
+  readVersion = savedVersion,
+) {
+  if (readVersion !== savedVersion) return "retry";
+  if (disk.notModified || (disk.version && disk.version === savedVersion)) return "unchanged";
+  return modified ? "conflict" : "reload";
+}
+
 export type SearchFileResult = {
   readonly path: string;
   readonly matches: readonly {

@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import type * as MonacoNS from "monaco-editor";
 import {
   isThemePreference,
   readStoredThemePreference,
@@ -10,12 +11,14 @@ import { forgejoSsoURL, sourceReviewURL } from "../../shared/source-review";
 import {
   applyProcessEvent,
   computeGitGutterHunks,
+  fileReloadDisposition,
   fuzzyMatchFiles,
   joinPath,
   normalizePath,
   parentDir,
 } from "../ide/ide-client";
 import { detectLanguage, imageMimeType, isMarkdownPath, isSvgPath } from "../ide/ide-languages";
+import { createIDELspManager, toWorkspaceURI } from "../ide/ide-lsp";
 import {
   monacoThemeName,
   parseAnsiOutput,
@@ -149,6 +152,165 @@ describe("preview-status, previewRuntimeURL, and source-review", () => {
 });
 
 describe("Native Solid 2 IDE languages, search, processes, ANSI logs, and themes", () => {
+  test.each([
+    ["own save, clean", "saved", { version: "saved" }, false, "unchanged", "saved"],
+    ["own save, subsequent typing", "saved", { version: "saved" }, true, "unchanged", "saved"],
+    [
+      "conditional read",
+      "saved",
+      { version: "saved", notModified: true },
+      true,
+      "unchanged",
+      "saved",
+    ],
+    ["immediate external edit, clean", "saved", { version: "external" }, false, "reload", "saved"],
+    ["immediate external edit, dirty", "saved", { version: "external" }, true, "conflict", "saved"],
+    ["typing during read", "saved", { version: "external" }, true, "conflict", "saved"],
+    ["missing ETag must not hide an edit", "", { version: "" }, true, "conflict", ""],
+    [
+      "completed overwrite during read",
+      "new-save",
+      { version: "external" },
+      false,
+      "retry",
+      "old-save",
+    ],
+    [
+      "completed save during conditional read",
+      "new-save",
+      { version: "old-save", notModified: true },
+      false,
+      "retry",
+      "old-save",
+    ],
+  ] as const)("disk convergence: %s", (_label, saved, disk, dirty, expected, readVersion) => {
+    expect(fileReloadDisposition(saved, disk, dirty, readVersion)).toBe(expected);
+  });
+
+  test("Container LSP recovers after repeated startup failures without losing open documents", async () => {
+    const sockets: TestSocket[] = [];
+    class TestSocket {
+      static OPEN = 1;
+      readyState = 0;
+      onopen?: () => void;
+      onclose?: () => void;
+      onerror?: () => void;
+      onmessage?: (event: { data: string }) => void;
+      sent: Array<{ method: string; params: unknown }> = [];
+      constructor(_url: string) {
+        sockets.push(this);
+      }
+      open() {
+        this.readyState = TestSocket.OPEN;
+        this.onopen?.();
+      }
+      close() {
+        this.readyState = 3;
+        this.onclose?.();
+      }
+      send(raw: string) {
+        const message = JSON.parse(raw) as { id?: number; method: string; params: unknown };
+        this.sent.push(message);
+        if (message.id !== undefined)
+          queueMicrotask(() =>
+            this.onmessage?.({
+              data: JSON.stringify({
+                id: message.id,
+                result:
+                  message.method === "initialize"
+                    ? { capabilities: { textDocumentSync: 2 } }
+                    : { contents: "Container hover" },
+              }),
+            }),
+          );
+      }
+    }
+    const originalSocket = globalThis.WebSocket;
+    globalThis.WebSocket = TestSocket as unknown as typeof WebSocket;
+    let now = 1_000;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const providers = new Map<string, MonacoNS.languages.HoverProvider>();
+    const uri = {
+      scheme: "kabiro-workspace",
+      authority: "workspace",
+      toString: () => toWorkspaceURI("workspace", "app.ts"),
+    };
+    const model = { uri } as MonacoNS.editor.ITextModel;
+    const m = {
+      Uri: { parse: () => uri },
+      editor: {
+        registerEditorOpener: () => ({ dispose() {} }),
+        getModel: () => null,
+        getModels: () => [],
+      },
+      languages: new Proxy(
+        {},
+        {
+          get: (_target, name) => (_id: string, provider: MonacoNS.languages.HoverProvider) => {
+            providers.set(String(name), provider);
+            return { dispose() {} };
+          },
+        },
+      ),
+    } as unknown as typeof MonacoNS;
+    const statuses: string[] = [];
+    const manager = createIDELspManager({
+      monaco: m,
+      client: {
+        workspaceID: "workspace",
+        languageSocketURL: () => "ws://lsp",
+      } as unknown as Parameters<typeof createIDELspManager>[0]["client"],
+      getContent: () => "const saved = 1;",
+      onDiagnosticsChange: () => {},
+      onStatusChange: (state) => statuses.push(state["typescript"] ?? "disposed"),
+      onOpenLocation: () => {},
+    });
+    const hover = () =>
+      providers
+        .get("registerHoverProvider")
+        ?.provideHover(
+          model,
+          { lineNumber: 1, column: 1 } as MonacoNS.Position,
+          {} as MonacoNS.CancellationToken,
+          {},
+        );
+    try {
+      manager.openDocument("app.ts", "typescript", "typescript");
+      sockets[0]?.close();
+      expect(await hover()).toBeNull();
+      now += 15_001;
+      const second = hover();
+      sockets[1]?.close();
+      expect(await second).toBeNull();
+      now += 15_001;
+      const recovered = hover();
+      sockets[2]?.open();
+      expect(await recovered).toEqual({ contents: [{ value: "Container hover" }] });
+      expect(
+        sockets[2]?.sent.find((message) => message.method === "textDocument/didOpen")?.params,
+      ).toEqual({
+        textDocument: {
+          uri: toWorkspaceURI("workspace", "app.ts"),
+          version: 1,
+          languageId: "typescript",
+          text: "const saved = 1;",
+        },
+      });
+      expect(statuses).toEqual([
+        "connecting",
+        "unavailable",
+        "connecting",
+        "unavailable",
+        "connecting",
+        "ready",
+      ]);
+    } finally {
+      manager.dispose();
+      globalThis.WebSocket = originalSocket;
+      clock.mockRestore();
+    }
+  });
+
   test.each([
     ["src/app.ts", "typescript", "typescript"],
     ["apps/web/Page.astro", "html", undefined],
