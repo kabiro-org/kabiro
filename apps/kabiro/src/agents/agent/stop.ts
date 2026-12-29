@@ -123,7 +123,7 @@ export async function waitForBuildSandbox(
     runtimeState: string | null;
   }>,
   closed: () => boolean,
-  hub: Pick<RuntimeHub, "waitForUpdate">,
+  hub: Pick<RuntimeHub, "waitForUpdate"> & Partial<Pick<RuntimeHub, "connected">>,
   signal?: AbortSignal,
 ) {
   while (!closed()) {
@@ -134,7 +134,7 @@ export async function waitForBuildSandbox(
         "conflict",
         "The recorded Sandbox generation changed before Build dispatch",
       );
-    if (cur.runtimeState === "ready") return;
+    if (cur.runtimeState === "ready" && (hub.connected ? hub.connected(attemptID) : true)) return;
     if (cur.runtimeState === "failed" || cur.runtimeState === "stopped")
       throw new Error("Ticket Sandbox failed before OpenCode became ready");
     await hub.waitForUpdate(attemptID, 1_000, signal);
