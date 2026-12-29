@@ -213,6 +213,9 @@ function WorkspaceIDESession(
     docs.set(path, created);
     return created;
   };
+  // The document object owns one open incarnation, shared by both editor panes.
+  const ownsDoc = (path: string, doc: FileDoc) =>
+    !rt.disposed && docs.get(path) === doc && findTab(path)?.kind === "file";
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const clearTimer = (key: string) => {
     clearTimeout(timers.get(key));
@@ -860,8 +863,19 @@ function WorkspaceIDESession(
       .map((id) => byId.get(id))
       .filter((t): t is OpenEditorTab => Boolean(t));
   };
-  const loadDiff = (path: string, scope: DiffScope = "working", deleted = false) =>
-    resolveDiffPayload(c, path, scope, gitHeadCache, gitStatus()?.baseSha, deleted);
+  const loadDiff = (path: string, scope: DiffScope = "working", deleted = false) => {
+    const doc = docs.get(path);
+    const head = gitStatus()?.head;
+    return resolveDiffPayload(
+      c,
+      path,
+      scope,
+      gitHeadCache,
+      gitStatus()?.baseSha,
+      deleted,
+      () => !rt.disposed && docs.get(path) === doc && gitStatus()?.head === head,
+    );
+  };
 
   function selectTargetPane(
     tabId: string,
@@ -955,12 +969,13 @@ function WorkspaceIDESession(
   }
 
   async function fetchFileTab(path: string, opts?: { openDiff?: boolean; diffScope?: DiffScope }) {
-    getDoc(path).saved = "";
+    const doc = getDoc(path);
+    doc.saved = "";
     try {
       const file = await c.readFile(path);
-      if (rt.disposed || !findTab(path)) return;
+      if (!ownsDoc(path, doc)) return;
       const diff = opts?.openDiff ? await loadDiff(path, opts.diffScope) : undefined;
-      if (rt.disposed || !findTab(path)) return;
+      if (!ownsDoc(path, doc)) return;
       applyFileContent(path, file);
       if (diff) updateTab(path, (tab) => applyDiff(tab, diff));
       if (!file.binary) {
@@ -968,7 +983,7 @@ function WorkspaceIDESession(
         void refreshGutter(path);
       }
     } catch (cause) {
-      if (!rt.disposed)
+      if (ownsDoc(path, doc))
         updateTab(path, (t) => ({
           ...t,
           loadState: "ready",
@@ -1015,16 +1030,17 @@ function WorkspaceIDESession(
     selectTargetPane(path, path, beside, opts?.line, opts?.column, opts?.skipRecord);
     if (pendingLoad) return pendingLoad;
     if (opts?.openDiff) {
+      const doc = getDoc(path);
       const diff = await loadDiff(path, opts.diffScope, opts.deleted);
-      if (!rt.disposed) updateTab(path, (t) => applyDiff(t, diff));
+      if (ownsDoc(path, doc)) updateTab(path, (t) => applyDiff(t, diff));
     } else if (existing?.diff) updateTab(path, clearDiff);
   }
 
   async function reloadFile(path: string, onlyIfClean = false) {
-    const doc = docs.get(path);
-    if (doc?.saving) await doc.saving;
+    const doc = getDoc(path);
+    if (doc.saving) await doc.saving;
     const prevTab = findTab(path);
-    if (!prevTab || rt.disposed) return;
+    if (!prevTab || !ownsDoc(path, doc)) return;
     if (prevTab.loadState === "unloaded") return onlyIfClean ? undefined : ensureTabLoaded(path);
     const savedVersion = prevTab.version;
     const altBefore = getWorkspaceModel(
@@ -1035,12 +1051,12 @@ function WorkspaceIDESession(
     const file = await c
       .readFile(path, undefined, onlyIfClean ? savedVersion : undefined)
       .catch((cause) => {
-        if (!onlyIfClean && !rt.disposed)
+        if (!onlyIfClean && ownsDoc(path, doc))
           showNotice(cause instanceof Error ? cause.message : "Could not reload file.", "error");
         return undefined;
       });
     const current = findTab(path);
-    if (!file || rt.disposed || !current) return;
+    if (!file || !current || !ownsDoc(path, doc)) return;
     // A save begun during the read owns the next convergence check.
     if (onlyIfClean && docs.get(path)?.saving) return void reloadFile(path, true);
     const disposition = onlyIfClean
@@ -1081,7 +1097,7 @@ function WorkspaceIDESession(
     const d = getDoc(path);
     if (d.saving) {
       await d.saving;
-      if (rt.disposed || findTab(path)?.conflict) return false;
+      if (!ownsDoc(path, d) || findTab(path)?.conflict) return false;
       return saveFile(path, forceOverwrite, format);
     }
     let tab = findTab(path);
@@ -1099,12 +1115,12 @@ function WorkspaceIDESession(
       try {
         if (shouldFormat) await formatTab(path);
         tab = findTab(path);
-        if (!tab || rt.disposed) return false;
+        if (!tab || !ownsDoc(path, d)) return false;
         const content = readBuffer(path);
         if (!forceOverwrite && content === d.saved) return true;
         updateTab(path, (t) => ({ ...t, saving: true, error: undefined }));
         const res = await c.writeFile(path, content, forceOverwrite ? "" : tab.version);
-        if (rt.disposed) return false;
+        if (!ownsDoc(path, d)) return false;
         d.saved = content;
         const stillDirty = readBuffer(path) !== content;
         updateTab(path, (t) => ({
@@ -1119,7 +1135,7 @@ function WorkspaceIDESession(
         void refreshGutter(path);
         return !stillDirty;
       } catch (cause) {
-        if (rt.disposed) return false;
+        if (!ownsDoc(path, d)) return false;
         updateTab(path, (t) => ({
           ...t,
           saving: false,
@@ -1131,7 +1147,7 @@ function WorkspaceIDESession(
         d.saving = undefined;
       }
     };
-    d.saving = Promise.resolve().then(save);
+    d.saving = Promise.resolve().then(() => (ownsDoc(path, d) ? save() : false));
     return d.saving;
   }
 
@@ -1245,8 +1261,9 @@ function WorkspaceIDESession(
     if (tab?.kind !== "file") return;
     if (tab.loadState === "unloaded") return ensureTabLoaded(tabId, { openDiff: true });
     if (tab.diff) return updateTab(tabId, clearDiff);
+    const doc = getDoc(tab.path);
     const diff = await loadDiff(tab.path);
-    if (!rt.disposed) updateTab(tabId, (t) => applyDiff(t, diff));
+    if (ownsDoc(tab.path, doc)) updateTab(tabId, (t) => applyDiff(t, diff));
   }
 
   function renameOpenTabs(path: string, nextPath: string) {

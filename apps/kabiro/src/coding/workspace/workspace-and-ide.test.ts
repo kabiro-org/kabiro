@@ -34,6 +34,285 @@ import {
 } from "../runtime/runtime-workspace-state";
 
 describe("IDE tab document lifetime", () => {
+  test.each(["original", "modified"])(
+    "model disposal detaches Monaco's registered diff %s model",
+    async (side) => {
+      const source = await Bun.file(`${import.meta.dir}/../ide/ide-editor.tsx`).text();
+      const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
+        source.slice(
+          source.indexOf("const detachFromDiff ="),
+          source.indexOf("export const getWorkspaceModel"),
+        ),
+      );
+      const detach = new Function(`${code}; return detachFromDiff;`)();
+      const model = {};
+      let pair: { original: object; modified: object } | null = {
+        original: side === "original" ? model : {},
+        modified: side === "modified" ? model : {},
+      };
+      const other = { original: {}, modified: {} };
+      const editors = [
+        {
+          getModel: () => pair,
+          setModel: (next: null) => {
+            pair = next;
+          },
+        },
+        {
+          getModel: () => other,
+          setModel: () => {
+            throw new Error("unrelated diff detached");
+          },
+        },
+      ];
+      detach({ editor: { getDiffEditors: () => editors } }, model);
+      expect(pair).toBeNull();
+      expect(source).not.toContain("activeDiffEditors");
+    },
+  );
+
+  test.each(
+    ["load", "reload", "save", "open diff", "toggle diff"].flatMap((operation) =>
+      ["pending buffer", "Monaco model"].map((buffer) => [operation, buffer]),
+    ),
+  )("late %s cannot mutate a reopened incarnation's %s", async (operation, buffer) => {
+    const source = await Bun.file(`${import.meta.dir}/developer-ide-workspace.tsx`).text();
+    const transpiler = new Bun.Transpiler({ loader: "ts" });
+    const code = transpiler.transformSync(
+      source.slice(source.indexOf("  type FileDoc ="), source.indexOf("  const timers =")) +
+        source.slice(
+          source.indexOf("  const setModelBuffer ="),
+          source.indexOf("  const clearPathTimers ="),
+        ) +
+        source.slice(
+          source.indexOf("  function applyFileContent("),
+          source.indexOf("  function handleContentChange("),
+        ) +
+        source.slice(
+          source.indexOf("  async function toggleDiff("),
+          source.indexOf("  function renameOpenTabs("),
+        ),
+    );
+    type Tab = {
+      id: string;
+      path: string;
+      kind: string;
+      loadState: string;
+      version?: string;
+      dirty: boolean;
+      diff?: unknown;
+    };
+    const state = { tabs: [] as Tab[], primaryTabId: "file.ts" };
+    const findTab = (id: string) => state.tabs.find((tab) => tab.id === id);
+    const updateTab = (id: string, fn: (tab: Tab) => Tab) => {
+      state.tabs = state.tabs.map((tab) => (tab.id === id ? fn(tab) : tab));
+    };
+    const file = (content: string) => ({ content, version: content, binary: false });
+    let finish!: (value: unknown) => void;
+    const late = new Promise<unknown>((resolve) => {
+      finish = resolve;
+    });
+    let reads = 0;
+    let diffs = 0;
+    const client = {
+      workspaceID: "w",
+      readFile: () =>
+        ++reads === 1 && (operation === "load" || operation === "reload")
+          ? late
+          : Promise.resolve(file("NEW")),
+      writeFile: () => late,
+    };
+    const makeModel = () => ({
+      value: "old edit",
+      edits: [] as string[],
+      getValue() {
+        return this.value;
+      },
+      getAlternativeVersionId() {
+        return this.edits.length;
+      },
+      getFullModelRange() {
+        return {};
+      },
+      pushEditOperations(_cursor: unknown, edits: Array<{ text: string }>) {
+        this.value = edits[0]?.text ?? "";
+        this.edits.push(this.value);
+      },
+    });
+    const models = { current: buffer === "Monaco model" ? makeModel() : undefined };
+    const api = new Function(
+      "context",
+      `
+        const { state, findTab, updateTab, c } = context;
+        const rt = { disposed: false };
+        const props = {};
+        const prefs = { formatOnSave: false };
+        const paneHandles = {};
+        const canWrite = () => true;
+        const clearTimer = () => {};
+        const normalizePath = (p) => p;
+        const makeFileTab = (path) => ({ id: path, path, kind: 'file', loadState: 'loading', dirty: false });
+        const setState = (fn) => fn(state);
+        const selectTargetPane = () => {};
+        const openTabInLsp = () => {};
+        const refreshGutter = () => {};
+        const scheduleGitRefresh = () => {};
+        const detectLanguage = () => ({ lspId: 'typescript' });
+        const plainErrorMessage = (s) => s;
+        const showNotice = () => {};
+        const getWorkspaceModel = () => context.models.current;
+        const ensureModel = () => context.models.current;
+        const externalModels = new Set();
+        const applyDiff = (tab, diff) => ({ ...tab, diff });
+        const clearDiff = (tab) => ({ ...tab, diff: undefined });
+        const loadDiff = context.loadDiff;
+        const readBuffer = (path) => context.models.current?.getValue() ?? docs.get(path)?.pending ?? '';
+        ${code}
+        return { openFile, reloadFile, saveFile, toggleDiff, docs, readBuffer };
+      `,
+    )({
+      state,
+      findTab,
+      updateTab,
+      c: client,
+      models,
+      loadDiff: () => (++diffs === 1 ? late : Promise.resolve({ original: "BASE" })),
+    });
+
+    let pending: Promise<unknown>;
+    if (operation === "load") pending = api.openFile("file.ts");
+    else {
+      // Start with a loaded document for Reload, Save, and Diff.
+      state.tabs.push({
+        id: "file.ts",
+        path: "file.ts",
+        kind: "file",
+        loadState: "ready",
+        version: "OLD",
+        dirty: true,
+      });
+      api.docs.set("file.ts", { saved: "OLD", pending: "old edit" });
+      pending =
+        operation === "reload"
+          ? api.reloadFile("file.ts")
+          : operation === "save"
+            ? api.saveFile("file.ts")
+            : operation === "open diff"
+              ? api.openFile("file.ts", undefined, { openDiff: true })
+              : api.toggleDiff("file.ts");
+      // Save begins on a microtask: ensure the old write is in flight before closing.
+      await Promise.resolve();
+    }
+    const closedDoc = api.docs.get("file.ts");
+    state.tabs = [];
+    api.docs.delete("file.ts");
+    if (models.current) models.current = makeModel();
+    await api.openFile("file.ts");
+    const reopened = api.docs.get("file.ts");
+    expect(reopened).not.toBe(closedDoc);
+    expect(api.readBuffer("file.ts")).toBe("NEW");
+    if (models.current) models.current.pushEditOperations([], [{ text: "NEW unsaved edit" }]);
+    else reopened.pending = "NEW unsaved edit";
+    const undo = models.current?.edits.slice();
+    updateTab("file.ts", (tab) => ({ ...tab, dirty: true }));
+    const loaded = findTab("file.ts");
+    if (!loaded) throw new Error("reopened file is missing");
+    const before = { ...loaded };
+    finish(operation.includes("diff") ? { original: "OLD" } : file("OLD"));
+    await pending;
+    expect(api.readBuffer("file.ts")).toBe("NEW unsaved edit");
+    expect(reopened.saved).toBe("NEW");
+    expect(findTab("file.ts")).toEqual(before);
+    expect(models.current?.edits).toEqual(undo);
+  });
+
+  test.each(["base", "staged", "working", "unstaged"])(
+    "deleted %s diff reads its scope's original revision",
+    async (scope) => {
+      const source = await Bun.file(`${import.meta.dir}/../ide/ide-workspace-ui.tsx`).text();
+      const code = new Bun.Transpiler({ loader: "ts" })
+        .transformSync(
+          source.slice(
+            source.indexOf("export async function resolveDiffPayload("),
+            source.indexOf("export const applyDiff"),
+          ),
+        )
+        .replace("export ", "");
+      const resolve = new Function(`${code}; return resolveDiffPayload;`)();
+      const refs: string[] = [];
+      const payload = await resolve(
+        {
+          gitShow: async (_path: string, ref: string) => {
+            refs.push(ref);
+            return {
+              content: ref === "merge-base" ? "BASE CONTENT" : ref === ":0:" ? "INDEX" : "",
+            };
+          },
+        },
+        "deleted.ts",
+        scope,
+        new Map(),
+        "merge-base",
+        true,
+      );
+      expect(payload).toEqual({
+        original: scope === "base" ? "BASE CONTENT" : scope === "unstaged" ? "INDEX" : "",
+        modified: "",
+        readOnly: true,
+        label: "Deleted",
+      });
+      expect(refs).toEqual([
+        scope === "base" ? "merge-base" : scope === "unstaged" ? ":0:" : "HEAD",
+      ]);
+    },
+  );
+
+  test.each(["empty index", "missing index", "expired owner", "changed HEAD"])(
+    "diff originals and HEAD cache respect %s",
+    async (scenario) => {
+      const source = await Bun.file(`${import.meta.dir}/../ide/ide-workspace-ui.tsx`).text();
+      const code = new Bun.Transpiler({ loader: "ts" })
+        .transformSync(
+          source.slice(
+            source.indexOf("export async function resolveDiffPayload("),
+            source.indexOf("export const applyDiff"),
+          ),
+        )
+        .replace("export ", "");
+      const resolve = new Function(`${code}; return resolveDiffPayload;`)();
+      const cache = new Map<string, string>();
+      const deferred = Promise.withResolvers<{ content: string }>();
+      const index = scenario.includes("index");
+      let currentOwner = true;
+      const pending = resolve(
+        {
+          gitShow: async (_path: string, ref: string) => {
+            if (ref === ":0:") return { content: "", exists: scenario === "empty index" };
+            return deferred.promise;
+          },
+        },
+        "file.ts",
+        index ? "unstaged" : "working",
+        cache,
+        undefined,
+        index,
+        () => currentOwner,
+      );
+      if (!index) {
+        currentOwner = false;
+        cache.set("file.ts", "NEW HEAD");
+      }
+      deferred.resolve({ content: "OLD HEAD" });
+      const payload = await pending;
+      expect(payload.original).toBe(scenario === "empty index" ? "" : "OLD HEAD");
+      expect(cache.get("file.ts")).toBe(
+        index ? (scenario === "empty index" ? undefined : "OLD HEAD") : "NEW HEAD",
+      );
+      const workspace = await Bun.file(`${import.meta.dir}/developer-ide-workspace.tsx`).text();
+      expect(workspace).toContain("docs.get(path) === doc && gitStatus()?.head === head");
+    },
+  );
+
   test.each([
     ["single pane", ["a"], [], undefined, [], [], ["a"]],
     ["shared split primary", ["a"], ["a"], "primary", ["a"], [], []],

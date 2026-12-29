@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createRoot, createSignal, flush } from "solid-js";
 import * as PS from "./panel-state";
 
 const sha = "a".repeat(40);
@@ -39,6 +40,130 @@ const mkScen = (
 });
 
 describe("review panel state & bridge message validation", () => {
+  test.each(["attempt", "change", "user"])(
+    "Preview → Recording → Preview retains text and capture, but a new %s clears them",
+    async (changedScope) => {
+      const panel = await Bun.file(`${import.meta.dir}/panel.tsx`).text();
+      const preview = await Bun.file(`${import.meta.dir}/preview.tsx`).text();
+      const transpiler = new Bun.Transpiler({ loader: "ts" });
+      const factory = transpiler
+        .transformSync(
+          panel.slice(
+            panel.indexOf("type PreviewFeedbackDraft ="),
+            panel.indexOf("export const PreviewFeedbackDraftContext"),
+          ),
+        )
+        .replace("export ", "");
+      const bind = transpiler.transformSync(
+        preview.slice(
+          preview.indexOf("  const [composerOpen, setComposerOpen]"),
+          preview.indexOf("  const [error, setError]"),
+        ),
+      );
+      const visibility = panel.match(/const visibleLivePreview = \(\) =>\s*([\s\S]*?);/)?.[1];
+      if (!visibility) throw new Error("missing preview visibility guard");
+      const makeOwner = new Function(
+        "createSignal",
+        `${factory}; return createPreviewFeedbackDraft;`,
+      )(createSignal);
+      const mountPreview = new Function(
+        "props",
+        "owner",
+        "createSignal",
+        "createChangeEffect",
+        `
+        const PreviewFeedbackDraftContext = {};
+        const useContext = () => owner;
+        ${bind}
+        return { body, capture, setBody, setCapture, composerOpen };
+      `,
+      );
+      const visible = new Function("props", "stageMode", `return (${visibility});`);
+      createRoot((dispose) => {
+        try {
+          const owner = makeOwner();
+          const props = { userID: "u", changeID: "c", attemptID: "a", livePreview: () => "iframe" };
+          let mounted:
+            | {
+                body(): string;
+                capture(): unknown;
+                setBody(value: string): void;
+                setCapture(value: unknown): void;
+                composerOpen(): boolean;
+              }
+            | undefined;
+          let iframeCount = 0;
+          let listenerCount = 0;
+          let cleanup: (() => void) | undefined;
+          // Drive the production visibility boundary and preview mount scope explicitly;
+          // Bun's default Solid server condition does not execute browser effects.
+          const setMode = (mode: string) => {
+            cleanup?.();
+            cleanup = undefined;
+            if (!visible(props, () => mode)) return;
+            cleanup = createRoot((unmount) => {
+              mounted = mountPreview(
+                props,
+                owner,
+                createSignal,
+                (source: () => string, effect: (scope: string) => void) => effect(source()),
+              );
+              iframeCount++;
+              listenerCount++;
+              return () => {
+                mounted = undefined;
+                iframeCount--;
+                listenerCount--;
+                unmount();
+              };
+            });
+          };
+          setMode("preview");
+          flush();
+          const capture = {
+            id: "capture",
+            context: { source: "preview", attemptId: "a" },
+            page: "/app",
+            element: "Submit",
+          };
+          mounted?.setCapture(capture);
+          mounted?.setBody("Unsent comment");
+          flush();
+          setMode("recording");
+          flush();
+          expect([iframeCount, listenerCount, mounted]).toEqual([0, 0, undefined]);
+          setMode("preview");
+          flush();
+          expect([iframeCount, listenerCount]).toEqual([1, 1]);
+          expect(mounted?.body()).toBe("Unsent comment");
+          expect(mounted?.capture()).toBe(capture);
+          expect(mounted?.composerOpen()).toBe(true);
+          setMode("recording");
+          flush();
+          props[
+            changedScope === "attempt"
+              ? "attemptID"
+              : changedScope === "change"
+                ? "changeID"
+                : "userID"
+          ] = "new";
+          setMode("preview");
+          flush();
+          expect(mounted?.body()).toBe("");
+          expect(mounted?.capture()).toBeUndefined();
+          expect(mounted?.composerOpen()).toBe(false);
+          expect(panel).toContain("<Show when={visibleLivePreview()}>");
+          expect(panel).toContain("<PreviewFeedbackDraftContext value={previewDraft}>");
+          expect(preview).toContain("const unsub = props.bridge.subscribe(receive)");
+          expect(preview).toContain("unsub();");
+          cleanup?.();
+        } finally {
+          dispose();
+        }
+      });
+    },
+  );
+
   test.each([
     ["visible preview", true, true, true, true],
     ["recording", true, true, false, false],

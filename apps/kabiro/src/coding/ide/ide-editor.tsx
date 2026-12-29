@@ -27,7 +27,6 @@ import { detectLanguage, imageMimeType, isMarkdownPath, isSvgPath } from "./ide-
 import { toWorkspaceURI } from "./ide-lsp";
 import { monacoThemeName } from "./ide-theme";
 
-const activeDiffEditors = new Set<MonacoNS.editor.IStandaloneDiffEditor>();
 const TAB_DRAG_MIME = "application/x-kabiro-ide-tab";
 
 const BASE_OPTS: MonacoNS.editor.IStandaloneEditorConstructionOptions = {
@@ -50,8 +49,8 @@ const BASE_OPTS: MonacoNS.editor.IStandaloneEditorConstructionOptions = {
   padding: { top: 8, bottom: 16 },
 };
 
-const detachFromDiff = (model: MonacoNS.editor.ITextModel) => {
-  for (const diff of activeDiffEditors) {
+const detachFromDiff = (m: typeof MonacoNS, model: MonacoNS.editor.ITextModel) => {
+  for (const diff of m.editor.getDiffEditors()) {
     const pair = diff.getModel();
     if (pair && (pair.original === model || pair.modified === model)) diff.setModel(null);
   }
@@ -62,8 +61,8 @@ export const getWorkspaceModel = (m: typeof MonacoNS | undefined, wsID: string, 
 
 export function disposeWorkspaceModel(m: typeof MonacoNS | undefined, wsID: string, path: string) {
   const model = getWorkspaceModel(m, wsID, path);
-  if (!model) return;
-  detachFromDiff(model);
+  if (!m || !model) return;
+  detachFromDiff(m, model);
   model.dispose();
 }
 
@@ -71,7 +70,7 @@ export function disposeAllWorkspaceModels(m: typeof MonacoNS | undefined, wsID: 
   if (!m) return;
   for (const model of m.editor.getModels()) {
     if (model.uri.scheme === "kabiro-workspace" && model.uri.authority === wsID) {
-      detachFromDiff(model);
+      detachFromDiff(m, model);
       model.dispose();
     }
   }
@@ -365,10 +364,8 @@ function MonacoEditorSurface(props: {
       });
       const subs = attachListeners(m, diff.getModifiedEditor());
       diffEditor = diff;
-      activeDiffEditors.add(diff);
       setDiffReady(true);
       return () => {
-        activeDiffEditors.delete(diff);
         for (const s of subs) s.dispose();
         clearDiffModels();
         diff.dispose();

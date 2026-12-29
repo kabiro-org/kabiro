@@ -74,38 +74,44 @@ export async function resolveDiffPayload(
   headCache: Map<string, string>,
   baseSha?: string,
   deleted = false,
+  ownsScope: () => boolean = () => true,
 ): Promise<DiffPayload> {
+  const originalRef = scope === "base" ? baseSha || "HEAD" : "HEAD";
   const show = async (ref: string) => {
     const cached = ref === "HEAD" ? headCache.get(path) : undefined;
     if (cached !== undefined) return cached;
     try {
       const r = await c.gitShow(path, ref);
-      if (ref === "HEAD") headCache.set(path, r.content);
+      if (ref === "HEAD" && ownsScope()) headCache.set(path, r.content);
       return r.content;
     } catch {
       return "";
     }
   };
+  const originalContent = async () => {
+    if (scope !== "unstaged") return show(originalRef);
+    const index = await c
+      .gitShow(path, ":0:")
+      .then((r) => (r.exists === false ? undefined : r.content))
+      .catch(() => undefined);
+    return index ?? show(originalRef);
+  };
   if (deleted)
     return {
-      original:
-        scope === "unstaged" ? (await show(":0:")) || (await show("HEAD")) : await show("HEAD"),
+      original: await originalContent(),
       modified: "",
       readOnly: true,
       label: "Deleted",
     };
   if (scope === "staged" || scope === "base") {
-    const [original, modified] = await Promise.all(
-      scope === "staged" ? [show("HEAD"), show(":0:")] : [show(baseSha || "HEAD"), show("HEAD")],
-    );
+    const [original, modified] = await Promise.all([
+      show(originalRef),
+      show(scope === "staged" ? ":0:" : "HEAD"),
+    ]);
     return { original, modified, readOnly: true, label: scope === "staged" ? "Staged" : "Branch" };
   }
   if (scope === "unstaged") {
-    const idx = await c
-      .gitShow(path, ":0:")
-      .then((r) => (r.exists === false ? undefined : r.content))
-      .catch(() => undefined);
-    return { original: idx ?? (await show("HEAD")), readOnly: false, label: "Diff" };
+    return { original: await originalContent(), readOnly: false, label: "Diff" };
   }
   return { original: await show("HEAD"), readOnly: false, label: "Diff" };
 }

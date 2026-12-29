@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createMemo, createSignal, For, Show } from "solid-js";
+import { type Accessor, createContext, createMemo, createSignal, For, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -10,6 +10,7 @@ import { FeedbackItem, ReviewComposer, type useReviewFeedback } from "./feedback
 import {
   defaultReviewStageTab,
   isFeedbackSeekable,
+  type PanelReviewCapture,
   resolveRecordingNotice,
   resolveReviewStagePresentation,
   reviewMediaURL,
@@ -32,6 +33,27 @@ export type ReviewActions = {
 const TAB =
   "inline-flex items-center gap-1.5 min-h-[1.65rem] px-2 border-0 rounded-xs bg-transparent text-ink-muted text-xs font-medium cursor-pointer hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink [&>svg]:size-3";
 
+type PreviewFeedbackDraft = { body: string; capture: PanelReviewCapture | undefined };
+
+export function createPreviewFeedbackDraft() {
+  const empty = (): PreviewFeedbackDraft => ({ body: "", capture: undefined });
+  const [draft, setDraft] = createSignal({ scope: "", ...empty() });
+  return {
+    read: (scope: string): PreviewFeedbackDraft => (draft().scope === scope ? draft() : empty()),
+    activate: (scope: string) =>
+      setDraft((current) => (current.scope === scope ? current : { scope, ...empty() })),
+    update: (scope: string, patch: Partial<PreviewFeedbackDraft>) =>
+      setDraft((current) => ({
+        ...(current.scope === scope ? current : { scope, ...empty() }),
+        ...patch,
+      })),
+    clear: () => setDraft({ scope: "", ...empty() }),
+  };
+}
+
+export const PreviewFeedbackDraftContext =
+  createContext<ReturnType<typeof createPreviewFeedbackDraft>>();
+
 export function ReviewPanel(props: {
   review: ReturnType<typeof useReviewFeedback>;
   changeID: string;
@@ -45,6 +67,7 @@ export function ReviewPanel(props: {
 }) {
   const review = props.review;
   const [body, setBody] = createSignal("");
+  const previewDraft = createPreviewFeedbackDraft();
   const [chosenTab, setChosenTab] = createSignal<"recording" | "preview" | undefined>();
   const [selectedScenario, setSelectedScenario] = createSignal("");
   const [resolvedOpen, setResolvedOpen] = createSignal(false);
@@ -58,6 +81,7 @@ export function ReviewPanel(props: {
     () => `${props.userID}:${props.changeID}`,
     () => {
       setBody("");
+      previewDraft.clear();
       setChosenTab(undefined);
       setSelectedScenario("");
       setResolvedOpen(
@@ -236,7 +260,9 @@ export function ReviewPanel(props: {
                   <Show when={visibleLivePreview()}>
                     {(renderPreview) => (
                       <div class="relative h-[min(64vh,36rem)] min-h-[22rem] w-full overflow-hidden rounded-sm border border-line-subtle bg-subpane [&>.runtime-workspace-tab]:h-full [&>.runtime-workspace]:h-full">
-                        {renderPreview()()}
+                        <PreviewFeedbackDraftContext value={previewDraft}>
+                          {renderPreview()()}
+                        </PreviewFeedbackDraftContext>
                       </div>
                     )}
                   </Show>

@@ -1,10 +1,11 @@
-import { createSignal, onSettled, Show } from "solid-js";
+import { createSignal, onSettled, Show, useContext } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { createChangeEffect } from "../../shared/change-effect";
 import type { IframeBridge } from "../runtime/runtime-workspace-state";
 import { ReviewComposer, useReviewFeedback } from "./feedback-item";
+import { createPreviewFeedbackDraft, PreviewFeedbackDraftContext } from "./panel";
 import {
   calculatePopoverPosition,
   createPreviewCapture,
@@ -31,8 +32,17 @@ export function PreviewReview(props: {
   });
   const [mode, setMode] = createSignal<"idle" | "connecting" | "selecting">("idle");
   const [composerOpen, setComposerOpen] = createSignal(false);
-  const [capture, setCapture] = createSignal<PanelReviewCapture | undefined>();
-  const [body, setBody] = createSignal("");
+  const draft = useContext(PreviewFeedbackDraftContext) ?? createPreviewFeedbackDraft();
+  const draftScope = () => `${props.userID}:${props.changeID}:${props.attemptID}`;
+  const body = () => draft.read(draftScope()).body;
+  const capture = () => draft.read(draftScope()).capture;
+  const setBody = (body: string) => draft.update(draftScope(), { body });
+  const setCapture = (capture: PanelReviewCapture | undefined) =>
+    draft.update(draftScope(), { capture });
+  createChangeEffect(draftScope, (scope) => {
+    draft.activate(scope);
+    setComposerOpen(Boolean(body().trim() || capture()));
+  });
   const [error, setError] = createSignal("");
   const [pos, setPos] = createSignal({ x: 16, y: 64 });
   const token = crypto.randomUUID();
@@ -208,16 +218,18 @@ export function PreviewReview(props: {
             }}
             onSubmit={async (e) => {
               e.preventDefault();
-              const text = body().trim();
+              const scope = draftScope();
+              const submitted = draft.read(scope);
+              const text = submitted.body.trim();
               if (
                 text &&
                 !review.action.busy() &&
-                (await review.createFeedback({ body: text, capture: capture() }))
+                (await review.createFeedback({ body: text, capture: submitted.capture })) &&
+                draft.read(scope) === submitted
               ) {
-                setBody("");
-                setCapture(undefined);
+                draft.update(scope, { body: "", capture: undefined });
                 setComposerOpen(false);
-                if (commenting() && props.active) start();
+                if (scope === draftScope() && commenting() && props.active) start();
               }
             }}
           />
