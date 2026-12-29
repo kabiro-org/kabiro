@@ -19,7 +19,12 @@ import {
   type SubstrateInstallationConfiguration,
   trackNativeOperation,
 } from "./substrate-config";
-import { isNativeActor, type NativeActor, type SubstrateControl } from "./substrate-control";
+import {
+  isNativeActor,
+  type NativeActor,
+  type SubstrateControl,
+  SubstrateRPCError,
+} from "./substrate-control";
 import { substrateActorSelector } from "./substrate-template";
 
 export const WORKSPACE_COLUMNS = {
@@ -184,7 +189,15 @@ export function createActorLifecycle(deps: {
   const { database, hub, secret, installation, editor, owner } = deps;
   const native = createNativeActorLifecycle(editor, owner, installation);
   async function readActor(row: WorkspaceActorRow) {
-    const actor = await native.get(refOfActor(row));
+    let actor: NativeActor | null;
+    try {
+      actor = await native.get(refOfActor(row));
+    } catch (cause) {
+      // Before the project's Atespace is created, Substrate rejects GetActor with PermissionDenied.
+      if (!row.actorUID && cause instanceof SubstrateRPCError && cause.code === "PermissionDenied")
+        return null;
+      throw cause;
+    }
     if (row.actorUID && actor && actor.metadata.uid !== row.actorUID)
       throw new CommandError("unavailable", "The original native Actor is no longer available.");
     return actor;
@@ -274,7 +287,7 @@ export function createActorLifecycle(deps: {
       currentStaging?: boolean,
       configuration = installation,
     ) {
-      let actor = await readActor(row);
+      let actor = !row.actorUID && template ? null : await readActor(row);
       if (!actor && row.actorUID)
         throw new CommandError("unavailable", "The original native Actor is no longer available.");
       if (!actor) {
