@@ -10,9 +10,8 @@ const strip = (s: string) =>
 const isTestOrGen = (f: string) =>
   /\.(?:test|spec)\.[cm]?tsx?$|(?:\.generated|routeTree\.gen)\.ts$/.test(f);
 const isBrowserApp = (f: string) =>
-  !f.endsWith("/worker-state.ts") &&
   f !== "apps/kabiro/src/shared/singleflight.ts" &&
-  /\.tsx$|^apps\/kabiro\/src\/(?:app\/(?:ui|desktop|navigation|realtime)|planning\/editor|shared)\/|(?:-state|-client|\/client|\/voice-recorder|\/mention-text)\.ts$/.test(
+  /\.tsx$|^apps\/kabiro\/src\/(?:app\/(?:ui|desktop|navigation|realtime)|coding\/ide|planning\/editor|shared)\/|(?:-state|-client|\/client|\/voice-recorder|\/mention-text|\/knowledge\/(?:state|draft)|\/attachments\/composer)\.ts$/.test(
     f,
   );
 const allowedPlaywright = new Set(["test/integration/starter-preview-auth.test.ts"]);

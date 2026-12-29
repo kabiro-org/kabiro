@@ -149,6 +149,9 @@ test(
             connect(workG.accessToken),
             connect(readG.accessToken),
           ]);
+          const { tools } = await readC.listTools();
+          const ticketTool = tools.find((t) => t.name === "ticket");
+          expect(JSON.stringify(ticketTool?.inputSchema)).toContain('"saveRequirements"');
           expect(
             (
               await readC.callTool({

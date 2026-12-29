@@ -10,7 +10,7 @@ const testMod = /\.(?:test|spec)\.[cm]?tsx?$/;
 const domain = /^packages\/domain\/src\//;
 const product = /^(?:apps\/kabiro\/src\/|packages\/[^/]+\/src\/|templates\/starter-app\/src\/)/;
 const browserEntry =
-  /^(?:apps\/kabiro\/src\/(?:.*\.tsx$|(?:app\/(?:desktop|ui|navigation)|shared)\/|[^/]+\/[^/]+\/(?:contracts|client)\.[cm]?ts$|.*-client\.[cm]?ts$)|templates\/starter-app\/src\/(?:.*\.tsx$|base\.ts$))/;
+  /^(?:apps\/kabiro\/src\/(?:.*\.tsx$|(?:app\/(?:desktop|ui|navigation|realtime)|coding\/ide|planning\/editor|shared)\/|[^/]+\/[^/]+\/(?:contracts|client)\.[cm]?ts$|.*-(?:client|state)\.[cm]?ts$|planning\/knowledge\/(?:state|draft)\.[cm]?ts$|planning\/attachments\/(?:composer|mention-text)\.[cm]?ts$|integrations\/voice\/voice-recorder\.[cm]?ts$)|templates\/starter-app\/src\/(?:.*\.tsx$|base\.ts$))/;
 const domainLibs = new Set(["zod", "diff", "node:crypto", "node:path"]);
 const nodeLibs = new Set(builtinModules.map((n) => n.replace(/^node:/, "")));
 const serverLibsRe =

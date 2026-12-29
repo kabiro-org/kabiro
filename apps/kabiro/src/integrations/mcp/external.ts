@@ -526,23 +526,23 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
         { name: "kabiro", version: "2.0.0" },
         { instructions: INSTRUCTIONS },
       );
-      const reg = <T extends z.ZodType>(
+      const reg = <O>(
         name: string,
         description: string,
-        schema: T,
+        schema: z.ZodType<O>,
         readOnlyHint: boolean,
-        run: (args: z.output<T>) => Promise<unknown>,
+        run: (args: O) => Promise<unknown>,
       ) =>
         server.registerTool(
           name,
-          { description, inputSchema: z.looseObject({}), annotations: { readOnlyHint } },
-          async (raw) => {
+          { description, inputSchema: schema, annotations: { readOnlyHint } },
+          async (args) => {
             try {
               return {
                 content: [
                   {
                     type: "text" as const,
-                    text: JSON.stringify((await run(schema.parse(raw ?? {}))) ?? null),
+                    text: JSON.stringify((await run(args)) ?? null),
                   },
                 ],
               };
