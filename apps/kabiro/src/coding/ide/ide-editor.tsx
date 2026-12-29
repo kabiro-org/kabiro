@@ -27,8 +27,6 @@ import { detectLanguage, imageMimeType, isMarkdownPath, isSvgPath } from "./ide-
 import { toWorkspaceURI } from "./ide-lsp";
 import { defineKabiroMonacoThemes, monacoThemeName } from "./ide-theme";
 
-const applyingExternalURIs = new Set<string>();
-const modelListenerAttached = new WeakSet<MonacoNS.editor.ITextModel>();
 const activeDiffEditors = new Set<MonacoNS.editor.IStandaloneDiffEditor>();
 const TAB_DRAG_MIME = "application/x-kabiro-ide-tab";
 
@@ -61,23 +59,6 @@ const detachFromDiff = (model: MonacoNS.editor.ITextModel) => {
 
 export const getWorkspaceModel = (m: typeof MonacoNS | undefined, wsID: string, path: string) =>
   m ? m.editor.getModel(m.Uri.parse(toWorkspaceURI(wsID, path))) : null;
-
-export function applyWorkspaceModelText(
-  m: typeof MonacoNS | undefined,
-  wsID: string,
-  path: string,
-  text: string,
-) {
-  const model = getWorkspaceModel(m, wsID, path);
-  if (!model || model.getValue() === text) return;
-  const uriStr = toWorkspaceURI(wsID, path);
-  applyingExternalURIs.add(uriStr);
-  try {
-    model.pushEditOperations([], [{ range: model.getFullModelRange(), text }], () => null);
-  } finally {
-    applyingExternalURIs.delete(uriStr);
-  }
-}
 
 export function disposeWorkspaceModel(m: typeof MonacoNS | undefined, wsID: string, path: string) {
   const model = getWorkspaceModel(m, wsID, path);
@@ -272,25 +253,6 @@ function MonacoEditorSurface(props: {
     () => Boolean(props.tab?.diffMode),
     (need) => need && !diffMounted() && setDiffMounted(true),
   );
-
-  const ensureModel = (m: typeof MonacoNS, tab: OpenEditorTab) => {
-    const uriStr = toWorkspaceURI(ide.client.workspaceID, tab.path);
-    const lang = detectLanguage(tab.path).monacoId;
-    const uri = m.Uri.parse(uriStr);
-    const model =
-      m.editor.getModel(uri) ?? m.editor.createModel(ide.getContent(tab.path), lang, uri);
-    if (model.getLanguageId() !== lang) m.editor.setModelLanguage(model, lang);
-    if (!modelListenerAttached.has(model)) {
-      modelListenerAttached.add(model);
-      const boundPath = tab.path;
-      const sub = model.onDidChangeContent((ev) => {
-        if (!applyingExternalURIs.has(uriStr))
-          ide.onContentChange(boundPath, model.getValue(), ev.changes);
-      });
-      model.onWillDispose(() => sub.dispose());
-    }
-    return model;
-  };
 
   createChangeEffect(
     () => ({ m: ide.monaco(), theme: ide.theme(), themeRev: ide.state.themeRevision }),
@@ -538,7 +500,7 @@ function MonacoEditorSurface(props: {
         viewStates.set(activeTabId, editor.saveViewState());
       activeTabId = tab.id;
       activePath = tab.path;
-      const liveModel = tab.kind === "file" ? ensureModel(m, tab) : undefined;
+      const liveModel = tab.kind === "file" ? ide.ensureModel(tab.path) : undefined;
       if (tab.diffMode && dReady) bindDiffTab(m, tab, liveModel);
       else if (!tab.diffMode && liveModel && codeReady) bindCodeTab(m, tab, liveModel);
       if (pendingJump?.tabId === tab.id && reveal(activeEd(), pendingJump.line, pendingJump.column))

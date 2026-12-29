@@ -10,7 +10,7 @@ import {
   type OpenEditorTab,
   useIDE,
 } from "./ide-chrome";
-import { baseName, type WorkspaceGitStatus, type WorkspaceIDEClient } from "./ide-client";
+import { baseName, type WorkspaceIDEClient } from "./ide-client";
 import type { IDECommandAction } from "./ide-quick-open";
 
 export type DiffPayload = {
@@ -124,19 +124,6 @@ export const clearDiff = (tab: OpenEditorTab): OpenEditorTab => ({
   diffMode: false,
   diffReadOnly: false,
   diffModified: undefined,
-});
-
-export const mergeFastGit = (
-  prev: WorkspaceGitStatus | undefined,
-  next: WorkspaceGitStatus,
-): WorkspaceGitStatus => ({
-  ...next,
-  ...(next.stashCount === undefined && prev?.stashCount !== undefined
-    ? { stashCount: prev.stashCount }
-    : {}),
-  ...(!next.branches && prev?.branches ? { branches: prev.branches } : {}),
-  ...(!next.baseFiles && prev?.baseFiles ? { baseFiles: prev.baseFiles } : {}),
-  ...(!next.commits && prev?.commits ? { commits: prev.commits } : {}),
 });
 
 export function buildIDECommands(opts: {
@@ -367,7 +354,7 @@ export function IDEStatusBar(props: {
           <span class={`size-1.5 rounded-full ${props.writerBadge.dot}`} />
           <span class="hidden sm:inline">{props.writerBadge.label}</span>
         </span>
-        <Show when={ide.state.gitStatus?.branch}>
+        <Show when={ide.gitStatus()?.branch}>
           {(br) => (
             <IDETinyBtn
               tip={t("workspace.ideSourceControl")}
@@ -376,11 +363,11 @@ export function IDEStatusBar(props: {
             >
               <Icon name="git-branch" />
               <span class="truncate">{br()}</span>
-              <Show when={(ide.state.gitStatus?.ahead ?? 0) > 0}>
-                <span class="text-river-deep">↑{ide.state.gitStatus?.ahead}</span>
+              <Show when={(ide.gitStatus()?.ahead ?? 0) > 0}>
+                <span class="text-river-deep">↑{ide.gitStatus()?.ahead}</span>
               </Show>
-              <Show when={(ide.state.gitStatus?.behind ?? 0) > 0}>
-                <span class="text-warning">↓{ide.state.gitStatus?.behind}</span>
+              <Show when={(ide.gitStatus()?.behind ?? 0) > 0}>
+                <span class="text-warning">↓{ide.gitStatus()?.behind}</span>
               </Show>
             </IDETinyBtn>
           )}

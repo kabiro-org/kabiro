@@ -1,4 +1,7 @@
 import { diffLines } from "diff";
+import { nextReconnectDelayMs } from "../../app/realtime/reads";
+import { APIRequestError } from "../../shared/api-client";
+import { plainErrorMessage } from "../../shared/command-error";
 
 export type GitGutterHunks = {
   readonly added: readonly (readonly [start: number, end: number])[];
@@ -78,15 +81,6 @@ export type RuntimeProcess = {
   readonly startedAt?: string | undefined;
   readonly exitCode?: number | undefined;
 };
-
-export class IDERequestError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 const MAX_PROCESS_OUTPUT = 32 << 10;
 const dec = new TextDecoder();
@@ -214,65 +208,65 @@ export function applyProcessEvent(
   return idx >= 0 ? current.map((p, i) => (i === idx ? next : p)) : [...current, next].slice(0, 16);
 }
 
-async function readErrorText(res: Response, fallback: string) {
-  const p = (await res.json().catch(() => null)) as { error?: unknown } | null;
-  return typeof p?.error === "string" && p.error.trim() ? p.error.trim() : fallback;
-}
-
-async function reqJSON<T>(
-  method: "GET" | "POST",
+// Source bytes, workspace Git and Actor runtime are native protocols, not RPC procedures.
+async function workspaceRequest(
   url: string,
-  body?: unknown,
-  signal?: AbortSignal,
-): Promise<T> {
+  options: RequestInit,
+  fallback?: (status: number) => string,
+): Promise<Response> {
   const res = await fetch(url, {
-    method,
     credentials: "same-origin",
     cache: "no-store",
-    ...(method === "POST" ? { headers: { "content-type": "application/json" } } : {}),
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    ...(signal ? { signal } : {}),
+    ...options,
   });
-  if (!res.ok)
-    throw new IDERequestError(
+  if (!res.ok && res.status !== 304) {
+    const p = (await res.json().catch(() => null)) as { error?: unknown } | null;
+    throw new APIRequestError(
       res.status,
-      await readErrorText(res, `Workspace request failed (${res.status})`),
+      plainErrorMessage(
+        typeof p?.error === "string" && p.error.trim()
+          ? p.error
+          : (fallback?.(res.status) ?? `Workspace request failed (${res.status})`),
+      ),
     );
-  return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
+  }
+  return res;
 }
 
-function openReconnectingSSE(
+function openWorkspaceStream(
   url: string,
-  bind: (src: EventSource, reset: () => void) => void,
-  opts?: { maxDelayMs?: number; maxPower?: number; onDisconnect?: () => void },
-): () => void {
-  let [closed, attempt] = [false, 0];
-  let es: EventSource | undefined;
+  bind: (source: EventSource) => void,
+  onDisconnect?: () => void,
+) {
+  let closed = false;
+  let delay = 500;
+  let source: EventSource;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const connect = () => {
-    if (closed) return;
-    const src = new EventSource(url, { withCredentials: true });
-    es = src;
-    bind(src, () => {
-      attempt = 0;
+    const current = new EventSource(url, { withCredentials: true });
+    source = current;
+    bind(current);
+    current.addEventListener("open", () => {
+      delay = 500;
     });
-    src.onerror = () => {
-      src.close();
-      if (closed || es !== src) return;
-      es = undefined;
-      opts?.onDisconnect?.();
-      timer = setTimeout(
-        connect,
-        Math.min(opts?.maxDelayMs ?? 15_000, 1_000 * 2 ** Math.min(attempt++, opts?.maxPower ?? 4)),
-      );
+    current.onerror = () => {
+      if (closed || source !== current) return;
+      onDisconnect?.();
+      // CONNECTING already retries natively. HTTP failures close the stream permanently.
+      if (current.readyState !== EventSource.CLOSED || timer !== undefined) return;
+      const next = nextReconnectDelayMs(delay);
+      delay = next.nextBaseMs;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!closed) connect();
+      }, next.delayMs);
     };
   };
   connect();
   return () => {
     closed = true;
     clearTimeout(timer);
-    es?.close();
-    es = undefined;
+    source.close();
   };
 }
 
@@ -297,16 +291,23 @@ function parseProcessSSE(cur: RuntimeProcess[], raw: string): RuntimeProcess[] |
 
 export function createWorkspaceIDEClient(workspaceID: string) {
   const base = `/api/workspaces/${encodeURIComponent(workspaceID)}`;
+  const json = async <T>(p: string, options: RequestInit): Promise<T> => {
+    const res = await workspaceRequest(`${base}${p}`, options);
+    return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
+  };
   const post = <T>(p: string, body?: unknown, signal?: AbortSignal) =>
-    reqJSON<T>("POST", `${base}${p}`, body, signal);
+    json<T>(p, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      ...(signal ? { signal } : {}),
+    });
   const wsURL = (p: string) =>
     `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${base}${p}`;
 
   const readFileBytes = async (path: string, signal?: AbortSignal, ifNoneMatch?: string) => {
-    const res = await fetch(`${base}/source/read`, {
+    const res = await workspaceRequest(`${base}/source/read`, {
       method: "POST",
-      credentials: "same-origin",
-      cache: "no-store",
       headers: {
         "x-kabiro-source-path": encodeURIComponent(normalizePath(path)),
         ...(ifNoneMatch ? { "if-none-match": ifNoneMatch } : {}),
@@ -319,11 +320,6 @@ export function createWorkspaceIDEClient(workspaceID: string) {
         version: res.headers.get("x-kabiro-source-version") ?? ifNoneMatch ?? "",
         notModified: true,
       };
-    if (!res.ok)
-      throw new IDERequestError(
-        res.status,
-        await readErrorText(res, "Could not read workspace file."),
-      );
     return {
       buffer: await res.arrayBuffer(),
       version: res.headers.get("x-kabiro-source-version") ?? "",
@@ -371,27 +367,22 @@ export function createWorkspaceIDEClient(workspaceID: string) {
       version = "",
       signal?: AbortSignal,
     ) => {
-      const res = await fetch(`${base}/source/write`, {
-        method: "POST",
-        credentials: "same-origin",
-        cache: "no-store",
-        headers: {
-          "x-kabiro-source-path": encodeURIComponent(normalizePath(path)),
-          ...(version ? { "x-kabiro-source-version": version } : {}),
+      const res = await workspaceRequest(
+        `${base}/source/write`,
+        {
+          method: "POST",
+          headers: {
+            "x-kabiro-source-path": encodeURIComponent(normalizePath(path)),
+            ...(version ? { "x-kabiro-source-version": version } : {}),
+          },
+          body: typeof content === "string" ? enc.encode(content) : content,
+          ...(signal ? { signal } : {}),
         },
-        body: typeof content === "string" ? enc.encode(content) : content,
-        ...(signal ? { signal } : {}),
-      });
-      if (!res.ok)
-        throw new IDERequestError(
-          res.status,
-          await readErrorText(
-            res,
-            res.status === 409
-              ? "File changed on disk. Keep your edits and reload or overwrite."
-              : "Could not save file.",
-          ),
-        );
+        (status) =>
+          status === 409
+            ? "File changed on disk. Keep your edits and reload or overwrite."
+            : "Could not save file.",
+      );
       return { version: ((await res.json()) as { version?: string }).version ?? "" };
     },
     mkdir: (path: string) => post<void>("/source/mkdir", { path: normalizePath(path) }),
@@ -421,18 +412,20 @@ export function createWorkspaceIDEClient(workspaceID: string) {
         signal,
       ),
     watchFiles: (onChange: (ev: SourceChange) => void) =>
-      openReconnectingSSE(`${base}/source/events`, (src, reset) => {
+      openWorkspaceStream(`${base}/source/events`, (src) => {
+        src.onopen = () => onChange({ path: "", kind: "resync" });
         for (const kind of ["added", "updated", "deleted", "resync"] as const)
           src.addEventListener(kind, (ev) => {
-            reset();
             try {
-              const p = JSON.parse((ev as MessageEvent<string>).data) as { path?: string };
-              onChange({ path: normalizePath(p.path ?? ""), kind });
+              const p = JSON.parse((ev as MessageEvent<string>).data) as {
+                path?: string;
+                isDir?: boolean;
+              };
+              onChange({ ...p, path: normalizePath(p.path ?? ""), kind });
             } catch {}
           });
       }),
-    gitStatus: (skipEnrich = false, signal?: AbortSignal) =>
-      post<WorkspaceGitStatus>("/git/status", { skipEnrich }, signal),
+    gitStatus: (signal?: AbortSignal) => post<WorkspaceGitStatus>("/git/status", {}, signal),
     gitShow: (path: string, ref = "HEAD") =>
       post<{ path: string; ref: string; content: string; exists?: boolean }>("/git/show", {
         path: normalizePath(path),
@@ -463,11 +456,10 @@ export function createWorkspaceIDEClient(workspaceID: string) {
         targetBranch?: string;
         expectedHead?: string;
         allowDefaultBranch?: boolean;
-        skipEnrich?: boolean;
       } = {},
     ) => post<WorkspaceGitStatus>(`/git/${action}`, { commandID: crypto.randomUUID(), ...input }),
     getRuntime: (signal?: AbortSignal) =>
-      reqJSON<WorkspaceRuntimeContext>("GET", `${base}/runtime`, undefined, signal),
+      json<WorkspaceRuntimeContext>("/runtime", { method: "GET", ...(signal ? { signal } : {}) }),
     ensureRuntime: (signal?: AbortSignal) =>
       post<WorkspaceRuntimeContext>("/runtime/ensure", undefined, signal),
     processAction: (proc: string, action: "start" | "stop" | "restart") =>
@@ -488,11 +480,10 @@ export function createWorkspaceIDEClient(workspaceID: string) {
       onStatus?: (msg: string | null) => void,
     ) => {
       let cur: RuntimeProcess[] = [];
-      return openReconnectingSSE(
+      return openWorkspaceStream(
         `${base}/runtime/processes/events`,
-        (src, reset) => {
+        (src) => {
           src.onmessage = (ev: MessageEvent<string>) => {
-            reset();
             onStatus?.(null);
             try {
               const next = parseProcessSSE(cur, ev.data);
@@ -503,11 +494,7 @@ export function createWorkspaceIDEClient(workspaceID: string) {
             } catch {}
           };
         },
-        {
-          maxDelayMs: 10_000,
-          maxPower: 3,
-          onDisconnect: () => onStatus?.("Reconnecting to workspace services…"),
-        },
+        () => onStatus?.("Reconnecting to workspace services…"),
       );
     },
   };

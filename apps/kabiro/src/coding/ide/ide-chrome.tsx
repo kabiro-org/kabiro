@@ -8,11 +8,12 @@ import { Icon, type IconName } from "../../app/ui/icon";
 import type {
   GitGutterHunks,
   RuntimeProcess,
+  SourceEntry,
   WorkspaceGitStatus,
   WorkspaceIDEClient,
 } from "./ide-client";
 import type { ConsoleTab } from "./ide-console";
-import type { IDEDiagnostic, LspTextChange } from "./ide-lsp";
+import type { IDEDiagnostic } from "./ide-lsp";
 import type { QuickOpenMode } from "./ide-quick-open";
 import type { IDEThemeMode } from "./ide-theme";
 
@@ -73,13 +74,11 @@ export type IDEWorkspaceState = {
   mruPaths: string[];
   gutterHunks: Record<string, GitGutterHunks>;
   packageScripts: Record<string, string>;
+  directoryEntries: Record<string, SourceEntry[]>;
   cursor: {
     readonly line: number;
     readonly column: number;
   };
-  allFiles: string[];
-  filesTruncated: boolean;
-  gitStatus: WorkspaceGitStatus | undefined;
   processes: RuntimeProcess[];
   processStatus: string | null;
   diagnostics: IDEDiagnostic[];
@@ -108,7 +107,11 @@ export type IDEContextValue = {
   readonly theme: () => IDEThemeMode;
   readonly canWrite: () => boolean;
   readonly runtimeReady: () => boolean;
-  readonly setGitStatus: (next: WorkspaceGitStatus, fast?: boolean) => void;
+  readonly gitStatus: () => WorkspaceGitStatus | undefined;
+  readonly refreshGit: () => Promise<void>;
+  readonly mutateGit: WorkspaceIDEClient["gitMutate"];
+  readonly ensureModel: (path: string) => MonacoNS.editor.ITextModel | undefined;
+  readonly loadDirectory: (path: string) => Promise<SourceEntry[]>;
   readonly gitModifiedPaths: () => ReadonlySet<string>;
   readonly dirtyPaths: () => ReadonlySet<string>;
   readonly activePath: () => string | undefined;
@@ -143,11 +146,6 @@ export type IDEContextValue = {
   readonly reorderTab: (pane: "primary" | "secondary", fromTabId: string, toTabId: string) => void;
   readonly toggleSplit: () => void;
   readonly toggleDiff: (tabId: string) => Promise<void>;
-  readonly onContentChange: (
-    path: string,
-    value: string,
-    changes?: readonly LspTextChange[],
-  ) => void;
   readonly saveFile: (path: string, forceOverwrite?: boolean) => Promise<boolean>;
   readonly reloadFile: (path: string) => Promise<void>;
   readonly setSelectionText: (text: string) => void;

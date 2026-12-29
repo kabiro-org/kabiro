@@ -67,7 +67,7 @@ type LspIncrementalChange = { range: LspRange; text: string };
 type DocEntry = {
   version: number;
   languageId: string;
-  text: string;
+  path: string;
   opened?: boolean;
   pendingChanges?: LspIncrementalChange[] | null | undefined;
   timer?: ReturnType<typeof setTimeout> | undefined;
@@ -261,6 +261,7 @@ class LanguageConnection {
     readonly lspId: string,
     private readonly wsID: string,
     private readonly socketURL: string,
+    private readonly getContent: (path: string) => string,
     private readonly onDiags: (path: string, diags: IDEDiagnostic[]) => void,
     private readonly onState: (id: string, st: LspStatus) => void,
   ) {}
@@ -280,7 +281,12 @@ class LanguageConnection {
     doc.opened = true;
     doc.pendingChanges = undefined;
     this.notify("textDocument/didOpen", {
-      textDocument: { uri, version: doc.version, languageId: doc.languageId, text: doc.text },
+      textDocument: {
+        uri,
+        version: doc.version,
+        languageId: doc.languageId,
+        text: this.getContent(doc.path),
+      },
     });
   }
 
@@ -288,7 +294,7 @@ class LanguageConnection {
     const changes =
       this.incrementalSync && doc.pendingChanges?.length
         ? doc.pendingChanges
-        : [{ text: doc.text }];
+        : [{ text: this.getContent(doc.path) }];
     doc.pendingChanges = undefined;
     this.notify("textDocument/didChange", {
       textDocument: { uri, version: doc.version },
@@ -443,14 +449,14 @@ class LanguageConnection {
     if (doc.opened) this.sendChange(uri, doc);
   }
 
-  async syncOpen(path: string, languageId: string, text: string) {
+  async syncOpen(path: string, languageId: string) {
     if (this.closed || this.permUnavail) return;
     const uri = toWorkspaceURI(this.wsID, path);
     const prev = this.docs.get(uri);
     this.docs.set(uri, {
       version: (prev?.version ?? 0) + 1,
       languageId,
-      text,
+      path,
       opened: Boolean(prev?.opened),
     });
     if (!(await this.ensureReady())) return;
@@ -461,12 +467,11 @@ class LanguageConnection {
     } else this.sendOpen(uri, cur);
   }
 
-  syncChange(path: string, text: string, changes?: readonly LspTextChange[]) {
+  syncChange(path: string, changes?: readonly LspTextChange[]) {
     const uri = toWorkspaceURI(this.wsID, path);
     const doc = this.docs.get(uri);
     if (!doc) return;
     doc.version += 1;
-    doc.text = text;
     if (this.incrementalSync && changes?.length && doc.pendingChanges !== null) {
       doc.pendingChanges ??= [];
       for (const ch of changes)
@@ -513,6 +518,7 @@ class LanguageConnection {
 export function createIDELspManager(options: {
   monaco: typeof monaco;
   client: WorkspaceIDEClient;
+  getContent: (path: string) => string;
   onDiagnosticsChange: (all: IDEDiagnostic[]) => void;
   onStatusChange: (statuses: Record<string, LspStatus>) => void;
   onOpenLocation: (path: string, line: number, column: number) => void;
@@ -763,13 +769,7 @@ export function createIDELspManager(options: {
   };
 
   return {
-    openDocument(
-      path: string,
-      monacoId: string,
-      lspId: string | undefined,
-      content: string,
-      lspLang?: string,
-    ) {
+    openDocument(path: string, monacoId: string, lspId: string | undefined, lspLang?: string) {
       if (!lspId) return;
       ensureProviders(monacoId, lspId);
       let conn = connections.get(lspId);
@@ -778,6 +778,7 @@ export function createIDELspManager(options: {
           lspId,
           client.workspaceID,
           client.languageSocketURL(lspId),
+          options.getContent,
           applyMarkers,
           (id, st) => {
             statuses[id] = st;
@@ -786,16 +787,12 @@ export function createIDELspManager(options: {
         );
         connections.set(lspId, conn);
       }
-      void conn.syncOpen(path, lspLang ?? monacoId, content);
+      void conn.syncOpen(path, lspLang ?? monacoId);
       const existing = diagsByPath.get(path);
       if (existing) applyMarkers(path, existing);
     },
-    changeDocument: (
-      path: string,
-      lspId: string | undefined,
-      content: string,
-      changes?: readonly LspTextChange[],
-    ) => lspId && connections.get(lspId)?.syncChange(path, content, changes),
+    changeDocument: (path: string, lspId: string | undefined, changes?: readonly LspTextChange[]) =>
+      lspId && connections.get(lspId)?.syncChange(path, changes),
     saveDocument: (path: string, lspId: string | undefined) =>
       lspId && connections.get(lspId)?.syncSave(path),
     closeDocument(path: string, lspId: string | undefined) {

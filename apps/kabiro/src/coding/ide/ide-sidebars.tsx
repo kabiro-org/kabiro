@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
@@ -9,16 +10,9 @@ import { ChoiceSelect } from "../../app/ui/select";
 import { createChangeEffect } from "../../shared/change-effect";
 import { runBounded } from "../../shared/run-bounded";
 import { IDEIconBtn, IDEPanelHeader, IDETinyBtn, InlineConfirm, useIDE } from "./ide-chrome";
-import {
-  baseName,
-  parentDir,
-  type SearchFileResult,
-  type WorkspaceGitFile,
-  type WorkspaceIDEClient,
-} from "./ide-client";
+import { baseName, parentDir, type WorkspaceGitFile, type WorkspaceIDEClient } from "./ide-client";
 
 const COMMIT_MSG_MAX = 2000;
-const FAST_GIT = new Set(["stage", "unstage", "discard"]);
 const CONFLICTS = new Set(["UU", "AA", "DD", "AU", "UA", "DU", "UD"]);
 
 function renderHighlight(lineText: string, charOneBased: number, length: number) {
@@ -50,20 +44,27 @@ export function IDESearchSidebar() {
   const [include, setInclude] = createSignal("");
   const [exclude, setExclude] = createSignal("");
   const [collapsed, setCollapsed] = createSignal<Record<string, boolean>>({});
-  const [results, setResults] = createSignal<SearchFileResult[]>([]);
-  const [truncated, setTruncated] = createSignal(false);
-  const [searching, setSearching] = createSignal(false);
   const [replacing, setReplacing] = createSignal(false);
   const [confirmReplaceAll, setConfirmReplaceAll] = createSignal(false);
-  const [hasSearched, setHasSearched] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const [searchRequest, setSearchRequest] = createSignal<{
+    input: Parameters<WorkspaceIDEClient["search"]>[0];
+    seq: number;
+  }>();
+  let searchSeq = 0;
+  const searchRead = createAsyncRead({
+    scope: searchRequest,
+    fetch: ({ input }, signal) => ide.client.search(input, signal),
+    fallbackError: "Search failed.",
+  });
+  const results = () => searchRead.data()?.results ?? [];
+  const truncated = () => searchRead.data()?.truncated ?? false;
+  const searching = searchRead.loading;
+  const error = searchRead.error;
   let inputEl: HTMLInputElement | undefined;
-  let abort: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   onCleanup(() => {
     clearTimeout(timer);
-    abort?.abort();
   });
 
   createChangeEffect(
@@ -85,51 +86,32 @@ export function IDESearchSidebar() {
     timer = setTimeout(() => void runSearch(), 240);
   };
 
-  async function runSearch() {
+  function runSearch() {
     clearTimeout(timer);
     setConfirmReplaceAll(false);
     const q = query().trim();
-    abort?.abort();
     if (!q) {
-      setResults([]);
-      setTruncated(false);
-      setHasSearched(false);
-      setError("");
+      setSearchRequest(undefined);
       return;
     }
-    const ctrl = new AbortController();
-    abort = ctrl;
-    setSearching(true);
-    setHasSearched(true);
-    setError("");
     const split = (s: string) =>
       s
         .split(",")
         .map((x) => x.trim())
         .filter(Boolean);
     const [inc, exc] = [split(include()), split(exclude())];
-    try {
-      const res = await ide.client.search(
-        {
-          query: q,
-          matchCase: matchCase(),
-          wholeWord: wholeWord(),
-          regex: regex(),
-          ...(inc.length ? { include: inc } : {}),
-          ...(exc.length ? { exclude: exc } : {}),
-          maxResults: 200,
-        },
-        ctrl.signal,
-      );
-      if (!ctrl.signal.aborted) {
-        setResults(res.results ?? []);
-        setTruncated(Boolean(res.truncated));
-      }
-    } catch (c) {
-      if (!ctrl.signal.aborted) setError(c instanceof Error ? c.message : "Search failed.");
-    } finally {
-      if (abort === ctrl) setSearching(false);
-    }
+    setSearchRequest({
+      seq: ++searchSeq,
+      input: {
+        query: q,
+        matchCase: matchCase(),
+        wholeWord: wholeWord(),
+        regex: regex(),
+        ...(inc.length ? { include: inc } : {}),
+        ...(exc.length ? { exclude: exc } : {}),
+        maxResults: 200,
+      },
+    });
   }
 
   const buildReplaceRegex = (q: string) => {
@@ -336,7 +318,7 @@ export function IDESearchSidebar() {
           {(err) => <p class="m-0 px-3 py-2 text-xs text-danger">{err()}</p>}
         </Show>
         <Show
-          when={!searching() && !error() && hasSearched() && query().trim() && !results().length}
+          when={!searching() && !error() && searchRequest() && query().trim() && !results().length}
         >
           <p class="m-0 px-3 py-2 text-xs text-ink-faint">No matches found.</p>
         </Show>
@@ -484,7 +466,7 @@ function GitFileRow(props: {
 
 export function IDEGitSidebar() {
   const ide = useIDE();
-  const status = () => ide.state.gitStatus;
+  const status = ide.gitStatus;
   const [commitMsg, setCommitMsg] = createSignal("");
   const [amendMode, setAmendMode] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
@@ -531,23 +513,12 @@ export function IDEGitSidebar() {
     if (busy() || !ide.canWrite()) return false;
     setBusy(true);
     try {
-      const fast = FAST_GIT.has(action);
-      const head = status()?.head;
-      const next = await ide.client.gitMutate(action, {
-        ...(head ? { expectedHead: head } : {}),
-        ...(fast ? { skipEnrich: true } : {}),
-        ...input,
-      });
-      ide.setGitStatus(next, fast);
+      await ide.mutateGit(action, input);
       if (notice) ide.showNotice(notice, "success");
       return true;
     } catch (c) {
       ide.showNotice(c instanceof Error ? c.message : `Git ${action} failed.`, "error");
-      if (action === "stash-pop")
-        void ide.client
-          .gitStatus(false)
-          .then((st) => ide.setGitStatus(st, false))
-          .catch(() => {});
+      if (action === "stash-pop") void ide.refreshGit();
       return false;
     } finally {
       setBusy(false);
@@ -622,17 +593,7 @@ export function IDEGitSidebar() {
             <IDEIconBtn
               icon="refresh"
               label="Refresh Git status"
-              onClick={() =>
-                void ide.client
-                  .gitStatus(false)
-                  .then((st) => ide.setGitStatus(st, false))
-                  .catch((c) =>
-                    ide.showNotice(
-                      c instanceof Error ? c.message : "Could not refresh Git status.",
-                      "error",
-                    ),
-                  )
-              }
+              onClick={() => void ide.refreshGit()}
             />
           </>
         }

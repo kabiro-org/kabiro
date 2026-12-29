@@ -15,6 +15,7 @@ import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { resolvedTheme } from "../../app/ui/theme";
 import { notify } from "../../app/ui/toast";
+import { APIRequestError } from "../../shared/api-client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
@@ -30,15 +31,13 @@ import {
 import {
   computeGitGutterHunks,
   createWorkspaceIDEClient,
-  IDERequestError,
   normalizePath,
   type SourceChange,
-  type WorkspaceGitStatus,
+  type SourceEntry,
   type WorkspaceRuntimeContext,
 } from "../ide/ide-client";
 import { IDEConsoleDrawer } from "../ide/ide-console";
 import {
-  applyWorkspaceModelText,
   disposeAllWorkspaceModels,
   disposeWorkspaceModel,
   getWorkspaceModel,
@@ -46,7 +45,7 @@ import {
 } from "../ide/ide-editor";
 import { IDEExplorer } from "../ide/ide-explorer";
 import { detectLanguage } from "../ide/ide-languages";
-import { createIDELspManager, type IDELspManager } from "../ide/ide-lsp";
+import { createIDELspManager, type IDELspManager, toWorkspaceURI } from "../ide/ide-lsp";
 import { loadMonaco } from "../ide/ide-monaco";
 import { IDEQuickOpen, type QuickOpenMode } from "../ide/ide-quick-open";
 import { IDEGitSidebar, IDESearchSidebar } from "../ide/ide-sidebars";
@@ -59,7 +58,6 @@ import {
   type DiffPayload,
   EmptyIDEState,
   IDEStatusBar,
-  mergeFastGit,
   PREFS_KEY,
   ResizeHandle,
   readJSON,
@@ -182,10 +180,8 @@ function WorkspaceIDESession(
     mruPaths: [],
     gutterHunks: {},
     packageScripts: {},
+    directoryEntries: {},
     cursor: { line: 1, column: 1 },
-    allFiles: [],
-    filesTruncated: false,
-    gitStatus: undefined,
     processes: [],
     processStatus: null,
     diagnostics: [],
@@ -294,34 +290,103 @@ function WorkspaceIDESession(
   const isReady = () =>
     Boolean(runtimeCtx()?.state === "ready" && !runtimeRead.error() && !props.monacoError);
 
+  const filesRead = createAsyncRead({
+    scope: () => (isReady() ? c.workspaceID : undefined),
+    fetch: (_scope, signal) => c.listAllFiles(signal),
+    fallbackError: "Could not load workspace files.",
+  });
+  const allFiles = () => filesRead.data()?.files ?? [];
+  const gitRead = createAsyncRead({
+    scope: () => (isReady() ? c.workspaceID : undefined),
+    fetch: (_scope, signal) => c.gitStatus(signal),
+    fallbackError: "Could not refresh Git status.",
+  });
+  const gitStatus = gitRead.data;
+  const directoryReads = new Map<string, Promise<SourceEntry[]>>();
+  const loadDirectory = (rawPath: string) => {
+    const path = normalizePath(rawPath);
+    const pending = directoryReads.get(path);
+    if (pending) return pending;
+    const revision = state.refreshToken;
+    const request = c
+      .list(path)
+      .then((entries) => {
+        if (!rt.disposed && state.refreshToken === revision)
+          setState((s) => {
+            s.directoryEntries[path] = entries;
+          });
+        return entries;
+      })
+      .finally(() => {
+        if (directoryReads.get(path) === request) directoryReads.delete(path);
+      });
+    directoryReads.set(path, request);
+    return request;
+  };
+  const refreshGit = async () => {
+    await gitRead.reload();
+    if (gitRead.error()) showNotice(gitRead.error(), "error");
+  };
+  const mutateGit: typeof c.gitMutate = async (action, input) => {
+    const head = gitStatus()?.head;
+    const next = await c.gitMutate(action, {
+      ...(head ? { expectedHead: head } : {}),
+      ...input,
+    });
+    gitRead.mutate(next);
+    return next;
+  };
+
   const readBuffer = (path: string) =>
     getWorkspaceModel(props.monaco, c.workspaceID, path)?.getValue() ??
     docs.get(path)?.pending ??
     "";
+  const externalModels = new Set<MonacoNS.editor.ITextModel>();
+  const ensureModel = (path: string) => {
+    const m = props.monaco;
+    if (!m) return undefined;
+    const existing = getWorkspaceModel(m, c.workspaceID, path);
+    if (existing) return existing;
+    const doc = getDoc(path);
+    const model = m.editor.createModel(
+      doc.pending ?? "",
+      detectLanguage(path).monacoId,
+      m.Uri.parse(toWorkspaceURI(c.workspaceID, path)),
+    );
+    delete doc.pending;
+    const listener = model.onDidChangeContent((ev) => {
+      if (!externalModels.has(model)) handleContentChange(path, model.getValue(), ev.changes);
+    });
+    model.onWillDispose(() => listener.dispose());
+    return model;
+  };
   const setModelBuffer = (path: string, text: string) => {
-    if (getWorkspaceModel(props.monaco, c.workspaceID, path)) {
+    getDoc(path).pending = text;
+    const model = ensureModel(path);
+    if (model) {
       const d = docs.get(path);
       if (d) delete d.pending;
-      applyWorkspaceModelText(props.monaco, c.workspaceID, path, text);
-    } else getDoc(path).pending = text;
+      if (model.getValue() === text) return;
+      externalModels.add(model);
+      try {
+        model.pushEditOperations([], [{ range: model.getFullModelRange(), text }], () => null);
+      } finally {
+        externalModels.delete(model);
+      }
+    }
   };
   const clearPathTimers = (path: string) => {
     clearTimer(`save:${path}`);
     clearTimer(`gutter:${path}`);
   };
-  const openTabInLsp = (
-    mgr: IDELspManager | undefined,
-    path: string,
-    content: string,
-    filterLsp?: string,
-  ) => {
+  const openTabInLsp = (mgr: IDELspManager | undefined, path: string, filterLsp?: string) => {
     const l = detectLanguage(path);
     if (mgr && l.lspId && (!filterLsp || l.lspId === filterLsp))
-      mgr.openDocument(path, l.monacoId, l.lspId, content, l.lspLanguageId);
+      mgr.openDocument(path, l.monacoId, l.lspId, l.lspLanguageId);
   };
 
   const gitModifiedPaths = createMemo(
-    () => new Set((state.gitStatus?.files ?? []).map((f) => normalizePath(f.path))),
+    () => new Set((gitStatus()?.files ?? []).map((f) => normalizePath(f.path))),
   );
   const dirtyPaths = createMemo(
     () => new Set(state.tabs.filter((t) => t.kind === "file" && t.dirty).map((t) => t.path)),
@@ -367,7 +432,7 @@ function WorkspaceIDESession(
     () => state.processes.filter((p) => p.state === "failed").length,
   );
   const scriptRunner = createMemo<"bun" | "pnpm" | "yarn" | "npm">(() => {
-    const f = state.allFiles;
+    const f = allFiles();
     if (f.includes("bun.lock") || f.includes("bun.lockb")) return "bun";
     if (f.includes("pnpm-lock.yaml")) return "pnpm";
     if (f.includes("yarn.lock")) return "yarn";
@@ -383,28 +448,20 @@ function WorkspaceIDESession(
         label,
       });
   };
-  const setGitStatus = (next: WorkspaceGitStatus, fast = false) =>
-    setState((s) => {
-      s.gitStatus = fast ? mergeFastGit(s.gitStatus, next) : next;
-    });
   const updateTab = (id: string, fn: (tab: OpenEditorTab) => OpenEditorTab) =>
     setState((s) => {
       s.tabs = s.tabs.map((t) => (t.id === id ? fn(t) : t));
     });
 
-  const scheduleGitRefresh = (fast = false) =>
-    debounce("git", 200, () => {
-      void c
-        .gitStatus(fast)
-        .then((st) => !rt.disposed && setGitStatus(st, fast))
-        .catch(() => {});
-    });
+  const scheduleGitRefresh = () => debounce("git", 200, () => void gitRead.reload());
   const refreshFilesAndGit = () => {
-    void c
-      .listAllFiles()
-      .then((r) => !rt.disposed && patchState({ allFiles: r.files, filesTruncated: r.truncated }))
-      .catch(() => {});
-    scheduleGitRefresh(false);
+    directoryReads.clear();
+    setState((s) => {
+      s.directoryEntries = {};
+      s.refreshToken += 1;
+    });
+    void filesRead.reload();
+    scheduleGitRefresh();
   };
 
   async function refreshGutter(path: string) {
@@ -527,20 +584,19 @@ function WorkspaceIDESession(
   createChangeEffect(isReady, (ready) => {
     if (!ready) return;
     if (props.active && props.allowed && !props.monaco) props.onEnsureMonaco();
-    scheduleGitRefresh(false);
     setState((s) => {
       s.refreshToken += 1;
     });
     const bridge: IDECompanionBridge = {
       activeFile: activePath,
-      workspaceFiles: () => state.allFiles,
+      workspaceFiles: allFiles,
       openFile: (path, line, opts) =>
         void openFile(path, false, {
           ...(line !== undefined ? { line } : {}),
           ...(opts?.openDiff ? { openDiff: true } : {}),
         }),
       onAgentTurnComplete: () => {
-        scheduleGitRefresh(true);
+        scheduleGitRefresh();
         for (const tab of state.tabs)
           if (!tab.dirty && !tab.binary && !tab.loading && !tab.unloaded)
             void reloadFile(tab.path, true);
@@ -551,21 +607,20 @@ function WorkspaceIDESession(
       },
     };
     props.onRegisterBridge?.(bridge);
-    const ac = new AbortController();
-    void (async () => {
-      const listed = await c
-        .listAllFiles(ac.signal)
-        .catch(() => ({ files: [] as string[], truncated: false }));
-      if (ac.signal.aborted || rt.disposed) return;
-      patchState({ allFiles: listed.files, filesTruncated: listed.truncated });
-      void loadPackageScripts(listed.files);
-      await restoreInitialTabs(listed.files, listed.truncated, ac.signal);
-      if (!ac.signal.aborted && !rt.disposed) rt.tabsRestored = true;
-    })();
     return () => {
-      ac.abort();
       props.onRegisterBridge?.(undefined, bridge);
     };
+  });
+
+  createChangeEffect(filesRead.data, (listed) => {
+    if (!listed) return;
+    void loadPackageScripts(listed.files);
+    const ac = new AbortController();
+    if (!rt.tabsRestored)
+      void restoreInitialTabs(listed.files, listed.truncated, ac.signal).then(() => {
+        if (!ac.signal.aborted && !rt.disposed) rt.tabsRestored = true;
+      });
+    return () => ac.abort();
   });
 
   createChangeEffect(
@@ -679,30 +734,11 @@ function WorkspaceIDESession(
       Date.now() - (docs.get(ev.path)?.selfSavedAt ?? 0) < 3_000
     )
       return;
-    if (
-      ev.kind === "resync" ||
-      ((ev.kind === "added" || ev.kind === "deleted") && (!ev.path || state.filesTruncated))
-    ) {
+    if (ev.kind === "resync" || ev.kind === "added" || ev.kind === "deleted") {
       debounce("sse-tree", 250, () => {
-        setState((s) => {
-          s.refreshToken += 1;
-        });
         refreshFilesAndGit();
       });
-    } else if (ev.kind === "added" || ev.kind === "deleted") {
-      const target = ev.path as string;
-      setState((s) => {
-        s.refreshToken += 1;
-        if (ev.kind === "added") {
-          if (!ev.isDir && !s.allFiles.includes(target))
-            s.allFiles = [...s.allFiles, target].sort();
-        } else {
-          const prefix = `${target}/`;
-          s.allFiles = s.allFiles.filter((p) => p !== target && !p.startsWith(prefix));
-        }
-      });
-      scheduleGitRefresh(true);
-    } else scheduleGitRefresh(true);
+    } else scheduleGitRefresh();
     syncTabForFileEvent(ev);
   };
 
@@ -730,6 +766,7 @@ function WorkspaceIDESession(
       const localLsp = createIDELspManager({
         monaco: m,
         client: c,
+        getContent: readBuffer,
         onDiagnosticsChange: (diagnostics) => patchState({ diagnostics }),
         onStatusChange: (lspStatuses) => patchState({ lspStatuses }),
         onOpenLocation: (path, line, col) => void openFile(path, undefined, { line, column: col }),
@@ -737,7 +774,7 @@ function WorkspaceIDESession(
       rt.lsp = localLsp;
       for (const tab of state.tabs)
         if (tab.kind === "file" && !tab.binary && !tab.loading && !tab.unloaded)
-          openTabInLsp(localLsp, tab.path, readBuffer(tab.path));
+          openTabInLsp(localLsp, tab.path);
       return () => {
         localLsp.dispose();
         if (rt.lsp === localLsp) rt.lsp = undefined;
@@ -780,11 +817,11 @@ function WorkspaceIDESession(
       primary: state.primaryTabId,
       secondary: state.splitOpen ? state.secondaryTabId : undefined,
       activeFilePath: activeTab()?.kind === "file" ? activeTab()?.path : undefined,
-      head: state.gitStatus?.head,
+      head: gitStatus()?.head,
       mods: gitModifiedPaths(),
     }),
     ({ primary, secondary, activeFilePath }, prev) => {
-      if (state.gitStatus?.head !== prev?.head) gitHeadCache.clear();
+      if (gitStatus()?.head !== prev?.head) gitHeadCache.clear();
       if (activeFilePath && activeFilePath !== prev?.activeFilePath)
         setState((s) => {
           s.mruPaths = [activeFilePath, ...s.mruPaths.filter((p) => p !== activeFilePath)].slice(
@@ -832,7 +869,7 @@ function WorkspaceIDESession(
       .filter((t): t is OpenEditorTab => Boolean(t));
   };
   const loadDiff = (path: string, scope: DiffScope = "working", deleted = false) =>
-    resolveDiffPayload(c, path, scope, gitHeadCache, state.gitStatus?.baseSha, deleted);
+    resolveDiffPayload(c, path, scope, gitHeadCache, gitStatus()?.baseSha, deleted);
 
   function selectTargetPane(
     tabId: string,
@@ -932,7 +969,7 @@ function WorkspaceIDESession(
         return diff ? applyDiff(loaded, diff) : loaded;
       });
       if (!file.binary) {
-        openTabInLsp(rt.lsp, path, file.content);
+        openTabInLsp(rt.lsp, path);
         void refreshGutter(path);
       }
     } catch (cause) {
@@ -1022,7 +1059,7 @@ function WorkspaceIDESession(
         conflict: false,
         error: undefined,
       }));
-      rt.lsp?.changeDocument(path, detectLanguage(path).lspId, file.content);
+      rt.lsp?.changeDocument(path, detectLanguage(path).lspId);
       void refreshGutter(path);
     } catch (cause) {
       if (!onlyIfClean && !rt.disposed)
@@ -1076,7 +1113,7 @@ function WorkspaceIDESession(
         conflict: false,
       }));
       rt.lsp?.saveDocument(path, detectLanguage(path).lspId);
-      scheduleGitRefresh(true);
+      scheduleGitRefresh();
       void refreshGutter(path);
       return !stillDirty;
     } catch (cause) {
@@ -1085,7 +1122,7 @@ function WorkspaceIDESession(
       updateTab(path, (t) => ({
         ...t,
         saving: false,
-        conflict: cause instanceof IDERequestError && cause.status === 409,
+        conflict: cause instanceof APIRequestError && cause.status === 409,
         error: cause instanceof Error ? plainErrorMessage(cause.message) : "Could not save file.",
       }));
       return false;
@@ -1097,14 +1134,14 @@ function WorkspaceIDESession(
   function handleContentChange(
     path: string,
     value: string,
-    changes?: Parameters<NonNullable<typeof rt.lsp>["changeDocument"]>[3],
+    changes?: Parameters<NonNullable<typeof rt.lsp>["changeDocument"]>[2],
   ) {
     const d = getDoc(path);
     delete d.pending;
     const isDirty = value !== d.saved;
     const existing = findTab(path);
     if (existing && existing.dirty !== isDirty) updateTab(path, (t) => ({ ...t, dirty: isDirty }));
-    rt.lsp?.changeDocument(path, detectLanguage(path).lspId, value, changes);
+    rt.lsp?.changeDocument(path, detectLanguage(path).lspId, changes);
     const cachedHead = gitHeadCache.get(path);
     if (cachedHead !== undefined) {
       debounce(`gutter:${path}`, 400, () => {
@@ -1220,7 +1257,7 @@ function WorkspaceIDESession(
       paneHandles.primary?.evictViewState(tab.id);
       paneHandles.secondary?.evictViewState(tab.id);
       clearPathTimers(tab.path);
-      if (!tab.binary && !tab.loading) openTabInLsp(rt.lsp, renamed, content);
+      if (!tab.binary && !tab.loading) openTabInLsp(rt.lsp, renamed);
     }
     setState((s) => {
       s.tabs = s.tabs.map((t) =>
@@ -1349,7 +1386,7 @@ function WorkspaceIDESession(
     rt.lsp.restart(lspId);
     for (const tab of state.tabs)
       if (tab.kind === "file" && !tab.binary && !tab.loading && !tab.unloaded)
-        openTabInLsp(rt.lsp, tab.path, readBuffer(tab.path), lspId);
+        openTabInLsp(rt.lsp, tab.path, lspId);
     showNotice(lspId ? `Restarted ${lspId} language server.` : "Restarted language servers.");
   };
   const activeLang = () => (activePath() ? detectLanguage(activePath() as string) : undefined);
@@ -1380,10 +1417,8 @@ function WorkspaceIDESession(
       toggleConsole,
       gitFetch: () => {
         if (!canWrite()) return;
-        void c
-          .gitMutate("fetch", state.gitStatus?.head ? { expectedHead: state.gitStatus.head } : {})
-          .then((st) => {
-            if (!rt.disposed) setGitStatus(st);
+        void mutateGit("fetch")
+          .then(() => {
             showNotice("Fetched from origin.", "success");
           })
           .catch((e) => showNotice(e instanceof Error ? e.message : "Fetch failed.", "error"));
@@ -1407,7 +1442,11 @@ function WorkspaceIDESession(
     theme: resolvedTheme,
     canWrite,
     runtimeReady: () => runtimeCtx()?.state === "ready",
-    setGitStatus,
+    gitStatus,
+    refreshGit,
+    mutateGit,
+    ensureModel,
+    loadDirectory,
     gitModifiedPaths,
     dirtyPaths,
     activePath,
@@ -1452,7 +1491,6 @@ function WorkspaceIDESession(
       }),
     toggleSplit,
     toggleDiff,
-    onContentChange: handleContentChange,
     saveFile: (path, force) => saveFile(path, force, true),
     reloadFile: (path) => reloadFile(path, false),
     setSelectionText: (txt) => {
@@ -1561,9 +1599,9 @@ function WorkspaceIDESession(
                     onClick={() => (id === "search" ? openSearch() : props.setSidebarTab(id))}
                   >
                     <Icon name={icon} />
-                    <Show when={id === "git" && (state.gitStatus?.files.length ?? 0) > 0}>
+                    <Show when={id === "git" && (gitStatus()?.files.length ?? 0) > 0}>
                       <span class="inline-flex min-w-3.5 items-center justify-center rounded-pill bg-river-deep px-1 font-mono text-[9px] font-semibold tabular-nums text-ink-inverse">
-                        {state.gitStatus?.files.length}
+                        {gitStatus()?.files.length}
                       </span>
                     </Show>
                   </Button>
@@ -1700,14 +1738,14 @@ function WorkspaceIDESession(
           <IDEQuickOpen
             open={state.quickOpenVisible}
             initialMode={state.quickOpenMode}
-            files={state.allFiles}
+            files={allFiles()}
             recentFiles={
               state.mruPaths.length
                 ? state.mruPaths
                 : state.tabs.filter((t) => t.kind === "file").map((t) => t.path)
             }
             activeFile={activePath()}
-            truncated={state.filesTruncated}
+            truncated={filesRead.data()?.truncated}
             commands={ideCommands()}
             loadSymbols={async () => {
               const tab = untrack(activeTab);

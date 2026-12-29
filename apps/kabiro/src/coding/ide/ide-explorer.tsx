@@ -36,7 +36,7 @@ const rewriteKeys = <V,>(rec: Readonly<Record<string, V>>, from: string, to: str
 
 export function IDEExplorer() {
   const ide = useIDE();
-  const [dirs, setDirs] = createSignal<Record<string, SourceEntry[]>>({});
+  const dirs = () => ide.state.directoryEntries;
   const [expanded, setExpanded] = createSignal<Record<string, boolean>>({ "": true });
   const [loadingRoot, setLoadingRoot] = createSignal(false);
   const [selected, setSelected] = createSignal<{ path: string; isDir: boolean } | undefined>();
@@ -69,7 +69,7 @@ export function IDEExplorer() {
   const gitInfo = createMemo(() => {
     const fileMap = new Map<string, string>();
     const dirtyDirs = new Set<string>();
-    for (const f of ide.state.gitStatus?.files ?? []) {
+    for (const f of ide.gitStatus()?.files ?? []) {
       const clean = normalizePath(f.path);
       const code = f.status.trim()[0] ?? f.status[1] ?? "M";
       fileMap.set(clean, code === "?" ? "U" : code);
@@ -98,8 +98,7 @@ export function IDEExplorer() {
     const key = normalizePath(dir);
     if (key === "") setLoadingRoot(true);
     try {
-      const entries = await ide.client.list(key);
-      setDirs((p) => ({ ...p, [key]: entries }));
+      await ide.loadDirectory(key);
       if (key === "") setRootError(null);
     } catch (c) {
       if (key === "")
@@ -180,14 +179,13 @@ export function IDEExplorer() {
         await ide.client.rename(edit.path, target);
         if (edit.isDir) {
           setExpanded((p) => rewriteKeys(p, edit.path, target));
-          setDirs((p) => rewriteKeys(p, edit.path, target));
         }
         await loadDir(parentDir(edit.path));
         return ide.onFileMutated("rename", edit.path, target);
       }
       const target = joinPath(edit.dir, raw);
       if (edit.kind === "new-file") {
-        const existing = dirs()[edit.dir] ?? (await ide.client.list(edit.dir).catch(() => []));
+        const existing = dirs()[edit.dir] ?? (await ide.loadDirectory(edit.dir).catch(() => []));
         if (existing.some((e) => e.name === raw))
           return ide.showNotice(`"${target}" already exists.`, "error");
         await ide.client.writeFile(target, "");
@@ -209,7 +207,7 @@ export function IDEExplorer() {
     const [cleanTarget, batch] = [normalizePath(targetDir), files.slice(0, 100)];
     if (!batch.length) return;
     const existing = new Set(
-      (await ide.client.list(cleanTarget).catch(() => [])).map((e) => e.name),
+      (await ide.loadDirectory(cleanTarget).catch(() => [])).map((e) => e.name),
     );
     let [uploaded, done, skipped, failed] = [0, 0, 0, 0];
     setUploadProgress({ done: 0, total: batch.length });
@@ -255,7 +253,6 @@ export function IDEExplorer() {
       try {
         await ide.client.rename(from, dest);
         setExpanded((p) => ({ ...rewriteKeys(p, from, dest), [cleanTarget]: true }));
-        setDirs((p) => rewriteKeys(p, from, dest));
         await Promise.all([loadDir(parentDir(from)), loadDir(cleanTarget)]);
         ide.onFileMutated("rename", from, dest);
         ide.showNotice(`Moved ${baseName(from)} → ${cleanTarget || "/"}`, "success");

@@ -95,6 +95,7 @@ function handleTermKey(
 function XTermPane(props: {
   terminalID: string;
   visible: boolean;
+  connectionState: ConnState;
   initialCommand?: string | undefined;
   onHandle: (handle: TermHandle | undefined) => void;
   onTitleChange: (title: string) => void;
@@ -102,7 +103,6 @@ function XTermPane(props: {
 }) {
   const ide = useIDE();
   let hostEl: HTMLDivElement | undefined;
-  const [connState, setConnState] = createSignal<ConnState>("connecting");
   let termRef: import("@xterm/xterm").Terminal | undefined;
   let fitRef: import("@xterm/addon-fit").FitAddon | undefined;
   let triggerConnect: (() => void) | undefined;
@@ -113,10 +113,6 @@ function XTermPane(props: {
   const sendInput = (text: string) => {
     if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(text));
     else queued += text;
-  };
-  const setConn = (next: ConnState) => {
-    setConnState(next);
-    props.onStateChange(next);
   };
   const bgColor = () => {
     void ide.state.themeRevision;
@@ -212,14 +208,14 @@ function XTermPane(props: {
         if (disposed) return;
         clearTimeout(retryTimer);
         if (socket && socket.readyState <= WebSocket.OPEN) socket.close(1000);
-        setConn("connecting");
+        props.onStateChange("connecting");
         const ws = new WebSocket(ide.client.terminalSocketURL(props.terminalID));
         ws.binaryType = "arraybuffer";
         socket = ws;
         ws.onopen = () => {
           if (disposed || socket !== ws) return;
           retryAttempt = 0;
-          setConn("connected");
+          props.onStateChange("connected");
           if (connectedOnce) term.reset();
           connectedOnce = true;
           if (el.offsetParent !== null) fit.fit();
@@ -238,7 +234,7 @@ function XTermPane(props: {
           );
         ws.onclose = (ev) => {
           if (disposed || socket !== ws) return;
-          setConn("disconnected");
+          props.onStateChange("disconnected");
           if (ev.code === 4000)
             return term.write(
               "\r\nTerminal attached in another tab. Click Restart to attach here.\r\n",
@@ -273,7 +269,7 @@ function XTermPane(props: {
     <div
       class="relative min-h-0 min-w-0 flex-1 overflow-hidden px-3 py-2"
       style={{ background: bgColor() }}
-      data-connection-state={connState()}
+      data-connection-state={props.connectionState}
       hidden={!props.visible}
     >
       <div ref={hostEl} class="size-full" />
@@ -283,7 +279,6 @@ function XTermPane(props: {
 
 export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" | "npm" }) {
   const ide = useIDE();
-  const [selectedService, setSelectedService] = createSignal("");
   const [serviceFilter, setServiceFilter] = createSignal("");
   const [problemFilter, setProblemFilter] = createSignal<"all" | "error" | "warning">("all");
   const [clearedAt, setClearedAt] = createSignal<Record<string, number>>({});
@@ -336,10 +331,6 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
   };
 
   createChangeEffect(
-    () => ide.state.focusedService,
-    (p) => p && setSelectedService(p),
-  );
-  createChangeEffect(
     () => ide.runtimeReady(),
     (ready) => {
       if (ready) return;
@@ -357,7 +348,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
   });
 
   const currentService = () =>
-    ide.state.processes.find((p) => p.name === selectedService()) ?? ide.state.processes[0];
+    ide.state.processes.find((p) => p.name === ide.state.focusedService) ?? ide.state.processes[0];
   const visibleServiceOutput = createMemo(() => {
     const svc = currentService();
     if (!svc) return ide.state.processStatus || "No output yet.";
@@ -679,7 +670,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                     class={`flex w-full justify-between gap-2 rounded-xs px-2 py-1 text-left text-xs ${currentService()?.name === proc().name ? "bg-accent text-ink" : "text-ink-soft"}`}
                     onClick={() => {
                       stickToBottom = true;
-                      setSelectedService(proc().name);
+                      ide.patchState({ focusedService: proc().name });
                     }}
                   >
                     <span class="truncate font-medium">{proc().label ?? proc().name}</span>
@@ -838,6 +829,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
               {(term) => (
                 <XTermPane
                   terminalID={term().id}
+                  connectionState={termStates()[term().id] ?? "connecting"}
                   initialCommand={term().initialCommand}
                   onHandle={(h) =>
                     h ? termHandles.set(term().id, h) : termHandles.delete(term().id)

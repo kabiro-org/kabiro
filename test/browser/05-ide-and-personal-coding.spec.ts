@@ -46,6 +46,18 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
     slugPrefix: "live-ide",
     membership: { role: "developer", manageProject: true },
   });
+  // A transient Actor disconnect closes EventSource permanently; retry then uses the live stream.
+  let processConnections = 0;
+  await page.route("**/api/workspaces/*/runtime/processes/events", async (route) => {
+    processConnections += 1;
+    if (processConnections === 1)
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: '{"error":"Workspace reconnecting"}',
+      });
+    else await route.continue();
+  });
 
   await page.goto(`/projects/${projectID}`, { waitUntil: "domcontentloaded" });
   const ideBtn = page
@@ -68,6 +80,7 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   // File tree sidebar opens by default so developers see workspace files immediately.
   await expect(idePane.locator('[data-ide-path="README.md"]')).toBeVisible();
   await expect(idePane.locator('[data-ide-path="package.json"]')).toBeVisible();
+  await expect.poll(() => processConnections).toBeGreaterThanOrEqual(2);
 
   // Verify Outline & tab-bar "Ask AI" clutter are gone and tab bar never vertically scrolls.
   await expect(idePane.getByRole("button", { name: "Outline", exact: true })).toHaveCount(0);
@@ -96,6 +109,14 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   await quickInput.fill("app.ts");
   await quickInput.press("Enter");
   await expect(idePane.getByText("Hello from Native IDE").first()).toBeVisible();
+  // Both panes bind the same workspace-owned document, not a second text cache.
+  await idePane.getByRole("button", { name: "Quick Open", exact: true }).click();
+  await quickInput.fill("app.ts");
+  await quickInput.press("ControlOrMeta+Enter");
+  await expect(idePane.getByRole("tablist", { name: "Open files", exact: true })).toHaveCount(2);
+  await expect(idePane.getByText("Hello from Native IDE")).toHaveCount(2);
+  await idePane.getByRole("button", { name: "Close split editor", exact: true }).last().click();
+  await expect(idePane.getByRole("tablist", { name: "Open files", exact: true })).toHaveCount(1);
   // Clean file has no Diff toggle; modified README.md does.
   await expect(idePane.getByRole("button", { name: "Compare with HEAD", exact: true })).toHaveCount(
     0,
@@ -108,6 +129,24 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   // Verify real Git status reflects the saved README.md change in the Source Control sidebar.
   await idePane.getByRole("button", { name: "Source Control", exact: true }).click();
   await expect(idePane.getByRole("button", { name: "README.md", exact: true })).toBeVisible();
+  await idePane.getByRole("button", { name: "Stage README.md", exact: true }).click();
+  await expect(
+    idePane.getByRole("button", { name: "Unstage README.md", exact: true }),
+  ).toBeVisible();
+  await idePane.getByRole("button", { name: "Unstage README.md", exact: true }).click();
+  await expect(idePane.getByRole("button", { name: "Stage README.md", exact: true })).toBeVisible();
+
+  // Workspace search uses the shared abortable read primitive and opens the live document.
+  await idePane.getByRole("button", { name: "Search", exact: true }).click();
+  await idePane
+    .getByRole("textbox", { name: "Search workspace", exact: true })
+    .fill("Edited live in Native Solid");
+  await expect(idePane.getByText(/1 hits/)).toBeVisible();
+  await idePane.getByRole("button", { name: /Edited live in Native Solid 2 IDE E2E/ }).click();
+  await expect(idePane.getByRole("tab", { name: /README\.md/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
 
   // Verify Terminal opens cleanly via first-party same-origin WebSocket stream (full width, no side rail).
   await idePane.getByRole("button", { name: "Toggle Console", exact: true }).click();
