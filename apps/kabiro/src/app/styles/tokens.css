@@ -47,6 +47,7 @@
   --glass-border-strong: light-dark(rgb(255 255 255 / 86%), rgb(255 255 255 / 32%));
   --glass-specular-top: light-dark(rgb(255 255 255 / 94%), rgb(255 255 255 / 30%));
   --glass-specular-inner: light-dark(rgb(255 255 255 / 54%), rgb(255 255 255 / 12%));
+  --glass-specular-glow-strong: light-dark(rgb(255 255 255 / 62%), rgb(255 255 255 / 26%));
   --glass-edge:
     inset 0 1.5px 0 var(--glass-specular-top), inset 0 -1px 0 var(--glass-specular-inner),
     inset 0 0 0 0.75px var(--glass-specular-inner);

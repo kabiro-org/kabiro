@@ -241,11 +241,11 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
 
   return (
     <section
-      class="grid min-w-0 gap-5 text-sm leading-[var(--leading-body)] max-[760px]:px-4"
+      class="grid min-w-0 gap-5 text-sm leading-[var(--leading-body)]"
       aria-label={t("settingsOps.releaseSectionAria")}
       aria-busy={action.busy() ? "true" : "false"}
     >
-      <p class={[NOTE, "pt-1 text-xs"]}>{t("settingsOps.releaseIntro")}</p>
+      <p class={[NOTE, "text-xs leading-relaxed"]}>{t("settingsOps.releaseIntro")}</p>
       {(action.error() || releases.error()) && (
         <div class="flex items-center gap-3" role="alert">
           <p class={ERR}>{action.error() || releases.error()}</p>

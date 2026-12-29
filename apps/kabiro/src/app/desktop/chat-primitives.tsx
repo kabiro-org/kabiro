@@ -346,17 +346,6 @@ export function dictateIntoTextarea(
   return next;
 }
 
-export function applyDraftFocus(
-  el: HTMLTextAreaElement | undefined,
-  text: string,
-  setDraft: (value: string) => void,
-) {
-  setDraft(text);
-  if (!el) return;
-  setTextareaValue(el, text, { moveCaretToEnd: true });
-  el.focus({ preventScroll: true });
-}
-
 export function setTextareaValue(
   textarea: HTMLTextAreaElement | undefined,
   value: string,

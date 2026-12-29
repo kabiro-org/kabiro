@@ -355,7 +355,11 @@ export function KabiroDesktopShell(props: {
             <TopDock variant="rail" onOpenShortcuts={() => setShortcutsOpen(true)} />
           </Show>
           <DesktopStage onOpenShortcuts={() => setShortcutsOpen(true)} />
-          <KabiroIsland />
+          <KabiroIsland
+            hiddenForModal={
+              commandPaletteOpen() || shortcutsOpen() || setupVisible() || localConnectState().open
+            }
+          />
           <Show when={commandPaletteOpen()}>
             <Loading fallback={null}>
               <CommandPalette
@@ -384,12 +388,8 @@ export function KabiroDesktopShell(props: {
               <Loading fallback={null}>
                 <SettingsDialog
                   open={setupVisible()}
-                  title={setup().created()?.name ?? t("desktop.newProjectTitle")}
-                  subtitle={t(
-                    setup().created()
-                      ? "desktop.projectSetupCreatingSubtitle"
-                      : "desktop.projectSetupNewSubtitle",
-                  )}
+                  title={t("desktop.newProjectTitle")}
+                  subtitle={t("desktop.projectSetupNewSubtitle")}
                   wide
                   onClose={closeSetup}
                 >
@@ -403,11 +403,6 @@ export function KabiroDesktopShell(props: {
                     onProject={(id) => {
                       closeSetup();
                       s.nav.selectProject(id);
-                    }}
-                    onOpenSystem={(id) => {
-                      closeSetup();
-                      s.nav.selectProject(id);
-                      s.nav.openSystemSpace();
                     }}
                   />
                 </SettingsDialog>

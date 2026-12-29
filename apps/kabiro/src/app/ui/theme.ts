@@ -113,3 +113,109 @@ export function setThemePreference(preference: ThemePreference): void {
   writeStoredThemePreference(preference);
   applyThemeToDocument(resolveThemePreference(preference, untrack(s.systemDark[0])), preference);
 }
+
+const GLASS_LIFT_SELECTOR =
+  '.glass-lift, [data-glass-interactive="lift"], .primary-button, .quiet-button, .danger-button, .lane-add-ticket, .dock-app-item, .dock-project-trigger, .dock-avatar-trigger, .kabiro-island-shell[data-island-mode="idle"]:not(:focus-within)';
+const GLASS_SHEEN_SELECTOR =
+  '[data-glass-interactive="sheen"], .top-dock-pill, .ticket-card, .epic-stack, .kabiro-island-shell, .user-bubble-surface, .spec-proposal-card, .conversation-question';
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+const softCurve = (n: number) => (n === 0 ? 0 : Math.sign(n) * Math.abs(n) ** 0.85);
+const isGlassDisabled = (el: HTMLElement) =>
+  el.matches(":disabled") ||
+  el.getAttribute("aria-disabled") === "true" ||
+  el.dataset["dragging"] === "true";
+
+function clearGlassVars(el: HTMLElement | null) {
+  if (!el) return;
+  delete el.dataset["glassHover"];
+  for (const prop of ["--glass-mx", "--glass-my", "--glass-rx", "--glass-ry"])
+    el.style.removeProperty(prop);
+}
+
+export function attachGlassMotionListener(doc: Document = document): () => void {
+  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  const finePointer = window.matchMedia?.("(hover: hover) and (pointer: fine)");
+  let [activeLift, activeSheen, pending, frameID]: [
+    HTMLElement | null,
+    HTMLElement | null,
+    PointerEvent | null,
+    number | undefined,
+  ] = [null, null, null, undefined];
+
+  const reset = () => {
+    pending = null;
+    if (frameID !== undefined) {
+      window.cancelAnimationFrame(frameID);
+      frameID = undefined;
+    }
+    clearGlassVars(activeLift);
+    clearGlassVars(activeSheen);
+    [activeLift, activeSheen] = [null, null];
+  };
+
+  const apply = (el: HTMLElement | null, event: PointerEvent, lift: boolean) => {
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    el.dataset["glassHover"] = "true";
+    el.style.setProperty("--glass-px", `${clamp(event.clientX - r.left, 0, r.width).toFixed(1)}px`);
+    el.style.setProperty("--glass-py", `${clamp(event.clientY - r.top, 0, r.height).toFixed(1)}px`);
+    if (!lift) return;
+    const nx = clamp((event.clientX - (r.left + r.width / 2)) / (r.width / 2), -1, 1);
+    const ny = clamp((event.clientY - (r.top + r.height / 2)) / (r.height / 2), -1, 1);
+    const maxTilt = r.width > 360 ? 1.1 : r.width > 140 ? 2.2 : 3.6;
+    el.style.setProperty(
+      "--glass-mx",
+      `${Number((softCurve(nx) * 2 * (r.width > 360 ? 1.25 : r.width > 120 ? 0.75 : 1)).toFixed(2))}px`,
+    );
+    el.style.setProperty(
+      "--glass-my",
+      `${Number((softCurve(ny) * 2 * (r.width > 360 ? 0.9 : r.height > 64 ? 0.65 : 0.85)).toFixed(2))}px`,
+    );
+    el.style.setProperty("--glass-rx", `${Number((-softCurve(ny) * maxTilt).toFixed(2))}deg`);
+    el.style.setProperty("--glass-ry", `${Number((softCurve(nx) * maxTilt).toFixed(2))}deg`);
+  };
+
+  const flush = () => {
+    frameID = undefined;
+    const event = pending;
+    pending = null;
+    if (
+      !event ||
+      event.pointerType === "touch" ||
+      reducedMotion?.matches ||
+      (finePointer && !finePointer.matches)
+    )
+      return reset();
+    const target = event.target instanceof Element ? event.target : null;
+    const liftHit = target?.closest<HTMLElement>(GLASS_LIFT_SELECTOR) ?? null;
+    const nextLift = liftHit && !isGlassDisabled(liftHit) ? liftHit : null;
+    const sheenHit = target?.closest<HTMLElement>(GLASS_SHEEN_SELECTOR) ?? null;
+    const nextSheen =
+      sheenHit && sheenHit !== nextLift && !isGlassDisabled(sheenHit) ? sheenHit : null;
+    if (activeLift !== nextLift) clearGlassVars(activeLift);
+    if (activeSheen !== nextSheen) clearGlassVars(activeSheen);
+    [activeLift, activeSheen] = [nextLift, nextSheen];
+    apply(activeLift, event, true);
+    apply(activeSheen, event, false);
+  };
+
+  const ac = new AbortController();
+  const opts = { passive: true, signal: ac.signal };
+  doc.addEventListener(
+    "pointermove",
+    (event) => {
+      if (event.pointerType === "touch") return;
+      pending = event;
+      frameID ??= window.requestAnimationFrame(flush);
+    },
+    opts,
+  );
+  doc.addEventListener("pointerleave", reset, opts);
+  doc.addEventListener("pointercancel", reset, opts);
+  window.addEventListener("blur", reset, opts);
+  return () => {
+    reset();
+    ac.abort();
+  };
+}

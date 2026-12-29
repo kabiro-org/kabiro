@@ -10,7 +10,7 @@ import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
-import { Icon } from "../../app/ui/icon";
+import { Icon, type IconName } from "../../app/ui/icon";
 import { markdownHTML } from "../../planning/editor/markdown";
 import type { AgentMessage } from "../agent/contracts";
 import {
@@ -413,18 +413,82 @@ function parseProposal(props: CardProps) {
   };
 }
 
+const ACTION_SOURCE_ICON: Record<string, IconName> = {
+  ticket: "ticket",
+  epic: "epic",
+  knowledge: "knowledge",
+};
+
+const cleanActionText = (body: string) =>
+  body
+    .replace(/\[\^\d+\]/g, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\\([\\`*_{}[\]<>])/g, "$1")
+    .trim();
+
+type ActionChip = {
+  readonly key: string;
+  readonly entryId: string;
+  readonly icon: IconName;
+  readonly label: string;
+  readonly citation: ConversationEntry["citations"][number];
+};
+
+function summarizeActionChips(entries: readonly ConversationEntry[]): ActionChip[] {
+  const seen = new Set<string>();
+  const chips: ActionChip[] = [];
+  for (const entry of entries) {
+    const cit = entry.citations.find(
+      (c) => c.source === "ticket" || c.source === "epic" || c.source === "knowledge",
+    );
+    if (!cit) continue;
+    const key = `${cit.source}:${cit.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    chips.push({
+      key,
+      entryId: entry.id,
+      icon: ACTION_SOURCE_ICON[cit.source] ?? "check",
+      label: cit.label || cleanActionText(entry.body),
+      citation: cit,
+    });
+  }
+  return chips;
+}
+
+export function KabiroActionGroup(props: {
+  entries: readonly ConversationEntry[];
+  onCitation(citation: ConversationEntry["citations"][number]): void;
+}) {
+  const chips = createMemo(() => summarizeActionChips(props.entries));
+  return (
+    <Show when={chips().length > 0}>
+      <div class="kabiro-action-chips my-1 flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 px-1">
+        <For each={chips()} keyed={(c) => c.key}>
+          {(chip) => (
+            <button
+              type="button"
+              id={`conversation-entry-${chip().entryId}`}
+              class="inline-flex min-h-6 max-w-full cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-subpane px-2.5 py-0.5 text-xs font-medium text-ink-soft transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted hover:[&_svg]:text-river-deep"
+              onClick={() => props.onCitation(chip().citation)}
+            >
+              <Icon name={chip().icon} />
+              <span class="max-w-[220px] truncate">{chip().label}</span>
+            </button>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+}
+
 export function ConversationEntryCard(props: CardProps) {
   const question = createMemo(() =>
     props.entry.kind === "question" ? conversationQuestion(props.entry) : undefined,
   );
   const proposal = createMemo(() => parseProposal(props));
-  const actionCitation = createMemo(() =>
-    props.entry.payload["kabiroAction"]
-      ? props.entry.citations.find(
-          (c) => c.source === "ticket" || c.source === "epic" || c.source === "knowledge",
-        )
-      : undefined,
-  );
+  const isKabiroAction = () =>
+    props.entry.actor === "system" && Boolean(props.entry.payload["kabiroAction"]);
   const clock = () => formatChatClock(props.entry.createdAt);
 
   return (
@@ -434,22 +498,12 @@ export function ConversationEntryCard(props: CardProps) {
           entry={props.entry}
           grouped={props.grouped}
           onCitation={props.onCitation}
-          footer={
-            <Show when={actionCitation()}>
-              {(cit) => (
-                <div class="mt-1.5 flex items-center justify-end border-t border-line-subtle/75 pt-1.5">
-                  <CtaButton
-                    class="bg-subpane py-0.5 font-medium"
-                    label={cit().source === "ticket" ? t("common.openTicket") : cit().label}
-                    onClick={() => props.onCitation(cit())}
-                  />
-                </div>
-              )}
-            </Show>
-          }
         />
       }
     >
+      <Match when={isKabiroAction()}>
+        <KabiroActionGroup entries={[props.entry]} onCitation={props.onCitation} />
+      </Match>
       <Match when={proposal()}>
         {(c) => (
           <>

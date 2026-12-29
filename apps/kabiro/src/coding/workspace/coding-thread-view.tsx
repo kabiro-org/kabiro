@@ -14,7 +14,6 @@ import {
   type ContextChipEntry,
   KabiroComposer,
   type PastedComposerImage,
-  type StarterChip,
 } from "../../app/desktop/kabiro-composer";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -143,26 +142,6 @@ export function CodingThreadView(props: {
         ]
       : []),
   ]);
-
-  const starterChips = createMemo<StarterChip[]>(() => {
-    const file = props.activeFile;
-    if (!file) return [];
-    const shortName = file.split("/").pop() ?? file;
-    return [
-      {
-        id: "explain-file",
-        label: t("desktop.starterExplainFile"),
-        prompt: t("desktop.starterExplainFilePrompt", { file: shortName }),
-        autoSend: true,
-      },
-      {
-        id: "tests-file",
-        label: t("desktop.starterWriteTests"),
-        prompt: t("desktop.starterWriteTestsPrompt", { file: shortName }),
-        autoSend: false,
-      },
-    ];
-  });
 
   const workingLabel = () => {
     const msgs = messages();
@@ -418,16 +397,6 @@ export function CodingThreadView(props: {
           projectID: props.projectID,
           workType: "build",
           scope: props.coding.sessionKey(),
-        }}
-        starterChips={starterChips()}
-        onStarterChip={(chip) => {
-          if (chip.autoSend) return submitText(chip.prompt);
-          props.coding.setDraft(chip.prompt);
-          const el = textareaEl();
-          if (el) {
-            setTextareaValue(el, chip.prompt, { moveCaretToEnd: true });
-            el.focus({ preventScroll: true });
-          }
         }}
         error={props.coding.composerError() || undefined}
         topBanner={

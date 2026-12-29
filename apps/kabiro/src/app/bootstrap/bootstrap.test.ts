@@ -16,7 +16,6 @@ const sampleProjects: PlanningProjectsSnapshot = {
       name: "Coastal Studio",
       repositoryUrl: "https://forge.test/o/coastal-studio.git",
       defaultBranch: "main",
-      actorTemplatePath: ".kabiro/actor-template.json",
       createdAt: 1000,
       updatedAt: 1000,
       desktopBackgroundKey: "seaport-at-sunrise",

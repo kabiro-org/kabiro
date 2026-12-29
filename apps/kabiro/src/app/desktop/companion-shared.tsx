@@ -20,12 +20,7 @@ import { NotificationBadge } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
 import { interviewReplyLabel } from "./assistant-presentation";
-import {
-  applyDraftFocus,
-  ChatScrollViewport,
-  ChatWorkingBubble,
-  setTextareaValue,
-} from "./chat-primitives";
+import { ChatScrollViewport, ChatWorkingBubble, setTextareaValue } from "./chat-primitives";
 import {
   buildComposerContextEntries,
   buildProjectMentionCatalog,
@@ -216,6 +211,18 @@ export function openProposalEntry(s: DesktopShellContextValue, entry: Conversati
   });
 }
 
+const contextPlaceholder = (
+  surface: "island" | "sidebar",
+  first: ContextChipEntry | undefined,
+): string | undefined =>
+  !first || first.item.kind === "ticket"
+    ? undefined
+    : surface === "island"
+      ? t("desktop.askOrchestratorPlaceholder")
+      : first.passive
+        ? t("desktop.askAboutContextPlaceholder", { label: first.item.label })
+        : undefined;
+
 export function useCompanionSurface(options: {
   shell: DesktopShellContextValue;
   surface: "island" | "sidebar";
@@ -373,9 +380,8 @@ export function useCompanionSurface(options: {
         return opts.replyQuestion.type === "free-text"
           ? opts.replyQuestion.placeholder || t("desktop.writeYourAnswerPlaceholder")
           : t("desktop.customAnswerPlaceholder");
-      const first = opts.contextItems?.[0];
-      if (first && first.item.kind !== "ticket" && (surface === "island" || first.passive))
-        return t("desktop.askAboutContextPlaceholder", { label: first.item.label });
+      const ctxPlaceholder = contextPlaceholder(surface, opts.contextItems?.[0]);
+      if (ctxPlaceholder) return ctxPlaceholder;
       if (opts.activeTicketID) return t("desktop.placeholderClarifyTicket");
       if (surface !== "island") return t("desktop.placeholderPlanProject");
       const name = s.board.selectedProject()?.name;
@@ -544,7 +550,6 @@ export function CompanionComposer(
     | "onPinContext"
     | "mentionItems"
     | "skillPicker"
-    | "onStarterChip"
     | "topBanner"
     | "voiceContextHint"
     | "onTextareaRef"
@@ -580,11 +585,6 @@ export function CompanionComposer(
         workType: p.isBuild ? "build" : "planning",
         scope: companionDraftScope(s),
       }}
-      onStarterChip={(chip) =>
-        chip.autoSend
-          ? p.onSubmit(chip.prompt)
-          : applyDraftFocus(p.controller.textareaEl(), chip.prompt, p.controller.setDraft)
-      }
       topBanner={
         <AgentBlockers
           projectID={s.selectedProjectID()}

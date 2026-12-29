@@ -8,7 +8,6 @@ import { Button } from "../ui/button";
 import { createClipboardFeedback, signOutSession } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon, IconBox } from "../ui/icon";
-import { notificationSoundEnabled, setNotificationSoundEnabled } from "../ui/notification-sound";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
@@ -16,6 +15,7 @@ import {
   DESKTOP_SPACES,
   DESKTOP_THEME_OPTIONS,
   type KabiroDesktopProps,
+  resolveEffectiveBeside,
   selectOpenTicketPills,
   useDesktopShell,
 } from "./desktop-space-state";
@@ -30,11 +30,53 @@ export type OpenTicketPill = {
   active: boolean;
 };
 
+export type DockSplitPayload =
+  | { readonly kind: "beside"; readonly pane: BesidePane }
+  | { readonly kind: "space"; readonly space: "system" | "wiki" }
+  | { readonly kind: "ticket"; readonly ticketID: string };
+
+const DOCK_SPLIT_MIME = "application/x-kabiro-dock-split";
+const VALID_SPLIT_PANES = new Set<BesidePane>(["board", "ide", "preview"]);
+export const hasDockSplitType = (e: DragEvent) =>
+  Boolean(
+    e.dataTransfer?.types &&
+      [...e.dataTransfer.types].some((v) => v.toLowerCase() === DOCK_SPLIT_MIME),
+  );
+const writeDockSplitPayload = (e: DragEvent, payload: DockSplitPayload) => {
+  if (!e.dataTransfer) return;
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData(DOCK_SPLIT_MIME, JSON.stringify(payload));
+  e.dataTransfer.setData("text/plain", payload.kind);
+};
+export const readDockSplitPayload = (e: DragEvent): DockSplitPayload | undefined => {
+  const raw = e.dataTransfer?.getData(DOCK_SPLIT_MIME)?.trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (
+      parsed["kind"] === "beside" &&
+      typeof parsed["pane"] === "string" &&
+      VALID_SPLIT_PANES.has(parsed["pane"] as BesidePane)
+    )
+      return { kind: "beside", pane: parsed["pane"] as BesidePane };
+    if (parsed["kind"] === "space" && (parsed["space"] === "system" || parsed["space"] === "wiki"))
+      return { kind: "space", space: parsed["space"] };
+    if (parsed["kind"] === "ticket" && typeof parsed["ticketID"] === "string" && parsed["ticketID"])
+      return { kind: "ticket", ticketID: parsed["ticketID"] };
+  } catch {}
+  return undefined;
+};
+
 const ACCOUNT_ITEM_CLASS =
   "dock-account-item flex min-h-[34px] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
 const DOCK_FLAT_BTN =
-  "relative border border-transparent bg-transparent shadow-none transition-[background-color,color,scale] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] active:not-disabled:scale-[var(--glass-press-scale)]";
-const DOCK_ITEM_CLASS = `dock-app-item ${DOCK_FLAT_BTN} relative z-10 inline-grid size-8 min-h-0 flex-none place-items-center rounded-pill p-0 text-ink-muted hover:not-disabled:not-data-[active=true]:text-ink focus-visible:outline-offset-0 disabled:opacity-38 data-[active=true]:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] data-[active=true]:text-ink [&_svg]:size-[15px] [&_svg]:flex-none`;
+  "relative border border-transparent bg-transparent shadow-none transition-[background-color,color,scale,box-shadow] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] active:not-disabled:scale-[var(--glass-press-scale)]";
+const DOCK_ITEM_CLASS = (compact: boolean) =>
+  `dock-app-item ${DOCK_FLAT_BTN} relative z-10 inline-grid ${
+    compact ? "size-7" : "size-8"
+  } min-h-0 flex-none place-items-center rounded-pill p-0 text-ink-muted hover:not-disabled:not-data-[active=true]:text-ink focus-visible:outline-offset-0 disabled:opacity-38 data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-[15px] [&_svg]:flex-none`;
+const DOCK_RAIL_GLASS_CIRCLE =
+  "relative border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)] transition-[background-color,border-color,color,scale,box-shadow] duration-150 ease-standard hover:not-disabled:bg-chrome-hover active:not-disabled:scale-[var(--glass-press-scale)]";
 const SECTION_LABEL_CLASS = "p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase";
 const KBD_CLASS =
   "dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted";
@@ -65,7 +107,7 @@ const bindMenuPopover = (menu: "project-menu" | "profile-menu") => {
   };
 };
 
-function DockProjectMenu(p: { side: "bottom" | "right" }) {
+function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
   const s = useDesktopShell();
   const pop = bindMenuPopover("project-menu");
   const otherWaiting = () =>
@@ -77,7 +119,12 @@ function DockProjectMenu(p: { side: "bottom" | "right" }) {
     <div class="top-dock-project relative max-w-full min-w-0 max-[640px]:static">
       <Popover open={pop.open()} onOpenChange={pop.onOpenChange}>
         <PopoverTrigger
-          class={`dock-project-trigger ${DOCK_FLAT_BTN} group inline-grid size-8 min-h-0 min-w-0 flex-none place-items-center rounded-full bg-accent/80 p-0 text-xs font-semibold text-river-deep hover:not-disabled:bg-accent-strong data-[active=true]:bg-accent-strong`}
+          class={[
+            "dock-project-trigger group inline-grid min-h-0 min-w-0 flex-none place-items-center rounded-full p-0 text-xs font-semibold text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent-strong data-[active=true]:text-river-deep",
+            p.horizontal
+              ? "relative size-8 border border-line-default bg-segment-active shadow-xs transition-[background-color,border-color,color,scale] duration-150 ease-standard hover:not-disabled:border-line-accent hover:not-disabled:bg-accent hover:not-disabled:text-river-deep active:not-disabled:scale-[var(--glass-press-scale)]"
+              : `${DOCK_RAIL_GLASS_CIRCLE} size-9`,
+          ]}
           aria-label={t("desktop.openProjectMenu", {
             project: s.board.selectedProject()?.name ?? t("common.desktopEmptyChooseProject"),
           })}
@@ -89,7 +136,7 @@ function DockProjectMenu(p: { side: "bottom" | "right" }) {
           }
           data-tip-side={p.side}
         >
-          <span class="dock-project-name font-mono text-[11px] font-bold tracking-tight text-river-deep">
+          <span class="dock-project-name font-mono text-[11px] font-bold tracking-tight text-current">
             {userInitials(s.board.selectedProject()?.name ?? "K")}
           </span>
           {otherWaiting() > 0 && (
@@ -175,6 +222,22 @@ function DockProjectMenu(p: { side: "bottom" | "right" }) {
               )}
             </For>
           </div>
+          <Show when={Boolean(s.board.selectedProject())}>
+            <div class="border-t border-line-subtle pt-1.5">
+              <button
+                type="button"
+                class={ACCOUNT_ITEM_CLASS}
+                data-popover-option
+                onClick={() => {
+                  s.windowState.closeMenus();
+                  void s.nav.openTrash();
+                }}
+              >
+                <Icon name="trash" />
+                <span class="flex-1">{t("common.trash")}</span>
+              </button>
+            </div>
+          </Show>
         </PopoverContent>
       </Popover>
     </div>
@@ -183,6 +246,7 @@ function DockProjectMenu(p: { side: "bottom" | "right" }) {
 
 function DockProfileMenu(p: {
   side: "bottom" | "right";
+  horizontal: boolean;
   onOpenShortcuts?: (() => void) | undefined;
 }) {
   const s = useDesktopShell();
@@ -204,7 +268,10 @@ function DockProfileMenu(p: {
     <div class="dock-profile-control relative inline-flex items-center">
       <Popover open={pop.open()} onOpenChange={pop.onOpenChange}>
         <PopoverTrigger
-          class={`dock-avatar-trigger ${DOCK_FLAT_BTN} inline-flex size-8 min-h-0 min-w-0 flex-none items-center justify-center rounded-full p-0 text-sm font-medium text-ink data-[active=true]:bg-accent`}
+          class={[
+            "dock-avatar-trigger inline-flex min-h-0 min-w-0 flex-none items-center justify-center rounded-full p-0 text-sm font-medium text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent",
+            p.horizontal ? `${DOCK_FLAT_BTN} size-8` : `${DOCK_RAIL_GLASS_CIRCLE} size-9`,
+          ]}
           aria-label={t("desktop.accountMenuFor", { name: currentUser().name })}
           data-active={pop.open() || s.windowState.desktopSpace() === "settings" ? "true" : "false"}
           data-tip={currentUser().name}
@@ -313,24 +380,6 @@ function DockProfileMenu(p: {
               </For>
             </ToggleGroup>
           </div>
-          <div class="flex items-center justify-between gap-2 px-1">
-            <span class="text-xs font-medium text-ink-muted">
-              {t("desktop.notificationSoundLabel")}
-            </span>
-            <Button
-              variant="quiet"
-              size="xs"
-              class="h-7 min-h-7 rounded-pill px-2.5 text-xs"
-              aria-label={t(
-                notificationSoundEnabled() ? "desktop.soundMuteAria" : "desktop.soundUnmuteAria",
-              )}
-              aria-pressed={notificationSoundEnabled() ? "true" : "false"}
-              onClick={() => setNotificationSoundEnabled(!notificationSoundEnabled())}
-            >
-              <Icon name={notificationSoundEnabled() ? "sound-on" : "sound-off"} />
-              <span>{t(notificationSoundEnabled() ? "common.on" : "common.off")}</span>
-            </Button>
-          </div>
           {s.board.selectedProject() && (
             <fieldset
               class="dock-wallpaper-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 py-2.5"
@@ -420,7 +469,7 @@ function DockProfileMenu(p: {
   );
 }
 
-function DockOpenTicketsPopover(p: { side: "bottom" | "right" }) {
+function DockOpenTicketsPopover(p: { side: "bottom" | "right"; compact: boolean }) {
   const s = useDesktopShell();
   const [open, setOpen] = createSignal(false);
   const openPills = createMemo<OpenTicketPill[]>(() => {
@@ -435,11 +484,25 @@ function DockOpenTicketsPopover(p: { side: "bottom" | "right" }) {
   });
   const anyActive = () =>
     s.windowState.desktopSpace() === "ticket" || s.windowState.desktopSpace() === "ticket-draft";
-  const openPill = (ticketID: string) => {
+  const openPill = (ticketID: string, split = false) => {
     setOpen(false);
     const draft = s.panes.drafts().find((d) => d.id === ticketID);
-    if (draft) void s.nav.openDraft(draft.id, draft.label);
-    else s.nav.selectTicket(ticketID);
+    if (draft) return void s.nav.openDraft(draft.id, draft.label);
+    if (split && !s.windowState.narrowViewport()) {
+      const slot = s.windowState.desktopSpace();
+      const keepBeside: BesidePane | undefined =
+        slot === "board" || slot === "ide" || slot === "preview" ? slot : undefined;
+      const pid = s.selectedProjectID();
+      if (pid && keepBeside) {
+        s.windowState.showStage();
+        return void s.nav.navigate({
+          to: "/projects/$projectId/tickets/$ticketId",
+          params: { projectId: pid, ticketId: ticketID },
+          search: { beside: keepBeside },
+        });
+      }
+    }
+    s.nav.selectTicket(ticketID);
   };
   const closePill = (ticketID: string) => {
     if (s.panes.drafts().some((d) => d.id === ticketID)) return s.nav.closeDraft(ticketID);
@@ -453,7 +516,7 @@ function DockOpenTicketsPopover(p: { side: "bottom" | "right" }) {
     <Show when={openPills().length > 0}>
       <Popover open={open()} onOpenChange={setOpen}>
         <PopoverTrigger
-          class={DOCK_ITEM_CLASS}
+          class={DOCK_ITEM_CLASS(p.compact)}
           aria-label={t("desktop.railOpenTicketsAria")}
           data-active={anyActive() ? "true" : "false"}
           data-tip={t("desktop.railOpenTicketsTip", { count: openPills().length })}
@@ -507,8 +570,14 @@ function DockOpenTicketsPopover(p: { side: "bottom" | "right" }) {
                     <button
                       type="button"
                       data-popover-option
+                      draggable={!isDraft() && !s.windowState.narrowViewport() ? "true" : "false"}
                       class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent px-1.5 py-1.5 text-left text-sm text-ink"
-                      onClick={() => openPill(pill().ticketID)}
+                      onDragStart={(e) => {
+                        if (isDraft() || s.windowState.narrowViewport()) return;
+                        setOpen(false);
+                        writeDockSplitPayload(e, { kind: "ticket", ticketID: pill().ticketID });
+                      }}
+                      onClick={(e) => openPill(pill().ticketID, e.altKey)}
                     >
                       {isDraft() ? (
                         <span class="inline-flex flex-none items-center gap-1 font-mono text-xs font-semibold text-warning">
@@ -554,14 +623,45 @@ export function TopDock(p: {
   const s = useDesktopShell();
   const rootSearch = useSearch({ from: "__root__" });
   const navigate = useNavigate();
-  const toggleBeside = (pane: BesidePane) =>
+  const effectiveBeside = () =>
+    resolveEffectiveBeside({
+      raw: rootSearch().beside,
+      narrow: s.windowState.narrowViewport(),
+      chatExpanded: s.windowState.chatExpanded(),
+      space: s.windowState.desktopSpace(),
+      canDevelop: s.permissions.canDevelopProject(),
+    });
+  const toggleBeside = (pane: BesidePane | undefined) => {
+    const next = pane === undefined || effectiveBeside() === pane ? undefined : pane;
+    if (next) s.windowState.showStage();
     void navigate({
       to: ".",
       search: (prev) => ({
         ...prev,
-        beside: rootSearch().beside === pane ? undefined : pane,
+        beside: next,
       }),
     });
+  };
+  const openDockSplit = (payload: DockSplitPayload): boolean => {
+    if (s.windowState.narrowViewport()) return false;
+    if (payload.kind === "beside") {
+      toggleBeside(payload.pane);
+      return true;
+    }
+    if (payload.kind !== "space") return false;
+    const cur = s.windowState.desktopSpace();
+    const keep: BesidePane | undefined =
+      cur === "board" || cur === "ide" || cur === "preview" ? cur : undefined;
+    const pid = s.selectedProjectID();
+    if (!pid || !keep) return false;
+    s.windowState.showStage();
+    void navigate({
+      to: payload.space === "system" ? "/projects/$projectId/system" : "/projects/$projectId/wiki",
+      params: { projectId: pid },
+      search: { beside: keep },
+    });
+    return true;
+  };
   const h = () => p.variant === "sidebar-bar";
   const side = () => (h() || s.windowState.narrowViewport() ? "bottom" : "right");
   const showRailAssistant = () =>
@@ -585,12 +685,12 @@ export function TopDock(p: {
       <div
         class={
           h()
-            ? "top-dock-pill flex w-full min-w-0 flex-row items-center justify-between gap-1"
+            ? "top-dock-pill flex w-full min-w-0 flex-row items-center justify-between gap-1.5"
             : "contents"
         }
       >
         <div class={endGroupClass("left")}>
-          <DockProjectMenu side={side()} />
+          <DockProjectMenu side={side()} horizontal={h()} />
         </div>
         <nav
           class={`top-dock-center flex min-h-0 min-w-0 items-center justify-center ${h() ? "" : "max-h-full"}`}
@@ -599,45 +699,60 @@ export function TopDock(p: {
           <div
             class={
               h()
-                ? "flex flex-row items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                ? "top-dock-nav-track flex flex-row items-center gap-0.5 overflow-x-auto rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                 : "top-dock-pill relative flex max-h-full w-[44px] flex-col items-center gap-0.5 overflow-y-auto rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-popover)] [scrollbar-width:none] max-[640px]:h-9 max-[640px]:w-auto max-[640px]:flex-row max-[640px]:overflow-x-auto max-[640px]:overflow-y-hidden [&::-webkit-scrollbar]:hidden"
             }
           >
             <For
-              each={DESKTOP_SPACES.filter(
-                (app) => app.showInDock !== false && app.isVisible?.(s) !== false,
-              )}
+              each={DESKTOP_SPACES.filter((app) => app.isVisible?.(s) !== false)}
               keyed={(app) => app.id}
             >
               {(app) => {
                 const [active, disabled] = [() => app().isActive(s), () => !app().isAvailable(s)];
+                const splitPayloadFor = (): DockSplitPayload | undefined => {
+                  const id = app().id;
+                  if (id === "home") return { kind: "beside", pane: "board" };
+                  if (id === "ide" || id === "preview") return { kind: "beside", pane: id };
+                  if (id === "system" || id === "wiki") return { kind: "space", space: id };
+                  return undefined;
+                };
+                const isBesideActive = () => {
+                  const p = splitPayloadFor();
+                  return Boolean(p?.kind === "beside" && effectiveBeside() === p.pane);
+                };
+                const draggableSplit = () =>
+                  Boolean(splitPayloadFor() && !disabled() && !s.windowState.narrowViewport());
                 return (
                   <Button
-                    class={DOCK_ITEM_CLASS}
+                    class={DOCK_ITEM_CLASS(h())}
                     aria-label={t(app().label)}
                     aria-current={active() ? "page" : undefined}
-                    data-active={active() ? "true" : "false"}
+                    data-active={active() || isBesideActive() ? "true" : "false"}
                     disabled={disabled()}
+                    draggable={draggableSplit() ? "true" : "false"}
                     data-tip={t(app().tooltip)}
                     data-tip-kbd={app().kbd}
                     data-tip-side={h() ? "bottom" : undefined}
+                    onDragStart={(e: DragEvent) => {
+                      const payload = splitPayloadFor();
+                      if (!payload || !draggableSplit()) return;
+                      writeDockSplitPayload(e, payload);
+                    }}
                     onClick={(e: MouseEvent) => {
-                      const id = app().id;
-                      const beside: BesidePane | undefined =
-                        id === "home" ? "board" : id === "ide" || id === "preview" ? id : undefined;
-                      if (e.altKey && !s.windowState.narrowViewport() && beside) {
-                        toggleBeside(beside);
-                        return;
-                      }
+                      const payload = splitPayloadFor();
+                      if (e.altKey && payload && openDockSplit(payload)) return;
                       app().open(s);
                     }}
                   >
-                    <Icon name={app().icon} weight={active() ? "duotone" : "regular"} />
+                    <Icon
+                      name={app().icon}
+                      weight={active() || isBesideActive() ? "duotone" : "regular"}
+                    />
                   </Button>
                 );
               }}
             </For>
-            <DockOpenTicketsPopover side={side()} />
+            <DockOpenTicketsPopover side={side()} compact={h()} />
             {showRailAssistant() && (
               <>
                 <span
@@ -670,7 +785,7 @@ export function TopDock(p: {
           </div>
         </nav>
         <div class={endGroupClass("right")}>
-          <DockProfileMenu side={side()} onOpenShortcuts={p.onOpenShortcuts} />
+          <DockProfileMenu side={side()} horizontal={h()} onOpenShortcuts={p.onOpenShortcuts} />
         </div>
       </div>
     </header>

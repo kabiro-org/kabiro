@@ -61,14 +61,19 @@ export async function upsertInboxItemsIn(db: DbExecutor, input: InboxItemWrite):
 
 export async function resolveInboxItemsIn(
   db: DbExecutor,
-  target: { readonly itemKey: string } | { readonly ticketId: string; readonly kind?: string },
+  target:
+    | { readonly itemKey: string }
+    | { readonly ticketId: string; readonly kind?: string }
+    | { readonly targetId: string; readonly kind: string },
 ): Promise<void> {
   const where =
     "itemKey" in target
       ? eq(inboxItem.itemKey, target.itemKey)
-      : and(
-          eq(inboxItem.ticketId, target.ticketId),
-          ...(target.kind ? [eq(inboxItem.kind, target.kind)] : []),
-        );
+      : "ticketId" in target
+        ? and(
+            eq(inboxItem.ticketId, target.ticketId),
+            ...(target.kind ? [eq(inboxItem.kind, target.kind)] : []),
+          )
+        : and(eq(inboxItem.targetId, target.targetId), eq(inboxItem.kind, target.kind));
   await db.delete(inboxItem).where(where);
 }

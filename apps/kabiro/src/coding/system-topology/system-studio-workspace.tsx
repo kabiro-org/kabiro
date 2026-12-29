@@ -62,6 +62,7 @@ export function SystemStudioWorkspace(props: {
     permissions,
     board,
     studio,
+    coding,
     windowState,
     selectedProjectID,
     requestComposer,
@@ -281,17 +282,59 @@ export function SystemStudioWorkspace(props: {
                       graph().tiers.length > 0 || (topology()?.deliveryArtifacts.length ?? 0) > 0
                     }
                     fallback={
-                      <div class="mx-auto flex h-full max-w-lg flex-col items-center justify-center gap-4 px-6 text-center">
-                        <p class="m-0 text-sm text-ink-muted">{t("desktop.systemEmpty")}</p>
-                        <Button
-                          type="button"
-                          variant="quiet"
-                          size="sm"
-                          onClick={() => setActiveTab("signals")}
+                      <div class="mx-auto flex h-full max-w-xl flex-col items-center justify-center gap-5 px-6 py-10 text-center">
+                        <div
+                          class="flex flex-wrap items-center justify-center gap-2 text-xs text-ink-faint select-none"
+                          aria-hidden="true"
                         >
-                          <Icon name="signal" />
-                          <span>{t("desktop.systemConnectOtel")}</span>
-                        </Button>
+                          <span class="inline-flex items-center gap-1.5 rounded-sm border border-dashed border-line-default bg-subpane/70 px-3 py-1.5 font-mono text-[11px]">
+                            <Icon name="preview" />
+                            <span>{t("desktop.systemKindApp")}</span>
+                          </span>
+                          <span class="opacity-60">→</span>
+                          <span class="inline-flex items-center gap-1.5 rounded-sm border border-dashed border-line-default bg-subpane/70 px-3 py-1.5 font-mono text-[11px]">
+                            <Icon name="ide" />
+                            <span>{t("desktop.systemKindService")}</span>
+                          </span>
+                          <span class="opacity-60">→</span>
+                          <span class="inline-flex items-center gap-1.5 rounded-sm border border-dashed border-line-default bg-subpane/70 px-3 py-1.5 font-mono text-[11px]">
+                            <Icon name="database" />
+                            <span>{t("desktop.systemKindDatastore")}</span>
+                          </span>
+                        </div>
+                        <div class="grid gap-1.5">
+                          <h2 class="m-0 font-sans text-md font-semibold text-ink">
+                            {t("desktop.systemEmptyTitle")}
+                          </h2>
+                          <p class="m-0 max-w-[46ch] text-xs leading-relaxed text-ink-muted">
+                            {t("desktop.systemEmpty")}
+                          </p>
+                        </div>
+                        <div class="flex flex-wrap items-center justify-center gap-2">
+                          <Show when={canDevelop()}>
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              onClick={() => {
+                                coding.setDraft(t("desktop.systemMapWithKabiroPrompt"));
+                                void space.openPersonalIDE();
+                              }}
+                            >
+                              <Icon name="ide" />
+                              <span>{t("desktop.systemMapWithKabiro")}</span>
+                            </Button>
+                          </Show>
+                          <Button
+                            type="button"
+                            variant={canDevelop() ? "quiet" : "primary"}
+                            size="sm"
+                            onClick={() => setActiveTab("signals")}
+                          >
+                            <Icon name="signal" />
+                            <span>{t("desktop.systemConnectOtel")}</span>
+                          </Button>
+                        </div>
                       </div>
                     }
                   >
@@ -355,20 +398,52 @@ export function SystemStudioWorkspace(props: {
 
         <Match when={activeTab() === "releases"}>
           <div class="min-h-0 flex-1 overflow-y-auto">
-            <div class="grid w-full">
-              <section class="grid border-b border-line-subtle">
-                <div class="flex items-center justify-between bg-subpane px-6 py-1.5 font-mono text-[10.5px] font-medium uppercase tracking-[0.04em] text-ink-faint">
-                  <span>{t("desktop.systemObservedVersionsTitle")}</span>
-                  <span>{t("desktop.systemEnvMatrixTitle")}</span>
+            <div class="mx-auto flex w-full max-w-[var(--settings-canvas-max,52rem)] flex-col gap-6 px-6 pt-5 pb-24 max-[760px]:px-4">
+              <ol class="m-0 grid list-none grid-cols-1 gap-2 border-b border-line-subtle p-0 pb-5 sm:grid-cols-3">
+                <li class="grid gap-0.5 rounded-sm border border-line-subtle bg-subpane px-3 py-2">
+                  <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
+                    01 · {t("desktop.systemFlowStepPublishTitle")}
+                  </span>
+                  <span class="text-xs text-ink-muted">
+                    {t("desktop.systemFlowStepPublishDesc")}
+                  </span>
+                </li>
+                <li class="grid gap-0.5 rounded-sm border border-line-subtle bg-subpane px-3 py-2">
+                  <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
+                    02 · {t("desktop.systemFlowStepDeployTitle")}
+                  </span>
+                  <span class="text-xs text-ink-muted">
+                    {t("desktop.systemFlowStepDeployDesc")}
+                  </span>
+                </li>
+                <li class="grid gap-0.5 rounded-sm border border-line-subtle bg-subpane px-3 py-2">
+                  <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
+                    03 · {t("desktop.systemFlowStepObserveTitle")}
+                  </span>
+                  <span class="text-xs text-ink-muted">
+                    {t("desktop.systemFlowStepObserveDesc")}
+                  </span>
+                </li>
+              </ol>
+              <section class="grid gap-2.5 border-b border-line-subtle pb-5">
+                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 class="m-0 font-sans text-md font-semibold leading-[var(--leading-label)] tracking-[-0.015em] text-ink">
+                    {t("desktop.systemObservedVersionsTitle")}
+                  </h2>
+                  <span class="font-mono text-[10.5px] font-medium uppercase tracking-[0.04em] text-ink-faint">
+                    {t("desktop.systemEnvMatrixTitle")}
+                  </span>
                 </div>
                 <Show
                   when={envGroups().length > 0}
                   fallback={
-                    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle px-6 py-3 text-xs text-ink-muted">
-                      <span>{t("desktop.systemObservedVersionsEmpty")}</span>
+                    <div class="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-line-subtle bg-subpane px-3.5 py-3 text-xs text-ink-muted">
+                      <span class="max-w-[62ch] leading-relaxed">
+                        {t("desktop.systemObservedVersionsEmpty")}
+                      </span>
                       <button
                         type="button"
-                        class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
+                        class="min-h-0 flex-none cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
                         onClick={() => setActiveTab("signals")}
                       >
                         {t("desktop.systemConnectOtel")} →
@@ -376,10 +451,10 @@ export function SystemStudioWorkspace(props: {
                     </div>
                   }
                 >
-                  <div class="divide-y divide-line-subtle border-t border-line-subtle">
+                  <div class="divide-y divide-line-subtle border-y border-line-subtle">
                     <For each={envGroups()} keyed={(g) => g.environment}>
                       {(group) => (
-                        <div class="flex flex-wrap items-center justify-between gap-4 px-6 py-3 text-xs hover:bg-row-hover">
+                        <div class="flex flex-wrap items-center justify-between gap-4 px-2 py-3 text-xs hover:bg-row-hover">
                           <div class="flex min-w-0 flex-wrap items-center gap-2.5">
                             <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-river-deep">
                               {group().environment}
@@ -419,11 +494,9 @@ export function SystemStudioWorkspace(props: {
                   </div>
                 </Show>
               </section>
-              <div class="px-6 pt-4 pb-24">
-                <PaneBoundary>
-                  <ReleaseSettings projectID={props.projectID} active={paneActive()} />
-                </PaneBoundary>
-              </div>
+              <PaneBoundary>
+                <ReleaseSettings projectID={props.projectID} active={paneActive()} />
+              </PaneBoundary>
             </div>
           </div>
         </Match>

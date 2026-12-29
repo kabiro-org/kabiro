@@ -1,6 +1,6 @@
 import { Outlet, useNavigate, useSearch } from "@tanstack/solid-router";
 import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/solid/resizable";
-import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { isSparseInterviewMode } from "../../planning/tickets/client";
 import { readPersonalTicketDraft } from "../../planning/tickets/contracts";
@@ -15,12 +15,14 @@ import {
   type DesktopSpaceKind,
   defaultStageSlot,
   desktopSpaceLabel,
+  resolveEffectiveBeside,
   type StageRegion,
   sidebarDefaultRatio,
   useDesktopShell,
   useStudioWindowChrome,
 } from "./desktop-space-state";
 import { ProjectBoard } from "./project-board";
+import { type DockSplitPayload, hasDockSplitType, readDockSplitPayload } from "./top-dock";
 import { WindowHeader } from "./window-header";
 
 const AssistantPanel = definePanel(async () => (await import("./assistant-panel")).AssistantPanel);
@@ -46,6 +48,20 @@ function DocumentWindowPanels() {
     const pid = s.selectedProjectID();
     return pid ? (s.windowState.activeDraftID() ?? `ticket-draft:${pid}`) : undefined;
   };
+  const syncDraftContext = (draft: { id: string; title: string; description: string }) => {
+    const title = draft.title.trim();
+    const description = draft.description.trim();
+    s.studio.setActiveContextItem(
+      title || description
+        ? {
+            kind: "draft",
+            id: draft.id,
+            label: title || t("common.newTicket"),
+            subtitle: t("common.draft"),
+          }
+        : undefined,
+    );
+  };
   createChangeEffect(
     () =>
       s.windowState.desktopSpace() === "ticket-draft"
@@ -53,7 +69,11 @@ function DocumentWindowPanels() {
         : undefined,
     (entry) => {
       const [tabID, projectID] = entry ?? [];
-      if (!tabID || !projectID) return;
+      if (!tabID || !projectID) {
+        if (s.studio.activeContextItem()?.kind === "draft")
+          s.studio.setActiveContextItem(undefined);
+        return;
+      }
       const storageKey = tabID.replace(
         /^ticket-draft:/,
         `ticket-draft:${s.bootstrap.session.user.id}:`,
@@ -62,6 +82,7 @@ function DocumentWindowPanels() {
       if (!s.personalDrafts.has(tabID)) s.personalDrafts.set(tabID, initial);
       if (!s.panes.drafts().some((d) => d.id === tabID))
         s.panes.upsertDraft(tabID, initial.title || t("common.newTicket"), projectID);
+      syncDraftContext(initial);
     },
   );
   return (
@@ -87,6 +108,7 @@ function DocumentWindowPanels() {
                 onChange={(draft) => {
                   s.personalDrafts.set(tabID, draft);
                   s.panes.upsertDraft(tabID, draft.title || t("common.newTicket"), projectID);
+                  syncDraftContext(draft);
                 }}
               />
             );
@@ -102,6 +124,28 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
   const rootSearch = useSearch({ from: "__root__" });
   const navigate = useNavigate();
   const [ratios, setRatios] = createSignal<Record<string, number>>({});
+  const [splitDragActive, setSplitDragActive] = createSignal(false);
+  const [splitDropHover, setSplitDropHover] = createSignal(false);
+
+  onSettled(() => {
+    const ac = new AbortController();
+    const { signal } = ac;
+    const reset = () => {
+      setSplitDragActive(false);
+      setSplitDropHover(false);
+    };
+    window.addEventListener("dragstart", (e) => hasDockSplitType(e) && setSplitDragActive(true), {
+      capture: true,
+      signal,
+    });
+    for (const [ev, cap] of [
+      ["dragend", true],
+      ["drop", false],
+      ["blur", false],
+    ] as const)
+      window.addEventListener(ev, reset, { capture: cap, signal });
+    return () => ac.abort();
+  });
 
   const space = () => s.windowState.desktopSpace();
   const narrow = () => s.windowState.narrowViewport();
@@ -109,14 +153,14 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
   const chatFull = () => s.windowState.chatExpanded();
   const hasCompanionSplit = () => chatOpen() && !chatFull();
   const desktopSplit = () => hasCompanionSplit() && !narrow();
-  const besidePane = (): BesidePane | undefined => {
-    if (narrow() || chatFull()) return undefined;
-    const raw = rootSearch().beside;
-    if (!raw || raw === defaultStageSlot(space())) return undefined;
-    if ((raw === "ide" || raw === "preview") && !s.permissions.canDevelopProject())
-      return undefined;
-    return raw;
-  };
+  const besidePane = (): BesidePane | undefined =>
+    resolveEffectiveBeside({
+      raw: rootSearch().beside,
+      narrow: narrow(),
+      chatExpanded: chatFull(),
+      space: space(),
+      canDevelop: s.permissions.canDevelopProject(),
+    });
   const closeBeside = () =>
     void navigate({ to: ".", search: (prev) => ({ ...prev, beside: undefined }), replace: true });
 
@@ -176,6 +220,38 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
     if (slot && besidePane() === slot) return closeBeside();
     void s.nav.clearPane();
   };
+  const acceptSplitDrop = (payload: DockSplitPayload | undefined) => {
+    setSplitDragActive(false);
+    setSplitDropHover(false);
+    if (!payload || narrow()) return;
+    if (payload.kind === "beside") {
+      if (
+        (payload.pane === "ide" && !s.permissions.canDevelopProject()) ||
+        payload.pane === defaultStageSlot(space())
+      )
+        return;
+      s.windowState.showStage();
+      void navigate({ to: ".", search: (prev) => ({ ...prev, beside: payload.pane }) });
+      return;
+    }
+    const pid = s.selectedProjectID();
+    if (!pid) return;
+    const slot = defaultStageSlot(space());
+    const beside = slot === "document" ? besidePane() : slot;
+    const search = beside ? { beside } : {};
+    s.windowState.showStage();
+    if (payload.kind === "ticket")
+      return void navigate({
+        to: "/projects/$projectId/tickets/$ticketId",
+        params: { projectId: pid, ticketId: payload.ticketID },
+        search,
+      });
+    void navigate({
+      to: payload.space === "system" ? "/projects/$projectId/system" : "/projects/$projectId/wiki",
+      params: { projectId: pid },
+      search,
+    });
+  };
 
   return (
     <div
@@ -233,7 +309,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
 
         <div
           class={[
-            "row-start-1 size-full min-h-0 min-w-0 [&[hidden]]:hidden",
+            "relative row-start-1 size-full min-h-0 min-w-0 [&[hidden]]:hidden",
             besidePane()
               ? "grid grid-cols-[minmax(320px,1fr)_minmax(320px,1fr)] gap-2"
               : "flex flex-col",
@@ -243,6 +319,36 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
           hidden={!stageRegionVisible()}
           inert={!stageRegionVisible()}
         >
+          <Show when={splitDragActive() && !narrow()}>
+            <section
+              aria-label={t("desktop.dropToSplit")}
+              class={[
+                "absolute inset-y-2 right-2 z-30 flex w-[calc(50%-8px)] items-center justify-center rounded-window border-2 border-dashed transition-colors duration-[var(--duration-fast)]",
+                splitDropHover()
+                  ? "border-river-deep bg-accent/70 text-river-deep [backdrop-filter:blur(10px)]"
+                  : "border-glass-border-strong bg-chrome/55 text-ink-muted [backdrop-filter:blur(6px)]",
+              ]}
+              onDragOver={(e) => {
+                if (!splitDragActive() && !hasDockSplitType(e)) return;
+                e.preventDefault();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                if (!splitDropHover()) setSplitDropHover(true);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+                  setSplitDropHover(false);
+              }}
+              onDrop={(e) => {
+                if (!splitDragActive() && !hasDockSplitType(e)) return;
+                e.preventDefault();
+                acceptSplitDrop(readDockSplitPayload(e));
+              }}
+            >
+              <span class="pointer-events-none rounded-pill border border-glass-border-strong bg-chrome px-3.5 py-1.5 text-xs font-semibold shadow-control">
+                {t("desktop.dropToSplit")}
+              </span>
+            </section>
+          </Show>
           <Show when={stageVisible("board")}>
             <div
               class={`stage-pane-board ${stageOrder("board")} flex size-full min-h-0 min-w-0 flex-col overflow-visible`}

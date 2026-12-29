@@ -1,6 +1,7 @@
+import { useSearch } from "@tanstack/solid-router";
 import { bindLayer } from "@ui-sdk/core";
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
-import { createMemo, createSignal, Errored, Show } from "solid-js";
+import { createMemo, createSignal, Errored, For, Show } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
@@ -8,11 +9,7 @@ import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
 import { AssistantThread } from "./assistant-thread";
 import { changeStatusLabel } from "./chat-primitives";
-import {
-  buildContextualStarters,
-  buildOrchestratorSlashActions,
-  companionDraftScope,
-} from "./companion-context";
+import { buildOrchestratorSlashActions, companionDraftScope } from "./companion-context";
 import {
   CompanionActivityBanner,
   type CompanionBannerActivity,
@@ -22,6 +19,7 @@ import {
   ticketTitleFor,
   useCompanionSurface,
 } from "./companion-shared";
+import { ContextChip, contextItemKey } from "./context-chip";
 import { activeOrchestratorConversationId, useDesktopShell } from "./desktop-space-state";
 
 const islandTriggerClass = (open: boolean, needsCount: number, live: boolean) =>
@@ -35,15 +33,23 @@ const islandTriggerClass = (open: boolean, needsCount: number, live: boolean) =>
           : "border-transparent bg-transparent text-ink-muted hover:border-line-subtle hover:bg-row-hover hover:text-ink"
   }`;
 
-export function KabiroIsland() {
+export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
   const s = useDesktopShell();
+  const rootSearch = useSearch({ from: "__root__" });
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   let islandHostEl: HTMLDivElement | undefined;
 
+  const epicDialogOpen = () =>
+    Boolean(
+      s.planning.selectedEpicID() &&
+        (s.windowState.desktopSpace() === "board" || rootSearch().beside === "board"),
+    );
   const visible = () =>
     Boolean(
       s.selectedProjectID() &&
         !s.windowState.agentOpen() &&
+        !props.hiddenForModal &&
+        !epicDialogOpen() &&
         !["settings", "trash", "ide"].includes(s.windowState.desktopSpace()),
     );
   const mode = () => s.store.islandMode;
@@ -87,32 +93,17 @@ export function KabiroIsland() {
       };
     }
     const build = surface.runningBuilds()[0];
-    if (build)
-      return {
-        tone: "info",
-        badge: ticketReference(build.id),
-        label: changeStatusLabel({
-          state: build.state as never,
-          deliveryState: (build.deliveryState ?? null) as never,
-          buildTurnState: (build.buildTurnState ?? null) as never,
-        }),
-        pulse: true,
-        onOpen: () => s.nav.selectTicket(build.id),
-      };
-    const top = needsYouItems()[0];
-    return top
+    return build
       ? {
-          tone: top.target === "review" ? "success" : "warning",
-          badge: top.ticketId ? ticketReference(top.ticketId) : undefined,
-          label: top.ticketTitle || top.title,
-          actionLabel:
-            needsYouItems().length > 1
-              ? `+${needsYouItems().length - 1}`
-              : t("desktop.openNotificationAction"),
-          onOpen: () =>
-            s.selectedProjectID() && top.projectId !== s.selectedProjectID()
-              ? void s.inbox.openCrossProject(top)
-              : void s.inbox.open(top),
+          tone: "info",
+          badge: ticketReference(build.id),
+          label: changeStatusLabel({
+            state: build.state as never,
+            deliveryState: (build.deliveryState ?? null) as never,
+            buildTurnState: (build.buildTurnState ?? null) as never,
+          }),
+          pulse: true,
+          onOpen: () => s.nav.selectTicket(build.id),
         }
       : undefined;
   };
@@ -167,16 +158,37 @@ export function KabiroIsland() {
   return (
     <Show when={visible()}>
       <div
-        class="kabiro-island-host pointer-events-none fixed right-3 bottom-3 left-[calc(var(--top-dock-height)+var(--desktop-gutter)*2+8px)] z-[var(--layer-topbar)] flex flex-col items-center justify-end gap-2 px-2 max-[640px]:inset-x-0 max-[640px]:bottom-2.5 max-[640px]:px-2"
+        class="kabiro-island-host pointer-events-none fixed right-3 bottom-3 left-[calc(var(--top-dock-height)+var(--desktop-gutter)*2+8px)] z-[var(--layer-topbar)] flex flex-col items-center justify-end gap-1.5 px-2 max-[640px]:inset-x-0 max-[640px]:bottom-2.5 max-[640px]:px-2"
         data-island-mode={mode()}
         ref={(el) => {
           islandHostEl = el;
         }}
       >
+        <Show when={mode() === "idle" && islandContextEntries().length > 0}>
+          <div class="kabiro-island-context-bubbles pointer-events-auto flex w-[min(540px,100%)] flex-wrap items-center gap-1.5 px-1">
+            <For each={islandContextEntries()} keyed={(c) => contextItemKey(c.item)}>
+              {(entry) => (
+                <ContextChip
+                  item={entry().item}
+                  passive={entry().passive}
+                  floating
+                  onClear={() => {
+                    const key = contextItemKey(entry().item);
+                    s.studio.dismissPassiveContext(key);
+                    s.studio.removePinnedContextItem(key);
+                  }}
+                />
+              )}
+            </For>
+          </div>
+        </Show>
+
         <div
           class={[
-            "kabiro-island-shell pointer-events-auto flex w-[min(640px,100%)] flex-col overflow-hidden border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] animate-[island-bloom-in_var(--duration-normal)_var(--ease-spring)] focus-within:border-line-accent focus-within:bg-chrome-hover focus-within:shadow-[var(--shadow-float),var(--shadow-selection-ring)]",
-            mode() === "idle" ? "rounded-xl" : "rounded-window",
+            "kabiro-island-shell pointer-events-auto flex flex-col overflow-hidden border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] animate-[island-bloom-in_var(--duration-normal)_var(--ease-spring)] focus-within:border-line-accent focus-within:bg-chrome-hover focus-within:shadow-[var(--shadow-float),var(--shadow-selection-ring)]",
+            mode() === "idle"
+              ? "w-[min(540px,100%)] rounded-xl"
+              : "w-[min(640px,100%)] rounded-window",
           ]}
           data-island-mode={mode()}
         >
@@ -266,21 +278,19 @@ export function KabiroIsland() {
           <CompanionComposer
             surface="island"
             controller={surface}
-            collapsible={mode() === "idle"}
             formClass="kabiro-island-capsule"
             name="island-message"
             ariaLabel={t("desktop.askOrchestratorAria")}
             placeholder={placeholderText()}
             disabled={s.assistantContextLoading() || !s.selectedProjectID()}
             busy={s.assistantPending()}
-            contextItems={islandContextEntries()}
+            contextItems={mode() === "peek" ? islandContextEntries() : []}
             peopleMentions={Boolean(activeIslandTicketID())}
             attachments={{
               scopeKey: companionDraftScope(s),
               privacy: activeIslandTicketID() ? "send" : "personal",
             }}
             slashActions={buildOrchestratorSlashActions(s)}
-            starterChips={!activeIslandTicketID() ? buildContextualStarters(s) : []}
             leadingSlot={
               <CompanionThreadSwitcher
                 surface="island"

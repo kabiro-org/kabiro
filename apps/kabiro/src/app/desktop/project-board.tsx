@@ -153,7 +153,19 @@ export function ProjectBoard() {
           status={s.board.boardStatus}
           blockers={s.board.blockersFor}
           reference={ticketReference}
-          onSelect={s.nav.selectTicket}
+          onSelect={(ticketID, beside) => {
+            const pid = s.selectedProjectID();
+            if (beside && pid && !s.windowState.narrowViewport()) {
+              s.windowState.showStage();
+              void s.nav.navigate({
+                to: "/projects/$projectId/tickets/$ticketId",
+                params: { projectId: pid, ticketId: ticketID },
+                search: { beside: "board" },
+              });
+              return;
+            }
+            s.nav.selectTicket(ticketID);
+          }}
           onCreateTicket={() => s.commands.project.openTicketDraft()}
           needsYouItems={s.inbox
             .allNeedsYou()

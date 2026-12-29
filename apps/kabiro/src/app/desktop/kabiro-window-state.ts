@@ -383,10 +383,7 @@ export function createKabiroNavigation(deps: {
       c.windowState.closeMenus();
       c.windowState.showStage();
       const projectID =
-        projectOverride ??
-        (c.projectSetup?.visible()
-          ? c.projectSetup.created()?.projectID
-          : c.board.selectedProject()?.id);
+        projectOverride ?? (c.projectSetup?.visible() ? undefined : c.board.selectedProject()?.id);
       const search = {
         ...(selection?.scope ? { scope: selection.scope } : {}),
         ...(selection?.category ? { category: selection.category } : {}),

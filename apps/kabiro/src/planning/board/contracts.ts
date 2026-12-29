@@ -41,7 +41,6 @@ export interface PlanningProject {
   name: string;
   repositoryUrl: string;
   defaultBranch: string;
-  actorTemplatePath: string;
   createdAt: number;
   updatedAt: number;
   desktopBackgroundKey: DesktopBackgroundKey;

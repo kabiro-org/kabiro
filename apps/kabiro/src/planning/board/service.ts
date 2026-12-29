@@ -41,7 +41,6 @@ const projectFields = cols(project, [
   "desktopBackgroundKey",
   "repositoryUrl",
   "defaultBranch",
-  "actorTemplatePath",
   "createdAt",
   "updatedAt",
 ]);

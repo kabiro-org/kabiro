@@ -211,6 +211,8 @@ async function syncEntrySideEffects(
     });
   else if (entry.kind === "answer" && entry.inReplyToEntryId)
     await resolveInboxItemsIn(db, { itemKey: `question:${entry.inReplyToEntryId}` });
+  else if (entry.actor === "user" && (entry.kind === "user-message" || entry.kind === "answer"))
+    await resolveInboxItemsIn(db, { targetId: conversationID, kind: "question" });
   const audience = conv.ticketId === null ? conv.createdBy : devOnly ? "developer" : "shared";
   await notifyConv(db, conv, audience);
 }
@@ -391,6 +393,8 @@ export async function settleConversation(
       createdBy: ticketConversation.createdBy,
     });
   if (!updated) throw new CommandError("not-found", "Session not found");
+  if (settled)
+    await resolveInboxItemsIn(database.db, { targetId: conversationID, kind: "question" });
   await notifyConv(database.db, updated, userID);
 }
 

@@ -11,11 +11,7 @@ import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
 import { resolveChatHeaderIdentity } from "./assistant-presentation";
 import { AssistantThread } from "./assistant-thread";
 import { changeStatusLabel } from "./chat-primitives";
-import {
-  buildContextualStarters,
-  buildOrchestratorSlashActions,
-  companionDraftScope,
-} from "./companion-context";
+import { buildOrchestratorSlashActions, companionDraftScope } from "./companion-context";
 import {
   CompanionActivityBanner,
   CompanionComposer,
@@ -548,7 +544,6 @@ export function AssistantPanel(p: {
             peopleMentions={Boolean(s.assistantTicketID())}
             attachments={composerAttachments()}
             slashActions={isBuild() ? [] : buildOrchestratorSlashActions(s, { dock: true })}
-            starterChips={!isBuild() && !s.assistantTicketID() ? buildContextualStarters(s) : []}
             replyBanner={replyBanner()}
             allowEmptySubmit={Boolean(
               isStartBuild() || (effectiveReply()?.selectedOptionIds.length ?? 0) > 0,

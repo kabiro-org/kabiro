@@ -95,12 +95,34 @@ export function SystemArchitectureStack(props: {
                   </span>
                 )}
               </For>
+              <button
+                type="button"
+                class="inline-flex min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-subpane px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-river-deep"
+                onClick={() => props.onOpenSignals()}
+              >
+                <span
+                  class={[
+                    "size-1.5 flex-none rounded-full",
+                    (props.snapshot?.observedServices.length ?? 0) > 0
+                      ? "bg-[var(--color-success)]"
+                      : "bg-ink-faint",
+                  ]}
+                  aria-hidden="true"
+                />
+                <span>
+                  {(props.snapshot?.observedServices.length ?? 0) > 0
+                    ? t("desktop.systemSignalsLivePill", {
+                        count: props.snapshot?.observedServices.length ?? 0,
+                      })
+                    : t("desktop.systemSignalsConnectPill")}
+                </span>
+              </button>
             </div>
-            {props.snapshot?.architecture?.summary && (
-              <p class="m-0 text-xs text-ink-muted">{props.snapshot.architecture.summary}</p>
-            )}
+            <p class="m-0 max-w-[70ch] text-xs leading-relaxed text-ink-muted">
+              {props.snapshot?.architecture?.summary || t("desktop.systemTopologyIntro")}
+            </p>
           </div>
-          {props.onOpenIDE && props.snapshot?.architecture && (
+          {props.onOpenIDE && props.snapshot?.mode === "declared" && (
             <button
               type="button"
               class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-mono text-[11px] text-ink-muted hover:text-ink [&_svg]:size-3"

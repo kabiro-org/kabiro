@@ -37,12 +37,6 @@ export type QueuedComposerMessage = {
   readonly text: string;
   readonly contextItems?: Opt<readonly ContextItem[]>;
 };
-export type StarterChip = {
-  readonly id: string;
-  readonly label: string;
-  readonly prompt: string;
-  readonly autoSend?: Opt<boolean>;
-};
 
 const STEER_SUBMIT_CLASS =
   "composer-submit primary-button glass-lift inline-flex h-[var(--control-height)] min-h-[var(--control-height)] flex-none cursor-pointer items-center justify-center gap-1 rounded-pill px-3 font-sans text-xs font-medium text-ink-inverse disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:size-3.5";
@@ -96,7 +90,6 @@ function readPastedImages(
 export function KabiroComposer(p: {
   surface: "island" | "sidebar";
   formClass?: Opt<string>;
-  collapsible?: Opt<boolean>;
   name?: Opt<string>;
   ariaLabel: string;
   placeholder: string;
@@ -131,8 +124,6 @@ export function KabiroComposer(p: {
     readonly scope: string;
     readonly changeID?: Opt<string>;
   }>;
-  starterChips?: Opt<readonly StarterChip[]>;
-  onStarterChip?: Opt<(chip: StarterChip) => void>;
   replyBanner?: Opt<{ readonly label: string; readonly onSkip: () => void }>;
   topBanner?: Opt<JSX.Element>;
   error?: Opt<string>;
@@ -156,13 +147,11 @@ export function KabiroComposer(p: {
   onTextareaRef?: Opt<(el: HTMLTextAreaElement) => void>;
 }) {
   const [textareaEl, setTextareaEl] = createSignal<HTMLTextAreaElement | undefined>();
-  const [focused, setFocused] = createSignal(false);
   const [interim, setInterim] = createSignal("");
   const [pasteError, setPasteError] = createSignal("");
   const [atQuery, setAtQuery] = createSignal<{ start: number; end: number; query: string }>();
   const [atIndex, setAtIndex] = createSignal(0);
   const [editBuffer, setEditBuffer] = createSignal("");
-  let blurTimer: ReturnType<typeof setTimeout> | undefined;
 
   const editingQueued = () =>
     p.queue?.editingId ? p.queue.items.find((m) => m.id === p.queue?.editingId) : undefined;
@@ -171,7 +160,6 @@ export function KabiroComposer(p: {
     editingQueued() ? setEditBuffer(next) : p.onDraftChange(next);
 
   onCleanup(() => {
-    clearTimeout(blurTimer);
     if (untrack(() => p.queue?.editingId)) p.queue?.onEditingChange?.(undefined);
   });
 
@@ -212,20 +200,8 @@ export function KabiroComposer(p: {
     ).slice(0, 8);
   });
 
-  const hasTray = () => (p.contextItems?.length ?? 0) > 0 || (p.images?.items.length ?? 0) > 0;
-  const isExpanded = () =>
-    !p.collapsible ||
-    focused() ||
-    Boolean(p.draft.trim() || hasTray() || p.replyBanner || p.queue?.items.length || interim());
-  const showStarters = () =>
-    Boolean(
-      p.starterChips?.length &&
-        focused() &&
-        !p.draft.trim() &&
-        !p.busy &&
-        !p.disabled &&
-        !p.replyBanner,
-    );
+  const hasBubbles = () => (p.contextItems?.length ?? 0) > 0 || (p.images?.items.length ?? 0) > 0;
+  const isSidebar = () => p.surface === "sidebar";
   const canSubmit = () =>
     editingQueued()
       ? !p.disabled
@@ -337,34 +313,63 @@ export function KabiroComposer(p: {
     </button>
   );
 
+  const renderContextBubbles = (cls: string) => (
+    <Show when={hasBubbles()}>
+      <div class={cls}>
+        <For each={p.contextItems ?? []} keyed={(c) => contextItemKey(c.item)}>
+          {(entry) => (
+            <ContextChip
+              item={entry().item}
+              passive={entry().passive}
+              onClear={
+                p.onRemoveContext
+                  ? () => p.onRemoveContext?.(contextItemKey(entry().item))
+                  : undefined
+              }
+            />
+          )}
+        </For>
+        <For each={p.images?.items ?? []} keyed={(img) => img.id}>
+          {(img) => (
+            <span class="inline-flex items-center gap-1 rounded-pill border border-line-subtle bg-subpane p-0.5 pr-1.5 text-[var(--text-2xs)] text-ink-muted">
+              <img
+                src={img().dataUrl}
+                alt={img().name ?? "image"}
+                class="size-5 rounded-pill object-cover"
+              />
+              <span class="max-w-[90px] truncate">{img().name ?? "image"}</span>
+              <Show when={Boolean(p.images?.onRemove)}>
+                <button
+                  type="button"
+                  class="inline-grid size-4 min-h-4 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint hover:text-ink [&_svg]:size-2.5"
+                  aria-label={t("common.remove")}
+                  onClick={() => p.images?.onRemove?.(img().id)}
+                >
+                  <Icon name="close" />
+                </button>
+              </Show>
+            </span>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+
   return (
     <div
       class={
-        p.surface === "sidebar"
-          ? "kabiro-composer relative flex flex-col shrink-0 mx-2 mb-2 rounded-md border border-line-default bg-input transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-standard focus-within:border-line-accent focus-within:shadow-[var(--shadow-selection-ring)]"
+        isSidebar()
+          ? "kabiro-composer relative flex shrink-0 flex-col mx-2 mb-2"
           : "kabiro-composer relative flex w-full flex-col"
       }
       data-surface={p.surface}
-      data-expanded={isExpanded() ? "true" : "false"}
-      onFocusIn={(e) => {
-        if (e.target instanceof HTMLTextAreaElement) {
-          clearTimeout(blurTimer);
-          setFocused(true);
-        } else if (focused()) clearTimeout(blurTimer);
-      }}
-      onFocusOut={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-        clearTimeout(blurTimer);
-        blurTimer = setTimeout(() => {
-          if (
-            !document.querySelector(
-              ":popover-open, [role='menu'][data-open], [role='listbox'], .chat-skill-picker",
-            )
-          )
-            setFocused(false);
-        }, 120);
-      }}
     >
+      <Show when={isSidebar()}>
+        {renderContextBubbles(
+          "flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto px-0.5 pb-1.5",
+        )}
+      </Show>
+
       <Show when={mentionMatches().length > 0}>
         <div
           class="glass-menu absolute inset-x-2 bottom-full z-30 mb-1.5 grid max-h-56 overflow-y-auto rounded-md border border-glass-border-strong p-1 shadow-float"
@@ -397,24 +402,13 @@ export function KabiroComposer(p: {
         </div>
       </Show>
 
-      <div class="flex min-w-0 flex-col overflow-hidden rounded-[inherit]">
-        <Show when={showStarters()}>
-          <div class="flex flex-wrap items-center gap-1.5 border-b border-line-subtle/60 px-2.5 py-1.5">
-            <For each={p.starterChips ?? []} keyed={(c) => c.id}>
-              {(chip) => (
-                <button
-                  type="button"
-                  class="inline-flex h-6 min-h-6 cursor-pointer items-center rounded-pill border border-line-subtle bg-subpane px-2.5 text-xs font-medium text-ink-muted transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => p.onStarterChip?.(chip())}
-                >
-                  {chip().label}
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
-
+      <div
+        class={
+          isSidebar()
+            ? "flex min-w-0 flex-col overflow-hidden rounded-md border border-line-default bg-input transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-standard focus-within:border-line-accent focus-within:shadow-[var(--shadow-selection-ring)]"
+            : "flex min-w-0 flex-col overflow-hidden rounded-[inherit]"
+        }
+      >
         <Show when={p.topBanner}>
           {(banner) => <div class="flex w-full flex-col [&:not(:has(>*))]:hidden">{banner()}</div>}
         </Show>
@@ -531,44 +525,10 @@ export function KabiroComposer(p: {
           )}
         </Show>
 
-        <Show when={hasTray()}>
-          <div class="flex max-h-24 flex-wrap items-center gap-1 overflow-y-auto border-b border-line-subtle/60 px-2.5 py-1.5">
-            <For each={p.contextItems ?? []} keyed={(c) => contextItemKey(c.item)}>
-              {(entry) => (
-                <ContextChip
-                  item={entry().item}
-                  passive={entry().passive}
-                  onClear={
-                    p.onRemoveContext
-                      ? () => p.onRemoveContext?.(contextItemKey(entry().item))
-                      : undefined
-                  }
-                />
-              )}
-            </For>
-            <For each={p.images?.items ?? []} keyed={(img) => img.id}>
-              {(img) => (
-                <span class="inline-flex items-center gap-1 rounded-xs border border-line-subtle bg-subpane p-0.5 pr-1.5 text-[var(--text-2xs)] text-ink-muted">
-                  <img
-                    src={img().dataUrl}
-                    alt={img().name ?? "image"}
-                    class="size-5 rounded-xs object-cover"
-                  />
-                  <span class="max-w-[90px] truncate">{img().name ?? "image"}</span>
-                  <Show when={Boolean(p.images?.onRemove)}>
-                    <button
-                      type="button"
-                      class="inline-grid size-4 min-h-4 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint hover:text-ink [&_svg]:size-2.5"
-                      aria-label={t("common.remove")}
-                      onClick={() => p.images?.onRemove?.(img().id)}
-                    >
-                      <Icon name="close" />
-                    </button>
-                  </Show>
-                </span>
-              )}
-            </For>
-          </div>
+        <Show when={!isSidebar()}>
+          {renderContextBubbles(
+            "flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto px-3 pt-2 pb-0.5",
+          )}
         </Show>
 
         <Show when={p.error || pasteError()}>
@@ -595,7 +555,7 @@ export function KabiroComposer(p: {
         <form
           class={[
             "agent-composer relative flex flex-col",
-            isExpanded() ? "gap-1 px-2.5 py-1.5" : "px-2.5 py-1",
+            isSidebar() ? "gap-1 px-2.5 py-1.5" : "px-2.5 py-1.5",
             p.formClass,
           ]}
           aria-label={p.ariaLabel}
@@ -619,14 +579,14 @@ export function KabiroComposer(p: {
           <div
             class={[
               "grid min-w-0 items-center [&_.attachment-composer]:contents [&_.attachment-insert]:contents [&_.attachment-files]:[grid-area:files] [&_.attachment-files]:mb-1 [&_.attachment-text-entry]:[grid-area:input] [&_.attachment-text-entry]:min-w-0 [&_.attachment-toolbar]:[grid-area:attach] [&_.attachment-toolbar]:w-auto [&_.attachment-toolbar]:basis-auto [&_.attachment-toolbar]:flex-nowrap [&_.attachment-insert>.inline-error]:col-span-full [&>textarea]:[grid-area:input]",
-              isExpanded()
+              isSidebar()
                 ? "grid-cols-[auto_auto_minmax(0,1fr)_auto] gap-x-1 gap-y-1 [grid-template-areas:'files_files_files_files'_'input_input_input_input'_'lead_attach_spacer_send']"
                 : "grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-1.5 gap-y-0 [grid-template-areas:'files_files_files_files'_'lead_input_attach_send']",
             ]}
           >
             <div class="[grid-area:lead] flex min-w-0 items-center gap-1 empty:hidden">
               {p.leadingSlot}
-              <Show when={p.surface === "sidebar" || isExpanded()}>{p.modeControls}</Show>
+              <Show when={isSidebar()}>{p.modeControls}</Show>
             </div>
             <ChatInput
               name={p.name ?? "message"}

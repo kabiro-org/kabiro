@@ -63,7 +63,7 @@ type TicketBoardProps = {
   status: (ticket: Ticket) => string;
   blockers: (ticketID: string) => readonly PrerequisiteView[];
   reference: (ticketID: string) => string;
-  onSelect(ticketID: string): void;
+  onSelect(ticketID: string, beside?: boolean): void;
   onCreateTicket?(): void;
   needsYouItems?: readonly InboxItem[];
   onOpenInboxItem?(item: InboxItem, beside?: boolean): void;
@@ -159,10 +159,10 @@ export function TicketBoardContents(props: TicketBoardProps) {
         b[s.id].sort((x, y) => Number(needsYou().has(y.id)) - Number(needsYou().has(x.id)));
     return b;
   });
-  const openTicket = (id: string, item?: InboxItem) => {
+  const openTicket = (id: string, item?: InboxItem, beside = false) => {
     props.onEpic("");
-    if (item && props.onOpenInboxItem) props.onOpenInboxItem(item);
-    else props.onSelect(id);
+    if (!beside && item && props.onOpenInboxItem) props.onOpenInboxItem(item);
+    else props.onSelect(id, beside);
   };
   const closeEditor = () => setEditing(false);
 
@@ -198,7 +198,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
           type="button"
           class="ticket-card-body grid w-full min-w-0 gap-1 border-0 bg-transparent p-0 text-left text-inherit [overflow-wrap:anywhere] focus-visible:outline-none"
           disabled={props.pending}
-          onClick={() => openTicket(p.ticket.id, attention())}
+          onClick={(e) => openTicket(p.ticket.id, attention(), e.altKey)}
         >
           <div class="ticket-card-meta flex min-w-0 items-center justify-between gap-1.5">
             <small class="font-mono text-xs text-ink-muted">{props.reference(p.ticket.id)}</small>

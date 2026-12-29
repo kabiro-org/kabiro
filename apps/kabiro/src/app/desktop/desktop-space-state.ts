@@ -9,6 +9,7 @@ import type { Ticket, TicketDetail } from "../../planning/tickets/contracts";
 import type { Session } from "../../platform/access/contracts";
 import type { Bootstrap } from "../bootstrap/contracts";
 import { type TranslationKey, t } from "../i18n/client";
+import type { BesidePane } from "../navigation/params";
 import type { IconName } from "../ui/icon";
 import type { ThemePreference } from "../ui/theme";
 import type { StudioWindowChrome } from "../ui/workspace-chrome";
@@ -157,6 +158,19 @@ export const desktopSpaceLabel = (
 export const defaultStageSlot = (space: DesktopSpaceKind): StageRegion =>
   space === "board" || space === "ide" || space === "preview" ? space : "document";
 
+export function resolveEffectiveBeside(input: {
+  readonly raw: BesidePane | undefined;
+  readonly narrow: boolean;
+  readonly chatExpanded: boolean;
+  readonly space: DesktopSpaceKind;
+  readonly canDevelop: boolean;
+}): BesidePane | undefined {
+  if (input.narrow || input.chatExpanded) return undefined;
+  if (!input.raw || input.raw === defaultStageSlot(input.space)) return undefined;
+  if (input.raw === "ide" && !input.canDevelop) return undefined;
+  return input.raw;
+}
+
 export const sidebarDefaultRatio = (space: DesktopSpaceKind, sparseInterview = false): number =>
   space === "board" ? 32 : space === "ticket" ? (sparseInterview ? 58 : 36) : 34;
 
@@ -265,7 +279,6 @@ const spaceDef = (
   icon: IconName,
   keys: readonly [TranslationKey, TranslationKey, TranslationKey, TranslationKey],
   opts: {
-    showInDock?: boolean;
     isActive: (s: DesktopShellContextValue) => boolean;
     isAvailable: (s: DesktopShellContextValue) => boolean;
     isVisible?: (s: DesktopShellContextValue) => boolean;
@@ -363,7 +376,6 @@ export const DESKTOP_SPACES = [
       "desktop.paletteKeywordsPreview",
     ],
     {
-      showInDock: false,
       isActive: (s) => s.windowState.desktopSpace() === "preview",
       isAvailable: (s) => hasProject(s) && Boolean(s.commands.space.mainPreviewTarget()),
       open: (s) => void s.commands.space.openLiveApp(),

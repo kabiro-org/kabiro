@@ -4,6 +4,7 @@ import {
   ChangeAgentMessage,
   ConversationEntryCard,
   conversationQuestion,
+  KabiroActionGroup,
 } from "../../agents/conversations/conversation-components";
 import { ChatMessageBubble } from "../../agents/conversations/conversation-message-parts";
 import { repositoryBrowserURL, repositoryLink } from "../../planning/knowledge/source-link";
@@ -88,18 +89,48 @@ export function AssistantThread(p: {
 
   const threadItems = createMemo(() => {
     const items = s.presentation.visibleConversation();
-    return items.map((item, idx) => {
-      const prev = items[idx - 1];
-      return {
+    type BaseItem = (typeof items)[number];
+    type RenderItem =
+      | { kind: "base"; id: string; item: BaseItem; grouped: boolean }
+      | {
+          kind: "action-group";
+          id: string;
+          entries: Extract<BaseItem, { kind: "conversation" }>["entry"][];
+        };
+    const isActionEntry = (it: BaseItem): boolean =>
+      it.kind === "conversation" &&
+      it.entry.actor === "system" &&
+      Boolean(it.entry.payload["kabiroAction"]);
+
+    const out: RenderItem[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i] as BaseItem;
+      if (item.kind === "conversation" && isActionEntry(item)) {
+        const entries = [item.entry];
+        while (i + 1 < items.length) {
+          const next = items[i + 1] as BaseItem;
+          if (next.kind !== "conversation" || !isActionEntry(next)) break;
+          entries.push(next.entry);
+          i++;
+        }
+        out.push({ kind: "action-group", id: `actions:${item.id}`, entries });
+        continue;
+      }
+      const prev = items[i - 1];
+      out.push({
+        kind: "base",
+        id: item.id,
         item,
         grouped:
           item.kind === "conversation" &&
           prev?.kind === "conversation" &&
+          !isActionEntry(prev) &&
           prev.entry.actor === item.entry.actor &&
           prev.entry.kind !== "question" &&
           item.entry.kind !== "question",
-      };
-    });
+      });
+    }
+    return out;
   });
 
   const [scrollPulse, setScrollPulse] = createSignal(0);
@@ -210,85 +241,119 @@ export function AssistantThread(p: {
         ariaLive="polite"
         class="scroll-auto"
       >
-        <For each={threadItems()} keyed={(e) => e.item.id}>
-          {(entryItem) => {
-            const item = () => entryItem().item;
-            return (
-              <Switch>
-                <Match when={item().kind === "activity-group" ? item() : undefined}>
-                  {(cur) => (
-                    <ChangeAgentActivityGroup
-                      messages={
-                        (cur() as Extract<ReturnType<typeof item>, { kind: "activity-group" }>)
-                          .messages
-                      }
-                      stopped={buildAgentActivityStopped(s.agentState.agent())}
-                      onNavigate={navigateActivity()}
-                    />
-                  )}
-                </Match>
-                <Match when={item().kind === "change-agent"}>
-                  <ChangeAgentMessage
-                    message={
-                      (item() as Extract<ReturnType<typeof item>, { kind: "change-agent" }>).message
+        <For each={threadItems()} keyed={(e) => e.id}>
+          {(row) => (
+            <Switch>
+              <Match when={row().kind === "action-group" ? row() : undefined}>
+                {(grp) => (
+                  <KabiroActionGroup
+                    entries={
+                      (grp() as Extract<ReturnType<typeof row>, { kind: "action-group" }>).entries
                     }
-                    stopped={buildAgentActivityStopped(s.agentState.agent())}
-                    onNavigate={navigateActivity()}
+                    onCitation={(c) => openCitation(s, c)}
                   />
-                </Match>
-                <Match when={item().kind === "conversation"}>
-                  {(() => {
-                    const entry = () =>
-                      (item() as Extract<ReturnType<typeof item>, { kind: "conversation" }>).entry;
-                    return (
-                      <ConversationEntryCard
-                        entry={entry()}
-                        grouped={entryItem().grouped}
-                        answered={
-                          s.presentation.answeredQuestionIDs().has(entry().id) ||
-                          Boolean(s.presentation.answerSummary(entry().id))
-                        }
-                        answerSummary={s.presentation.answerSummary(entry().id)}
-                        selectedOptionIds={s.presentation.selectedOptionIds(entry().id)}
-                        requirementCurrent={Boolean(s.detail()?.requirement)}
-                        requirementApproved={Boolean(s.detail()?.ticket.requirementApprovedAt)}
-                        requirementVisible={
-                          s.windowState.desktopSpace() === "ticket" &&
-                          Boolean(s.assistantTicketID())
-                        }
-                        pending={s.assistantPending()}
-                        answerStorageKey={`interview-answer:${s.bootstrap.session.user.id}:${entry().id}`}
-                        draftMultiSelected={p.multiSelection?.[entry().id]}
-                        onDraftMultiChange={
-                          p.onMultiSelectionChange
-                            ? (ids) => p.onMultiSelectionChange?.(entry().id, ids)
-                            : undefined
-                        }
-                        canAnswer={
-                          s.presentation.pendingInterview() &&
-                          s.presentation.currentInterviewQuestion()?.id === entry().id
-                        }
-                        onResume={() => {
-                          s.windowState.setAgentOpen(true);
-                          s.requestComposer({ focus: true });
-                        }}
-                        onAnswer={(e, q) =>
-                          void s.commands.conversation.answerInterview(e, entry().id, q)
-                        }
-                        onQuickAnswer={(q, a) => {
-                          bumpScroll();
-                          void s.commands.conversation.submitInterviewAnswer(entry().id, q, a);
-                        }}
-                        createdTicketId={proposalTicketID(entry(), s.board.ticketIndex().byID)}
-                        onReviewRequirements={() => openProposalEntry(s, entry())}
-                        onCitation={(c) => openCitation(s, c)}
-                      />
-                    );
-                  })()}
-                </Match>
-              </Switch>
-            );
-          }}
+                )}
+              </Match>
+              <Match when={row().kind === "base" ? row() : undefined}>
+                {(baseRow) => {
+                  const item = () =>
+                    (baseRow() as Extract<ReturnType<typeof row>, { kind: "base" }>).item;
+                  const grouped = () =>
+                    (baseRow() as Extract<ReturnType<typeof row>, { kind: "base" }>).grouped;
+                  return (
+                    <Switch>
+                      <Match when={item().kind === "activity-group" ? item() : undefined}>
+                        {(cur) => (
+                          <ChangeAgentActivityGroup
+                            messages={
+                              (
+                                cur() as Extract<
+                                  ReturnType<typeof item>,
+                                  { kind: "activity-group" }
+                                >
+                              ).messages
+                            }
+                            stopped={buildAgentActivityStopped(s.agentState.agent())}
+                            onNavigate={navigateActivity()}
+                          />
+                        )}
+                      </Match>
+                      <Match when={item().kind === "change-agent"}>
+                        <ChangeAgentMessage
+                          message={
+                            (item() as Extract<ReturnType<typeof item>, { kind: "change-agent" }>)
+                              .message
+                          }
+                          stopped={buildAgentActivityStopped(s.agentState.agent())}
+                          onNavigate={navigateActivity()}
+                        />
+                      </Match>
+                      <Match when={item().kind === "conversation"}>
+                        {(() => {
+                          const entry = () =>
+                            (item() as Extract<ReturnType<typeof item>, { kind: "conversation" }>)
+                              .entry;
+                          return (
+                            <ConversationEntryCard
+                              entry={entry()}
+                              grouped={grouped()}
+                              answered={
+                                s.presentation.answeredQuestionIDs().has(entry().id) ||
+                                Boolean(s.presentation.answerSummary(entry().id))
+                              }
+                              answerSummary={s.presentation.answerSummary(entry().id)}
+                              selectedOptionIds={s.presentation.selectedOptionIds(entry().id)}
+                              requirementCurrent={Boolean(s.detail()?.requirement)}
+                              requirementApproved={Boolean(
+                                s.detail()?.ticket.requirementApprovedAt,
+                              )}
+                              requirementVisible={
+                                s.windowState.desktopSpace() === "ticket" &&
+                                Boolean(s.assistantTicketID())
+                              }
+                              pending={s.assistantPending()}
+                              answerStorageKey={`interview-answer:${s.bootstrap.session.user.id}:${entry().id}`}
+                              draftMultiSelected={p.multiSelection?.[entry().id]}
+                              onDraftMultiChange={
+                                p.onMultiSelectionChange
+                                  ? (ids) => p.onMultiSelectionChange?.(entry().id, ids)
+                                  : undefined
+                              }
+                              canAnswer={
+                                s.presentation.pendingInterview() &&
+                                s.presentation.currentInterviewQuestion()?.id === entry().id
+                              }
+                              onResume={() => {
+                                s.windowState.setAgentOpen(true);
+                                s.requestComposer({ focus: true });
+                              }}
+                              onAnswer={(e, q) =>
+                                void s.commands.conversation.answerInterview(e, entry().id, q)
+                              }
+                              onQuickAnswer={(q, a) => {
+                                bumpScroll();
+                                void s.commands.conversation.submitInterviewAnswer(
+                                  entry().id,
+                                  q,
+                                  a,
+                                );
+                              }}
+                              createdTicketId={proposalTicketID(
+                                entry(),
+                                s.board.ticketIndex().byID,
+                              )}
+                              onReviewRequirements={() => openProposalEntry(s, entry())}
+                              onCitation={(c) => openCitation(s, c)}
+                            />
+                          );
+                        })()}
+                      </Match>
+                    </Switch>
+                  );
+                }}
+              </Match>
+            </Switch>
+          )}
         </For>
         <For each={s.conversationState.provisionalUserMessages()} keyed={(m) => m.commandId}>
           {(msg) => (

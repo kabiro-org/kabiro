@@ -2,14 +2,14 @@ import { createSignal } from "solid-js";
 import type { ContextItem } from "#domain/conversation";
 import type { SlashQuickAction } from "../../agents/skills/chat-picker";
 import { ticketReference } from "../../planning/projects/contracts";
-import { type TranslationKey, t } from "../i18n/client";
+import { t } from "../i18n/client";
 import {
   activeOrchestratorConversationId,
   type DesktopShellContextValue,
   isRunningProjectChange,
   sessionSelectionKey,
 } from "./desktop-space-state";
-import type { ContextChipEntry, QueuedComposerMessage, StarterChip } from "./kabiro-composer";
+import type { ContextChipEntry, QueuedComposerMessage } from "./kabiro-composer";
 import type { SwitcherBuildSummary } from "./thread-switcher";
 
 export type ComposerQueueEntry = QueuedComposerMessage & {
@@ -119,11 +119,7 @@ const SPACE_EXPLICIT_KINDS: Readonly<Record<string, ReadonlySet<ContextItem["kin
 };
 
 export function resolvePassiveContextItem(
-  core: Pick<
-    DesktopShellContextValue,
-    "windowState" | "studio" | "planning" | "board" | "personalDrafts" | "selectedProjectID"
-  >,
-  projectIDOverride?: string,
+  core: Pick<DesktopShellContextValue, "windowState" | "studio" | "planning" | "board">,
 ): ContextItem | undefined {
   const [space, explicit] = [core.windowState.desktopSpace(), core.studio.activeContextItem()];
   if (explicit && SPACE_EXPLICIT_KINDS[space]?.has(explicit.kind)) return explicit;
@@ -133,18 +129,6 @@ export function resolvePassiveContextItem(
     return epic
       ? { kind: "epic", id: epic.id, label: epic.title, subtitle: t("common.epic") }
       : undefined;
-  }
-  if (space === "ticket-draft") {
-    const pid = projectIDOverride ?? core.selectedProjectID();
-    const tabID = core.windowState.activeDraftID() ?? (pid ? `ticket-draft:${pid}` : undefined);
-    if (!tabID) return undefined;
-    const draft = core.personalDrafts.get(tabID);
-    return {
-      kind: "draft",
-      id: draft?.id ?? tabID,
-      label: draft?.title?.trim() || t("common.newTicket"),
-      subtitle: t("common.draft"),
-    };
   }
   return undefined;
 }
@@ -188,73 +172,6 @@ export function buildProjectMentionCatalog(shell: DesktopShellContextValue): Con
   if (activeCtx && !items.some((i) => i.kind === activeCtx.kind && i.id === activeCtx.id))
     items.unshift(activeCtx);
   return items;
-}
-
-const makeStarters = (
-  defs: readonly [string, TranslationKey, TranslationKey, boolean][],
-  vars?: Record<string, string>,
-): StarterChip[] =>
-  defs.map(([id, lk, pk, autoSend]) => ({ id, label: t(lk), prompt: t(pk, vars), autoSend }));
-
-export function buildContextualStarters(shell: DesktopShellContextValue): StarterChip[] {
-  const [space, passive] = [shell.windowState.desktopSpace(), resolvePassiveContextItem(shell)];
-  if (space === "knowledge" && passive?.kind === "wiki")
-    return makeStarters(
-      [
-        [
-          "wiki-check-code",
-          "desktop.starterWikiCheckCode",
-          "desktop.starterWikiCheckCodePrompt",
-          true,
-        ],
-        [
-          "wiki-tickets",
-          "desktop.starterWikiDeriveTickets",
-          "desktop.starterWikiDeriveTicketsPrompt",
-          false,
-        ],
-      ],
-      { title: passive.label },
-    );
-  if (space === "system" && passive)
-    return makeStarters(
-      [
-        [
-          "studio-explain",
-          "desktop.starterStudioExplain",
-          "desktop.starterStudioExplainPrompt",
-          true,
-        ],
-        [
-          "studio-change",
-          "desktop.starterStudioPlanChange",
-          "desktop.starterStudioPlanChangePrompt",
-          false,
-        ],
-      ],
-      { label: passive.label },
-    );
-  if (space === "ticket-draft")
-    return makeStarters([
-      [
-        "draft-criteria",
-        "desktop.starterDraftCriteria",
-        "desktop.starterDraftCriteriaPrompt",
-        true,
-      ],
-    ]);
-  if (space === "board")
-    return makeStarters([
-      ["board-idea", "desktop.starterIdeaLabel", "desktop.starterIdeaPrompt", false],
-      ["board-status", "desktop.starterStatusLabel", "desktop.starterStatusPrompt", true],
-      [
-        "board-arch",
-        "desktop.starterArchitectureLabel",
-        "desktop.starterArchitecturePrompt",
-        false,
-      ],
-    ]);
-  return [];
 }
 
 export function createComposerQueueStore() {

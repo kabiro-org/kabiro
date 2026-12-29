@@ -18,7 +18,11 @@ import { KabiroReadProvider } from "../realtime/read-provider";
 import { Button } from "../ui/button";
 import { signOutSession } from "../ui/client";
 import { definePanel, tryChunkReload } from "../ui/feedback";
-import { attachSystemThemeListener, readCachedDesktopBackground } from "../ui/theme";
+import {
+  attachGlassMotionListener,
+  attachSystemThemeListener,
+  readCachedDesktopBackground,
+} from "../ui/theme";
 
 const MAX_BOOT_AUTO_RETRIES = 5;
 const AuthenticatedKabiro = definePanel(async () => (await import("./kabiro")).AuthenticatedKabiro);
@@ -130,7 +134,11 @@ export function Kabiro() {
     (matches().at(-1)?.staticData as { view?: string } | undefined)?.view === "ide";
 
   onSettled(() => {
-    const stops = [attachSystemThemeListener(), attachSystemLocaleListener()];
+    const stops = [
+      attachSystemThemeListener(),
+      attachSystemLocaleListener(),
+      attachGlassMotionListener(),
+    ];
     return () => {
       for (const stop of stops) stop();
     };

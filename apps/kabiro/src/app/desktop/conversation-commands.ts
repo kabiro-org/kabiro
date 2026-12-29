@@ -483,7 +483,7 @@ export function createChatCommands(deps: {
       ticketID ? undefined : activeConvID,
     );
     const scope = agentState.agentCommandScope("project-message", ticketID ?? activeConvID ?? null);
-    const passive = ticketID ? undefined : resolvePassiveContextItem(c, projectID);
+    const passive = ticketID ? undefined : resolvePassiveContextItem(c);
     const contextItems = normalizeContextItems(
       contextItemsOverride ?? [
         ...(passive && !c.studio.isPassiveDismissed(`${passive.kind}:${passive.id}`)

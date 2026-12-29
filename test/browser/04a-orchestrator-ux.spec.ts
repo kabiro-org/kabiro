@@ -51,6 +51,12 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(page.locator(".top-dock-right .dock-avatar-trigger")).toBeVisible();
   await expect(page.locator(".kabiro-island-trigger")).toContainText("1");
   await expect(page.locator(".kabiro-island-capsule")).toBeVisible();
+  // Focusing the Island stays calm: no starter chips pop in and width does not jump
+  const idleBox = await page.locator(".kabiro-island-shell").boundingBox();
+  await page.locator('.kabiro-island-capsule textarea[name="island-message"]').click();
+  await expect(page.getByRole("button", { name: "Shape a feature idea" })).toHaveCount(0);
+  const focusedBox = await page.locator(".kabiro-island-shell").boundingBox();
+  expect(Math.abs((focusedBox?.width ?? 0) - (idleBox?.width ?? 0))).toBeLessThan(2);
 
   // Clicking ✦ opens unified ThreadSwitcher with Needs You + New Session + Dock left
   await page.locator(".kabiro-island-trigger").click();
@@ -102,6 +108,9 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
     .click();
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
   await expect(page.locator(".stage-pane-chat")).toBeHidden();
+  await expect(
+    page.locator('.kabiro-island-context-bubbles [data-context-kind="ticket"]'),
+  ).toContainText("Ship dark theme tokens");
 
   // 4. Open Chat while viewing Ticket -> syncs to Ticket thread cleanly (no Viewing banner)
   await page.keyboard.press("ControlOrMeta+j");
@@ -185,8 +194,13 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(page.locator(".ticket-draft-workspace")).toBeVisible();
   await expect(page.locator(".stage-pane-chat")).toBeHidden();
   await expect(page.locator(".ticket-draft-workspace .ticket-editor-voice-anchor")).toHaveCount(0);
+  await expect(page.locator('[data-context-kind="draft"]')).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Sharpen criteria" })).toHaveCount(0);
 
   await page.getByLabel("Ticket title", { exact: true }).fill("Manual offline spec");
+  await expect(
+    page.locator('.kabiro-island-context-bubbles [data-context-kind="draft"]'),
+  ).toContainText("Manual offline spec");
   const desc = page.locator('.ticket-draft-workspace [contenteditable="true"]').first();
   await desc.click();
   await page.keyboard.type("Select this text for toolbar");

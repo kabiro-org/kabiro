@@ -138,26 +138,46 @@ export function MonitoringSettings(props: {
       <div
         class={
           props.embedded
-            ? "min-h-0 flex-1 overflow-y-auto px-6 py-5"
+            ? "min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-24 max-[760px]:px-4"
             : "min-h-0 flex-1 px-[var(--settings-canvas-inline)] pt-2 pb-8 @max-[760px]/workspace:px-4"
         }
       >
         <div class="mx-auto w-full max-w-[var(--settings-canvas-max,52rem)]">
           <Show when={props.embedded} fallback={props.navigation}>
-            <h2 class="sr-only">{t("common.inputsAndPublishing")}</h2>
-          </Show>
-          <Show when={inputs.data()?.canManage}>
-            <div class="mb-4 flex justify-end">
-              <Button
-                variant="primary"
-                size="sm"
-                class="h-8 min-h-8 px-3 py-0 text-xs"
-                disabled={action.busy()}
-                onClick={() => openEditor()}
-              >
-                {t("settingsOps.monitoringAddInputBtn")}
-              </Button>
-            </div>
+            <header class="mb-5 grid gap-3 border-b border-line-subtle pb-4">
+              <div>
+                <h2 class="m-0 font-sans text-md font-semibold leading-[var(--leading-label)] tracking-[-0.015em] text-ink">
+                  {t("common.inputsAndPublishing")}
+                </h2>
+                <p class="m-0 mt-1 max-w-[70ch] text-xs leading-relaxed text-ink-muted">
+                  {t("settingsOps.monitoringIntro")}
+                </p>
+              </div>
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div class="grid gap-0.5 rounded-sm border border-line-subtle bg-subpane px-3 py-2">
+                  <span class="font-mono text-[10.5px] font-semibold text-ink">
+                    OTLP /v1/traces
+                  </span>
+                  <span class="text-xs text-ink-muted">
+                    {t("settingsOps.monitoringPillarTopology")}
+                  </span>
+                </div>
+                <div class="grid gap-0.5 rounded-sm border border-line-subtle bg-subpane px-3 py-2">
+                  <span class="font-mono text-[10.5px] font-semibold text-ink">
+                    service.version
+                  </span>
+                  <span class="text-xs text-ink-muted">
+                    {t("settingsOps.monitoringPillarReleases")}
+                  </span>
+                </div>
+                <div class="grid gap-0.5 rounded-sm border border-line-subtle bg-subpane px-3 py-2">
+                  <span class="font-mono text-[10.5px] font-semibold text-ink">JSON Webhooks</span>
+                  <span class="text-xs text-ink-muted">
+                    {t("settingsOps.monitoringPillarIncidents")}
+                  </span>
+                </div>
+              </div>
+            </header>
           </Show>
           <Show when={inputs.error()}>
             {(err) => (
@@ -263,6 +283,19 @@ export function MonitoringSettings(props: {
                   title={t("settingsOps.monitoringEndpointsCardTitle")}
                   description={t("settingsOps.monitoringEndpointsCardDesc")}
                   ariaLabel={t("settingsOps.monitoringConfiguredListAria")}
+                  actions={
+                    <Show when={current().canManage}>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        class="h-8 min-h-8 px-3 py-0 text-xs"
+                        disabled={action.busy()}
+                        onClick={() => openEditor()}
+                      >
+                        {t("settingsOps.monitoringAddInputBtn")}
+                      </Button>
+                    </Show>
+                  }
                 >
                   <div class="input-list settings-rows divide-y divide-line-subtle">
                     <For
@@ -378,7 +411,10 @@ export function MonitoringSettings(props: {
                             current().hooks.find((h) => h.id === ev().hookId)?.name ??
                             t("settingsOps.monitoringInputFallbackName");
                           return (
-                            <article class="input-event px-5 py-3.5" id={`input-event-${ev().id}`}>
+                            <article
+                              class="input-event px-2 py-3.5 transition-colors hover:bg-row-hover"
+                              id={`input-event-${ev().id}`}
+                            >
                               <div class="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-3">
                                 <div>
                                   <strong class="block text-sm font-medium text-ink">

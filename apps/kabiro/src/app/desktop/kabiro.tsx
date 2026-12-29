@@ -163,10 +163,8 @@ function createInboxController(
 
 function createProjectSetup() {
   const [visible, setVisible] = createSignal(false);
-  const [created, setCreated] = createSignal<ProjectSetupView | undefined>(undefined);
   const mutation = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
   return {
-    created,
     visible,
     pending: mutation.busy,
     error: mutation.error,
@@ -177,22 +175,23 @@ function createProjectSetup() {
       if (!mutation.busy()) mutation.clearError();
     },
     clear() {
-      setCreated(undefined);
       mutation.clearError();
     },
-    async create(fields: ProjectSetupFields, token: string | undefined) {
-      return (
-        await mutation.run(async () => {
-          const next = await rpc.createSetupProject({
-            name: fields.name,
-            slug: fields.slug,
-            kind: fields.kind,
-            ...(fields.kind === "import" ? { sourceURL: fields.sourceURL } : {}),
-            ...(fields.kind === "import" && token ? { importToken: token } : {}),
-          });
-          if (!mutation.disposed()) setCreated(next);
-        })
-      ).ok;
+    async create(
+      fields: ProjectSetupFields,
+      token: string | undefined,
+    ): Promise<ProjectSetupView | undefined> {
+      let created: ProjectSetupView | undefined;
+      const result = await mutation.run(async () => {
+        created = await rpc.createSetupProject({
+          name: fields.name,
+          slug: fields.slug,
+          kind: fields.kind,
+          ...(fields.kind === "import" ? { sourceURL: fields.sourceURL } : {}),
+          ...(fields.kind === "import" && token ? { importToken: token } : {}),
+        });
+      });
+      return result.ok && !mutation.disposed() ? created : undefined;
     },
   };
 }

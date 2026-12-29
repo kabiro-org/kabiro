@@ -44,36 +44,66 @@
   @apply rounded-md border border-glass-border bg-[var(--material-board-card)] [background-image:var(--glass-sheen)] text-ink shadow-card;
 }
 @utility glass-lift {
+  transform: perspective(520px) translate3d(0, 0, 0) rotateX(0deg) rotateY(0deg);
   transition:
-    translate 180ms var(--ease-glass-spring),
-    scale 180ms var(--ease-glass-spring),
+    transform 220ms var(--ease-glass-spring),
+    scale 200ms var(--ease-glass-spring),
     background-color var(--duration-fast) var(--ease-standard),
     border-color var(--duration-fast) var(--ease-standard),
     color var(--duration-fast) var(--ease-standard),
     box-shadow var(--duration-fast) var(--ease-standard),
     opacity var(--duration-fast) var(--ease-standard);
   @media (hover: hover) and (pointer: fine) {
-    &:hover:not(:disabled, [aria-disabled="true"], [role="menuitem"], .translate-none) {
-      translate: 0 -1px;
+    &:is(:hover, [data-glass-hover="true"]):not(
+      :disabled,
+      [aria-disabled="true"],
+      [role="menuitem"],
+      .translate-none
+    ) {
+      transform: perspective(520px)
+        translate3d(var(--glass-mx, 0px), calc(var(--glass-my, 0px) - 1px), 0)
+        rotateX(var(--glass-rx, 0deg)) rotateY(var(--glass-ry, 0deg));
       scale: var(--glass-lift-scale);
+      transition:
+        transform 85ms ease-out,
+        scale 190ms var(--ease-glass-spring),
+        background-color var(--duration-fast) var(--ease-standard),
+        border-color var(--duration-fast) var(--ease-standard),
+        color var(--duration-fast) var(--ease-standard),
+        box-shadow 140ms ease-out,
+        opacity var(--duration-fast) var(--ease-standard);
       &:not(.lane-add-ticket, .primary-button, .danger-button, [data-active="true"]) {
         border-color: var(--glass-border-strong);
         box-shadow: var(--shadow-control-hover);
-        background-image: var(--glass-sheen-hover);
+        background-image:
+          radial-gradient(
+            120px circle at var(--glass-px, 50%) var(--glass-py, 20%),
+            var(--glass-specular-glow-strong) 0%,
+            transparent 68%
+          ),
+          var(--glass-sheen-hover);
       }
       &.primary-button {
-        background-image: var(--material-primary-sheen-hover);
+        background-image:
+          radial-gradient(
+            120px circle at var(--glass-px, 50%) var(--glass-py, 20%),
+            rgb(255 255 255 / 24%) 0%,
+            transparent 68%
+          ),
+          var(--material-primary-sheen-hover);
       }
     }
   }
   &:active:not(:disabled, [aria-disabled="true"]) {
-    translate: 0 0;
+    transform: perspective(520px)
+      translate3d(calc(var(--glass-mx, 0px) * 0.25), calc(var(--glass-my, 0px) * 0.25), 0)
+      rotateX(0deg) rotateY(0deg);
     scale: var(--glass-press-scale);
     transition-duration: 70ms;
   }
   @media (prefers-reduced-motion: reduce) {
-    &:is(:hover, :active) {
-      translate: none;
+    &:is(:hover, :active, [data-glass-hover="true"]) {
+      transform: none;
       scale: 1;
     }
   }
@@ -83,7 +113,13 @@
   .runtime-app-notice {
     @apply glass-document-popover;
   }
-  :is([data-glass-interactive="lift"], .lane-add-ticket) {
+  :is(
+    [data-glass-interactive="lift"],
+    .lane-add-ticket,
+    .dock-app-item,
+    .dock-project-trigger,
+    .dock-avatar-trigger
+  ) {
     @apply glass-lift;
   }
   :is(.ticket-card, .epic-stack) {
@@ -107,18 +143,49 @@
   }
   .kabiro-island-shell {
     transition:
-      translate 220ms var(--ease-glass-spring),
+      width 220ms var(--ease-sheet),
+      transform 240ms var(--ease-glass-spring),
       scale 220ms var(--ease-glass-spring),
       border-radius 260ms var(--ease-sheet),
       border-color var(--duration-fast) var(--ease-standard),
       box-shadow 200ms ease-out,
       background-color var(--duration-fast) var(--ease-standard);
     @media (hover: hover) and (pointer: fine) {
-      &[data-island-mode="idle"]:not(:focus-within):hover {
-        translate: 0 -2px;
+      &[data-island-mode="idle"]:not(:focus-within):is(:hover, [data-glass-hover="true"]) {
+        transform: perspective(900px)
+          translate3d(var(--glass-mx, 0px), calc(var(--glass-my, 0px) - 2px), 0)
+          rotateX(var(--glass-rx, 0deg)) rotateY(var(--glass-ry, 0deg));
         scale: 1.008;
         box-shadow: var(--shadow-float), var(--glass-edge);
+        transition:
+          width 220ms var(--ease-sheet),
+          transform 95ms ease-out,
+          scale 220ms var(--ease-glass-spring),
+          border-radius 260ms var(--ease-sheet),
+          border-color var(--duration-fast) var(--ease-standard),
+          box-shadow 180ms ease-out,
+          background-color var(--duration-fast) var(--ease-standard);
       }
+    }
+  }
+  @media (hover: hover) and (pointer: fine) {
+    :is(
+      [data-glass-interactive="sheen"],
+      .top-dock-pill,
+      .ticket-card,
+      .epic-stack,
+      .kabiro-island-shell,
+      .user-bubble-surface,
+      .spec-proposal-card,
+      .conversation-question
+    )[data-glass-hover="true"] {
+      background-image:
+        radial-gradient(
+          260px circle at var(--glass-px, 50%) var(--glass-py, 0%),
+          var(--glass-specular-glow-strong) 0%,
+          transparent 68%
+        ),
+        var(--glass-sheen);
     }
   }
   .kabiro-island-drawer {
@@ -136,7 +203,7 @@
   @media (prefers-reduced-motion: reduce) {
     .kabiro-island-shell,
     .kabiro-island-drawer {
-      translate: none;
+      transform: none;
       scale: 1;
       transition-duration: var(--duration-reduced);
     }
