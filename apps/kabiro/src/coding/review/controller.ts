@@ -343,11 +343,15 @@ export function createVisualReviewController(database: Database) {
         tx: DbExecutor,
         text: string,
         commandID: string,
-      ) => Promise<string | { turnId: string; commit: () => void; rollback?: () => void }>,
+      ) => Promise<
+        string | { turnId: string; commit: () => void; rollback?: () => void | Promise<void> }
+      >,
     ) {
       feedbackDispatchInput.parse(raw);
-      let rollback: (() => void) | undefined;
-      let admitted: string | { turnId: string; commit: () => void; rollback?: () => void };
+      let rollback: (() => void | Promise<void>) | undefined;
+      let admitted:
+        | string
+        | { turnId: string; commit: () => void; rollback?: () => void | Promise<void> };
       try {
         admitted = await db.transaction(async (tx) => {
           await reviewChangeIn(tx, ticketID, userID, true);
@@ -367,7 +371,7 @@ export function createVisualReviewController(database: Database) {
           return result;
         });
       } catch (cause) {
-        rollback?.();
+        await rollback?.();
         throw cause;
       }
       if (typeof admitted !== "string") admitted.commit();

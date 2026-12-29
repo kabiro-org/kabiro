@@ -263,12 +263,12 @@ export function createDeliveryController(
         );
       defaultBranch = resolved;
     }
-    let rollback: (() => void) | undefined;
+    let rollback: (() => void | Promise<void>) | undefined;
     try {
       return await db.transaction(async (tx) => {
         await admitTicketImplementationIn(tx, ticketID, meta, defaultBranch);
         const admitted = (await impl.admitBuild(tx, ticketID)) as
-          | { commit?: () => void; rollback?: () => void }
+          | { commit?: () => void; rollback?: () => void | Promise<void> }
           | undefined;
         rollback = admitted?.rollback;
         return {
@@ -279,13 +279,29 @@ export function createDeliveryController(
         };
       });
     } catch (cause) {
-      rollback?.();
+      await rollback?.();
       throw cause;
     }
   }
 
   async function launchRecoveredBuild(ticketID: string, userID: string) {
     if (reconciler.isClosed() || activeRuns.byTicket(ticketID)) return;
+    // A crash between commissioning and workspace creation leaves no native work to recover.
+    const [pending] = await db
+      .select({ admission: T.codingAdmission })
+      .from(T)
+      .leftJoin(workspace, and(eq(workspace.ticketId, T.id), eq(workspace.kind, "ticket")))
+      .where(and(eq(T.id, ticketID), eq(T.deliveryState, "building"), isNull(workspace.id)));
+    if (pending?.admission && !activeRuns.byTicket(ticketID))
+      await db
+        .update(T)
+        .set({ codingAdmission: null })
+        .where(
+          and(
+            eq(T.id, ticketID),
+            eq(query<string>`${T.codingAdmission}->>'id'`, pending.admission.id),
+          ),
+        );
     await agent.start?.(ticketID, userID).catch(reportFailure("Recovered Build start failed"));
   }
 
@@ -523,12 +539,12 @@ export function createDeliveryController(
       );
       const res = await activateBranch(changeID, defaultBranch);
       if (res === "retry") {
-        rollback?.();
+        await rollback?.();
         if (!reconciler.isClosed()) reconciler.watch.retry(changeID);
       } else {
         const view = await api.getLifecycle(changeID);
         if (view?.state === "active") commit?.();
-        else rollback?.();
+        else await rollback?.();
         return view;
       }
       return api.getLifecycle(changeID);

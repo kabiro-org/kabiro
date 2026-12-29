@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { canonicalRequirementContent } from "#domain/requirement";
+import { ForgeHttpError } from "#forge/forge";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
@@ -7,11 +8,322 @@ import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/sessio
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
+import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { fixture } from "../fixtures/change-agent-turns";
-import { sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
+import { mockForge, sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 
 describe("Agent outcomes, stop fencing & transcript archives", () => {
+  test.each([503, 422])(
+    "branch activation HTTP %s releases its commissioned Coding admission",
+    (status) =>
+      withOwnedResource(fixture, async (owned) => {
+        const sql = owned.database.client;
+        await sql`DELETE FROM kabiro.workspace WHERE id=${owned.attemptID}`;
+        await sql`UPDATE kabiro.ticket SET branch_name=NULL, base_sha=NULL, delivery_state=NULL WHERE id=${owned.changeID}`;
+        const agent = owned.controller();
+        let branchAttempts = 0;
+        let starts = 0;
+        const delivery = createDeliveryController(
+          owned.database,
+          { startVerification: async () => null, pause: async () => null, stop: async () => null },
+          {
+            prompt: async () => {},
+            start: async () => {
+              starts++;
+              const prepared = await prepareBuildRun(
+                owned.database,
+                owned.changeID,
+                owned.userID,
+                { kind: "change-start" },
+                {
+                  model: (tx, ctx) =>
+                    createModelsController(owned.database).resolveRole("build", tx, ctx),
+                },
+              );
+              expect(prepared.run.id).toBeDefined();
+            },
+          },
+          async () => {},
+          {
+            owner: "owned",
+            client: mockForge({
+              getBranch: async () => null,
+              ensureBranch: async () => {
+                if (++branchAttempts === 1) throw new ForgeHttpError(status);
+              },
+            }),
+          },
+        );
+        try {
+          await delivery.start(owned.changeID, owned.userID, {
+            admitBuild: (tx, id) => agent.admitStartIn(tx, id, owned.userID),
+          });
+          expect(
+            (await sql`SELECT coding_admission FROM kabiro.ticket WHERE id=${owned.changeID}`)[0]?.[
+              "coding_admission"
+            ],
+          ).toBeNull();
+          expect(activeRuns.byTicket(owned.changeID)).toBeUndefined();
+          if (status === 503) {
+            await delivery.reconcile(owned.changeID);
+            expect(starts).toBe(1);
+          } else {
+            expect(
+              (await sql`SELECT delivery_state FROM kabiro.ticket WHERE id=${owned.changeID}`)[0]?.[
+                "delivery_state"
+              ],
+            ).toBe("failed");
+          }
+        } finally {
+          await delivery.close();
+        }
+      }),
+    30_000,
+  );
+
+  test.each([false, true])(
+    "commission rollback CAS protects a successor admission (%s)",
+    (successor) =>
+      withOwnedResource(fixture, async (owned) => {
+        const controller = owned.controller();
+        const admitted = await owned.database.db.transaction((tx) =>
+          controller.admitStartIn(tx, owned.changeID, owned.userID),
+        );
+        const sql = owned.database.client;
+        const successorID = uid();
+        if (successor)
+          await sql`UPDATE kabiro.ticket SET coding_admission=jsonb_set(coding_admission, '{id}', to_jsonb(${successorID}::text)) WHERE id=${owned.changeID}`;
+        await admitted.rollback();
+        const [row] =
+          await sql`SELECT coding_admission->>'id' AS id FROM kabiro.ticket WHERE id=${owned.changeID}`;
+        expect(row?.["id"]).toBe(successor ? successorID : null);
+        expect(activeRuns.byTicket(owned.changeID)).toBeUndefined();
+      }),
+    30_000,
+  );
+
+  test.each(["building", "reviewing"] as const)(
+    "restart releases %s admission without a Workspace",
+    (state) =>
+      withOwnedResource(fixture, async (owned) => {
+        const prepared = await prepareBuildRun(
+          owned.database,
+          owned.changeID,
+          owned.userID,
+          { kind: "change-start" },
+          {
+            model: (tx, ctx) =>
+              createModelsController(owned.database).resolveRole("build", tx, ctx),
+          },
+        );
+        const sql = owned.database.client;
+        await sql`DELETE FROM kabiro.workspace WHERE id=${owned.attemptID}`;
+        await sql`UPDATE kabiro.ticket SET delivery_state=${state} WHERE id=${owned.changeID}`;
+        await owned.controller().recover();
+        expect(
+          (await sql`SELECT coding_admission FROM kabiro.ticket WHERE id=${owned.changeID}`)[0]?.[
+            "coding_admission"
+          ],
+        ).toBeNull();
+        expect(
+          (await sql`SELECT delivery_state FROM kabiro.ticket WHERE id=${owned.changeID}`)[0]?.[
+            "delivery_state"
+          ],
+        ).toBe(state === "building" ? "building" : "failed");
+        expect(activeRuns.get(prepared.run.id)).toBeUndefined();
+        if (state === "building")
+          await prepareBuildRun(
+            owned.database,
+            owned.changeID,
+            owned.userID,
+            { kind: "change-start" },
+            {
+              model: (tx, ctx) =>
+                createModelsController(owned.database).resolveRole("build", tx, ctx),
+            },
+          );
+      }),
+    30_000,
+  );
+
+  test(
+    "recovered observation persists unexpected submission failure before releasing admission",
+    () =>
+      withOwnedResource(fixture, async (owned) => {
+        const first = owned.controller();
+        await first.prompt(owned.changeID, "Recover failure", owned.userID, uid());
+        await owned.requested;
+        owned.acceptResponse();
+        owned.release();
+        await first.shutdown();
+        owned.hub.parentOperation = async () => {
+          throw new Error("Injected submission failure");
+        };
+        owned.finish();
+        const recovered = owned.controller();
+        await recovered.recover();
+        await eventually(
+          () => recovered.get(owned.changeID),
+          (view) => view.state === "failed",
+          "Recovered failure was not persisted",
+        );
+        expect(
+          (
+            await owned.database
+              .client`SELECT coding_admission FROM kabiro.ticket WHERE id=${owned.changeID}`
+          )[0]?.["coding_admission"],
+        ).toBeNull();
+      }),
+    30_000,
+  );
+
+  test(
+    "delivery recovery releases a pre-workspace admission even before agent recovery",
+    () =>
+      withOwnedResource(fixture, async (owned) => {
+        const prepare = () =>
+          prepareBuildRun(
+            owned.database,
+            owned.changeID,
+            owned.userID,
+            { kind: "change-start" },
+            {
+              model: (tx, ctx) =>
+                createModelsController(owned.database).resolveRole("build", tx, ctx),
+            },
+          );
+        const old = await prepare();
+        await owned.database.client`DELETE FROM kabiro.workspace WHERE id=${owned.attemptID}`;
+        let replacementID: string | undefined;
+        const delivery = createDeliveryController(
+          owned.database,
+          { startVerification: async () => null, pause: async () => null, stop: async () => null },
+          {
+            prompt: async () => {},
+            start: async () => {
+              replacementID = (await prepare()).run.id;
+            },
+          },
+          async () => {},
+          { owner: "owned", client: mockForge({ getBranch: async () => ({ headSha: sha("a") }) }) },
+        );
+        try {
+          expect(await delivery.recover()).toBe(true);
+          await eventually(
+            async () => replacementID,
+            (id) => Boolean(id),
+            "Stranded admission blocked delivery recovery",
+          );
+          expect(replacementID).not.toBe(old.run.id);
+          expect(
+            (
+              await owned.database
+                .client`SELECT coding_admission->>'id' AS id FROM kabiro.ticket WHERE id=${owned.changeID}`
+            )[0]?.["id"],
+          ).toBe(replacementID);
+        } finally {
+          await delivery.close();
+        }
+      }),
+    30_000,
+  );
+
+  test.each([403, 422])(
+    "definite prompt HTTP %s fails and releases authority without native input",
+    (status) =>
+      withOwnedResource(fixture, async (owned) => {
+        const request = owned.hub.request.bind(owned.hub);
+        owned.hub.request = (attempt, channel, req, path) =>
+          new URL(req.url).pathname.endsWith("/prompt")
+            ? Promise.resolve(new Response("Prompt rejected", { status }))
+            : request(attempt, channel, req, path);
+        const controller = owned.controller();
+        await controller.prompt(owned.changeID, "Rejected prompt", owned.userID, uid());
+        await eventually(
+          () => controller.get(owned.changeID),
+          (view) => view.state === "failed",
+          "Rejected prompt hung instead of failing",
+        );
+        expect(
+          (
+            await owned.database
+              .client`SELECT coding_admission FROM kabiro.ticket WHERE id=${owned.changeID}`
+          )[0]?.["coding_admission"],
+        ).toBeNull();
+        expect(owned.requests()).toBe(0);
+      }),
+    30_000,
+  );
+
+  test.each([false, true])(
+    "wait transport failure retains authority for a running native build (recovered=%s)",
+    (recover) =>
+      withOwnedResource(fixture, async (owned) => {
+        const first = owned.controller();
+        const request = owned.hub.request.bind(owned.hub);
+        const retrying = Promise.withResolvers<void>();
+        const completion = Promise.withResolvers<void>();
+        let finished = false;
+        let waits = 0;
+        const inject = () => {
+          owned.hub.request = async (attempt, channel, req, path) => {
+            const pathname = new URL(req.url).pathname;
+            if (pathname === "/api/session/active")
+              return Response.json({
+                data: finished ? {} : { [owned.sessionID]: { type: "running" } },
+              });
+            if (pathname.endsWith("/wait")) {
+              if (++waits === 1) throw new TypeError("Temporary wait transport failure");
+              retrying.resolve();
+              await Promise.race([
+                completion.promise,
+                new Promise<void>((resolve) =>
+                  req.signal.addEventListener("abort", () => resolve(), { once: true }),
+                ),
+              ]);
+              return new Response(null, { status: 204 });
+            }
+            return request(attempt, channel, req, path);
+          };
+        };
+        if (!recover) inject();
+        await first.prompt(owned.changeID, "Keep native authority", owned.userID, uid());
+        await owned.requested;
+        owned.acceptResponse();
+        owned.release();
+        let controller = first;
+        if (recover) {
+          await first.shutdown();
+          inject();
+          owned.failMessageRead();
+          controller = owned.controller();
+          await controller.recover();
+        }
+        try {
+          await retrying.promise;
+          expect(
+            (
+              await owned.database
+                .client`SELECT coding_admission FROM kabiro.ticket WHERE id=${owned.changeID}`
+            )[0]?.["coding_admission"],
+          ).not.toBeNull();
+          expect((await controller.get(owned.changeID)).state).toBe("working");
+          owned.finish();
+          finished = true;
+          completion.resolve();
+          await eventually(
+            () => controller.get(owned.changeID),
+            (view) => view.state === "committed",
+            "Native work did not survive the transient wait failure",
+          );
+          expect(owned.requests()).toBe(1);
+        } finally {
+          completion.resolve();
+        }
+      }),
+    30_000,
+  );
   test(
     "BFF restart closes orphaned Coding and unfinished QA without persisted compute state",
     () =>

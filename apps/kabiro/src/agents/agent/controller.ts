@@ -741,7 +741,7 @@ export function createAgentController(
   }
 
   async function endUnavailableWorkspace(
-    row: TicketWorkspaceRow,
+    row: Pick<TicketWorkspaceRow, "changeID" | "workspaceState">,
     admissionID: string | null,
     error?: string,
   ) {
@@ -845,12 +845,17 @@ export function createAgentController(
     if (!recovered || closed || !activeRuns.start(recovered.run)) return;
     const { run, intent } = recovered;
     const signal = AbortSignal.any([observation.signal, run.abort.signal]);
-    const work = finishObservation(run, intent, workspaceID, signal).finally(async () => {
-      await browser?.closeTurn(run.id);
-      if (!observation.signal.aborted) await clearAdmission(run);
-      activeRuns.finish(run.id);
-      notifyActivity(row.changeID);
-    });
+    const work = finishObservation(run, intent, workspaceID, signal)
+      .catch(async (cause) => {
+        if (!signal.aborted && activeRuns.get(run.id) === run)
+          await failRun(run, row.changeID, intent.isReview, cause);
+      })
+      .finally(async () => {
+        await browser?.closeTurn(run.id);
+        if (!observation.signal.aborted) await clearAdmission(run);
+        activeRuns.finish(run.id);
+        notifyActivity(row.changeID);
+      });
     run.done = work;
     trackBg(work, row.changeID);
   }
@@ -956,8 +961,12 @@ export function createAgentController(
         if (closed) return activeRuns.finish(run.id);
         startExecution(run, intent);
       },
-      rollback: () => {
-        activeRuns.finish(run.id);
+      rollback: async () => {
+        try {
+          await clearAdmission(run);
+        } finally {
+          activeRuns.finish(run.id);
+        }
       },
     };
   };
@@ -973,12 +982,40 @@ export function createAgentController(
     },
     async recover() {
       const rows = await database.db
-        .select({ id: workspace.id })
-        .from(workspace)
-        .innerJoin(ticket, eq(ticket.id, workspace.ticketId))
+        .select({
+          id: workspace.id,
+          changeID: ticket.id,
+          admission: ticket.codingAdmission,
+          deliveryState: ticket.deliveryState,
+          branchName: ticket.branchName,
+          headSHA: ticket.headSha,
+        })
+        .from(ticket)
+        .leftJoin(workspace, and(eq(workspace.ticketId, ticket.id), eq(workspace.kind, "ticket")))
         .where(inArray(ticket.deliveryState, ["building", "reviewing"]));
       await Promise.all(
-        rows.map((row) => recoverWorkspace(row.id).catch(reportFailure("Coding recovery"))),
+        rows.map(async (row) => {
+          if (activeRuns.hasActiveChange(row.changeID)) return;
+          if (row.id) return recoverWorkspace(row.id).catch(reportFailure("Coding recovery"));
+          if (row.deliveryState === "building" && row.branchName && !row.headSHA) {
+            // Delivery can resume branch activation; no native execution exists to observe yet.
+            if (row.admission)
+              await database.db
+                .update(ticket)
+                .set({ codingAdmission: null })
+                .where(
+                  and(
+                    eq(ticket.id, row.changeID),
+                    eq(query<string>`${ticket.codingAdmission}->>'id'`, row.admission.id),
+                  ),
+                );
+          } else {
+            await endUnavailableWorkspace(
+              { changeID: row.changeID, workspaceState: null },
+              row.admission?.id ?? null,
+            );
+          }
+        }),
       );
     },
     start: (changeID: string, userID: string, codingReasoning?: CodingReasoning, text?: string) =>

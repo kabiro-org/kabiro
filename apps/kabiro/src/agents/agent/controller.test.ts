@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { ClientError } from "@opencode/client";
 import { createAgentFollower, firstChangedLine } from "./follow-agent";
 import {
   activityNavigation,
@@ -8,6 +9,7 @@ import {
   readableError,
 } from "./message-projection";
 import {
+  admitOpenCodeInput,
   classifyOpenCodeInput,
   createOpenCodeClient,
   createOpenCodeSessions,
@@ -26,6 +28,85 @@ const toolPart = (
 ) => ({ type: "tool", name, state, time: { created: 1 }, ...extra });
 
 describe("agent turn classification, projection, path/error invariants & pagination", () => {
+  test.each([400, 401, 403, 404, 422, 408, 429, 502, 503, 504])(
+    "native prompt acknowledgement classifies HTTP %s without re-prompting",
+    async (status) => {
+      let requests = 0;
+      const admission = admitOpenCodeInput(async () => {
+        requests++;
+        throw new ClientError("UnexpectedStatus", { cause: { status }, detail: String(status) });
+      });
+      if ([408, 429, 502, 503, 504].includes(status)) await admission;
+      else await expect(admission).rejects.toBeDefined();
+      expect(requests).toBe(1);
+    },
+  );
+
+  test.each([
+    ["main", "transport"],
+    ["recovery", "transport"],
+    ["main", "502"],
+    ["recovery", "502"],
+    ["abort", "transport"],
+  ] as const)("native observation survives wait failure in %s path (%s)", async (path, error) => {
+    let finished = false;
+    let waits = 0;
+    let failRead = path === "recovery";
+    const abort = new AbortController();
+    const client = oc(async (request, url) => {
+      const pathname = new URL(`http://native${url}`).pathname;
+      const json = (data: unknown) => Response.json({ data, cursor: {} });
+      if (pathname === "/api/event")
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              request.signal.addEventListener("abort", () => controller.close(), { once: true });
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      if (pathname.endsWith("/wait")) {
+        waits++;
+        if (path === "abort") abort.abort();
+        if (waits <= 2) {
+          if (error === "502") return new Response("Unavailable", { status: 502 });
+          throw new TypeError("Temporary fetch failure");
+        }
+        finished = true;
+        return new Response(null, { status: 204 });
+      }
+      if (pathname.endsWith("/message")) {
+        if (failRead) {
+          failRead = false;
+          return new Response("Unavailable", { status: 503 });
+        }
+        return json([
+          ...(finished
+            ? [{ id: "idle", type: "idle", outcome: "succeeded", time: { created: 2 } }]
+            : []),
+          { id: pid, type: "user", text: "Build", time: { created: 1 } },
+        ]);
+      }
+      if (pathname === "/api/session/active")
+        return json(finished ? {} : { [sid]: { type: "running" } });
+      if (pathname === `/api/session/${sid}`)
+        return json({ id: sid, location: { directory: "/workspace" } });
+      return json([]);
+    });
+    const sessions = createOpenCodeSessions(() => client);
+    try {
+      expect(
+        await sessions.waitForInput("workspace", sid, pid, {
+          signal: abort.signal,
+          onNotify: () => {},
+        }),
+      ).toMatchObject({ state: path === "abort" ? "stopped" : "succeeded" });
+      expect(waits).toBe(path === "abort" ? 1 : 3);
+    } finally {
+      abort.abort();
+      await sessions.shutdown();
+    }
+  });
   const activeUser = { id: "message-new", type: "user", created: 200 };
   const asstTurn = (created: number, finish = "stop", error?: unknown, id = "assistant-new") => ({
     id,

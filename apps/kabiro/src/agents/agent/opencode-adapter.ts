@@ -38,9 +38,22 @@ export async function readOpenCodeWorkspace(
   return { location: { directory }, checkoutDirectory };
 }
 
-const isOpenCodeObservationTransportError = (error: unknown) =>
-  (error instanceof ClientError && ["Transport", "UnexpectedStatus"].includes(error.reason)) ||
-  (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError"));
+const isOpenCodeObservationTransportError = (error: unknown) => {
+  if (error instanceof ClientError) {
+    if (error.reason === "Transport") return true;
+    const cause = error.cause;
+    return (
+      error.reason === "UnexpectedStatus" &&
+      typeof cause === "object" &&
+      cause !== null &&
+      "status" in cause &&
+      [408, 429, 502, 503, 504].includes(Number(cause.status))
+    );
+  }
+  return (
+    error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError")
+  );
+};
 
 export function classifyOpenCodeInput(
   messages: readonly {
@@ -541,32 +554,26 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
         return { snapshot, outcome: await inputOutcome(native, snapshot, inputID, signal) };
       };
       try {
-        while (!closed && !signal.aborted) {
+        for (let failures = 0; !closed && !signal.aborted; ) {
           const observed = changed;
-          const latest = await observe().catch(async (cause) => {
-            if (signal.aborted || closed) return undefined;
-            if (!(cause instanceof ClientError) && !isOpenCodeObservationTransportError(cause))
-              throw cause;
-            await waitForNativeChange(native, [sessionID], observed.promise, signal);
-            return observe().catch((retryError) => {
-              if (
-                !(retryError instanceof ClientError) &&
-                !isOpenCodeObservationTransportError(retryError)
-              )
-                throw retryError;
-              return undefined;
-            });
-          });
-          if (signal.aborted || closed) break;
-          if (latest?.outcome) return latest.outcome;
-          await waitForNativeChange(
-            native,
-            latest?.snapshot.work.activeSessionIDs ?? [],
-            observed.promise,
-            signal,
-          );
+          try {
+            const latest = await observe();
+            if (signal.aborted || closed) break;
+            if (latest.outcome) return latest.outcome;
+            await waitForNativeChange(
+              native,
+              latest.snapshot.work.activeSessionIDs,
+              observed.promise,
+              signal,
+            );
+            failures = 0;
+          } catch (cause) {
+            if (signal.aborted || closed) break;
+            if (!isOpenCodeObservationTransportError(cause)) throw cause;
+            await waitAbortable(signal, Math.min(5_000, 250 * 2 ** Math.min(failures++, 5)));
+          }
           invalidate(attemptID, sessionID);
-          if (changed === observed) changed = Promise.withResolvers<void>();
+          changed = Promise.withResolvers<void>();
         }
         return { state: "stopped" };
       } finally {
