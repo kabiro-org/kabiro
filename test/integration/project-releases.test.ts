@@ -35,6 +35,58 @@ const mockPub = (over: Record<string, unknown>) =>
     ...over,
   }) as unknown as Pub;
 
+test.each(["runner", "actor"] as const)(
+  "published release automatically retries failed %s cleanup without republishing",
+  (kind) =>
+    withTestDb(async (database) => {
+      const { userId, projectId } = await seedProjectGraph(database.client, {
+        repositoryUrl: "https://forge.example/kabiro/project.git",
+      });
+      const id = uid();
+      await database.client`INSERT INTO kabiro.project_release(id, project_id, version, commit_sha, notes, state, created_by, runner_id) VALUES(${id}, ${projectId}, '1.0.0', ${sha("a")}, '', 'running', ${userId}, ${kind === "runner" ? 1 : null})`;
+      if (kind === "actor")
+        await database.client`INSERT INTO kabiro.workspace(id,project_id,kind,branch,revision,atespace,actor_name,created_by) VALUES(${id},${projectId},'publication','main',${sha("a")},'owned','publication',${userId})`;
+      let publications = 0;
+      let attempts = 0;
+      const finished = Promise.withResolvers<void>();
+      const cleanup = async () => {
+        if (++attempts === 1) throw new Error("Cleanup unavailable");
+        finished.resolve();
+      };
+      const ctl = createReleaseController({
+        database,
+        signingKey: "owned-test-key",
+        secrets: createMemorySecrets(new Map()),
+        publicURL: "https://forge.example",
+        runtime: {
+          get: async () => ({ state: "ready" }),
+          startPublication: async () => {},
+          stop: cleanup,
+        },
+        forge: { deleteRunner: cleanup } as unknown as Forge,
+        publication: mockPub({
+          configuredAccess: false,
+          ensureRelease: async () => {
+            publications++;
+            return "https://forge.example/release";
+          },
+        }),
+      });
+      try {
+        await ctl.reconcile(userId, projectId, id);
+        expect((await ctl.view(userId, projectId)).releases[0]).toMatchObject({
+          state: "published",
+          endedAt: null,
+        });
+        await finished.promise;
+        expect([publications, attempts]).toEqual([1, 2]);
+      } finally {
+        await ctl.close();
+      }
+    }),
+  30_000,
+);
+
 test(
   "releases enforce RBAC, recover publication, revoke grants/Actors, and publish from latest delivered default-branch revision",
   () =>

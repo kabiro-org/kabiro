@@ -20,6 +20,7 @@ import {
 } from "#domain/runtime";
 import { activeRuns, timingSafeEqualString } from "../../agents/active-runs";
 import { createModelsController, modelEnvironment } from "../../agents/models/api";
+import { providerCatalogue } from "../../agents/models/native";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { type EnvironmentSecrets, emptyEnvironment } from "../environments/openbao";
@@ -137,6 +138,21 @@ async function workspaceAgentConfigIn(
     fallback?.modelID ??
     (process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model");
   const reasoningEffort = activeRun?.codingReasoning ?? fallback?.reasoningEffort;
+  // Model-specific packages keep Personal selections native even when the installation
+  // default uses another provider. These are identities only; credentials stay in the relay.
+  const connections = await tx
+    .select({ provider: modelConnection.provider, models: modelConnection.discoveredModels })
+    .from(modelConnection);
+  const catalogue = providerCatalogue();
+  const provider = admittedProvider ?? fallback?.provider ?? "openai";
+  const nativeModels = new Map(modelEnvironment().models.map((id) => [id, { id, provider }]));
+  for (const connection of connections)
+    for (const id of [
+      ...(catalogue.find((entry) => entry.provider === connection.provider)?.models ?? []),
+      ...connection.models,
+    ])
+      nativeModels.set(id, { id, provider: connection.provider });
+  nativeModels.set(modelID, { id: modelID, provider });
   return runtimeAgentProcess({
     modelBaseURL: kabiroCallbackURL(installation, `/internal/model/${row.id}/v1`),
     modelToken: runtimeModelToken(secret, row.id),
@@ -144,7 +160,8 @@ async function workspaceAgentConfigIn(
     browserToken: runtimeBuildBrowserToken(secret, row.id),
     modelID,
     modelIDs: activeRun?.modelId || fallback?.modelID ? [modelID] : modelEnvironment().models,
-    provider: admittedProvider ?? fallback?.provider ?? "openai",
+    models: [...nativeModels.values()],
+    provider,
     ...(reasoningEffort ? { reasoningEffort } : {}),
   });
 }

@@ -340,8 +340,15 @@ export function createSubstrateBrowsers(
     if (!apps.every((app) => hub.hasAppChannel(scope.attemptID, app.name)))
       throw new Error("Native Browser requires the current declared App channels");
     const { effective } = await policyIn(tx, a.projectID);
-    await admitComputeIn(tx, a.projectID);
     const actorName = `browser-${scope.id.replaceAll("-", "")}`;
+    const retained = await control.getActor({ atespace: a.atespace, name: actorName });
+    if (
+      !retained ||
+      !["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING", "ACTOR_STATE_SUSPENDING"].includes(
+        retained.status.state,
+      )
+    )
+      await admitComputeIn(tx, a.projectID, control);
     await notifyRuntimeAttemptById(tx, scope.attemptID);
     return {
       atespace: a.atespace,

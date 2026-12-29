@@ -752,9 +752,10 @@ export function createAgentController(
         .set({
           codingStoppedAt: row.workspaceState === "stopped" ? query`now()` : null,
           deliveryError:
-            (error ?? row.workspaceState === "ready")
+            error ??
+            (row.workspaceState === "ready"
               ? "This earlier Coding request has no recoverable admission. Start it again."
-              : "The Ticket Workspace ended before the Coding request could finish.",
+              : "The Ticket Workspace ended before the Coding request could finish."),
           codingAdmission: null,
           updatedAt: query`now()`,
         })
@@ -1016,17 +1017,13 @@ export function createAgentController(
           if (activeRuns.hasActiveChange(row.changeID)) return;
           if (row.id) return recoverWorkspace(row.id).catch(reportFailure("Coding recovery"));
           if (row.admission?.kind !== "review" && row.branchName && !row.headSHA) {
-            // Delivery can resume branch activation; no native execution exists to observe yet.
-            if (row.admission)
-              await database.db
-                .update(ticket)
-                .set({ codingAdmission: null })
-                .where(
-                  and(
-                    eq(ticket.id, row.changeID),
-                    eq(query<string>`${ticket.codingAdmission}->>'id'`, row.admission.id),
-                  ),
-                );
+            // No native work exists. Require an explicit retry by an authorized Developer,
+            // never re-admit under the Ticket creator after losing the commissioning owner.
+            await endUnavailableWorkspace(
+              { changeID: row.changeID, workspaceState: "stopped" },
+              row.admission?.id ?? null,
+              "Coding startup was interrupted before its Workspace was created. Start it again.",
+            );
           } else {
             await endUnavailableWorkspace(
               { changeID: row.changeID, workspaceState: null },

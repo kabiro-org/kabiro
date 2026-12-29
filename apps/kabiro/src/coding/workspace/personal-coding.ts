@@ -8,8 +8,8 @@ import {
   ticketInvalidationEvents,
 } from "#db/invalidation";
 import { project as projectTable, ticket, workspace, workspaceCodingSession } from "#db/schema";
-import { contextItemInput } from "#domain/conversation";
 import { type CodingAdmission, codingAdmissionInput } from "#domain/agent-execution";
+import { contextItemInput } from "#domain/conversation";
 import { canonicalRequirementContent } from "#domain/requirement";
 import {
   createAttemptOpenCodeClient,
@@ -186,7 +186,7 @@ export const parseDirtyFiles = (
   }));
 
 async function readGitStatus(git: PersonalGit, wsID: string, userID: string) {
-  const raw = await git.read(wsID, userID, undefined, { skipEnrich: true }).catch(() => null);
+  const raw = await git.read(wsID, userID).catch(() => null);
   return raw && "files" in raw ? raw : null;
 }
 

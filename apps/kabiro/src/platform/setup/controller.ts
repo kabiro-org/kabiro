@@ -137,8 +137,8 @@ export function createProjectSetupController(options: {
       });
     } catch (cause) {
       if (
-        input.kind === "import" &&
-        (await options.forge.setupRepository(repository).catch(() => null))?.empty
+        (await options.forge.setupRepository(repository).catch(() => null))?.description ===
+        `Kabiro Project setup ${input.setupID}`
       )
         await options.forge.deleteRepository(repository).catch(() => undefined);
       throw cause;
@@ -151,7 +151,7 @@ export function createProjectSetupController(options: {
   ) {
     const repository = { owner: options.forgeOwner, name: input.slug };
     let observed = await options.forge.setupRepository(repository);
-    if (observed?.description && observed.description !== `Kabiro Project setup ${input.setupID}`)
+    if (observed && observed.description !== `Kabiro Project setup ${input.setupID}`)
       throw new ForgeConflictError("A repository with that name already exists in Forge.");
     if (input.kind === "import" && observed?.empty) {
       await options.forge.deleteRepository(repository).catch(() => undefined);

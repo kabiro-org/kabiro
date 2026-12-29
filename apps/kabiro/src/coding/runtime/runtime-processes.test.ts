@@ -133,6 +133,34 @@ async function withVerification(
 }
 
 describe("native Verification, Publication, and Agent processes", () => {
+  test.each(["anthropic", "google", "deepseek"] as const)(
+    "Personal %s models retain their native package behind the relay",
+    (provider) => {
+      const process = runtimeAgentProcess({
+        modelBaseURL: "https://kabiro.test/internal/model/workspace/v1",
+        modelToken: "relay-token",
+        browserURL: "https://kabiro.test/browser",
+        browserToken: "browser-token",
+        modelID: "installation-openai",
+        modelIDs: ["installation-openai"],
+        provider: "openai",
+        models: [
+          { id: "installation-openai", provider: "openai" },
+          { id: "personal-model", provider },
+        ],
+      });
+      const config = JSON.parse(process.env.KABIRO_OPENCODE_CONFIG);
+      expect(config.providers.kabiro.models["personal-model"].package).toBe(
+        `@opencode/ai/providers/${provider}`,
+      );
+      expect(config.providers.kabiro.settings).toMatchObject({
+        baseURL: "https://kabiro.test/internal/model/workspace/v1",
+        apiKey: "relay-token",
+      });
+      expect(Object.keys(config.providers)).toEqual(["kabiro"]);
+    },
+  );
+
   test.each(["glibc", "musl"] as const)(
     "executes mounted %s Bun for publication directly without health shim",
     async (libc) => {

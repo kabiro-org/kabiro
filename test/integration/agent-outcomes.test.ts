@@ -14,10 +14,65 @@ import { createModelsController } from "../../apps/kabiro/src/agents/models/api"
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { fixture } from "../fixtures/change-agent-turns";
-import { mockForge, sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
+import { mockForge, seedUser, sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 
 describe("Agent outcomes, stop fencing & transcript archives", () => {
+  test.each(["agent", "delivery"] as const)(
+    "%s recovery never re-admits the Ticket creator after pre-Workspace interruption",
+    (kind) =>
+      withOwnedResource(fixture, async (owned) => {
+        const sql = owned.database.client;
+        const creator = await seedUser(sql, { name: "Creator A" });
+        await sql`DELETE FROM kabiro.workspace WHERE id=${owned.attemptID}`;
+        await sql`UPDATE kabiro.ticket SET created_by=${creator}, head_sha=NULL WHERE id=${owned.changeID}`;
+        const controller = owned.controller();
+        const admitted = await owned.database.db.transaction((tx) =>
+          controller.admitStartIn(tx, owned.changeID, owned.userID),
+        );
+        expect(admitted).toBeDefined();
+        expect(
+          (
+            await sql`SELECT coding_admission->>'userId' AS owner FROM kabiro.ticket WHERE id=${owned.changeID}`
+          )[0]?.["owner"],
+        ).toBe(owned.userID);
+        activeRuns.clearProject(owned.projectID);
+        let starts = 0;
+        const delivery = createDeliveryController(
+          owned.database,
+          { startVerification: async () => null, pause: async () => null, stop: async () => null },
+          {
+            prompt: async () => {},
+            start: async () => {
+              starts++;
+            },
+          },
+          async () => {},
+          {
+            owner: "owned",
+            client: mockForge({
+              getBranch: async () => ({ name: "owned", headSha: sha("a") }),
+              ensureBranch: async () => {},
+            }),
+          },
+        );
+        try {
+          if (kind === "agent") await controller.recover();
+          else await delivery.reconcile(owned.changeID);
+          const [row] =
+            await sql`SELECT coding_admission, coding_stopped_at, delivery_error FROM kabiro.ticket WHERE id=${owned.changeID}`;
+          expect(row?.["coding_admission"]).toBeNull();
+          expect(row?.["coding_stopped_at"]).not.toBeNull();
+          expect(row?.["delivery_error"]).toContain("Start it again");
+          expect([starts, owned.requests()]).toEqual([0, 0]);
+        } finally {
+          await delivery.close();
+          await controller.shutdown();
+        }
+      }),
+    30_000,
+  );
+
   test.each([503, 422])(
     "branch activation HTTP %s releases its commissioned Coding admission",
     (status) =>
@@ -71,7 +126,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           expect(activeRuns.byTicket(owned.changeID)).toBeUndefined();
           if (status === 503) {
             await delivery.reconcile(owned.changeID);
-            expect(starts).toBe(1);
+            expect(starts).toBe(0);
           } else {
             expect((await delivery.getLifecycle(owned.changeID))?.deliveryState).toBe("failed");
           }
@@ -130,7 +185,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           (await sql`SELECT delivery_error FROM kabiro.ticket WHERE id=${owned.changeID}`)[0]?.[
             "delivery_error"
           ] !== null,
-        ).toBe(state === "review");
+        ).toBe(true);
         expect(activeRuns.get(prepared.run.id)).toBeUndefined();
         if (state === "build")
           await prepareBuildRun(
@@ -193,7 +248,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
                 createModelsController(owned.database).resolveRole("build", tx, ctx),
             },
           );
-        const old = await prepare();
+        await prepare();
         await owned.database.client`DELETE FROM kabiro.workspace WHERE id=${owned.attemptID}`;
         let replacementID: string | undefined;
         const delivery = createDeliveryController(
@@ -211,17 +266,21 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
         try {
           expect(await delivery.sweep()).toBe(true);
           await eventually(
-            async () => replacementID,
-            (id) => Boolean(id),
-            "Stranded admission blocked delivery recovery",
+            async () =>
+              (
+                await owned.database
+                  .client`SELECT coding_stopped_at FROM kabiro.ticket WHERE id=${owned.changeID}`
+              )[0]?.["coding_stopped_at"],
+            (stopped) => Boolean(stopped),
+            "Interrupted startup was not made retryable",
           );
-          expect(replacementID).not.toBe(old.run.id);
+          expect(replacementID).toBeUndefined();
           expect(
             (
               await owned.database
                 .client`SELECT coding_admission->>'id' AS id FROM kabiro.ticket WHERE id=${owned.changeID}`
             )[0]?.["id"],
-          ).toBe(replacementID);
+          ).toBeNull();
         } finally {
           await delivery.close();
         }

@@ -102,6 +102,7 @@ test(
       () => substrateFixture(sha("a"), "personal"),
       async (f) => {
         const sql = f.database.client;
+        await sql`INSERT INTO kabiro.model_connection(id,provider,endpoint,secret_key,discovered_models) VALUES(${uid()},'anthropic','https://api.anthropic.com/v1','personal-test-connection','["personal-claude"]'::jsonb)`;
         const stored = new Map<string, StoredEnvironment>();
         let reads = 0;
         const secrets = createMemorySecrets(stored, {
@@ -184,7 +185,19 @@ test(
         const ok = await call();
         expect([ok.status, ok.headers.get("cache-control")]).toEqual([200, "no-store"]);
         const expected = { version: 1, bundle: { variables: variables.filter((v) => v.runtime) } };
-        expect((await ok.json()).environment).toEqual(expected);
+        const payload = await ok.json();
+        expect(payload.environment).toEqual(expected);
+        const agent = payload.assignment.processes.find(
+          (p: { name: string }) => p.name === "agent",
+        );
+        const nativeConfig = JSON.parse(agent.env.KABIRO_OPENCODE_CONFIG);
+        expect(nativeConfig.providers.kabiro.models["personal-claude"].package).toBe(
+          "@opencode/ai/providers/anthropic",
+        );
+        expect(nativeConfig.providers.kabiro.settings.baseURL).toContain(
+          `/internal/model/${workspaceID}/v1`,
+        );
+        expect(JSON.stringify(nativeConfig)).not.toContain("personal-test-connection");
 
         const before = reads;
         const token = runtimeConnectorToken(secret, workspaceID, 1);

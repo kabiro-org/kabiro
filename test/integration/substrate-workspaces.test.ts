@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runtimeProjectEntryToken } from "#domain/runtime";
+import { defaultExecutionPolicy } from "#domain/usage";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import {
   authorizeRuntimeSourceIn,
@@ -32,6 +33,38 @@ import {
 } from "../fixtures/substrate";
 
 const secret = "owned-native-secret";
+
+test.each(["ACTOR_STATE_SUSPENDED", "ACTOR_STATE_RUNNING"] as const)(
+  "retained %s admission checks only inactive-to-active compute",
+  (state) =>
+    withOwnedResource(
+      () => substrateFixture(),
+      async (f) => {
+        const actor = await f.createdActor();
+        actor.status.state = state;
+        await f.database
+          .client`UPDATE kabiro.workspace SET actor_uid=${actor.metadata.uid} WHERE id=${f.workspaceID}`;
+        await f.database
+          .client`UPDATE kabiro.project SET execution_policy=${JSON.stringify({ version: 1, policy: { ...defaultExecutionPolicy(), sandboxes: 0 } })}::text::jsonb WHERE id=${f.projectID}`;
+        let resumes = 0;
+        const runtime = await f.controller(async (method) => {
+          if (method === "GetActor") return actor;
+          if (method === "ListActors") return { actors: [actor] };
+          if (method === "ResumeActor") {
+            resumes++;
+            actor.status.state = "ACTOR_STATE_RUNNING";
+            return actor;
+          }
+          throw new Error(`Unexpected ${method}`);
+        });
+        if (state === "ACTOR_STATE_SUSPENDED")
+          await expect(runtime.resume(f.workspaceID)).rejects.toThrow("Compute allowance");
+        else expect((await runtime.resume(f.workspaceID)).state).toBe("ready");
+        expect(resumes).toBe(0);
+      },
+    ),
+  30_000,
+);
 const webSystemJson = JSON.stringify({
   version: 1,
   runtime: nativeProjectDefinition,

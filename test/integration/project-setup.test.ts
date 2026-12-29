@@ -21,6 +21,41 @@ import { installControlledStarterCatalog } from "../fixtures/starter";
 const requestUrl = (input: string | URL | Request) =>
   new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
 
+test.each(["starter", "import"] as const)(
+  "setup never adopts or deletes an unmarked empty %s repository",
+  (kind) =>
+    withTestDb(async (db) => {
+      const adminID = await seedUser(db.client, { admin: true });
+      const mutations: string[] = [];
+      const forge = createForgejoClient({
+        apiURL: "https://forge.test/api/v1/",
+        token: "owned-token",
+        fetch: async (_input, init) => {
+          const method = init?.method ?? "GET";
+          if (method !== "GET") mutations.push(method);
+          return Response.json({ default_branch: "main", empty: true, description: "" });
+        },
+      });
+      const controller = createProjectSetupController({
+        database: db,
+        forge,
+        forgeOwner: "kabiro",
+        forgeOrigin: "https://forge.test",
+        importOrigins: ["https://github.com"],
+      });
+      await expect(
+        controller.create(adminID, {
+          name: "Existing",
+          slug: "existing",
+          kind,
+          ...(kind === "import" ? { sourceURL: "https://github.com/owner/repo.git" } : {}),
+        }),
+      ).rejects.toThrow("already exists");
+      expect(mutations).toEqual([]);
+    }),
+  30_000,
+);
+
 test(
   "project setup, deterministic inspection, environment secrets CAS/RBAC, and project background allowlist",
   () =>

@@ -15,7 +15,6 @@ import {
   projectAuthorityIn,
   projectDevelopmentAuthorityIn,
 } from "../../platform/access/authority";
-import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
@@ -74,7 +73,6 @@ const loadTicketRow = (db: DbExecutor, ticketID: string) =>
   db
     .select({
       projectID: T.projectId,
-      userID: T.createdBy,
       state: T.state,
       currentContent: T.currentContent,
       requirementApprovedAt: T.requirementApprovedAt,
@@ -274,7 +272,7 @@ export function createDeliveryController(
     }
   }
 
-  async function launchRecoveredBuild(ticketID: string, userID: string) {
+  async function interruptRecoveredStartup(ticketID: string) {
     if (reconciler.isClosed() || activeRuns.byTicket(ticketID)) return;
     // A crash between commissioning and workspace creation leaves no native work to recover.
     const [pending] = await db
@@ -284,17 +282,23 @@ export function createDeliveryController(
       .where(
         and(eq(T.id, ticketID), activeDeliveryWhere(), isNull(T.headSha), isNull(workspace.id)),
       );
-    if (pending?.admission && !activeRuns.byTicket(ticketID))
+    if (pending && !activeRuns.byTicket(ticketID))
       await db
         .update(T)
-        .set({ codingAdmission: null })
+        .set({
+          codingAdmission: null,
+          codingStoppedAt: query`now()`,
+          deliveryError:
+            "Coding startup was interrupted before its Workspace was created. Start it again.",
+        })
         .where(
           and(
             eq(T.id, ticketID),
-            eq(query<string>`${T.codingAdmission}->>'id'`, pending.admission.id),
+            pending.admission
+              ? eq(query<string>`${T.codingAdmission}->>'id'`, pending.admission.id)
+              : isNull(T.codingAdmission),
           ),
         );
-    await agent.start?.(ticketID, userID).catch(reportFailure("Recovered Build start failed"));
   }
 
   async function activateBranch(
@@ -328,8 +332,8 @@ export function createDeliveryController(
         await forge.ensureBranch(repo, row.branchName, row.baseSha);
       }
       reconciler.watch.reset(ticketID);
+      if (launchOnActivate) await interruptRecoveredStartup(ticketID);
       await notifyChangeById(db, ticketID);
-      if (launchOnActivate) await launchRecoveredBuild(ticketID, row.userID);
       return "activated";
     } catch (cause) {
       if (isTransientForgeError(cause)) return "retry";

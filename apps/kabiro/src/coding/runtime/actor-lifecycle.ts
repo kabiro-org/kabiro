@@ -9,6 +9,7 @@ import {
 } from "#domain/runtime";
 import { activeRuns } from "../../agents/active-runs";
 import { requireStoppedAgentInputsIn } from "../../agents/agent/api";
+import { admitComputeIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
@@ -326,6 +327,8 @@ export function createActorLifecycle(deps: {
     if (!actor)
       throw new CommandError("unavailable", "The original native Actor is no longer available.");
     workspaceActor(row, actor);
+    if (actor.status.state === "ACTOR_STATE_SUSPENDED")
+      await admitComputeIn(db, row.projectID, editor);
     await ensureEgress(row, configuration);
     const activated = await native.activate(refOfActor(row), actor);
     allow(row, activated);
@@ -380,6 +383,7 @@ export function createActorLifecycle(deps: {
             "unavailable",
             "ActorTemplate is required to create this Workspace.",
           );
+        await admitComputeIn(db, row.projectID, editor);
         actor = await native.create(
           refOfActor(row),
           template,

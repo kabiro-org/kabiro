@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, isNotNull, lt, sql as query } from "drizzle-orm";
+import { and, asc, eq, gte, lt, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
@@ -95,17 +95,12 @@ export async function policyIn(sql: DbExecutor, projectID: string | null) {
 export async function activeSandboxesIn(
   sql: DbExecutor,
   projectID: string | null,
-  control?: Pick<ReturnType<typeof cachedPersistentControl>, "getActor">,
+  control?: Pick<ReturnType<typeof cachedPersistentControl>, "listActors">,
 ): Promise<number> {
   const rows = await sql
-    .select({ atespace: workspace.atespace, name: workspace.actorName })
+    .selectDistinct({ atespace: workspace.atespace })
     .from(workspace)
-    .where(
-      and(
-        isNotNull(workspace.actorUid),
-        ...(projectID ? [eq(workspace.projectId, projectID)] : []),
-      ),
-    );
+    .where(projectID ? eq(workspace.projectId, projectID) : undefined);
   if (!rows.length) return 0;
   const installation = configuredSubstrateInstallation();
   const native =
@@ -113,14 +108,12 @@ export async function activeSandboxesIn(
   if (!native) throw new CommandError("unavailable", "Substrate compute status is unavailable.");
   let count = 0;
   await runBounded(rows, 8, async (row) => {
-    const actor = await native.getActor(row);
-    if (
-      actor &&
+    const actors = await native.listActors(row.atespace);
+    count += actors.filter((actor) =>
       ["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING", "ACTOR_STATE_SUSPENDING"].includes(
         actor.status.state,
-      )
-    )
-      count++;
+      ),
+    ).length;
   });
   return count;
 }
@@ -128,7 +121,7 @@ export async function activeSandboxesIn(
 export async function admitComputeIn(
   sql: DbExecutor,
   projectID: string | null,
-  control?: Pick<ReturnType<typeof cachedPersistentControl>, "getActor">,
+  control?: Pick<ReturnType<typeof cachedPersistentControl>, "listActors">,
 ): Promise<void> {
   const policy = await policyIn(sql, projectID);
   const [kLim, pLim] = [policy.kabiro.sandboxes, projectID ? policy.effective.sandboxes : null];

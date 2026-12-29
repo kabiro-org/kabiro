@@ -53,6 +53,7 @@ interface RuntimeAgentConfiguration {
   readonly modelID: string;
   readonly modelIDs: readonly string[];
   readonly provider?: ModelProvider;
+  readonly models?: readonly { id: string; provider: ModelProvider }[];
   readonly reasoningEffort?: CodingReasoning;
   readonly browserURL: string;
   readonly browserToken: string;
@@ -96,7 +97,22 @@ exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install "$entry"`,
               ...modelConfig.settings,
             },
             models: Object.fromEntries(
-              agent.modelIDs.map((id) => [id, openCodeModelMetadata(agent.provider, id)]),
+              (
+                agent.models ??
+                agent.modelIDs.map((id) => ({ id, provider: agent.provider ?? "openai" }))
+              ).map(({ id, provider }) => [
+                id,
+                {
+                  ...openCodeModelMetadata(provider, id),
+                  ...openCodeModelConfiguration({
+                    provider,
+                    modelID: id,
+                    ...(provider === agent.provider && agent.reasoningEffort
+                      ? { reasoningEffort: agent.reasoningEffort }
+                      : {}),
+                  }),
+                },
+              ]),
             ),
           },
         },

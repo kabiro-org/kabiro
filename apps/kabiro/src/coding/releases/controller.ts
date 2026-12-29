@@ -320,7 +320,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   }
 
   async function handleReconcileError(row: ReleaseRow, cause: unknown) {
-    if (row.state === "published") return "none" as const;
+    if (row.state === "published") return row.endedAt ? ("none" as const) : ("retry" as const);
     if (cause instanceof CommandError && ["forbidden", "not-found"].includes(cause.code)) {
       await fail(row, "Publication authority ended");
       return "none" as const;

@@ -59,6 +59,38 @@ const assistant = (
 });
 
 describe("agent turn classification, projection, path/error invariants & pagination", () => {
+  test.each(["claude-personal", "unlisted-personal"])(
+    "native setup never substitutes installation model for %s",
+    async (modelID) => {
+      let selected: unknown;
+      const client = oc(async (req, path) => {
+        if (path === "/api/location")
+          return Response.json({ directory: "/workspace", project: { directory: "/workspace" } });
+        if (path === "/api/model")
+          return Response.json({ data: [{ providerID: "kabiro", id: "installation-default" }] });
+        if (path === `/api/session/${sid}` && req.method === "GET")
+          return Response.json({ _tag: "SessionNotFoundError", sessionID: sid }, { status: 404 });
+        if (path === "/api/session" && req.method === "POST") {
+          selected = (await req.json()).model;
+          return Response.json({ data: { id: sid } });
+        }
+        throw new Error(`Unexpected ${req.method} ${path}`);
+      });
+      const sessions = createOpenCodeSessions(() => client);
+      try {
+        await sessions.ensure("workspace", {
+          sessionID: sid,
+          title: "Personal",
+          modelID,
+          permissions: [],
+        });
+        expect(selected).toEqual({ providerID: "kabiro", id: modelID });
+      } finally {
+        await sessions.shutdown();
+      }
+    },
+  );
+
   test.each(["aborted", "unavailable"] as const)(
     "shared admission survives %s without sending unsolicited inference",
     async (kind) => {

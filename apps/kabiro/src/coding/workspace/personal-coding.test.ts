@@ -115,7 +115,17 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
       const [mutations, persisted] = [[] as string[], [] as ShippedWorkspaceRecord[]];
       let [branch, head]: [string, string] = [initialBranch, "a".repeat(40)];
       const git = {
-        read: async () => ({ branch, head, files, commits }),
+        read: async (
+          _w: string,
+          _u: string,
+          _path: unknown,
+          options?: { skipEnrich?: boolean },
+        ) => ({
+          branch,
+          head,
+          files,
+          ...(options?.skipEnrich ? {} : { commits }),
+        }),
         mutate: async (
           _w: string,
           _u: string,

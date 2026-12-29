@@ -199,21 +199,12 @@ async function ensureOpenCodeSession(
   if (options.hasSession && (await tryUpdate())) return false;
   signal.throwIfAborted();
   let location = options.location ?? null;
-  let modelID = options.modelID || options.defaultModelID || "kabiro-coding-model";
+  const modelID = options.modelID || options.defaultModelID || "kabiro-coding-model";
   if (!location) {
-    const [resolvedLocation, resolvedModel] = await Promise.all([
-      readOpenCodeWorkspace(client, signal).then(
-        (w) => w.location,
-        () => null,
-      ),
-      client.model.list(undefined, { signal }).then(
-        (r) => {
-          const m = r.data.filter((i) => i.providerID === "kabiro");
-          return m.some((i) => i.id === options.modelID) ? options.modelID : (m[0]?.id ?? modelID);
-        },
-        () => modelID,
-      ),
-    ]);
+    const resolvedLocation = await readOpenCodeWorkspace(client, signal).then(
+      (w) => w.location,
+      () => null,
+    );
     signal.throwIfAborted();
     if (!resolvedLocation)
       throw new CommandError(
@@ -221,7 +212,6 @@ async function ensureOpenCodeSession(
         "Coding Agent is starting in your Personal Workspace. Retry in a moment.",
       );
     location = resolvedLocation;
-    modelID = resolvedModel;
     if (await tryUpdate()) return false;
     signal.throwIfAborted();
   }
