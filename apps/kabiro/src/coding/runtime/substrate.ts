@@ -309,14 +309,14 @@ type WorkspaceActorRow = NonNullable<Awaited<ReturnType<typeof selectWorkspace>>
 function toRuntimeAttempt(
   row: WorkspaceActorRow,
   native?: { engine: "substrate"; state: string; actorUID?: string; version?: string },
-  currentStaging = false,
+  currentStaging?: boolean,
 ): RuntimeAttempt {
   return {
     id: row.id,
     projectId: row.projectID,
     workspaceId: row.id,
     runtimeKind: row.kind,
-    currentStaging,
+    ...(currentStaging !== undefined ? { currentStaging } : {}),
     state: row.state,
     ...(row.ticketID ? { changeId: row.ticketID } : {}),
     ...(row.kind === "personal" || row.kind === "ticket" ? { workspaceKind: row.kind } : {}),
@@ -466,7 +466,8 @@ async function authorizeWorkspaceStartIn(
   if (ws.projectID !== projectID)
     throw new CommandError("forbidden", "Current native Workspace grant required");
   if (ws.kind === "personal") return void (await workspaceWriteAuthorityIn(tx, ws.id, userID));
-  if (!ws.ticketID) throw new CommandError("forbidden", "Ticket Workspace identity missing");
+  if (ws.kind !== "ticket" || !ws.ticketID)
+    throw new CommandError("forbidden", "Ticket Workspace identity missing");
   const [row] = await tx
     .select({ id: ticketTable.id })
     .from(ticketTable)
@@ -609,23 +610,29 @@ export function createSubstrateRuntime(deps: {
     return remember(db, row, value);
   }
 
-  async function recordCrash(db: DbExecutor, row: WorkspaceActorRow, actor: NativeActor) {
-    if (actor.status.state !== "ACTOR_STATE_CRASHED") return;
+  async function recordCrash(
+    db: DbExecutor,
+    row: WorkspaceActorRow,
+    actor: NativeActor,
+  ): Promise<WorkspaceActorRow> {
+    if (actor.status.state !== "ACTOR_STATE_CRASHED") return row;
     const failure =
       actor.status.crash?.message === "killed for exceeding its memory limit"
         ? "Native execution exceeded its memory limit. Its latest filesystem state is not a confirmed recovery point; retained resources were not reverted or replaced."
         : "Native execution crashed. A pending snapshot is not a confirmed recovery point; retained resources were not reverted or replaced.";
-    await updateWorkspace(
-      db,
-      row.id,
-      { state: "failed", failure, updatedAt: expression`now()` },
-      and(
-        inArray(workspace.state, ["starting", "ready", "paused", "failed"]),
-        or(
-          ne(workspace.state, "failed"),
-          expression`${workspace.failure} IS DISTINCT FROM ${failure}`,
+    return (
+      (await updateWorkspace(
+        db,
+        row.id,
+        { state: "failed", failure, updatedAt: expression`now()` },
+        and(
+          inArray(workspace.state, ["starting", "ready", "paused", "failed"]),
+          or(
+            ne(workspace.state, "failed"),
+            expression`${workspace.failure} IS DISTINCT FROM ${failure}`,
+          ),
         ),
-      ),
+      )) ?? { ...row, state: "failed", failure }
     );
   }
 
@@ -728,7 +735,7 @@ export function createSubstrateRuntime(deps: {
     const state = before.status.state;
     if (state === "ACTOR_STATE_RUNNING" || (state === "ACTOR_STATE_RESUMING" && !hasUser)) {
       allow(row, before, true);
-      return before;
+      return { actor: before, row };
     }
     if (state === "ACTOR_STATE_CRASHED") await recordCrash(db, row, before);
     if (state !== "ACTOR_STATE_SUSPENDED" && state !== "ACTOR_STATE_RESUMING")
@@ -737,26 +744,27 @@ export function createSubstrateRuntime(deps: {
         "Native Actor is not suspended; cannot resume right now",
       );
     if (!egressEnsured) await ensureEgress(refOf(row), row.spec, row.readyAt);
+    let current = row;
     if (state === "ACTOR_STATE_SUSPENDED")
-      await updateWorkspace(
+      current = (await updateWorkspace(
         db,
         row.id,
         { state: "starting", failure: null, updatedAt: expression`now()` },
         ne(workspace.state, "stopped"),
-      );
-    allow(row, before);
+      )) ?? { ...row, state: "starting", failure: null };
+    allow(current, before);
     let res: NativeActor | null = null;
     try {
-      res = await editor.resumeActor(refOf(row));
+      res = await editor.resumeActor(refOf(current));
     } catch (cause) {
-      return await handleResumeError(db, row, cause, hasUser && row.kind !== "staging");
+      return await handleResumeError(db, current, cause, hasUser && current.kind !== "staging");
     }
-    const observed = res ? await remember(db, row, res) : await observe(db, row);
-    await recordCrash(db, row, observed);
+    const observed = res ? await remember(db, current, res) : await observe(db, current);
+    current = await recordCrash(db, current, observed);
     if (observed.status.state !== "ACTOR_STATE_CRASHED") {
-      allow(row, observed, true);
+      allow(current, observed, true);
     }
-    return observed;
+    return { actor: observed, row: current };
   }
 
   async function ensureRunningRow(
@@ -764,7 +772,7 @@ export function createSubstrateRuntime(deps: {
     initialRow: WorkspaceActorRow,
     template?: { metadata: { name: string } } & Record<string, unknown>,
     hasUser = true,
-    currentStaging = false,
+    currentStaging?: boolean,
   ): Promise<RuntimeAttempt> {
     if (initialRow.state === "stopped")
       throw new Error("Native name is retired; it cannot be recreated");
@@ -794,24 +802,17 @@ export function createSubstrateRuntime(deps: {
       row = { ...row, actorUID: actor.metadata.uid };
     } else actor = await observe(db, row);
     await ensureEgress(refOf(row), row.spec, row.readyAt, row.kind === "publication");
-    const observed = await resumeActor(db, row, actor, hasUser, true);
-    const finalState =
-      observed.status.state === "ACTOR_STATE_CRASHED"
-        ? "failed"
-        : row.state === "paused"
-          ? "starting"
-          : row.state;
-    return toRuntimeAttempt(
-      { ...row, state: finalState },
-      substrateActorView(observed),
-      currentStaging,
-    );
+    const resumed = await resumeActor(db, row, actor, hasUser, true);
+    return toRuntimeAttempt(resumed.row, substrateActorView(resumed.actor), currentStaging);
   }
 
   async function recoverIn(db: DbExecutor, row: WorkspaceActorRow) {
     if (row.state === "stopped" || !row.actorUID) return;
     const actor = await observe(db, row);
-    if (actor.status.state === "ACTOR_STATE_CRASHED") return recordCrash(db, row, actor);
+    if (actor.status.state === "ACTOR_STATE_CRASHED") {
+      await recordCrash(db, row, actor);
+      return;
+    }
     if (actor.status.state === "ACTOR_STATE_RESUMING")
       return void (await resumeActor(
         db,
@@ -1141,6 +1142,7 @@ export function createSubstrateRuntime(deps: {
         if (cur && (cur.state === "ready" || (cur.state === "starting" && cur.actorUID !== null)))
           return toRuntimeAttempt(cur, undefined, true);
       }
+      const proj = await loadProject(db, projectID);
       return prepareAndProvision(db, {
         id: workspaceID,
         projectID,
@@ -1148,13 +1150,12 @@ export function createSubstrateRuntime(deps: {
         ownerUserID: null,
         ticketID: null,
         userID,
-        repository: initialProj.repository,
-        branch: initialProj.branch,
+        repository: proj.repository,
+        branch: proj.branch,
         revision:
-          options?.revision ??
-          (await resolveRepositoryRevision(initialProj.repository, initialProj.branch)),
-        actorTemplatePath: initialProj.actorTemplatePath,
-        environments: initialProj.environments,
+          options?.revision ?? (await resolveRepositoryRevision(proj.repository, proj.branch)),
+        actorTemplatePath: proj.actorTemplatePath,
+        environments: proj.environments,
         envScope: "main-preview",
         applyTier: true,
         policyKind: "preview",
@@ -1291,23 +1292,15 @@ export function createSubstrateRuntime(deps: {
           : await editor.getActor(refOf(row)).then((v) => (v ? remember(db, row, v) : null));
         if (!actor)
           return toRuntimeAttempt(row, { engine: "substrate" as const, state: "pending" });
-        await recordCrash(db, row, actor);
-        const latest =
-          actor.status.state === "ACTOR_STATE_CRASHED"
-            ? ((await selectWorkspace(db, id)) ?? row)
-            : row;
+        const latest = await recordCrash(db, row, actor);
         return toRuntimeAttempt(latest, substrateActorView(actor));
       }),
     resume: (id: string): Promise<RuntimeAttempt> =>
       lockOwner(id, async (db) => {
         const row = await loadWorkspace(db, id);
         if (row.state === "stopped") throw new Error("Native Actor is stopped");
-        const actor = await resumeActor(db, row, await observe(db, row), true);
-        const latest =
-          actor.status.state === "ACTOR_STATE_CRASHED"
-            ? ((await selectWorkspace(db, id)) ?? row)
-            : { ...row, state: row.state === "paused" ? ("starting" as const) : row.state };
-        return toRuntimeAttempt(latest, substrateActorView(actor));
+        const resumed = await resumeActor(db, row, await observe(db, row), true);
+        return toRuntimeAttempt(resumed.row, substrateActorView(resumed.actor));
       }),
     suspend: (id: string): Promise<RuntimeAttempt> =>
       lockOwner(id, async (db) => suspendIn(db, await loadWorkspace(db, id))),

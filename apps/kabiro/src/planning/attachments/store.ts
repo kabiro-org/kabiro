@@ -216,7 +216,11 @@ export function createAttachmentStore(
 
   return {
     limits,
-    async create(userID: string, raw: unknown, data: Uint8Array): Promise<AttachmentSummary> {
+    async create(
+      userID: string,
+      raw: unknown,
+      body: Uint8Array | (() => Promise<Uint8Array>),
+    ): Promise<AttachmentSummary> {
       const parsed = attachmentInput.safeParse(raw);
       if (!parsed.success)
         throw new CommandError(
@@ -224,13 +228,14 @@ export function createAttachmentStore(
           parsed.error.issues[0]?.message ?? "Invalid attachment metadata.",
         );
       const input = parsed.data;
+      if (/[\\/\r\n\0]/.test(input.name))
+        throw new CommandError("conflict", "Use a plain file name without path separators.");
+      await projectAuthorityIn(database.db, userID, input.projectId);
+      const data = typeof body === "function" ? await body() : body;
       if (data.byteLength < 1)
         throw new CommandError("conflict", "Empty files cannot be attached.");
       if (data.byteLength > limits.fileBytes)
         throw new CommandError("conflict", `Each file must be at most ${limits.fileBytes} bytes.`);
-      if (/[\\/\r\n\0]/.test(input.name))
-        throw new CommandError("conflict", "Use a plain file name without path separators.");
-      await projectAuthorityIn(database.db, userID, input.projectId);
 
       const id = crypto.randomUUID();
       const uploadDigest = objectDigest(data);
@@ -362,7 +367,7 @@ export function createAttachmentStore(
     },
     async sweep(): Promise<boolean> {
       const candidates = await database.db
-        .select({ id: attachment.id, objects: attachment.objects })
+        .select({ id: attachment.id })
         .from(attachment)
         .where(
           and(
@@ -374,12 +379,15 @@ export function createAttachmentStore(
         .limit(100);
       let swept = false;
       for (const c of candidates) {
-        await runBounded(c.objects, 16, (obj) => objects.remove(obj.key));
-        const [deleted] = await database.db
-          .delete(attachment)
-          .where(and(eq(attachment.id, c.id), eq(attachment.shared, false)))
-          .returning({ id: attachment.id });
-        if (deleted) swept = true;
+        await database.db.transaction(async (tx) => {
+          const [claimed] = await tx
+            .delete(attachment)
+            .where(and(eq(attachment.id, c.id), eq(attachment.shared, false)))
+            .returning({ objects: attachment.objects });
+          if (!claimed) return;
+          await runBounded(claimed.objects, 16, (obj) => objects.remove(obj.key));
+          swept = true;
+        });
       }
       return swept;
     },

@@ -220,7 +220,7 @@ export async function ensureOpenCodeSession(
       );
     location = resolvedLocation;
     modelID = resolvedModel;
-    if (!options.hasSession && (await tryUpdate())) return false;
+    if (await tryUpdate()) return false;
     signal.throwIfAborted();
   }
   await client.session.create(

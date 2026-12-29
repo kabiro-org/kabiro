@@ -463,15 +463,16 @@ export function KabiroComposer(p: {
                         </span>
                       )}
                     </button>
-                    {p.queue?.onUpdate &&
-                      queueBtn(
+                    <Show when={Boolean(p.queue?.onUpdate)}>
+                      {queueBtn(
                         "pencil",
                         t("desktop.composerEditQueuedTip"),
                         isEditing() ? "text-river-deep" : "text-ink-muted hover:text-ink",
                         () => (isEditing() ? finishEditQueued(false) : beginEditQueued(msg())),
                       )}
-                    {p.queue?.onSendNow &&
-                      queueBtn(
+                    </Show>
+                    <Show when={Boolean(p.queue?.onSendNow)}>
+                      {queueBtn(
                         "send",
                         t("desktop.composerSendNowAria"),
                         "text-ink-muted hover:text-river-deep",
@@ -480,6 +481,7 @@ export function KabiroComposer(p: {
                           p.queue?.onSendNow?.(msg().id);
                         },
                       )}
+                    </Show>
                     {queueBtn(
                       "close",
                       t("common.remove"),
@@ -553,7 +555,7 @@ export function KabiroComposer(p: {
                     class="size-5 rounded-xs object-cover"
                   />
                   <span class="max-w-[90px] truncate">{img().name ?? "image"}</span>
-                  {p.images?.onRemove && (
+                  <Show when={Boolean(p.images?.onRemove)}>
                     <button
                       type="button"
                       class="inline-grid size-4 min-h-4 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint hover:text-ink [&_svg]:size-2.5"
@@ -562,7 +564,7 @@ export function KabiroComposer(p: {
                     >
                       <Icon name="close" />
                     </button>
-                  )}
+                  </Show>
                 </span>
               )}
             </For>

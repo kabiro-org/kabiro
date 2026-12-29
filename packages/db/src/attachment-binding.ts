@@ -43,6 +43,12 @@ export async function bindAttachmentReferencesIn(
     )
       throw new AttachmentBindingError();
   }
-  if (input.shared)
-    await db.update(attachment).set({ shared: true }).where(inArray(attachment.id, ids));
+  if (input.shared) {
+    const updated = await db
+      .update(attachment)
+      .set({ shared: true })
+      .where(inArray(attachment.id, ids))
+      .returning({ id: attachment.id });
+    if (updated.length !== ids.length) throw new AttachmentBindingError();
+  }
 }

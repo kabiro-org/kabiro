@@ -177,10 +177,14 @@ describe("composer, mentions, upload registry, and routes", () => {
     const [id, actor, proj] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
     const routes = createAttachmentRoutes({
       limits: { fileBytes: 3, messageBytes: 8 },
-      create: async (_u: string, meta: unknown, bytes: Uint8Array) => ({
+      create: async (
+        _u: string,
+        meta: unknown,
+        body: Uint8Array | (() => Promise<Uint8Array>),
+      ) => ({
         id,
         ...(meta as Record<string, unknown>),
-        bytes: bytes.byteLength,
+        bytes: (typeof body === "function" ? await body() : body).byteLength,
       }),
       read: async () =>
         new Response(new Uint8Array([1, 2, 3]), { headers: { "cache-control": "no-store" } }),

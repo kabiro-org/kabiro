@@ -384,13 +384,20 @@ export function createRuntimeController(
     async startWorkspace(userID: string, input: { workspaceID?: string; projectID?: string }) {
       if (input.workspaceID) {
         const access = await workspaceWriteAuthorityIn(database.db, input.workspaceID, userID);
-        return runtime.startWorkspace({
-          projectID: access.projectID,
-          userID,
-          ...(access.changeID
-            ? { ticketID: access.changeID }
-            : { selectedWorkspaceID: input.workspaceID, preAuthorized: true }),
-        });
+        if (access.kind === "ticket" && access.changeID)
+          return runtime.startWorkspace({
+            projectID: access.projectID,
+            userID,
+            ticketID: access.changeID,
+          });
+        if (access.kind === "personal" && access.ownerID)
+          return runtime.startWorkspace({
+            projectID: access.projectID,
+            userID,
+            selectedWorkspaceID: input.workspaceID,
+            preAuthorized: true,
+          });
+        throw new CommandError("not-found", "Personal Workspace not found");
       }
       const projectID = input.projectID ?? "";
       await projectDevelopmentAuthorityIn(database.db, userID, projectID);

@@ -122,7 +122,7 @@ export function reducePreviewFrame(
         phase: "failed",
         gen: state.gen,
         loadedOnce: state.loadedOnce,
-        attached: state.attached,
+        attached: false,
         originRedeemed: false,
         routePath: state.routePath,
       };
@@ -140,6 +140,7 @@ export function reducePreviewFrame(
       return {
         ...state,
         phase: "failed",
+        attached: false,
         originRedeemed: event.retryable,
         unreachable: event.retryable,
       };

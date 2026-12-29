@@ -253,7 +253,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
             </div>
           </Show>
 
-          <Show when={stageVisible("document")}>
+          <Show when={defaultStageSlot(space()) === "document"}>
             <section
               class={`workspace-window workspace-window-${space()} ${stageOrder("document")}`}
               aria-label={documentTitle()}

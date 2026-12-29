@@ -392,7 +392,12 @@ describe("runtime workspace state, demand, origins, and embedding", () => {
       appStatus: 200,
     });
     s = reducePreviewFrame(s, { type: "bridge-failed", retryable: true });
-    expect(s).toMatchObject({ phase: "failed", unreachable: true, originRedeemed: true });
+    expect(s).toMatchObject({
+      phase: "failed",
+      attached: false,
+      unreachable: true,
+      originRedeemed: true,
+    });
     s = reducePreviewFrame(s, { type: "dom-load" });
     expect(s.phase).toBe("failed");
     s = reducePreviewFrame(s, { type: "reload", resetGen: true, forceReauth: true });

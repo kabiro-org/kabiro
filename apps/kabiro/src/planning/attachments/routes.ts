@@ -21,16 +21,21 @@ export function createAttachmentRoutes(store: ReturnType<typeof createAttachment
     const projectId = request.headers.get("x-kabiro-project-id") ?? "";
     const name = decodeFileName(request.headers.get("x-kabiro-file-name") ?? "");
     const mediaType = (request.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
-    const body = await readBoundedRequestBody(request, {
-      maxBytes: store.limits.fileBytes,
-      timeoutMs: 30_000,
-    });
-    if (!body.ok)
-      throw new CommandError(
-        "conflict",
-        BODY_ERRORS[body.reason as keyof typeof BODY_ERRORS] ?? "The upload body is missing.",
-      );
-    return json(await store.create(userID, { projectId, name, mediaType }, body.bytes), 201);
+    return json(
+      await store.create(userID, { projectId, name, mediaType }, async () => {
+        const body = await readBoundedRequestBody(request, {
+          maxBytes: store.limits.fileBytes,
+          timeoutMs: 30_000,
+        });
+        if (!body.ok)
+          throw new CommandError(
+            "conflict",
+            BODY_ERRORS[body.reason as keyof typeof BODY_ERRORS] ?? "The upload body is missing.",
+          );
+        return body.bytes;
+      }),
+      201,
+    );
   }
 
   return async (request: Request, userID: string): Promise<Response | undefined> => {

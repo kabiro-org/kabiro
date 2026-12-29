@@ -204,7 +204,7 @@
   --tracking-label: 0.1em;
   --tracking-wide: 0.06em;
 
-  --duration-reduced: 1ms;
+  --duration-reduced: 0s;
   --duration-fast: 140ms;
   --duration-normal: 220ms;
   --duration-activity: 1500ms;
