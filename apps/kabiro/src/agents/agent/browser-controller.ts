@@ -18,10 +18,7 @@ import {
 } from "#domain/runtime";
 import { createBoundedSet } from "../../coding/delivery/state";
 import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/media";
-import {
-  configuredSubstrateInstallation,
-  type createSubstrateBrowsers,
-} from "../../coding/runtime/api";
+import type { createSubstrateBrowsers } from "../../coding/runtime/api";
 import { SubstrateRPCError } from "../../coding/runtime/substrate-control";
 import { reportFailure } from "../../platform/server/failure-log";
 import { ComputeCapacityError } from "../../platform/usage/api";
@@ -31,7 +28,7 @@ import { activeRuns, timingSafeEqualString } from "../active-runs";
 
 type BrowserNativeClient = Pick<
   ReturnType<typeof createSubstrateBrowsers>,
-  "prepare" | "operation" | "close"
+  "connectorURL" | "prepare" | "operation" | "close"
 > &
   Partial<
     Pick<
@@ -330,7 +327,7 @@ export function createBuildBrowserController(
       if (!run?.changeId || !run.attemptId || !run.sessionId || closed.has(id))
         throw new CommandError("conflict", "Browser requires the current admitted Build execution");
       const [ws] = await database.db
-        .select({ id: workspace.id, spec: workspace.spec })
+        .select({ id: workspace.id })
         .from(workspace)
         .where(eq(workspace.id, run.attemptId))
         .limit(1);
@@ -343,12 +340,7 @@ export function createBuildBrowserController(
         attemptID: session.attemptID,
         runtimeEndpoint: substrateKabiroURL(
           `/internal/build-browser/${session.attemptID}/${turnID}`,
-          ws.spec &&
-            typeof ws.spec === "object" &&
-            "connectorURL" in ws.spec &&
-            (ws.spec as { connectorURL?: unknown }).connectorURL
-            ? ws.spec
-            : configuredSubstrateInstallation(),
+          native,
         ),
         runtimeBearer: runtimeBuildBrowserToken(secret, session.attemptID),
       };

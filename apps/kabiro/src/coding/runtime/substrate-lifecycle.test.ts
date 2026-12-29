@@ -13,6 +13,7 @@ import {
   substrateInstallationConfiguration,
 } from "./substrate-config";
 import { createSubstrateControl, type NativeActor } from "./substrate-control";
+import { createEnsureWorkspaceReady } from "./demand";
 
 test.each([
   ["ACTOR_STATE_RUNNING", "ready"],
@@ -37,6 +38,40 @@ test.each([
 });
 
 import { substrateResourceReservation } from "./substrate-template";
+
+test.each([
+  ["original", "ready"],
+  ["replacement", "unknown"],
+  [null, "stopped"],
+])("single and batched reads enforce the same Actor identity (%s)", async (uid, state) => {
+  const row = {
+    id: "workspace",
+    projectID: "project",
+    kind: "personal",
+    atespace: "project",
+    actorName: "actor",
+    actorUID: "original",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  } as WorkspaceActorRow;
+  const actor = uid
+    ? ({
+        metadata: { name: "actor", uid },
+        status: { state: "ACTOR_STATE_RUNNING" },
+      } as NativeActor)
+    : null;
+  const single = await observeWorkspaceCompute(row, { getActor: async () => actor });
+  const batch = await observeWorkspaceComputes([row], {
+    listActors: async (_space, options) => {
+      expect(options?.timeoutMs).toBe(5_000);
+      expect(options?.signal).toBeDefined();
+      return actor ? [actor] : [];
+    },
+  });
+  expect([single.state, batch.get(row.id)?.state]).toEqual([state, state]);
+  if (uid === "replacement")
+    expect([single.native, batch.get(row.id)?.native]).toEqual([undefined, undefined]);
+});
 
 test("list observations batch 200 Workspaces by Atespace, including missing and failed Actors", async () => {
   const rows = Array.from(
@@ -154,6 +189,37 @@ test("cancelling an in-flight passive observation aborts Substrate and rejects t
 });
 
 const EDITOR_PRINCIPAL = "user:system:serviceaccount:owned:kabiro-control";
+
+test.each(["starting", "ready", "paused"])(
+  "explicit Source demand reattaches %s compute without waiting for App health",
+  async (state) => {
+    let connected = false;
+    let attachments = 0;
+    const runtime = {
+      get: async () => ({ state }),
+      resumeForSource: async () => {
+        attachments++;
+        connected = true;
+      },
+      start: async () => {
+        throw new Error("Must retain the Actor");
+      },
+      startPersisted: async () => {
+        throw new Error("Must retain the Actor");
+      },
+    } as unknown as Parameters<typeof createEnsureWorkspaceReady>[2];
+    const ensure = createEnsureWorkspaceReady(
+      {} as Parameters<typeof createEnsureWorkspaceReady>[0],
+      { ready: () => false, sourceConnected: () => connected },
+      runtime,
+    );
+    const authorized = { attemptID: "workspace", projectID: "project" } as NonNullable<
+      NonNullable<Parameters<typeof ensure>[2]>["authorized"]
+    >;
+    expect(await ensure("workspace", "user", { sourceOnly: true, authorized })).toBe("workspace");
+    expect(attachments).toBe(1);
+  },
+);
 const WORKLOAD_IMAGE = `registry.test/native@sha256:${"a".repeat(64)}`;
 
 describe("Substrate configuration, tier clamping, egress, and idle defaults", () => {

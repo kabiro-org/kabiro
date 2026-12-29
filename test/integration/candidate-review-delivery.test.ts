@@ -160,6 +160,7 @@ function createBuildBrowserFixture(
     database,
     secret,
     {
+      connectorURL: "https://kabiro.test/internal/runtime-ready",
       prepare: async (_scope, signal) => void signal?.throwIfAborted(),
       operation: (scope, operation) => hub.parentOperation(scope.attemptID, operation),
       openRecordingStream: async (scope, maxBytes) => {

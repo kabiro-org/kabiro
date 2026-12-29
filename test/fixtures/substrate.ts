@@ -7,7 +7,7 @@ import type { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { runtimeConnectorToken, runtimeProjectEntryToken } from "#domain/runtime";
-import { type SystemContract, systemContract } from "#domain/system-contract";
+import { type SystemContract, systemContract, systemRuntimeSchema } from "#domain/system-contract";
 import { createForgejoClient } from "#forge/forge";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
@@ -22,7 +22,6 @@ import {
 } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import {
   type ProjectConfigurationReader,
-  parseSubstrateProjectTemplate,
   renderSubstrateTemplate,
   substrateActorSelector,
   substrateTemplateSHA256,
@@ -32,7 +31,6 @@ import {
   approveTicketRequirement,
   openOwnedDatabase,
   seedProjectGraph,
-  sha256,
   uid,
   withEnv,
   writeFixtureCa,
@@ -263,14 +261,10 @@ export async function substrateFixture(
         workerSelector,
       });
       const spec = {
-        connectorURL: installation.connectorURL,
-        egressHosts: installation.egressHosts,
-        workerSelector,
-        branch,
         environment: { environment: "development" as const, version: 0, secretKey: null },
-        projectTemplate: nativeProjectTemplate,
         systemContract: {
           version: 1,
+          runtime: JSON.parse(nativeProjectTemplate.content),
           primaryApp: "web",
           apps: [
             {
@@ -366,12 +360,12 @@ type AdapterKeys =
   | "repositoryURL"
   | "kabiroCA"
   | "workloadImage"
-  | "projectTemplateContent";
+  | "runtimeContent";
 
 export function nativeAdapterTemplate(
   input: Record<AdapterKeys, string> & { workerSelector: Record<string, string> },
 ) {
-  const proj = parseSubstrateProjectTemplate(input.projectTemplateContent);
+  const proj = systemRuntimeSchema.parse(JSON.parse(input.runtimeContent));
   const boot = nativeProjectBootstrap({
     projectId: input.projectID,
     controlUrl: input.connectorURL,
@@ -392,11 +386,7 @@ export function nativeAdapterTemplate(
   template.snapshotConfig.preferredFidelity = "SNAPSHOT_FIDELITY_ROOTFS";
   return {
     template,
-    projectTemplate: {
-      path: ".kabiro/system.json",
-      content: input.projectTemplateContent,
-      sha256: sha256(input.projectTemplateContent),
-    },
+    systemContract: { version: 1, apps: [], runtime: proj },
   };
 }
 

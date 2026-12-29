@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { systemRuntimeSchema } from "#domain/system-contract";
 import example from "../../../../../test/fixtures/native-project/actor-template.json";
 import { nativeRuntimeArchitecture } from "./substrate-control";
-import { parseSubstrateProjectTemplate, substrateProjectSource } from "./substrate-template";
+import { substrateProjectSource } from "./substrate-template";
 
 describe("Substrate project template and architecture parsing", () => {
   test("project ActorTemplate accepts valid containers/image volumes and rejects unsafe mutations", () => {
     const proj = () => structuredClone(example);
-    const parse = (v: unknown) => parseSubstrateProjectTemplate(JSON.stringify(v));
+    const parse = (v: unknown) => systemRuntimeSchema.parse(v);
     const t = parse(proj());
     expect([substrateProjectSource(t), t.volumes.length]).toEqual(["/workspaces/monorepo", 2]);
 
@@ -52,8 +53,6 @@ describe("Substrate project template and architecture parsing", () => {
       expect(() => parse(p)).toThrow();
     }
     expect(() => parse({ ...proj(), snapshotConfig: { preferredFidelity: "INVALID" } })).toThrow();
-    expect(() => parseSubstrateProjectTemplate("{")).toThrow(/valid JSON/);
-    expect(() => parseSubstrateProjectTemplate(" ".repeat(65537))).toThrow(/64 KiB/);
   });
 
   test("extracts amd64/arm64 architecture and rejects unknown/ambiguous", () => {

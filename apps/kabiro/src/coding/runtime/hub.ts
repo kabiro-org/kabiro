@@ -9,6 +9,7 @@ import {
   filterRuntimeHeaders,
   isAppProcessName,
   postActorOperation,
+  requestActorHTTP,
   resolveRouterEndpoint,
   scopeAppCookies,
   validateLocalListenURL,
@@ -353,9 +354,7 @@ export class RuntimeHub {
         while (isActive()) {
           try {
             const ep = await this.#endpoint(id);
-            const res = await fetch(`${ep.baseURL}/events`, {
-              headers: ep.headers,
-              ...(ep.tls ? { tls: ep.tls } : {}),
+            const res = await requestActorHTTP(ep, "/events", {
               signal: abort.signal,
             });
             if (!res.ok || !res.body) throw new Error(`SSE failed (${res.status})`);
@@ -601,19 +600,18 @@ export class RuntimeHub {
     }
     try {
       const hasBody = req.method !== "GET" && req.method !== "HEAD";
-      return await fetch(
-        `${ep.baseURL}${channel === "source" ? "/source" : `/channel/${channel}`}${path}`,
+      return await requestActorHTTP(
+        ep,
+        `${channel === "source" ? "/source" : `/channel/${channel}`}${path}`,
         {
           method: req.method,
           headers: {
             ...fwdHeaders,
-            ...ep.headers,
             ...(opts?.appAuthorization
               ? { "X-Kabiro-App-Authorization": opts.appAuthorization }
               : {}),
           },
           ...(hasBody ? { body: req.body, duplex: "half" } : {}),
-          ...(ep.tls ? { tls: ep.tls } : {}),
           redirect: "manual",
           signal: req.signal,
         },

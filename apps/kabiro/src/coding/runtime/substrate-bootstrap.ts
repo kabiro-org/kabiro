@@ -34,7 +34,6 @@ import {
   buildRuntimeSourceURL,
   isForbiddenTransportVar,
   parseSpecSystemContract,
-  readStoredProjectTemplate,
   type SubstrateAssignmentChannel,
   type SubstrateAssignmentProcess,
   substrateProjectSource,
@@ -295,7 +294,8 @@ async function resolveActorBootstrapIn(
   const row: ActorAssignmentRecord = { ...ws, spec: ws.spec };
   const installation = providedInstallation ?? configuredSubstrateInstallation();
   if (!installation) throw new CommandError("forbidden", "Native runtime configuration is missing");
-  const tpl = readStoredProjectTemplate(row.spec.projectTemplate, { errorCode: "forbidden" });
+  const tpl = parseSpecSystemContract(row.spec.systemContract)?.runtime;
+  if (!tpl) throw new CommandError("forbidden", "Native Project runtime contract is invalid");
   if (!tpl.containers.some((e) => e.name === container))
     return { ok: false as const, status: 403 as const };
   const baseAssignment = {

@@ -103,6 +103,34 @@ function toRuntimeAttempt(
   };
 }
 
+function workspaceActor(row: WorkspaceActorRow, actor: NativeActor | null) {
+  if (row.actorUID && actor && actor.metadata.uid !== row.actorUID)
+    throw new CommandError("unavailable", "The original native Actor is no longer available.");
+  return actor;
+}
+
+async function readWorkspaceActor(
+  row: WorkspaceActorRow,
+  client: Pick<SubstrateControl, "getActor">,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(PASSIVE_RPC_TIMEOUT_MS);
+  try {
+    return workspaceActor(
+      row,
+      await client.getActor(refOfActor(row), {
+        signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+        timeoutMs: PASSIVE_RPC_TIMEOUT_MS,
+      }),
+    );
+  } catch (cause) {
+    if (!row.actorUID && cause instanceof SubstrateRPCError && cause.code === "PermissionDenied")
+      return null;
+    throw cause;
+  }
+}
+
 // Shared Actor commands, not a second lifecycle authority. Each command reads Substrate.
 export async function readWorkspaceCompute(
   db: DbExecutor,
@@ -124,14 +152,8 @@ export async function observeWorkspaceCompute(
   const configuration = configuredSubstrateInstallation();
   const client =
     control ?? (configuration ? cachedPersistentControl(configuration.connection) : null);
-  const deadline = AbortSignal.timeout(PASSIVE_RPC_TIMEOUT_MS);
   const actor = client
-    ? await client
-        .getActor(refOfActor(row), {
-          signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-          timeoutMs: PASSIVE_RPC_TIMEOUT_MS,
-        })
-        .catch(() => undefined)
+    ? await readWorkspaceActor(row, client, signal).catch(() => undefined)
     : undefined;
   signal?.throwIfAborted();
   return toRuntimeAttempt(row, actor);
@@ -163,7 +185,13 @@ export async function observeWorkspaceComputes(
     rows.map((row) => {
       const actors = actorsByAtespace.get(row.atespace);
       const actor = actors?.find((actor) => actor.metadata.name === row.actorName);
-      return [row.id, toRuntimeAttempt(row, actors === undefined ? undefined : (actor ?? null))];
+      let observed: NativeActor | null | undefined;
+      try {
+        observed = actors === undefined ? undefined : workspaceActor(row, actor ?? null);
+      } catch {
+        observed = undefined;
+      }
+      return [row.id, toRuntimeAttempt(row, observed)];
     }),
   );
 }
@@ -234,20 +262,7 @@ export function createActorLifecycle(deps: {
 }) {
   const { database, hub, secret, installation, editor, owner } = deps;
   const native = createNativeActorLifecycle(editor, owner, installation);
-  async function readActor(row: WorkspaceActorRow) {
-    let actor: NativeActor | null;
-    try {
-      actor = await native.get(refOfActor(row));
-    } catch (cause) {
-      // Before the project's Atespace is created, Substrate rejects GetActor with PermissionDenied.
-      if (!row.actorUID && cause instanceof SubstrateRPCError && cause.code === "PermissionDenied")
-        return null;
-      throw cause;
-    }
-    if (row.actorUID && actor && actor.metadata.uid !== row.actorUID)
-      throw new CommandError("unavailable", "The original native Actor is no longer available.");
-    return actor;
-  }
+  const readActor = (row: WorkspaceActorRow) => readWorkspaceActor(row, editor);
   async function rememberActor(db: DbExecutor, row: WorkspaceActorRow, actor: NativeActor) {
     if (row.actorUID === actor.metadata.uid) return row;
     const [updated] = await db
@@ -307,8 +322,8 @@ export function createActorLifecycle(deps: {
     async get(id: string) {
       const row = await selectWorkspace(database.db, id);
       if (!row) return null;
-      const actor = await readActor(row).catch(() => undefined);
-      return toRuntimeAttempt(row, actor, undefined, hub.connected(id));
+      const observed = await observeWorkspaceCompute(row, editor);
+      return { ...observed, connected: hub.connected(id) };
     },
     lockOwner: <T>(id: string, op: (db: DbExecutor) => Promise<T>) =>
       single(id, () => op(database.db)),

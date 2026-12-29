@@ -142,11 +142,12 @@ test(
         const [workspaceID, actorUID] = [f.workspaceID, uid()];
         const buildSpec = (environment: Awaited<ReturnType<typeof readEnvIntent>>) =>
           JSON.stringify({
-            connectorURL: "https://kabiro.test/internal/runtime-ready",
-            egressHosts: [],
-            workerSelector: {},
             environment,
-            projectTemplate: nativeProjectTemplate,
+            systemContract: {
+              version: 1,
+              apps: [],
+              runtime: JSON.parse(nativeProjectTemplate.content),
+            },
           });
         const spec = buildSpec(await readEnvIntent());
         await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,atespace,actor_name,actor_uid,spec,created_by)
@@ -211,7 +212,7 @@ test(
         expect((await call()).status).toBe(503);
         stored.set(secretKey, orig);
 
-        await sql`UPDATE kabiro.workspace SET spec=spec - 'projectTemplate' WHERE id=${workspaceID}`;
+        await sql`UPDATE kabiro.workspace SET spec=spec - 'systemContract' WHERE id=${workspaceID}`;
         expect((await call()).status).toBe(403);
 
         await environments.save(f.projectID, f.userID, "development", {

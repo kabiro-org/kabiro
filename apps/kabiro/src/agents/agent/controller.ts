@@ -15,6 +15,8 @@ import {
   readWorkspaceGitStatus,
 } from "../../coding/runtime/api";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
+import { waitForRuntimeCondition } from "../../coding/runtime/demand";
+import { declaredAppName, parseSpecSystemContract } from "../../coding/runtime/substrate-template";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { prepareOpenCodeUsage } from "../../platform/usage/api";
@@ -44,7 +46,7 @@ import {
   prepareReviewRun,
 } from "./prepare-run";
 import { createSessionArchives } from "./session-archive";
-import { createChangeAgentStop, waitForBuildSandbox } from "./stop";
+import { createChangeAgentStop } from "./stop";
 import { buildTurnObservation, changeOutcomeScope, readTurnObservation } from "./turn-observation";
 
 export type Database = ReturnType<typeof createDatabase>;
@@ -72,7 +74,6 @@ const COMMITTED_STATES = new Set(["verifying", "reviewing", "ready", "delivering
 async function readTicketWorkspace(
   database: Database,
   ticketID: string,
-  includeSpec = false,
   runtime?: RuntimeController,
 ) {
   const [row] = await database.db
@@ -89,8 +90,7 @@ async function readTicketWorkspace(
       repositoryURL: project.repositoryUrl,
       workspaceID: workspace.id,
       workspaceActorUID: workspace.actorUid,
-      workspaceSpec: includeSpec ? workspace.spec : query<typeof workspace.$inferSelect.spec>`NULL`,
-      declaredApps: query<string[]>`COALESCE(${workspace.declaredApps},'[]'::jsonb)`,
+      workspaceSpec: workspace.spec,
       sessionID: ticket.opencodeSessionId,
     })
     .from(ticket)
@@ -113,7 +113,7 @@ async function requireActiveTicketWorkspace(
   ticketID: string,
   runtime?: RuntimeController,
 ) {
-  const row = await readTicketWorkspace(database, ticketID, false, runtime);
+  const row = await readTicketWorkspace(database, ticketID, runtime);
   if (!row) throw new CommandError("not-found", "Change not found");
   if (row.trashedAt || row.deliveryState === "delivered" || row.deliveryState === "delivering")
     throw new CommandError("conflict", "Change is not active");
@@ -336,7 +336,7 @@ export function createAgentController(
   async function loadView(ticketID: string, turnID?: string, history = true, includeNav = true) {
     const [turn, row, live] = [
       readTurnObservation({ changeID: ticketID, ...(turnID && { turnID }) }),
-      await readTicketWorkspace(database, ticketID, false, runtime),
+      await readTicketWorkspace(database, ticketID, runtime),
       activeRuns.byChange(ticketID),
     ];
     const wsID = row?.workspaceID;
@@ -398,7 +398,7 @@ export function createAgentController(
   ): Promise<{ committed: boolean; summary?: string }> {
     if (closed || !run.changeId) return { committed: false };
     const ticketID = run.changeId;
-    const row = await readTicketWorkspace(database, ticketID, true, runtime);
+    const row = await readTicketWorkspace(database, ticketID, runtime);
     if (!row || row.workspaceID !== workspaceID || !row.branchName || !row.baseSHA)
       return { committed: false };
     const expectedParentSHA = row.headSHA ?? row.baseSHA;
@@ -449,7 +449,8 @@ export function createAgentController(
     candidate: string,
     signal: AbortSignal,
   ) {
-    const apps = current.declaredApps;
+    const contract = parseSpecSystemContract(current.workspaceSpec?.systemContract);
+    const apps = contract?.apps.map((app) => declaredAppName(app.id, contract.primaryApp)) ?? [];
     const advertised = hub.appChannels(workspaceID);
     if (apps.length !== advertised.length || apps.some((a) => !advertised.includes(a)))
       throw new CommandError("unavailable", "Review declared Apps are not connected");
@@ -645,20 +646,26 @@ export function createAgentController(
       signal.throwIfAborted();
       if (!current.workspaceID) throw new Error("Ticket Sandbox was not created");
       const workspaceID = current.workspaceID;
-      await waitForBuildSandbox(
+      const ready = await waitForRuntimeCondition({
         workspaceID,
-        async () => {
-          const c = await requireActiveTicketWorkspace(database, ticketID, runtime);
-          return {
-            active: activeRuns.get(run.id) !== undefined,
-            runtimeAttemptID: c.workspaceID,
-            runtimeState: c.workspaceState,
-          };
-        },
-        () => closed || signal.aborted,
         hub,
         signal,
-      );
+        timeoutMS: nativeLifecycleWindowMS,
+        initialDelayMS: 1_000,
+        check: async () => {
+          if (closed || signal.aborted || activeRuns.get(run.id) !== run) return "stop";
+          const c = await requireActiveTicketWorkspace(database, ticketID, runtime);
+          if (c.workspaceID !== workspaceID)
+            throw new CommandError("conflict", "The Sandbox changed before Build dispatch");
+          if (c.workspaceState === "failed" || c.workspaceState === "stopped")
+            throw new CommandError(
+              "unavailable",
+              "Ticket Sandbox failed before OpenCode became ready",
+            );
+          return c.workspaceState === "ready" && hub.connected(workspaceID) ? "done" : "wait";
+        },
+      });
+      if (!ready) throw new CommandError("unavailable", "Implementation startup was not confirmed");
       run.attemptId = workspaceID;
       await setTicketState(
         database.db,
@@ -787,7 +794,7 @@ export function createAgentController(
   }
   async function notifyObservation(run: ActiveRun, workspaceID: string) {
     if (closed || activeRuns.get(run.id) !== run) return;
-    const row = await readTicketWorkspace(database, run.changeId as string, false, runtime);
+    const row = await readTicketWorkspace(database, run.changeId as string, runtime);
     if (row && row.workspaceID !== workspaceID) {
       run.abort.abort();
       return;

@@ -213,15 +213,17 @@ export function createEnsureWorkspaceReady(
     }
   }
 
-  async function wakePaused(
+  async function wakeWorkspace(
     access: AuthorizedWorkspaceRow,
     workspaceID: string,
     userID: string,
+    state: string,
     sourceOnly: boolean,
     write: boolean,
     signal: AbortSignal | undefined,
   ) {
-    if (sourceOnly && !write) return void (await runtime.resumeForSource(workspaceID, userID));
+    if (sourceOnly) return void (await runtime.resumeForSource(workspaceID, userID));
+    if (state !== "paused") return;
     if (!write)
       await resolveAuthorizedWorkspaceIn(database.db, { workspaceID, userID }, { write: true });
     signal?.throwIfAborted();
@@ -249,7 +251,7 @@ export function createEnsureWorkspaceReady(
 
     if (isConnected(workspaceID, sourceOnly)) return workspaceID;
     const attemptID = access.attemptID;
-    const attemptState = (await runtime.get(workspaceID))?.state ?? null;
+    const attemptState = (await runtime.get(workspaceID))?.state ?? "unknown";
     if (sourceOnly && (!attemptID || attemptState === "stopped")) {
       await (access.changeID
         ? runtime.startPersisted(access.changeID, userID, write ? undefined : { sourceOnly: true })
@@ -258,14 +260,13 @@ export function createEnsureWorkspaceReady(
       await waitUntilReady(workspaceID, true, signal);
       return workspaceID;
     }
-    if (!attemptID || !attemptState || attemptState === "stopped" || attemptState === "failed")
+    if (!attemptID || !WAITABLE_STATES.has(attemptState))
       throw new CommandError(
         "conflict",
         "Start this Workspace explicitly before accessing compute",
       );
     if (accessReady(workspaceID, attemptState, sourceOnly)) return workspaceID;
-    if (attemptState === "paused")
-      await wakePaused(access, workspaceID, userID, sourceOnly, write, signal);
+    await wakeWorkspace(access, workspaceID, userID, attemptState, sourceOnly, write, signal);
     signal?.throwIfAborted();
     await waitUntilReady(workspaceID, sourceOnly, signal);
     return workspaceID;

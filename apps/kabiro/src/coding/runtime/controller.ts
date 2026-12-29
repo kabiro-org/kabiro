@@ -70,7 +70,6 @@ import {
   declaredAppName,
   type ProjectConfigurationReader,
   parseSpecSystemContract,
-  readStoredProjectTemplate,
   renderSubstrateTemplate,
   substrateBootstrapCA,
 } from "./substrate-template";
@@ -450,10 +449,12 @@ export function createRuntimeController(
     prior: WorkspaceActorRow | null | undefined,
     revision: string,
   ): prior is WorkspaceActorRow & {
-    spec: WorkspaceSpec & { projectTemplate: { path: string; content: string } };
+    spec: WorkspaceSpec & { systemContract: SystemContract };
   } =>
     Boolean(
-      prior?.actorUID !== null && prior?.revision === revision && prior?.spec?.projectTemplate,
+      prior?.actorUID &&
+        prior.revision === revision &&
+        parseSpecSystemContract(prior.spec?.systemContract)?.runtime,
     );
 
   async function readFreshConfiguration(
@@ -485,8 +486,7 @@ export function createRuntimeController(
     if (canReusePriorSpec(p.prior, p.revision))
       return {
         revision: p.prior.revision,
-        projectTemplate: p.prior.spec.projectTemplate,
-        contract: (p.prior.spec.systemContract as SystemContract | null) ?? null,
+        contract: p.prior.spec.systemContract,
       };
     const { revision, contract: rawContract } = await readFreshConfiguration(
       p.kind,
@@ -503,8 +503,7 @@ export function createRuntimeController(
           : null;
     const runtime =
       contract?.runtime ?? rawContract?.runtime ?? defaultSystemRuntime(p.workloadImage);
-    const projectTemplate = { path: SYSTEM_CONTRACT_PATH, content: JSON.stringify(runtime) };
-    return { revision, projectTemplate, contract };
+    return { revision, contract: { version: 1 as const, apps: [], ...contract, runtime } };
   }
 
   async function provisionActor(
@@ -535,7 +534,7 @@ export function createRuntimeController(
       applyTier: p.kind !== "publication",
       ...(isStaging ? { kind: "preview" as const } : {}),
     });
-    const { revision, projectTemplate, contract } = await resolveTemplateAndContract({
+    const { revision, contract } = await resolveTemplateAndContract({
       kind: p.kind,
       repository: p.repository,
       branch: p.branch,
@@ -543,10 +542,8 @@ export function createRuntimeController(
       workloadImage: effectiveInstall.workloadImage,
       prior: p.prior,
     });
-    const nativeProject = readStoredProjectTemplate(projectTemplate, {
-      expectedPath: SYSTEM_CONTRACT_PATH,
-      ...(isDev ? { errorCode: "invalid" as const } : {}),
-    });
+    const nativeProject = contract.runtime;
+    if (!nativeProject) throw new CommandError("invalid", "Native Project runtime is missing");
     const atespace = projectAtespaceName(p.projectID);
     const template = renderSubstrateTemplate(
       atespace,
@@ -568,13 +565,11 @@ export function createRuntimeController(
     const mutable = {
       branch: p.branch,
       revision,
-      declaredApps: contract?.apps.map((a) => declaredAppName(a.id, contract.primaryApp)) ?? [],
       actorName: freshActorName(p.id),
       actorUid: null,
       spec: {
         environment: resolveEnvironmentSpec(p.environments, p.prior?.spec?.environment, envScope),
-        projectTemplate: { path: projectTemplate.path, content: projectTemplate.content },
-        systemContract: (contract as Record<string, unknown> | null) ?? null,
+        systemContract: contract,
       } satisfies WorkspaceSpec,
       updatedAt: expression`now()`,
     };

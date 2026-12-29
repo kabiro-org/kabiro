@@ -341,17 +341,12 @@ async function createKabiroCore() {
     agent: agentController,
   });
   const planningService = createPlanningService(database);
-  const previews = createProjectAppPreviews(
-    database,
-    forgeClient,
-    (id) => runtimeHub.appChannels(id),
-    (id, ch) => {
-      const p = runtimeHub.processes(id).find((c) => c.name === ch);
-      return p
-        ? { state: p.state, ...(p.exitCode === undefined ? {} : { exitCode: p.exitCode }) }
-        : undefined;
-    },
-  );
+  const previews = createProjectAppPreviews(database, forgeClient, (id, ch) => {
+    const p = runtimeHub.processes(id).find((c) => c.name === ch);
+    return p
+      ? { state: p.state, ...(p.exitCode === undefined ? {} : { exitCode: p.exitCode }) }
+      : undefined;
+  });
 
   const services = {
     repositoryMirrors: createRepositoryMirrorController({

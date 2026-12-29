@@ -9,11 +9,15 @@ import { computeTierResources } from "#domain/usage";
 import { timingSafeEqualString } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
 import { admitComputeIn, policyIn } from "../../platform/usage/api";
-import { waitAbortable } from "../../shared/event-stream";
 import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 import { createNativeActorLifecycle } from "./actor-lifecycle";
-import { postActorOperation, resolveRouterEndpoint } from "./app-headers";
+import {
+  postActorOperation,
+  requestActorHTTP,
+  resolveRouterEndpoint,
+  waitForActorRouter,
+} from "./app-headers";
 import { appRuntimeSocketContext, type RuntimeHub } from "./hub";
 import {
   cachedPersistentControl,
@@ -36,7 +40,6 @@ import {
   substrateBrowserResources,
 } from "./substrate-template";
 
-const CONNECT_RETRY_DELAYS_MS = [50, 100, 200, 500] as const;
 const [HTTP_HISTORY_SIZE, HTTP_PAGE_SIZE, HTTP_PAGE_MAX_BYTES] = [64, 8, 24 << 10];
 const ALLOWED_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]);
 const HTTP_LIMITS_NOTICE =
@@ -148,6 +151,7 @@ export async function connectSubstrateBrowser(
     "ate-target-actor": targetActor,
     Authorization: `Bearer ${config.token}`,
   };
+  const endpoint = { baseURL, tls, headers: authHeaders };
   const sessionAbort = new AbortController();
   let closed = false;
   const callSignalFor = (timeoutMS: number, callSignal?: AbortSignal) =>
@@ -164,38 +168,20 @@ export async function connectSubstrateBrowser(
   ) => {
     if (closed)
       throw new Error("Native Browser connection ended; do not replay unknown operations");
-    return fetch(`${baseURL}${path}`, {
+    return requestActorHTTP(endpoint, path, {
       ...init,
-      headers: { ...authHeaders, ...(init.headers as Record<string, string> | undefined) },
-      tls,
       signal: callSignalFor(timeoutMS, callSignal),
     });
   };
 
-  for (let attempt = 1; ; attempt++) {
-    try {
-      const readyRes = await fetch(`${baseURL}/readyz`, {
-        headers: { "ate-target-actor": targetActor },
-        tls,
-        signal: callSignalFor(10_000, signal),
-      });
-      await readyRes.body?.cancel().catch(() => {});
-      if (readyRes.ok) break;
-      if (attempt >= 5) throw new Error(`Native Browser readiness failed (${readyRes.status})`);
-    } catch (cause) {
-      if (signal?.aborted || attempt >= 5) throw cause;
-    }
-    const delay = CONNECT_RETRY_DELAYS_MS[Math.min(attempt - 1, 3)] ?? 500;
-    await (signal ? waitAbortable(signal, delay) : Bun.sleep(delay));
-    signal?.throwIfAborted();
-  }
+  await waitForActorRouter(endpoint, signal);
 
   return {
     async operation(operation: SubstrateBrowserOperation, callSignal?: AbortSignal) {
       if (closed)
         throw new Error("Native Browser connection ended; do not replay unknown operations");
       const res = await postActorOperation(
-        { baseURL, headers: authHeaders, tls },
+        endpoint,
         operation,
         callSignalFor(operation.action === "browser-call" ? 60_000 : 45_000, callSignal),
         "Native Browser operation was not confirmed; do not replay it",
@@ -391,6 +377,7 @@ export function createSubstrateBrowsers(
   };
 
   return {
+    connectorURL: installation.connectorURL,
     recover,
     prepare: (scope: BrowserExecutionScope, signal?: AbortSignal) =>
       locked(scope.id, async () => {

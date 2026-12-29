@@ -111,30 +111,3 @@ export function createChangeAgentStop(
     },
   };
 }
-
-export async function waitForBuildSandbox(
-  attemptID: string,
-  observe: () => Promise<{
-    active: boolean;
-    runtimeAttemptID: string | null;
-    runtimeState: string | null;
-  }>,
-  closed: () => boolean,
-  hub: Pick<RuntimeHub, "waitForUpdate"> & Partial<Pick<RuntimeHub, "connected">>,
-  signal?: AbortSignal,
-) {
-  while (!closed()) {
-    const cur = await observe();
-    if (!cur.active) throw new CommandError("conflict", "Implementation startup was stopped");
-    if (cur.runtimeAttemptID !== attemptID)
-      throw new CommandError(
-        "conflict",
-        "The recorded Sandbox generation changed before Build dispatch",
-      );
-    if (cur.runtimeState === "ready" && (hub.connected ? hub.connected(attemptID) : true)) return;
-    if (cur.runtimeState === "failed" || cur.runtimeState === "stopped")
-      throw new Error("Ticket Sandbox failed before OpenCode became ready");
-    await hub.waitForUpdate(attemptID, 1_000, signal);
-  }
-  throw new CommandError("conflict", "Implementation startup was stopped");
-}

@@ -81,19 +81,33 @@ test(
                 const stranger = await seedUser(sql, { name: "Stranger" });
                 const ws = uid();
                 const spec = JSON.stringify({
-                  connectorURL: "https://owned-app-preview.invalid/internal/runtime-ready",
-                  egressHosts: [],
-                  workerSelector: {},
                   environment: { environment: "development", version: 0, secretKey: null },
+                  systemContract: {
+                    version: 1,
+                    primaryApp: "web",
+                    apps: [
+                      {
+                        id: "web",
+                        label: "Web",
+                        command: ["node", "server.mjs"],
+                        port: 4300,
+                        healthPath: "/",
+                      },
+                      {
+                        id: "editor",
+                        label: "Editor",
+                        command: ["node", "editor.mjs"],
+                        port: 4301,
+                        healthPath: "/",
+                      },
+                    ],
+                  },
                 });
-                await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,declared_apps,atespace,actor_name,spec,created_by)
-                    VALUES(${ws},${previewProj},'personal',${owned.userID},'main',${rev},'["app","app-editor"]'::jsonb,${`proj-${previewProj.replaceAll("-", "")}`},${`runtime-${ws.replaceAll("-", "")}`},${spec}::text::jsonb,${owned.userID})`;
+                await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,atespace,actor_name,spec,created_by)
+                    VALUES(${ws},${previewProj},'personal',${owned.userID},'main',${rev},${`proj-${previewProj.replaceAll("-", "")}`},${`runtime-${ws.replaceAll("-", "")}`},${spec}::text::jsonb,${owned.userID})`;
                 const previews = createProjectAppPreviews(
                   database,
                   createForgejoClient({ apiURL: `${forgeOrigin}/api/v1/`, token: "tok" }),
-                  () => {
-                    throw Error("Must not require live Connector");
-                  },
                 );
                 await expect(previews(previewProj, stranger)).rejects.toThrow("Project not found");
                 expect((await previews(previewProj, contributor)).map((a) => a.channel)).toEqual([

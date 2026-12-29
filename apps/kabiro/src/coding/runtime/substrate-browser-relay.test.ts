@@ -155,3 +155,29 @@ test("createBrowserHttpObserver tracks bounded metadata without cookie values", 
   expect(page.more).toBe(true);
   expect(obs.page("app", 1).historyTruncated).toBe(true);
 });
+
+test.each([1, 3, 5])(
+  "native router readiness probes %s times without replaying operations",
+  async (readyAt) => {
+    let probes = 0;
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      tls: { cert, key, ca: cert },
+      fetch(req) {
+        expect(new URL(req.url).pathname).toBe("/readyz");
+        expect(req.headers.get("ate-target-actor")).toStartWith("proj-test/browser-");
+        return new Response(null, { status: ++probes >= readyAt ? 200 : 503 });
+      },
+    });
+    try {
+      const client = await connectSubstrateBrowser(
+        scope({ routerURL: `https://127.0.0.1:${server.port}` }),
+      );
+      expect(probes).toBe(readyAt);
+      client.close();
+    } finally {
+      await server.stop(true);
+    }
+  },
+);

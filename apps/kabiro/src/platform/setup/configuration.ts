@@ -1,9 +1,12 @@
 import { parseDocument } from "yaml";
 import { z } from "zod";
 import { setupFile } from "#domain/project";
-import { parseSystemContract, SYSTEM_CONTRACT_PATH } from "#domain/system-contract";
+import {
+  parseSystemContract,
+  SYSTEM_CONTRACT_PATH,
+  SystemContractError,
+} from "#domain/system-contract";
 import { detectRepoDeliveryArtifacts, type SystemDeliveryArtifact } from "#domain/system-topology";
-import { SubstrateProjectTemplateError } from "../../coding/runtime/substrate-template";
 
 export const requiredConfiguration = [
   SYSTEM_CONTRACT_PATH,
@@ -23,7 +26,7 @@ export class SetupConfigurationError extends Error {
 function validateSystemFile(content: string) {
   const parsed = parseSystemContract(content);
   if (parsed.runtime?.containers.some((c) => c.env?.some(({ value }) => /\$\{|\$\(/.test(value))))
-    throw new SubstrateProjectTemplateError(
+    throw new SystemContractError(
       `Project runtime environment values are literals; \${...} and $(...) interpolation is not supported. Configure Project Environments or use literal values.`,
     );
 }

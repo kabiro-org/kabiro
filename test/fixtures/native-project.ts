@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto";
+import { systemRuntimeSchema } from "#domain/system-contract";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
-import {
-  parseSubstrateProjectTemplate,
-  type renderSubstrateTemplate,
-} from "../../apps/kabiro/src/coding/runtime/substrate-template";
+import type { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import template from "./native-project/actor-template.json";
 
 const content = `${JSON.stringify(template, null, 2)}\n`;
@@ -12,7 +10,7 @@ export const nativeProjectTemplate = {
   content,
   sha256: createHash("sha256").update(content).digest("hex"),
 };
-export const nativeProjectDefinition = parseSubstrateProjectTemplate(content);
+export const nativeProjectDefinition = systemRuntimeSchema.parse(template);
 type Bootstrap = Parameters<typeof renderSubstrateTemplate>[2];
 
 export const nativeProjectBootstrap = (input: Partial<Bootstrap> = {}): Bootstrap => ({

@@ -111,7 +111,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
     live.sourceRevision,
     SYSTEM_CONTRACT_PATH,
   );
-  const projectTemplateContent = JSON.stringify(
+  const runtimeContent = JSON.stringify(
     parseSystemContract(rawSystem).runtime ?? defaultSystemRuntime(live.workloadImage),
   );
 
@@ -146,7 +146,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
           try {
             await sql`UPDATE kabiro.project SET repository_url=${localForge.repositoryURL} WHERE id=${f.projectID}`;
             const labels = substrateActorSelector(secret, f.attemptID);
-            const { template, projectTemplate } = nativeAdapterTemplate({
+            const { template, systemContract } = nativeAdapterTemplate({
               secret,
               atespace: f.atespace,
               attemptID: f.attemptID,
@@ -159,13 +159,13 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
               kabiroCA: await readFile(live.certFile, "utf8"),
               workloadImage: live.workloadImage,
               workerSelector: labels,
-              projectTemplateContent,
+              runtimeContent,
             });
             const templateSHA256 = substrateTemplateSHA256(template);
             await sql`UPDATE kabiro.workspace
-              SET revision=${live.sourceRevision}, state='starting',
+              SET revision=${live.sourceRevision},
                   actor_name=${`runtime-${f.attemptID.replaceAll("-", "")}`},
-                  spec=${JSON.stringify({ connectorURL, egressHosts: [], workerSelector: labels, branch: f.branch, environment: { environment: "development", version: 0, secretKey: null }, projectTemplate })}::text::jsonb,
+                  spec=${JSON.stringify({ environment: { environment: "development", version: 0, secretKey: null }, systemContract })}::text::jsonb,
                   updated_at=now()
               WHERE id=${f.attemptID}`;
             const internal = createInternalProtocol({
@@ -411,7 +411,6 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
                   attemptID: f.attemptID,
                   originalUID,
                   templateSHA256,
-                  projectTemplateSHA256: projectTemplate.sha256,
                   checkpoint: snapshot,
                   roles: [...roles],
                 },

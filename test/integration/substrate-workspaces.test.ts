@@ -362,13 +362,13 @@ test(
         state: "ACTOR_STATE_RUNNING",
       });
       const [row] = await f.database.client<
-        { spec: { projectTemplate?: { path?: string; content?: string } } }[]
+        {
+          spec: {
+            systemContract: { runtime: { containers: Array<{ name: string; image: string }> } };
+          };
+        }[]
       >`SELECT spec FROM kabiro.workspace WHERE id=${started.id}`;
-      expect(row?.spec.projectTemplate?.path).toBe(".kabiro/system.json");
-      const fallback = JSON.parse(row?.spec.projectTemplate?.content ?? "{}") as {
-        containers?: Array<{ name?: string; image?: string }>;
-      };
-      expect(fallback.containers).toEqual([
+      expect(row?.spec.systemContract.runtime.containers).toEqual([
         expect.objectContaining({ name: "work", image: config.workloadImage }),
       ]);
       expect((await runtime.stop(started.id))?.state).toBe("paused");

@@ -6,7 +6,7 @@ import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { runBounded } from "../../shared/run-bounded";
+import { observeWorkspaceComputes, WORKSPACE_COLUMNS } from "./actor-lifecycle";
 import { declaredAppName, parseSpecSystemContract } from "./substrate-template";
 
 export type PreviewProcess = { state: string; exitCode?: number };
@@ -27,9 +27,7 @@ const appsFromContract = (c: SystemContract) =>
 export function createProjectAppPreviews(
   database: ReturnType<typeof createDatabase>,
   forge: PreviewForge,
-  channels: (workspaceID: string) => readonly string[],
   processes: (workspaceID: string, channel: string) => PreviewProcess | undefined = () => undefined,
-  compute: (workspaceID: string) => Promise<{ state: string } | null> = async () => null,
 ) {
   const repositoryFor = (url: string) =>
     forgeRepositoryFromURL(
@@ -72,6 +70,7 @@ export function createProjectAppPreviews(
           defaultBranch: project.defaultBranch,
           revision: workspace.revision,
           workspaceID: workspace.id,
+          actor: WORKSPACE_COLUMNS,
           systemContract: sql<Record<string, unknown> | null>`${workspace.spec}->'systemContract'`,
         })
         .from(project)
@@ -79,10 +78,9 @@ export function createProjectAppPreviews(
         .where(eq(project.id, projectID)),
       db
         .select({
-          id: workspace.id,
+          ...WORKSPACE_COLUMNS,
           owner: authUser.name,
           title: ticket.title,
-          apps: workspace.declaredApps,
           revision: workspace.revision,
           systemContract: sql<Record<string, unknown> | null>`${workspace.spec}->'systemContract'`,
           repositoryURL: project.repositoryUrl,
@@ -105,6 +103,10 @@ export function createProjectAppPreviews(
         .orderBy(desc(workspace.createdAt))
         .limit(100),
     ]);
+    const compute = await observeWorkspaceComputes([
+      ...workspaces,
+      ...(staging?.actor ? [staging.actor] : []),
+    ]);
 
     const stagingRead = staging
       ? (async () => {
@@ -124,42 +126,23 @@ export function createProjectAppPreviews(
       : null;
     stagingRead?.catch(() => {});
 
-    const grouped: Array<
-      Array<{
-        attemptID: string;
-        projectID: string;
-        channel: string;
-        label: string;
-        state: string;
-        port?: number;
-        process?: PreviewProcess;
-      }>
-    > = Array.from({ length: workspaces.length }, () => []);
-    await runBounded(workspaces, 4, async (ws, index) => {
-      const retained = Array.isArray(ws.apps) ? (ws.apps as string[]) : [];
-      const visible = retained.length ? retained : channels(ws.id);
-      if (!visible.length) return;
-      const labels =
-        appsFromContractJson(ws.systemContract) ??
-        (await contractApps(ws.repositoryURL, ws.revision).catch(() => []));
-      const status = await compute(ws.id);
-      grouped[index] = visible.map((channel) => {
-        const declared = labels.find((app) => app.channel === channel);
+    const development = workspaces.flatMap((ws) => {
+      const status = compute.get(ws.id);
+      return (appsFromContractJson(ws.systemContract) ?? []).map(({ channel, label, port }) => {
         const proc = processes(ws.id, channel);
         return {
           attemptID: ws.id,
           projectID,
           channel,
-          label: `${declared?.label ?? (channel === "app" ? "App" : channel.slice(4))} · ${ws.title ?? ws.owner ?? "Development"}`,
+          label: `${label} · ${ws.title ?? ws.owner ?? "Development"}`,
           state: status?.state ?? "unknown",
-          ...(declared ? { port: declared.port } : {}),
+          port,
           ...(proc ? { process: proc } : {}),
         };
       });
     });
-    const development = grouped.flat();
     if (!staging || !stagingRead) return development;
-    const status = staging.workspaceID ? await compute(staging.workspaceID) : null;
+    const status = staging.workspaceID ? compute.get(staging.workspaceID) : null;
     const usable = Boolean(staging.workspaceID);
     const stagingApps = staging.workspaceID
       ? await stagingRead

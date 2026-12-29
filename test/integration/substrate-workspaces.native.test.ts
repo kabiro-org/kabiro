@@ -15,7 +15,6 @@ import {
   nativeRuntimeArchitecture,
   SubstrateRPCError,
 } from "../../apps/kabiro/src/coding/runtime/substrate-control";
-import { parseSubstrateProjectTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import { createKabiroApplication } from "../../apps/kabiro/src/platform/server/application";
 import { startKabiroLifecycle } from "../../apps/kabiro/src/platform/server/lifecycle";
 import { startKabiroTransport } from "../../apps/kabiro/src/platform/server/transport";
@@ -29,7 +28,7 @@ import {
   withMockHttpServer,
 } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
-import { nativeProjectTemplate, ownedRuntimeConfiguration } from "../fixtures/native-project";
+import { nativeProjectDefinition, ownedRuntimeConfiguration } from "../fixtures/native-project";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 import { ownedAttachmentS3 } from "../fixtures/private-objects";
 import { callRpc, unwrapRpc } from "../fixtures/rpc";
@@ -137,7 +136,7 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     const addr = ingress.address();
     if (!addr || typeof addr === "string") throw new Error("Ingress address missing");
 
-    const parsed = parseSubstrateProjectTemplate(nativeProjectTemplate.content);
+    const parsed = structuredClone(nativeProjectDefinition);
     const rawImages = process.env["KABIRO_STARTER_IMAGES"];
     const starterImages = nativeStarterImages(
       `linux/${nativeRuntimeArchitecture(live.runtime)}`,

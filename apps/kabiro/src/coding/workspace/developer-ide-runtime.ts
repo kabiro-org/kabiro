@@ -9,6 +9,7 @@ import { compressedJson, json, readBoundedJSON } from "../../platform/server/htt
 import { CommandError } from "../../shared/command-error";
 import { readWorkspaceCompute } from "../runtime/actor-lifecycle";
 import type { createRuntimeController, RuntimeHub, RuntimeSocketData } from "../runtime/api";
+import { createEnsureWorkspaceReady, type WorkspaceWakeRuntime } from "../runtime/demand";
 import { createPersonalGit } from "./personal-git";
 
 const LANGUAGE_ID_RE = "typescript|python|go|rust";
@@ -29,14 +30,12 @@ const statusSchema = z.strictObject({ skipEnrich: z.boolean().optional() });
 
 export function createDeveloperIDERuntime(
   database: ReturnType<typeof createDatabase>,
-  runtimes: Pick<
-    ReturnType<typeof createRuntimeController>,
-    "startWorkspace" | "processAction" | "closeTerminal"
-  > &
-    Partial<Pick<ReturnType<typeof createRuntimeController>, "get">>,
+  runtimes: Pick<ReturnType<typeof createRuntimeController>, "processAction" | "closeTerminal"> &
+    WorkspaceWakeRuntime,
   hub: RuntimeHub,
   git: ReturnType<typeof createPersonalGit> = createPersonalGit(database, hub),
 ) {
+  const ensureReady = createEnsureWorkspaceReady(database, hub, runtimes);
   const toContext = (
     workspaceID: string,
     row: Pick<AuthorizedWorkspaceRow, "available" | "kind"> & {
@@ -138,21 +137,8 @@ export function createDeveloperIDERuntime(
         ? json((await resolveContext(wsID, userID)).context)
         : new Response(null, { status: 405 });
     if (req.method !== "POST") return new Response(null, { status: 405 });
-    const started = await runtimes.startWorkspace(userID, { workspaceID: wsID });
-    if (!started) return json((await resolveContext(wsID, userID)).context, 202);
-    const source = await resolveAuthorizedWorkspaceIn(database.db, { workspaceID: wsID, userID });
-    return json(
-      toContext(
-        wsID,
-        {
-          ...source,
-          state: started.state,
-          failure: started.failure ?? null,
-        },
-        Boolean(source.available && source.changeID && activeRuns.byTicket(source.changeID)),
-      ),
-      202,
-    );
+    await ensureReady(wsID, userID, { sourceOnly: true, signal: req.signal });
+    return json((await resolveContext(wsID, userID)).context, 202);
   }
 
   async function handleOperation(op: RegExpMatchArray, req: Request, userID: string) {

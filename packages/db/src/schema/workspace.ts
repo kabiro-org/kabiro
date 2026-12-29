@@ -22,7 +22,6 @@ export type WorkspaceSpec = {
     version: number;
     secretKey: string | null;
   } | null;
-  projectTemplate?: { path: string; content: string } | null;
   systemContract?: Record<string, unknown> | null;
 };
 
@@ -38,7 +37,6 @@ export const workspace = kabiroSchema.table(
     ticketId: uuid("ticket_id").references(() => ticket.id),
     branch: text("branch").notNull(),
     revision: text("revision").notNull(),
-    declaredApps: jsonb("declared_apps").default([]).notNull(),
     atespace: text("atespace").notNull(),
     actorName: text("actor_name").notNull(),
     actorUid: uuid("actor_uid"),

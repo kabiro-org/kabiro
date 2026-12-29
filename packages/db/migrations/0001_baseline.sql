@@ -443,7 +443,6 @@ CREATE TABLE "kabiro"."workspace" (
 	"ticket_id" uuid,
 	"branch" text NOT NULL,
 	"revision" text NOT NULL,
-	"declared_apps" jsonb DEFAULT '[]' NOT NULL,
 	"atespace" text NOT NULL,
 	"actor_name" text NOT NULL,
 	"actor_uid" uuid CONSTRAINT "workspace_actor_uid_key" UNIQUE,

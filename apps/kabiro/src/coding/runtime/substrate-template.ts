@@ -6,10 +6,8 @@ import {
   type SystemContract,
   type SystemRuntime,
   systemContract,
-  systemRuntimeSchema,
 } from "#domain/system-contract";
 import { type ComputeSize, computeTierResources } from "#domain/usage";
-import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { runtimeSourceCapability } from "./git-http";
 
@@ -20,31 +18,7 @@ export const substrateResourceReservation = (config: {
 }): ComputeSize =>
   config.resources ? { ...config.resources } : computeTierResources("small", "workspace");
 
-export type SubstrateProjectTemplate = SystemRuntime;
-export class SubstrateProjectTemplateError extends Error {
-  override readonly name = "SubstrateProjectTemplateError";
-}
-
-export function parseSubstrateProjectTemplate(content: string): SubstrateProjectTemplate {
-  if (Buffer.byteLength(content) > 64 * 1024)
-    throw new SubstrateProjectTemplateError("Project runtime template exceeds 64 KiB");
-  let value: unknown;
-  try {
-    value = JSON.parse(content);
-  } catch {
-    throw new SubstrateProjectTemplateError("Project runtime template must be valid JSON");
-  }
-  const parsed = systemRuntimeSchema.safeParse(value);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    throw new SubstrateProjectTemplateError(
-      `Project runtime template is invalid at ${issue?.path.join(".") || "runtime"}: ${issue?.message}`,
-    );
-  }
-  return parsed.data;
-}
-
-export function substrateProjectSource(template: SubstrateProjectTemplate) {
+export function substrateProjectSource(template: SystemRuntime) {
   const source = template.containers
     .find((c) => c.name === "work")
     ?.volumeMounts?.find((m) => m.name === "source");
@@ -140,7 +114,7 @@ export function renderSubstrateTemplate(
     kabiroCA: string;
     entryTokens: Record<string, string>;
   },
-  project: SubstrateProjectTemplate,
+  project: SystemRuntime,
   templateName?: string,
 ) {
   if (project.volumes.some((v) => RESERVED_NAMES.has(v.name)))
@@ -402,28 +376,6 @@ export function buildDeclaredAppAssignment(
       ...(app.autoStart === false && app.id !== contract.primaryApp ? { autoStart: false } : {}),
     })),
   };
-}
-
-export function readStoredProjectTemplate(
-  template: { path: string; content: string; sha256?: string } | null | undefined,
-  options?: { expectedPath?: string; errorCode?: "invalid" | "forbidden" },
-): SubstrateProjectTemplate {
-  const code = options?.errorCode;
-  if (!template?.path || !template.content)
-    throw code
-      ? new CommandError(code, "Native Project ActorTemplate is invalid")
-      : new Error("Native Project ActorTemplate is invalid");
-  if (options?.expectedPath !== undefined && template.path !== options.expectedPath)
-    throw code
-      ? new CommandError("unavailable", "Project ActorTemplate version is unconfirmed")
-      : new Error("Project ActorTemplate version is unconfirmed");
-  try {
-    return parseSubstrateProjectTemplate(template.content);
-  } catch (cause) {
-    if (code && cause instanceof SubstrateProjectTemplateError)
-      throw new CommandError(code, cause.message);
-    throw cause;
-  }
 }
 
 export const substrateActorSelector = (secret: string, attemptID: string) => ({

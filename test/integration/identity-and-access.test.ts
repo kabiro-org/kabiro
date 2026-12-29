@@ -182,10 +182,20 @@ test(
       // Personal workspace previews stay private to their owner.
       const ws = personalWorkspaceIdentity(owned.projectID, owned.userID).workspaceID;
       const spec = JSON.stringify({
-        connectorURL: "https://owned-preview.kabiro.invalid/internal/runtime-ready",
-        egressHosts: [],
-        workerSelector: {},
         environment: { environment: "development", version: 0, secretKey: null },
+        systemContract: {
+          version: 1,
+          primaryApp: "web",
+          apps: [
+            {
+              id: "web",
+              label: "Web",
+              command: ["node", "server.mjs"],
+              port: 4300,
+              healthPath: "/",
+            },
+          ],
+        },
       });
       await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,atespace,actor_name,spec,created_by)
           VALUES(${ws},${owned.projectID},'personal',${owned.userID},'main',${"a".repeat(40)},${`proj-${owned.projectID.replaceAll("-", "")}`},${`runtime-${ws.replaceAll("-", "")}`},${spec}::text::jsonb,${owned.userID})`;
@@ -202,9 +212,7 @@ test(
         },
         getBranch: async () => null,
       };
-      const previews = createProjectAppPreviews(database, noForge, (id) =>
-        id === ws ? ["app"] : [],
-      );
+      const previews = createProjectAppPreviews(database, noForge);
       expect([
         await previews(owned.projectID, collab),
         (await previews(owned.projectID, owned.userID)).length,

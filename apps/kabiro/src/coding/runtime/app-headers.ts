@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { RuntimeParentOperationError } from "#domain/runtime";
 import { kabiroRequestURL } from "../../platform/server/http";
+import { waitForRuntimeCondition } from "./demand";
 
 export type RouterTLS = {
   ca: Buffer;
@@ -48,6 +49,52 @@ export async function resolveRouterEndpoint(
   };
 }
 
+type ActorEndpoint = {
+  baseURL: string;
+  headers: Record<string, string>;
+  tls?: RouterTLS | undefined;
+};
+
+export function requestActorHTTP(endpoint: ActorEndpoint, path: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  for (const [name, value] of Object.entries(endpoint.headers)) headers.set(name, value);
+  return fetch(`${endpoint.baseURL}${path}`, {
+    ...init,
+    headers,
+    ...(endpoint.tls ? { tls: endpoint.tls } : {}),
+  });
+}
+
+export async function waitForActorRouter(endpoint: ActorEndpoint, signal?: AbortSignal) {
+  let attempts = 0;
+  const ready = await waitForRuntimeCondition({
+    workspaceID: endpoint.headers["ate-target-actor"] ?? endpoint.baseURL,
+    timeoutMS: 60_000,
+    signal,
+    initialDelayMS: 50,
+    maxDelayMS: 500,
+    nextDelayMS: (delay) => delay * 2,
+    check: async () => {
+      signal?.throwIfAborted();
+      try {
+        const deadline = AbortSignal.timeout(10_000);
+        const response = await requestActorHTTP(endpoint, "/readyz", {
+          signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+        });
+        await response.body?.cancel().catch(() => {});
+        if (response.ok) return "done";
+        throw new Error(`Native Actor readiness failed (${response.status})`);
+      } catch (cause) {
+        signal?.throwIfAborted();
+        if (++attempts >= 5) throw cause;
+        return "wait";
+      }
+    },
+  });
+  signal?.throwIfAborted();
+  if (!ready) throw new Error("Native Actor readiness was not confirmed");
+}
+
 export const kabiroCallbackURL = (binding: unknown, path: string): string => {
   const connectorURL =
     typeof binding === "string"
@@ -65,16 +112,15 @@ export const forgeActorOrigin = (repositoryURL: string): string =>
   ).origin;
 
 export async function postActorOperation(
-  endpoint: { baseURL: string; headers: Record<string, string>; tls?: RouterTLS | undefined },
+  endpoint: ActorEndpoint,
   op: { operationId: string; action: string } & Record<string, unknown>,
   signal: AbortSignal,
   failureMessage?: string,
 ): Promise<{ commitSHA?: string; remoteSHA?: string; data?: string }> {
-  const res = await fetch(`${endpoint.baseURL}/operation`, {
+  const res = await requestActorHTTP(endpoint, "/operation", {
     method: "POST",
     headers: { ...endpoint.headers, "content-type": "application/json" },
     body: JSON.stringify({ type: "operation-request", ...op }),
-    ...(endpoint.tls ? { tls: endpoint.tls } : {}),
     signal,
   });
   if (!res.ok) throw new Error(failureMessage ?? `Runtime operation failed (${res.status})`);
