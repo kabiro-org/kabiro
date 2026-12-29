@@ -90,17 +90,12 @@ class PersistentSubstrateBridge {
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
     });
     this.#child = child;
-    const stderrReader = child.stderr.getReader();
-    void (async () => {
-      const dec = new TextDecoder();
-      try {
-        for (;;) {
-          const { done, value } = await stderrReader.read();
-          if (done) break;
-          if (this.#stderr.length < 4096) this.#stderr += dec.decode(value, { stream: true });
-        }
-      } catch {}
-    })();
+    void new Response(child.stderr)
+      .text()
+      .then((text) => {
+        this.#stderr = text.slice(0, 4096);
+      })
+      .catch(() => {});
     const exited = child.exited.then((code) => {
       if (this.#child === child) {
         this.#child = null;
@@ -286,38 +281,6 @@ const unwrapNativeActor = (response: unknown): NativeActor | null => {
   return isNativeActor(raw) ? raw : null;
 };
 
-export type SubstrateControl = {
-  readonly call: SubstrateCall;
-  ensureAtespace(
-    name: string,
-    editorPrincipal: string,
-    options?: SubstrateCallOptions,
-  ): Promise<void>;
-  ensureActorTemplateExists(
-    actorTemplate: Record<string, unknown>,
-    options?: SubstrateCallOptions,
-  ): Promise<void>;
-  deleteActorTemplate(ref: NativeResourceRef, options?: DeleteResourceOptions): Promise<boolean>;
-  getActor(ref: NativeResourceRef, options?: SubstrateCallOptions): Promise<NativeActor | null>;
-  ensureActor(
-    ref: NativeResourceRef,
-    actor: CreateActorInput,
-    options?: SubstrateCallOptions,
-  ): Promise<NativeActor>;
-  resumeActor(ref: NativeResourceRef, options?: SubstrateCallOptions): Promise<NativeActor | null>;
-  suspendActor(
-    ref: NativeResourceRef,
-    mode?: NativeSuspendMode,
-    options?: SubstrateCallOptions,
-  ): Promise<NativeActor | null>;
-  deleteActor(ref: NativeResourceRef, options?: DeleteResourceOptions): Promise<boolean>;
-  ensureActorEgressPolicy(
-    ref: NativeResourceRef,
-    rules: NativeEgressRule[],
-    options?: SubstrateCallOptions,
-  ): Promise<void>;
-};
-
 async function optionalRPC<T>(
   call: SubstrateCall,
   method: string,
@@ -375,9 +338,7 @@ async function deleteResource<T extends { metadata?: { uid?: unknown; version?: 
   }
 }
 
-export function createSubstrateControl(
-  input: SubstrateCall | SubstrateConnection,
-): SubstrateControl {
+export function createSubstrateControl(input: SubstrateCall | SubstrateConnection) {
   const call: SubstrateCall =
     typeof input === "function"
       ? input
@@ -390,7 +351,7 @@ export function createSubstrateControl(
         })();
   return {
     call,
-    async ensureAtespace(name, editorPrincipal, options) {
+    async ensureAtespace(name: string, editorPrincipal: string, options?: SubstrateCallOptions) {
       await idempotentCreate(call, "CreateAtespace", { atespace: { metadata: { name } } }, options);
       await idempotentCreate(
         call,
@@ -405,9 +366,11 @@ export function createSubstrateControl(
         options,
       );
     },
-    ensureActorTemplateExists: (actorTemplate, options) =>
-      idempotentCreate(call, "CreateActorTemplate", { actorTemplate }, options),
-    deleteActorTemplate: (ref, options) =>
+    ensureActorTemplateExists: (
+      actorTemplate: Record<string, unknown>,
+      options?: SubstrateCallOptions,
+    ) => idempotentCreate(call, "CreateActorTemplate", { actorTemplate }, options),
+    deleteActorTemplate: (ref: NativeResourceRef, options?: DeleteResourceOptions) =>
       deleteResource<NativeActorTemplate>(
         call,
         "GetActorTemplate",
@@ -415,8 +378,13 @@ export function createSubstrateControl(
         { actorTemplate: ref },
         options,
       ),
-    getActor: (ref, options) => optionalRPC<NativeActor>(call, "GetActor", { actor: ref }, options),
-    ensureActor: async (ref, actor, options) => {
+    getActor: (ref: NativeResourceRef, options?: SubstrateCallOptions) =>
+      optionalRPC<NativeActor>(call, "GetActor", { actor: ref }, options),
+    ensureActor: async (
+      ref: NativeResourceRef,
+      actor: CreateActorInput,
+      options?: SubstrateCallOptions,
+    ) => {
       options?.signal?.throwIfAborted();
       try {
         return (await call("CreateActor", { actor }, options)) as NativeActor;
@@ -433,13 +401,20 @@ export function createSubstrateControl(
         throw error;
       }
     },
-    resumeActor: async (ref, options) =>
+    resumeActor: async (ref: NativeResourceRef, options?: SubstrateCallOptions) =>
       unwrapNativeActor(await call("ResumeActor", { actor: ref }, options)),
-    suspendActor: async (ref, mode = "DURABILITY_MODE_ASYNCHRONOUS", options) =>
-      unwrapNativeActor(await call("SuspendActor", { actor: ref, options: { mode } }, options)),
-    deleteActor: (ref, options) =>
+    suspendActor: async (
+      ref: NativeResourceRef,
+      mode: NativeSuspendMode = "DURABILITY_MODE_ASYNCHRONOUS",
+      options?: SubstrateCallOptions,
+    ) => unwrapNativeActor(await call("SuspendActor", { actor: ref, options: { mode } }, options)),
+    deleteActor: (ref: NativeResourceRef, options?: DeleteResourceOptions) =>
       deleteResource<NativeActor>(call, "GetActor", "DeleteActor", { actor: ref }, options),
-    ensureActorEgressPolicy: (ref, rules, options) =>
+    ensureActorEgressPolicy: (
+      ref: NativeResourceRef,
+      rules: NativeEgressRule[],
+      options?: SubstrateCallOptions,
+    ) =>
       idempotentCreate(
         call,
         "CreateActorEgressPolicy",
@@ -451,6 +426,8 @@ export function createSubstrateControl(
       ),
   };
 }
+
+export type SubstrateControl = ReturnType<typeof createSubstrateControl>;
 
 export type NativeArchitecture = "amd64" | "arm64";
 

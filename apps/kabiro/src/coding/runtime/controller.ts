@@ -79,7 +79,6 @@ import {
 
 type Database = ReturnType<typeof createDatabase>;
 type ForgeClient = ReturnType<typeof createForgejoClient>;
-type RecordStart = (tx: DbExecutor, workspaceID: string) => Promise<void>;
 type ProjectEnvironments = typeof project.$inferSelect.environments;
 
 const PHASE_STATE: Record<string, "ready" | "failed"> = {
@@ -430,7 +429,6 @@ export function createRuntimeController(
     provisionerCall?: SubstrateControl;
     stopCoding?: (changeID: string) => Promise<unknown>;
     forge?: ForgeClient;
-    forgeConfig?: { apiURL: string; publicURL?: string; owner: string };
     readConfiguration?: ProjectConfigurationReader;
     readContract?: (repository: string, revision: string) => Promise<SystemContract>;
   } = {},
@@ -606,7 +604,6 @@ export function createRuntimeController(
           ? { openRegistryEgress: effectiveInstall.openRegistryEgress }
           : {}),
         workerSelector: effectiveInstall.workerSelector,
-        ...(isDev ? { branch: p.branch } : {}),
         environment: resolveEnvironmentSpec(p.environments, p.prior?.spec?.environment, envScope),
         projectTemplate: { path: projectTemplate.path, content: projectTemplate.content },
         systemContract: (contract as Record<string, unknown> | null) ?? null,
@@ -647,7 +644,6 @@ export function createRuntimeController(
       workspaceID: string;
       userID: string;
       ticketID?: string | undefined;
-      recordStart?: RecordStart | undefined;
       sourceOnly: boolean;
     },
   ) {
@@ -657,7 +653,6 @@ export function createRuntimeController(
     if (existing && mismatch)
       throw new CommandError("conflict", "Retained Workspace is never converted or adopted");
 
-    let startRecorded = false;
     await database.db.transaction(async (tx) => {
       if (!existing)
         return void (await (input.ticketID ? projectAuthorityIn : projectDevelopmentAuthorityIn)(
@@ -672,10 +667,6 @@ export function createRuntimeController(
         input.userID,
         input.sourceOnly,
       );
-      if (input.recordStart) {
-        await input.recordStart(tx, input.workspaceID);
-        startRecorded = true;
-      }
     });
 
     let crashed = false;
@@ -695,23 +686,19 @@ export function createRuntimeController(
     const replace =
       !input.sourceOnly && Boolean(existing?.actorUID) && (existing?.state === "failed" || crashed);
     if (existing && replace) await actors.stopIn(db, existing, true);
-    const reusable =
-      existing && existing.actorUID !== null && existing.state !== "stopped" && !replace
-        ? existing
-        : null;
-    return { reusable, startRecorded };
+    return existing && existing.actorUID !== null && existing.state !== "stopped" && !replace
+      ? existing
+      : null;
   }
 
   async function provisionDevelopmentRow(
     db: DbExecutor,
     existing: WorkspaceActorRow | null,
-    startRecorded: boolean,
     input: {
       projectID: string;
       workspaceID: string;
       userID: string;
       ticketID?: string | undefined;
-      recordStart?: RecordStart | undefined;
     },
   ) {
     const [ticketRow, proj] = await Promise.all([
@@ -727,7 +714,7 @@ export function createRuntimeController(
       ticketRow?.revision ??
       existing?.revision ??
       (await resolveRepositoryRevision(proj.repository, proj.branch));
-    const { ticketID, recordStart } = input;
+    const { ticketID } = input;
     return provisionActor(db, {
       id: input.workspaceID,
       projectID: input.projectID,
@@ -742,8 +729,6 @@ export function createRuntimeController(
       environments: proj.environments,
       prior: existing,
       beforeUpsert: ticketID ? (tx) => assertUntrashedTicketIn(tx, ticketID) : undefined,
-      afterUpsert:
-        recordStart && !startRecorded ? (tx) => recordStart(tx, input.workspaceID) : undefined,
     });
   }
 
@@ -752,18 +737,14 @@ export function createRuntimeController(
     workspaceID: string;
     userID: string;
     ticketID?: string | undefined;
-    recordStart?: RecordStart | undefined;
     sourceOnly?: boolean | undefined;
   }): Promise<RuntimeAttempt> {
     const sourceOnly = Boolean(input.sourceOnly);
     return actors.lockOwner(input.workspaceID, async (db) => {
       const existing = await selectWorkspace(db, input.workspaceID);
-      const { reusable, startRecorded } = await checkReusableWorkspace(db, existing, {
-        ...input,
-        sourceOnly,
-      });
+      const reusable = await checkReusableWorkspace(db, existing, { ...input, sourceOnly });
       if (reusable) return actors.ensureRunningRow(db, reusable);
-      return provisionDevelopmentRow(db, existing, startRecorded, input);
+      return provisionDevelopmentRow(db, existing, input);
     });
   }
 
@@ -813,12 +794,7 @@ export function createRuntimeController(
     });
   }
 
-  const start = async (
-    projectID: string,
-    userID: string,
-    selectedWorkspaceID?: string,
-    recordStart?: RecordStart,
-  ) => {
+  const start = async (projectID: string, userID: string, selectedWorkspaceID?: string) => {
     let workspaceID = selectedWorkspaceID;
     if (workspaceID) {
       const sel = await database.db.transaction((tx) =>
@@ -827,7 +803,7 @@ export function createRuntimeController(
       if (sel.kind !== "personal" || sel.projectID !== projectID || !sel.ownerID)
         throw new CommandError("not-found", "Personal Workspace not found");
     } else workspaceID = personalWorkspaceIdentity(projectID, userID).workspaceID;
-    return startDevelopmentWorkspace({ projectID, workspaceID, userID, recordStart });
+    return startDevelopmentWorkspace({ projectID, workspaceID, userID });
   };
 
   async function requireReadyDevelopmentWorkspace(workspaceID: string) {
@@ -965,23 +941,19 @@ export function createRuntimeController(
     async ensureStaging(
       projectID: string,
       userID: string,
-      stagingOpts?: { revision?: string | undefined; replacement?: boolean | undefined },
+      stagingOpts?: { revision?: string | undefined },
     ): Promise<RuntimeAttempt> {
       const initialProj = await database.db.transaction(async (tx) => {
         await projectAuthorityIn(tx, userID, projectID);
         return loadProject(tx, projectID);
       });
-      const workspaceID = stagingOpts?.replacement
-        ? crypto.randomUUID()
-        : (initialProj.stagingWorkspaceId ?? substrateStagingOwner(projectID));
+      const workspaceID = initialProj.stagingWorkspaceId ?? substrateStagingOwner(projectID);
       return actors.lockOwner(workspaceID, async (db) => {
-        if (!stagingOpts?.replacement) {
-          const cur = await selectWorkspace(db, workspaceID);
-          if (cur && cur.state === "paused" && cur.actorUID !== null)
-            return actors.ensureRunningRow(db, cur, undefined, true, true);
-          if (cur && (cur.state === "ready" || (cur.state === "starting" && cur.actorUID !== null)))
-            return toRuntimeAttempt(cur, undefined, true);
-        }
+        const cur = await selectWorkspace(db, workspaceID);
+        if (cur && cur.state === "paused" && cur.actorUID !== null)
+          return actors.ensureRunningRow(db, cur, undefined, true, true);
+        if (cur && (cur.state === "ready" || (cur.state === "starting" && cur.actorUID !== null)))
+          return toRuntimeAttempt(cur, undefined, true);
         const proj = await loadProject(db, projectID);
         return provisionActor(db, {
           id: workspaceID,
@@ -995,16 +967,14 @@ export function createRuntimeController(
             (await resolveRepositoryRevision(proj.repository, proj.branch)),
           actorTemplatePath: proj.actorTemplatePath,
           environments: proj.environments,
-          currentStaging: !stagingOpts?.replacement,
-          afterUpsert: stagingOpts?.replacement
-            ? undefined
-            : async (tx) => {
-                await tx
-                  .update(project)
-                  .set({ stagingWorkspaceId: workspaceID, updatedAt: expression`now()` })
-                  .where(eq(project.id, projectID));
-                await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
-              },
+          currentStaging: true,
+          afterUpsert: async (tx) => {
+            await tx
+              .update(project)
+              .set({ stagingWorkspaceId: workspaceID, updatedAt: expression`now()` })
+              .where(eq(project.id, projectID));
+            await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
+          },
         });
       });
     },

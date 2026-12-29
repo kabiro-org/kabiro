@@ -477,7 +477,7 @@ export async function nativeJobsFixture(
     configuration,
     startVerification: (id: string, userID: string) =>
       track(runtime.startVerification(id, userID).then((r) => r?.id ?? id)),
-    startStaging: (userID: string, options?: { revision?: string; replacement?: boolean }) =>
+    startStaging: (userID: string, options?: { revision?: string }) =>
       track(runtime.ensureStaging(projectID, userID, options).then((r) => r.id)),
     startPublication: (id: string, userID: string) =>
       track(runtime.startPublication(id, userID).then((r) => r?.id ?? id)),

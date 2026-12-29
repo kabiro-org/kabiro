@@ -186,7 +186,6 @@ async function createKabiroCore() {
     configuration: nativeSetup,
     stopCoding: async (changeID) => void (await stopCoding(changeID)),
     forge: forgeClient,
-    forgeConfig: { apiURL, publicURL: publicOrigin, owner },
   });
 
   const ensureWorkspaceReady = createEnsureWorkspaceReady(database, runtimeHub, runtimeController);

@@ -170,7 +170,7 @@ async function buildWorkloadIn(
           ...(row.kind === "personal" ? { autoStart: false } : {}),
         },
       ],
-      branch: spec.branch ?? row.branch ?? undefined,
+      branch: row.branch ?? undefined,
     };
   }
   if (row.kind === "staging") {

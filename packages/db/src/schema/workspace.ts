@@ -23,7 +23,6 @@ export type WorkspaceSpec = {
   egressHosts: string[];
   openRegistryEgress?: boolean;
   workerSelector: Record<string, string>;
-  branch?: string | null;
   environment?: {
     environment: "development" | "main-preview";
     version: number;

@@ -37,21 +37,25 @@ export function createProjectAppPreviews(
           "Project source must belong to the configured Kabiro Forgejo.",
         ),
     );
-  const contractAppsCache = new Map<string, ReturnType<typeof appsFromContract>>();
+  const contractAppsCache = new Map<string, Promise<ReturnType<typeof appsFromContract>>>();
   const appsFromContractJson = (raw: Record<string, unknown> | null | undefined) => {
     const parsed = parseSpecSystemContract(raw);
     return parsed ? appsFromContract(parsed) : undefined;
   };
-  const contractApps = async (url: string, rev: string) => {
+  const contractApps = (url: string, rev: string) => {
     const key = `${url}@${rev}`;
     const hit = contractAppsCache.get(key);
     if (hit) return hit;
-    const apps = appsFromContract(
-      parseSystemContract(await forge.getFile(repositoryFor(url), ".kabiro/system.json", rev)),
-    );
+    const p = forge
+      .getFile(repositoryFor(url), ".kabiro/system.json", rev)
+      .then((raw) => appsFromContract(parseSystemContract(raw)))
+      .catch((err) => {
+        if (contractAppsCache.get(key) === p) contractAppsCache.delete(key);
+        throw err;
+      });
     if (contractAppsCache.size >= 64) contractAppsCache.clear();
-    contractAppsCache.set(key, apps);
-    return apps;
+    contractAppsCache.set(key, p);
+    return p;
   };
 
   return async (projectID: string, userID: string) => {
@@ -120,7 +124,6 @@ export function createProjectAppPreviews(
       : null;
     stagingRead?.catch(() => {});
 
-    const nameReads = new Map<string, ReturnType<typeof contractApps>>();
     const grouped: Array<
       Array<{
         attemptID: string;
@@ -136,14 +139,9 @@ export function createProjectAppPreviews(
       const retained = Array.isArray(ws.apps) ? (ws.apps as string[]) : [];
       const visible = retained.length ? retained : channels(ws.id);
       if (!visible.length) return;
-      let labels = appsFromContractJson(ws.systemContract);
-      if (!labels) {
-        const key = `${ws.repositoryURL}:${ws.revision}`;
-        const names =
-          nameReads.get(key) ?? contractApps(ws.repositoryURL, ws.revision).catch(() => []);
-        nameReads.set(key, names);
-        labels = await names;
-      }
+      const labels =
+        appsFromContractJson(ws.systemContract) ??
+        (await contractApps(ws.repositoryURL, ws.revision).catch(() => []));
       grouped[index] = visible.map((channel) => {
         const declared = labels.find((app) => app.channel === channel);
         const proc = processes(ws.id, channel);

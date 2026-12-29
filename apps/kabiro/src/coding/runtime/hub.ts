@@ -786,14 +786,21 @@ export class RuntimeHub {
     } catch {}
   }
 
+  #closeSockets(pred: (entry: SocketEntry) => boolean, code: number, reason: string) {
+    for (const [sock, entry] of [...this.#sockets]) {
+      if (!pred(entry)) continue;
+      this.close(sock);
+      closeSocket(sock, code, reason);
+    }
+  }
+
   revokeAccess(matcher: string | ((token: string) => boolean)) {
     const match = typeof matcher === "string" ? (t: string) => t === matcher : matcher;
-    for (const [sock, entry] of [...this.#sockets]) {
-      if (entry.accessToken && match(entry.accessToken)) {
-        this.close(sock);
-        closeSocket(sock, 1008, "Access revoked");
-      }
-    }
+    this.#closeSockets(
+      (e) => Boolean(e.accessToken && match(e.accessToken)),
+      1008,
+      "Access revoked",
+    );
   }
 
   revokeSession(filter?: { readonly userID?: string; readonly projectID?: string }) {
@@ -803,12 +810,7 @@ export class RuntimeHub {
           (!filter?.userID || o.userID === filter.userID) &&
           (!filter?.projectID || o.projectID === filter.projectID),
       );
-    for (const [sock, entry] of [...this.#sockets]) {
-      if (match(entry.owner)) {
-        this.close(sock);
-        closeSocket(sock, 1008, "Access revoked");
-      }
-    }
+    this.#closeSockets((e) => match(e.owner), 1008, "Access revoked");
     for (const set of [...this.#processListeners.values()])
       for (const entry of [...set]) if (match(entry.owner)) entry.close();
   }
@@ -828,12 +830,7 @@ export class RuntimeHub {
     r.sseAbort?.abort();
     delete r.sseAbort;
     r.connected = r.sourceReady = r.channelsReady = false;
-    for (const [sock, entry] of [...this.#sockets]) {
-      if (entry.workspaceID === id) {
-        this.close(sock);
-        closeSocket(sock, 1012, "Runtime suspended");
-      }
-    }
+    this.#closeSockets((e) => e.workspaceID === id, 1012, "Runtime suspended");
     this.#notifyUpdate(id);
     this.#emitConnectivity(id, "disconnected");
     this.#gcRuntime(id);
