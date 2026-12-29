@@ -82,14 +82,81 @@ function isPropsChain(expr: ts.Expression) {
   return isId(c, "props");
 }
 
-const netCall = (n: ts.CallExpression) =>
-  isId(n.expression, "fetch") ||
-  (isProp(n.expression, "fetch") &&
-    (isId(n.expression.expression, "window") || isId(n.expression.expression, "globalThis")))
-    ? "fetch"
-    : isProp(n.expression) && isId(n.expression.expression, "rpc")
-      ? `rpc.${n.expression.name.text}`
-      : null;
+function resolveBindings(sf: ts.SourceFile) {
+  const scopes = new Map<ts.Node, Map<string, ts.Node>>();
+  const imports = new Map<ts.Node, { module: string; name: string }>();
+  const isScope = (n: ts.Node) => ts.isSourceFile(n) || ts.isBlock(n) || isFnB(n);
+  const scopeOf = (n: ts.Node): ts.Node => {
+    let scope = n;
+    while (!isScope(scope) && scope.parent) scope = scope.parent;
+    return scope;
+  };
+  const bind = (name: ts.BindingName, declaration: ts.Node) => {
+    if (!ts.isIdentifier(name)) {
+      for (const el of name.elements) if (ts.isBindingElement(el)) bind(el.name, declaration);
+      return;
+    }
+    const scope = scopeOf(declaration.parent);
+    let names = scopes.get(scope);
+    if (!names) {
+      names = new Map();
+      scopes.set(scope, names);
+    }
+    names.set(name.text, declaration);
+  };
+  walkAst(sf, (n) => {
+    if (ts.isVariableDeclaration(n) || ts.isParameter(n)) bind(n.name, n);
+    else if ((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n)) && n.name) bind(n.name, n);
+    else if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier)) {
+      const module = n.moduleSpecifier.text;
+      const clause = n.importClause;
+      if (!clause || clause.isTypeOnly) return;
+      const add = (name: ts.Identifier, node: ts.Node, exported: string) => {
+        bind(name, node);
+        imports.set(node, { module, name: exported });
+      };
+      if (clause.name) add(clause.name, clause, "default");
+      const bindings = clause.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) add(bindings.name, bindings, "*");
+      else if (bindings)
+        for (const el of bindings.elements)
+          if (!el.isTypeOnly) add(el.name, el, (el.propertyName ?? el.name).text);
+    }
+  });
+  const declaration = (id: ts.Identifier): ts.Node | undefined => {
+    let scope: ts.Node | undefined = id.parent;
+    while (scope) {
+      const found = scopes.get(scope)?.get(id.text);
+      if (found) return found;
+      scope = scope.parent;
+    }
+  };
+  const imported = (expression: ts.Expression) => {
+    const expr = unwrap(expression);
+    const id = isId(expr) ? expr : isProp(expr) && isId(expr.expression) ? expr.expression : null;
+    const node = id && declaration(id);
+    const binding = node && imports.get(node);
+    if (!binding) return undefined;
+    return isProp(expr) && binding.name === "*"
+      ? { module: binding.module, name: expr.name.text }
+      : isId(expr) && binding.name !== "*"
+        ? binding
+        : undefined;
+  };
+  const solid = (expr: ts.Expression, name: string) => {
+    const binding = imported(expr);
+    return binding
+      ? binding.module === "solid-js" && binding.name === name
+      : isId(expr, name) && !declaration(expr);
+  };
+  const rpc = (expr: ts.Expression) => {
+    const binding = imported(expr);
+    return Boolean(
+      binding && /(?:^|\/)rpc\/client$/.test(binding.module) && binding.name === "rpc",
+    );
+  };
+  return { declaration, solid, rpc };
+}
 
 const hasJsx = (fn: ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression) =>
   !fn.body
@@ -122,7 +189,7 @@ export function checkFileAst(
 ): void {
   const isTsx = file.endsWith(".tsx");
   const isAppRpc = /^apps\/kabiro\/src\/platform\/rpc\/procedures(?:-[^/]+)?\.ts$/.test(file);
-  const checkPoll = browser && /\b(?:while|for)\s*\(/.test(src) && /fetch|\brpc\./.test(src);
+  const checkPoll = browser && /\b(?:while|for|setInterval|setTimeout)\s*\(/.test(src);
   const checkMut =
     !browser &&
     !allowProcessRegistry &&
@@ -133,16 +200,68 @@ export function checkFileAst(
     !isAppRpc &&
     !checkPoll &&
     !checkMut &&
-    !/createEffect|createSignal|createStore|createContext|onSettled|\/_rpc/.test(src)
+    !/createEffect|createMemo|createSignal|createStore|createContext|onSettled|\/_rpc/.test(src)
   )
     return;
 
   const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, isTsx ? 4 : 3);
+  const bindings = resolveBindings(sf);
+  const netCall = (n: ts.CallExpression) =>
+    isId(n.expression, "fetch") ||
+    (isProp(n.expression, "fetch") &&
+      (isId(n.expression.expression, "window") || isId(n.expression.expression, "globalThis")))
+      ? "fetch"
+      : isProp(n.expression) &&
+          (bindings.rpc(n.expression.expression) ||
+            (isId(n.expression.expression, "rpc") &&
+              !bindings.declaration(n.expression.expression)))
+        ? `rpc.${n.expression.name.text}`
+        : null;
   const push = (m: string, n: ts.Node) => void v.push(`${m}: ${file}:${lineOf(sf, n)}`);
   const publicRpcFns = isAppRpc
     ? new Set(["publicProcedure", ...collectNamedImports(sf, /^\.\/server$/, "publicProcedure")])
     : new Set<string>();
   const muts = new Map<string, { kind: string; bad: boolean; node: ts.VariableDeclaration }>();
+  const state = new Map<ts.Node, { setter: string | undefined; store: string | undefined }>();
+  walkAst(sf, (n) => {
+    if (!ts.isVariableDeclaration(n) || !n.initializer) return;
+    const init = unwrap(n.initializer);
+    if (!ts.isCallExpression(init)) return;
+    const signal = bindings.solid(init.expression, "createSignal");
+    const store = bindings.solid(init.expression, "createStore");
+    if ((!signal && !store) || !ts.isArrayBindingPattern(n.name)) return;
+    const [value, setter] = n.name.elements;
+    state.set(n, {
+      setter:
+        setter && ts.isBindingElement(setter) && isId(setter.name) ? setter.name.text : undefined,
+      store:
+        store && value && ts.isBindingElement(value) && isId(value.name)
+          ? value.name.text
+          : undefined,
+    });
+  });
+  const stateTarget = (expr: ts.Expression, setter: boolean) => {
+    let root = unwrap(expr);
+    if (!setter)
+      while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root))
+        root = unwrap(root.expression);
+    if (!isId(root)) return false;
+    const declaration = bindings.declaration(root);
+    const entry = declaration && state.get(declaration);
+    return Boolean(entry && root.text === (setter ? entry.setter : entry.store));
+  };
+  const functionOf = (expr: ts.Expression) => {
+    const value = unwrap(expr);
+    if (isFn(value)) return value;
+    if (!isId(value)) return undefined;
+    const declaration = bindings.declaration(value);
+    if (declaration && ts.isFunctionDeclaration(declaration)) return declaration;
+    if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer) {
+      const init = unwrap(declaration.initializer);
+      if (isFn(init)) return init;
+    }
+    return undefined;
+  };
 
   for (const st of sf.statements) {
     if (!ts.isVariableStatement(st)) continue;
@@ -152,9 +271,13 @@ export function checkFileAst(
       const init = unwrap(d.initializer);
       if (
         ts.isCallExpression(init) &&
-        (isId(init.expression, "createSignal") || isId(init.expression, "createStore"))
+        (bindings.solid(init.expression, "createSignal") ||
+          bindings.solid(init.expression, "createStore"))
       )
-        push(`unowned module-level ${init.expression.text}() forbidden (wrap in createRoot)`, d);
+        push(
+          `unowned module-level ${bindings.solid(init.expression, "createSignal") ? "createSignal" : "createStore"}() forbidden (wrap in createRoot)`,
+          d,
+        );
       if (checkMut && ts.isIdentifier(d.name) && ts.isNewExpression(init)) {
         const k = isId(init.expression, "Set") ? "Set" : isId(init.expression, "Map") ? "Map" : "";
         if (k) muts.set(d.name.text, { kind: k, bad: !isConst, node: d });
@@ -199,6 +322,54 @@ export function checkFileAst(
       }
     }
     if (ts.isCallExpression(n)) {
+      if (bindings.solid(n.expression, "createMemo") && n.arguments[0]) {
+        const callback = unwrap(n.arguments[0]);
+        if (isFn(callback))
+          walkAst(callback.body, (inner) => {
+            if (isFnB(inner)) return false;
+            const mutation =
+              (ts.isCallExpression(inner) && stateTarget(inner.expression, true)) ||
+              (ts.isBinaryExpression(inner) &&
+                inner.operatorToken.kind >= SK.FirstAssignment &&
+                inner.operatorToken.kind <= SK.LastAssignment &&
+                stateTarget(inner.left, false)) ||
+              ((ts.isPrefixUnaryExpression(inner) || ts.isPostfixUnaryExpression(inner)) &&
+                (inner.operator === SK.PlusPlusToken || inner.operator === SK.MinusMinusToken) &&
+                stateTarget(inner.operand, false));
+            if (mutation) push("state mutation inside createMemo() forbidden", inner);
+          });
+      }
+      if (
+        checkPoll &&
+        (isId(n.expression, "setInterval") ||
+          isId(n.expression, "setTimeout") ||
+          (isProp(n.expression) &&
+            /^(?:setInterval|setTimeout)$/.test(n.expression.name.text) &&
+            (isId(n.expression.expression, "window") ||
+              isId(n.expression.expression, "globalThis")))) &&
+        n.arguments[0]
+      ) {
+        const callback = functionOf(n.arguments[0]);
+        if (callback?.body) {
+          const interval = isId(n.expression, "setInterval") || isProp(n.expression, "setInterval");
+          const recursive = hasDesc(
+            callback.body,
+            (inner) =>
+              ts.isCallExpression(inner) &&
+              inner.arguments[0] !== undefined &&
+              (isId(inner.expression, "setTimeout") || isProp(inner.expression, "setTimeout")) &&
+              functionOf(inner.arguments[0]) === callback,
+          );
+          if (interval || recursive)
+            walkAst(callback.body, (inner) => {
+              if (isFnB(inner)) return false;
+              if (ts.isCallExpression(inner)) {
+                const call = netCall(inner);
+                if (call) push(`client timer polling via ${call}() forbidden`, inner);
+              }
+            });
+        }
+      }
       if (
         muts.size &&
         isProp(n.expression) &&
