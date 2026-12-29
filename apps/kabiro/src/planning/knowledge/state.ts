@@ -1,4 +1,4 @@
-import { type Accessor, createMemo, createSignal, onCleanup } from "solid-js";
+import { type Accessor, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { createAsyncRead, createKeyedListProjection } from "../../app/realtime/reads";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
@@ -23,10 +23,16 @@ export function createKnowledgeState(options: {
   const accessScope = createMemo(() => `${options.projectID() ?? ""}:${options.canDevelop()}`);
 
   const [docsRequested, setDocsRequested] = scopedSignal(accessScope, () => false);
-  const [document, setDocument] = scopedSignal<OpenRepositoryDocument | undefined>(
-    accessScope,
-    () => undefined,
-  );
+  const [documentTarget, setDocumentTarget] = scopedSignal<
+    | {
+        kind: "loading" | "document";
+        requestID: string;
+        path: string;
+        routeID: string | undefined;
+        finish: (opened: boolean) => void;
+      }
+    | undefined
+  >(accessScope, () => undefined);
   const [results, setResults] = scopedSignal<KnowledgeSearchResult[]>(accessScope, () => []);
   const [query, setQuery] = createSignal("");
 
@@ -40,9 +46,59 @@ export function createKnowledgeState(options: {
   const projectedOutline = createKeyedListProjection(() => outlineQuery.data()?.pages ?? []);
   const pages = () => (outlineQuery.data() !== undefined ? projectedOutline : undefined);
 
-  createChangeEffect(options.pageID, (id) => {
-    if (id) setDocument(undefined);
+  createChangeEffect(
+    options.pageID,
+    (id) => {
+      if (id || untrack(documentTarget)?.kind !== "document") setDocumentTarget(undefined);
+    },
+    { defer: true },
+  );
+
+  createChangeEffect(
+    () => [documentTarget(), options.pageID()] as const,
+    ([target, routeID]) => {
+      if (target && routeID !== target.routeID && (routeID || target.kind !== "document"))
+        target.finish(false);
+      return () => target?.finish(false);
+    },
+  );
+
+  const documentQuery = createAsyncRead<
+    OpenRepositoryDocument,
+    { projectId: string; path: string; routeID: string | undefined; requestID: string }
+  >({
+    scope: () => {
+      const projectId = options.projectID();
+      const target = documentTarget();
+      const routeID = options.pageID();
+      return projectId &&
+        options.canDevelop() &&
+        target &&
+        (routeID === target.routeID || (!routeID && target.kind === "document"))
+        ? { projectId, path: target.path, routeID: target.routeID, requestID: target.requestID }
+        : undefined;
+    },
+    fetch: ({ projectId, path }, signal) =>
+      rpc.getRepositoryDocument({ id: projectId, input: path }, signal),
+    fallbackError: "The repository document could not load.",
+    formatError: plainErrorFor,
+    onSuccess: (_value, scope) => {
+      const target = documentTarget();
+      if (target?.requestID === scope.requestID) {
+        target.finish(true);
+        setDocumentTarget({ ...target, kind: "document" });
+      }
+    },
+    onError: (cause) => {
+      documentTarget()?.finish(false);
+      options.onError(
+        plainErrorMessage(
+          cause instanceof Error ? cause.message : "The repository document could not load.",
+        ),
+      );
+    },
   });
+  const document = documentQuery.data;
 
   const selectedPageID = createMemo(() => {
     if (document()) return undefined;
@@ -76,10 +132,8 @@ export function createKnowledgeState(options: {
     fallbackError: "Repository documents could not be loaded.",
   });
 
-  let docAbort: AbortController | undefined;
   let searchAbort: AbortController | undefined;
   onCleanup(() => {
-    docAbort?.abort();
     searchAbort?.abort();
   });
 
@@ -95,8 +149,7 @@ export function createKnowledgeState(options: {
     results,
     query,
     clearDocument() {
-      docAbort?.abort();
-      setDocument(undefined);
+      setDocumentTarget(undefined);
     },
     async loadDocuments() {
       if (!options.projectID() || !options.canDevelop()) return;
@@ -128,26 +181,18 @@ export function createKnowledgeState(options: {
       return archived;
     },
     async openDocument(path: string) {
-      docAbort?.abort();
       const projectId = options.projectID();
       if (!projectId || !options.canDevelop()) return false;
-      const ctrl = new AbortController();
-      docAbort = ctrl;
-      try {
-        const value = await rpc.getRepositoryDocument({ id: projectId, input: path }, ctrl.signal);
-        if (ctrl.signal.aborted || options.projectID() !== projectId || !options.canDevelop())
-          return false;
-        setDocument(value);
-        return true;
-      } catch (cause) {
-        if (!ctrl.signal.aborted && options.projectID() === projectId)
-          options.onError(
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : "The repository document could not load.",
-          );
-        return false;
-      }
+      const opened = Promise.withResolvers<boolean>();
+      const target = {
+        kind: "loading" as const,
+        requestID: crypto.randomUUID(),
+        path,
+        routeID: options.pageID(),
+        finish: opened.resolve,
+      };
+      setDocumentTarget(target);
+      return opened.promise;
     },
     async search(text: string): Promise<"found" | "failed" | "superseded"> {
       searchAbort?.abort();

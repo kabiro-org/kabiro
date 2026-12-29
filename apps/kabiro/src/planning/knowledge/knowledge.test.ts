@@ -20,6 +20,78 @@ import { repositoryBrowserURL, repositoryLink } from "./source-link";
 
 const SHA = "a".repeat(40);
 
+test.each(["success", "failure", "wiki-root"])(
+  "repository document response cannot displace a navigated Wiki page on %s",
+  async (outcome) => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--conditions=development",
+        "--conditions=browser",
+        "--no-env-file",
+        "-e",
+        `
+    import assert from "node:assert/strict";
+    import { createRoot, createSignal, flush } from "solid-js";
+    import { createKnowledgeState } from ${JSON.stringify(new URL("./state.ts", import.meta.url).pathname)};
+    const gate = Promise.withResolvers(); const errors = []; let knowledge, navigate;
+    globalThis.fetch = async (url, init) => {
+      if (url.endsWith("getRepositoryDocument")) return gate.promise;
+      if (url.endsWith("getPlanningKnowledgePage")) return Response.json({ result: { id: JSON.parse(init.body).id, title: "Wiki B", body: "B" } });
+      return Response.json({ result: { pages: [] } });
+    };
+    const turn = async () => { await new Promise(setImmediate); flush(); };
+    const dispose = createRoot(end => {
+      const [page, setPage] = createSignal("wiki-A"); navigate = setPage;
+      knowledge = createKnowledgeState({ projectID: () => "project", pageID: page, canDevelop: () => true, mutate: run => run(), onError: e => errors.push(e) }); return end;
+    }); flush(); await turn();
+    const pending = knowledge.openDocument("README.md"); flush(); await turn();
+    navigate(${outcome === "wiki-root" ? "undefined" : '"wiki-B"'}); flush(); await turn();
+    ${outcome === "failure" ? 'gate.reject(new Error("stale doc failure"));' : 'gate.resolve(Response.json({ result: { path: "README.md", title: "Readme", body: "old repo doc" } }));'}
+    assert.equal(await pending, false); await turn();
+    assert.equal(knowledge.document(), undefined); assert.equal(knowledge.page()?.id, ${outcome === "wiki-root" ? "undefined" : '"wiki-B"'}); assert.deepEqual(errors, []); dispose();
+  `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+  },
+);
+
+test.each(["wiki-A", undefined])(
+  "loaded repository document survives the intentional Wiki-root route handoff from %s",
+  async (routeID) => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--conditions=development",
+        "--conditions=browser",
+        "--no-env-file",
+        "-e",
+        `
+    import assert from "node:assert/strict";
+    import { createRoot, createSignal, flush } from "solid-js";
+    import { createKnowledgeState } from ${JSON.stringify(new URL("./state.ts", import.meta.url).pathname)};
+    let knowledge, navigate;
+    globalThis.fetch = async (url, init) => Response.json({ result: url.endsWith("getRepositoryDocument") ? { path: "README.md", title: "Readme", body: "doc" } : url.endsWith("getPlanningKnowledgePage") ? { id: JSON.parse(init.body).id } : { pages: [] } });
+    const turn = async () => { await new Promise(setImmediate); flush(); };
+    const dispose = createRoot(end => {
+      const [page, setPage] = createSignal(${JSON.stringify(routeID) ?? "undefined"}); navigate = setPage;
+      knowledge = createKnowledgeState({ projectID: () => "project", pageID: page, canDevelop: () => true, mutate: run => run(), onError() {} }); return end;
+    }); flush(); await turn();
+    assert.equal(await knowledge.openDocument("README.md"), true); await turn();
+    navigate(undefined); flush(); await turn(); assert.equal(knowledge.document()?.path, "README.md");
+    navigate("wiki-B"); flush(); await turn(); assert.equal(knowledge.document(), undefined); assert.equal(knowledge.page()?.id, "wiki-B"); dispose();
+  `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+  },
+);
+
 test("drafts, code-read, and forge links", async () => {
   const stored = { base: { id: "page", version: 1 }, value: { title: "Guide", body: "Local." } };
   expect([

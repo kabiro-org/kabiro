@@ -13,27 +13,42 @@ import { readSessionText, removeSessionText, writeSessionText } from "../../plan
 import { isActiveTurnState } from "../../planning/tickets/client";
 
 const [draftStore, setDraftStore] = runWithOwner(null, () =>
-  createRoot(() => createStore<Record<string, string | undefined>>({})),
+  createRoot(() => createStore<Record<string, { text: string; id: string } | undefined>>({})),
 );
-export const clearDraftText = (k: string) => {
+export const draftTextSnapshot = (k: string) => ({
+  text: draftStore[k]?.text ?? readSessionText(`chat-draft:${k}`) ?? "",
+  id: draftStore[k]?.id,
+});
+export const clearDraftText = (
+  k: string,
+  expected?: string | ReturnType<typeof draftTextSnapshot>,
+) => {
+  const current = draftTextSnapshot(k);
+  if (
+    expected !== undefined &&
+    (current.text.trim() !== (typeof expected === "string" ? expected : expected.text).trim() ||
+      (typeof expected !== "string" && current.id !== expected.id))
+  )
+    return false;
   removeSessionText(`chat-draft:${k}`);
   setDraftStore((d) => {
     delete d[k];
   });
+  return true;
 };
 export const useDraftText = (scopeKey: Accessor<string>) =>
   [
     () => {
       const k = scopeKey();
       const cached = draftStore[k];
-      return cached !== undefined ? cached : (readSessionText(`chat-draft:${k}`) ?? "");
+      return cached !== undefined ? cached.text : (readSessionText(`chat-draft:${k}`) ?? "");
     },
     (next: string) => {
       const k = untrack(scopeKey);
       if (next) writeSessionText(`chat-draft:${k}`, next);
       else removeSessionText(`chat-draft:${k}`);
       setDraftStore((d) => {
-        if (next) d[k] = next;
+        if (next) d[k] = { text: next, id: crypto.randomUUID() };
         else delete d[k];
       });
     },
@@ -96,8 +111,13 @@ export function createConversationState(input: {
   const [provisionalUsers, setProvisionalUsers] = createSignal<
     Record<string, readonly ProvisionalUserMessage[]>
   >({});
-  const [streamRevision, setStreamRevision] = createSignal(0);
-  const streams = new Map<AbortController, (() => string | undefined) | undefined>();
+  const [streams, setStreams] = createSignal<
+    readonly {
+      controller: AbortController;
+      scope: string;
+      turnId: string | undefined;
+    }[]
+  >([]);
   let disposed = false;
 
   const activeLive = () => {
@@ -131,8 +151,7 @@ export function createConversationState(input: {
 
   onCleanup(() => {
     disposed = true;
-    for (const c of streams.keys()) c.abort();
-    streams.clear();
+    for (const stream of streams()) stream.controller.abort();
   });
 
   const onPublished = (value: ConversationView | undefined) => {
@@ -143,7 +162,7 @@ export function createConversationState(input: {
         const kept = Object.entries(prev).filter(([, item]) => item.turnId !== settled);
         return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
       });
-      for (const [c, id] of streams) if (id?.() === settled) c.abort();
+      for (const stream of streams()) if (stream.turnId === settled) stream.controller.abort();
     }
     if (!value.entries.length) return;
     const ids = persistedCommandIds(value.entries);
@@ -187,13 +206,9 @@ export function createConversationState(input: {
     publishProgress: (scope: string, turnId: string, progress: ProjectAgentProgress) =>
       patchLive(scope, turnId, { progress }),
     activeStreamTurnId(): string | undefined {
-      streamRevision();
-      for (const fn of streams.values()) {
-        const id = fn?.();
-        if (id) return id;
-      }
-      return undefined;
+      return disposed ? undefined : streams().find((s) => s.scope === input.scopeKey())?.turnId;
     },
+    hasActiveStream: () => !disposed && streams().some((s) => s.scope === input.scopeKey()),
     provisionalUserMessages(): readonly ProvisionalUserMessage[] {
       const list = disposed ? undefined : provisionalUsers()[input.scopeKey()];
       if (!list?.length) return [];
@@ -220,20 +235,25 @@ export function createConversationState(input: {
           ? cur.filter((i) => i.commandId !== commandId)
           : null,
       ),
-    trackStream(controller: AbortController, turnId?: () => string | undefined) {
+    trackStream(controller: AbortController, scope: string) {
       if (disposed) controller.abort();
-      else {
-        streams.set(controller, turnId);
-        setStreamRevision((v) => v + 1);
-      }
-      return () => {
-        if (streams.delete(controller) && !disposed) setStreamRevision((v) => v + 1);
+      else setStreams((prev) => [...prev, { controller, scope, turnId: undefined }]);
+      return {
+        admit(turnId: string) {
+          if (!disposed)
+            setStreams((prev) =>
+              prev.map((s) => (s.controller === controller ? { ...s, turnId } : s)),
+            );
+        },
+        detach() {
+          if (!disposed) setStreams((prev) => prev.filter((s) => s.controller !== controller));
+        },
       };
     },
     isStreamingTurn(turnId: string) {
-      streamRevision();
-      for (const fn of streams.values()) if (fn?.() === turnId) return true;
-      return false;
+      return (
+        !disposed && streams().some((s) => s.scope === input.scopeKey() && s.turnId === turnId)
+      );
     },
   };
 }

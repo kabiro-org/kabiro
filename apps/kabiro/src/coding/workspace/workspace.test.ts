@@ -8,6 +8,160 @@ import {
   createWorkspaceSourceProtocol,
 } from "./source-controller";
 
+test.each([
+  "send",
+  "new",
+  "delete",
+  "stop",
+  "undo",
+  "discard",
+  "rename",
+  "compact",
+  "send-failure",
+])("Personal Coding %s completion stays with Session A after selecting B", async (operation) => {
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--conditions=development",
+      "--conditions=browser",
+      "--no-env-file",
+      "-e",
+      `
+    import assert from "node:assert/strict";
+    import { createRoot, flush } from "solid-js";
+    import { createPersonalCodingController } from ${JSON.stringify(new URL("./personal-coding-state.ts", import.meta.url).pathname)};
+    const gate = Promise.withResolvers(); let controller, failed = 0;
+    const drafts = new Map(); globalThis.sessionStorage = { getItem: key => drafts.get(key) ?? null, setItem: (key, value) => drafts.set(key, value), removeItem: key => drafts.delete(key) };
+    const view = sessionId => ({ sessionId, sessionTitle: sessionId, available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] });
+    globalThis.fetch = async (url, init) => {
+      if (url.endsWith("getPersonalCodingView")) return Response.json({ result: view(JSON.parse(init.body).options.sessionId ?? "default") });
+      return gate.promise;
+    };
+    const turn = async () => { await new Promise(setImmediate); flush(); };
+    const dispose = createRoot(end => {
+      controller = createPersonalCodingController({ projectID: () => "project", workspaceID: () => "workspace", enabled: () => true }, () => true); return end;
+    }); flush(); await turn();
+    controller.selectSession("A"); flush(); await turn(); controller.setDraft("draft A"); flush();
+    const pending = ${{ send: 'controller.sendPrompt({ text: "Build A", mode: "build" }, () => failed++)', new: "controller.newSession()", delete: 'controller.deleteSession("A")', stop: "controller.stop()", undo: "controller.undoLast()", discard: "controller.discard()", rename: 'controller.renameSession("A", "Renamed")', compact: "controller.compactSession()", "send-failure": 'controller.sendPrompt({ text: "Build A", mode: "build" }, () => failed++)' }[operation]};
+    controller.selectSession("B"); flush(); await turn(); controller.setDraft("draft B"); flush();
+    ${operation === "send-failure" ? 'gate.reject(new Error("A failed late"));' : 'gate.resolve(Response.json({ result: view("A") }));'}
+    await pending; flush(); await turn();
+    assert.equal(controller.sessionKey(), "workspace:B"); assert.equal(controller.view()?.sessionId, "B");
+    assert.equal(controller.draft(), "draft B"); assert.equal(controller.lastError(), ""); assert.equal(failed, 0);
+    controller.selectSession("A"); flush(); await turn(); assert.equal(controller.draft(), "draft A"); dispose();
+  `,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+});
+
+test.each(["send", "stop", "undo", "compact", "discard"])(
+  "default Personal Coding %s dispatches the loaded Session A identity",
+  async (operation) => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--conditions=development",
+        "--conditions=browser",
+        "--no-env-file",
+        "-e",
+        `
+    import assert from "node:assert/strict";
+    import { createRoot, flush } from "solid-js";
+    import { createPersonalCodingController } from ${JSON.stringify(new URL("./personal-coding-state.ts", import.meta.url).pathname)};
+    let controller; const calls = [];
+    const view = { sessionId: "A", available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] };
+    globalThis.fetch = async (url, init) => { if (!url.endsWith("getPersonalCodingView")) calls.push(JSON.parse(init.body)); return Response.json({ result: view }); };
+    const turn = async () => { await new Promise(setImmediate); flush(); };
+    const dispose = createRoot(end => { controller = createPersonalCodingController({ projectID: () => "project", workspaceID: () => "workspace", enabled: () => true }, () => true); return end; });
+    flush(); await turn(); assert.equal(controller.view()?.sessionId, "A");
+    await ${{ send: 'controller.sendPrompt({ text: "Build A", mode: "build" })', stop: "controller.stop()", undo: "controller.undoLast()", compact: "controller.compactSession()", discard: "controller.discard()" }[operation]};
+    assert.equal((calls[0].input ?? calls[0].options).sessionId, "A"); dispose();
+  `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+  },
+);
+
+test.each(["new", "delete", "rename-other"])(
+  "Personal Coding %s has an explicit selected-session outcome",
+  async (operation) => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--conditions=development",
+        "--conditions=browser",
+        "--no-env-file",
+        "-e",
+        `
+    import assert from "node:assert/strict";
+    import { createRoot, flush } from "solid-js";
+    import { createPersonalCodingController } from ${JSON.stringify(new URL("./personal-coding-state.ts", import.meta.url).pathname)};
+    let controller;
+    const view = sessionId => ({ sessionId, sessionTitle: sessionId, available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] });
+    globalThis.fetch = async (url, init) => Response.json({ result: view(url.endsWith("getPersonalCodingView") ? JSON.parse(init.body).options.sessionId ?? "default" : "C") });
+    const turn = async () => { await new Promise(setImmediate); flush(); };
+    const dispose = createRoot(end => { controller = createPersonalCodingController({ projectID: () => "project", workspaceID: () => "workspace", enabled: () => true }, () => true); return end; });
+    flush(); await turn(); controller.selectSession("A"); flush(); await turn();
+    await ${operation === "new" ? "controller.newSession()" : operation === "delete" ? 'controller.deleteSession("A")' : 'controller.renameSession("C", "Other")'};
+    flush(); await turn();
+    assert.equal(controller.sessionKey(), ${JSON.stringify(operation === "rename-other" ? "workspace:A" : "workspace:C")});
+    assert.equal(controller.view()?.sessionId, ${JSON.stringify(operation === "rename-other" ? "A" : "C")}); dispose();
+  `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+  },
+);
+
+test.each(["success", "failure", "workspace-switch"])(
+  "Personal Coding file diff A cannot overwrite B on %s",
+  async (outcome) => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--conditions=development",
+        "--conditions=browser",
+        "--no-env-file",
+        "-e",
+        `
+    import assert from "node:assert/strict";
+    import { createRoot, createSignal, flush } from "solid-js";
+    import { createPersonalCodingController } from ${JSON.stringify(new URL("./personal-coding-state.ts", import.meta.url).pathname)};
+    const gates = new Map(); let controller, setWorkspace;
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(init.body);
+      if (url.endsWith("getPersonalCodingView")) return Response.json({ result: { available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] } });
+      const gate = Promise.withResolvers(); gates.set(body.id + ":" + body.input, gate); return gate.promise;
+    };
+    const turn = async () => { await new Promise(setImmediate); flush(); };
+    const dispose = createRoot(end => {
+      const [workspace, select] = createSignal("workspace"); setWorkspace = select;
+      controller = createPersonalCodingController({ projectID: () => "project", workspaceID: workspace, enabled: () => true }, () => true); return end;
+    }); flush(); await turn();
+    const a = controller.openFileDiff("A.ts"); flush(); await turn();
+    ${outcome === "workspace-switch" ? 'setWorkspace("workspace-B"); flush(); await turn();' : ""}
+    const b = controller.openFileDiff("B.ts"); flush(); await turn();
+    gates.get(${JSON.stringify(`${outcome === "workspace-switch" ? "workspace-B" : "workspace"}:B.ts`)}).resolve(Response.json({ result: { path: "B.ts", diff: "diff B" } })); await b; await turn();
+    ${outcome === "failure" ? 'gates.get("workspace:A.ts").reject(new Error("late diff A"));' : 'gates.get("workspace:A.ts").resolve(Response.json({ result: { path: "A.ts", diff: "diff A" } }));'}
+    await a; await turn();
+    assert.deepEqual(controller.ui.activeDiff, { path: "B.ts", diff: "diff B" }); assert.equal(controller.ui.diffLoading, false); assert.equal(controller.lastError(), ""); dispose();
+  `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+  },
+);
+
 test("unstarted Workspace Source is paused, not permanently preparing", async () => {
   const row = {
     workspaceID: "workspace",

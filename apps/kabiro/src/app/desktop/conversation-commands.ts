@@ -21,12 +21,9 @@ import {
   clearDraftText,
   conversationScopePayload,
   createConversationState,
+  draftTextSnapshot,
 } from "./conversation-state";
-import {
-  activeOrchestratorConversationId,
-  selectedSessionId,
-  sessionSelectionKey,
-} from "./desktop-space-state";
+import { activeOrchestratorConversationId, sessionSelectionKey } from "./desktop-space-state";
 import type { DesktopCore } from "./kabiro";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import { createConversationRead, type DesktopReads } from "./reads";
@@ -97,12 +94,13 @@ async function executeStreamedTurn(opts: {
   let turnId: string | undefined;
   let streamedAnswer = "";
   const ac = new AbortController();
-  const detach = opts.convState.trackStream(ac, () => turnId);
+  const stream = opts.convState.trackStream(ac, opts.streamKey);
   try {
     const value = await streamConversation(opts.start, { signal: ac.signal }, (ev) => {
       if (opts.isDisposed?.()) return;
       if (ev.type === "admitted") {
         turnId = ev.turnId;
+        stream.admit(ev.turnId);
         streamedAnswer = "";
         opts.onAdmitted?.(ev.turnId);
       } else if (ev.type === "complete") opts.convState.clearProvisional(opts.streamKey, turnId);
@@ -112,7 +110,7 @@ async function executeStreamedTurn(opts: {
         streamedAnswer = ev.replace ? ev.delta : `${streamedAnswer}${ev.delta}`;
         opts.convState.publishProvisional(opts.streamKey, ev.turnId, streamedAnswer);
       }
-    }).finally(detach);
+    }).finally(stream.detach);
     opts.convState.clearProvisional(opts.streamKey, turnId);
     opts.onBeforePublish?.();
     if (opts.provisionalUser)
@@ -154,9 +152,12 @@ async function stopConversationTurn(opts: {
       opts.convState.publish(value);
     }
   } catch (cause) {
-    opts.onError(
-      cause instanceof Error ? plainErrorMessage(cause.message) : t("desktop.errSavedAgentStopped"),
-    );
+    if (opts.isCurrent())
+      opts.onError(
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("desktop.errSavedAgentStopped"),
+      );
   }
 }
 
@@ -168,10 +169,46 @@ export type StandaloneConversationTarget =
     }
   | { readonly kind: "ticket"; readonly ticketID: string };
 
+export type ConversationCommandTarget = {
+  readonly projectID: string;
+  readonly scopeKey: string;
+  readonly selectionID?: string | undefined;
+  readonly ticketID: string | undefined;
+  readonly conversationId?: string | undefined;
+  readonly createNew?: boolean | undefined;
+};
+
+export function conversationCommandTarget(
+  c: Pick<DesktopCore, "selectedProjectID" | "store" | "conversationState">,
+  ticketID: string | undefined,
+): ConversationCommandTarget {
+  return {
+    projectID: c.selectedProjectID() ?? "",
+    scopeKey: buildConversationScopeKey(
+      c.selectedProjectID(),
+      ticketID,
+      ticketID ? undefined : sessionSelectionKey(c.store.session),
+    ),
+    ticketID,
+    selectionID: ticketID ? undefined : sessionSelectionKey(c.store.session),
+    ...(!ticketID
+      ? {
+          conversationId: activeOrchestratorConversationId(
+            c.store.session,
+            c.conversationState.current(),
+          ),
+          ...(c.store.session.kind === "draft"
+            ? { createNew: true, conversationId: c.store.session.id }
+            : {}),
+        }
+      : {}),
+  };
+}
+
 export function createStandaloneConversation(p: {
   projectID: () => string;
   target: () => StandaloneConversationTarget;
-  onAdmittedSend: () => void;
+  onAdmittedSend: (text: string) => void;
   onSessionCreated: (id: string) => void;
   onSessionsChanged: () => void;
 }) {
@@ -193,7 +230,6 @@ export function createStandaloneConversation(p: {
           ? { kind: "session", id: ids().sessionID as string }
           : { kind: "latest" },
     conversationActive: () => true,
-    setSyncError: setError,
     onSuccess: (v) => convState.onPublished(v),
   });
   const convState = createConversationState({
@@ -202,37 +238,58 @@ export function createStandaloneConversation(p: {
     setCurrent: convQuery.mutate,
   });
   const busy = () =>
-    Boolean(convState.activeStreamTurnId()) || isActiveTurnState(convQuery.data()?.turn?.state);
+    convState.hasActiveStream() || isActiveTurnState(convQuery.data()?.turn?.state);
   const run = async (
+    target: ConversationCommandTarget,
     start: StreamStart,
     provisionalUser?: { readonly commandId: string; readonly text: string },
     notifyCreated?: boolean,
   ) => {
     setError("");
-    const startKey = scopeKey();
+    const startKey = target.scopeKey;
+    const draftSnapshot = draftTextSnapshot(startKey);
+    const isCurrent = () =>
+      scopeKey() === startKey &&
+      Boolean(
+        target.ticketID ||
+          ids().sessionID ||
+          target.createNew ||
+          !target.conversationId ||
+          convQuery.data()?.id === target.conversationId,
+      );
     try {
       await executeStreamedTurn({
         convState,
         streamKey: startKey,
         start,
         provisionalUser,
-        isCurrent: () => scopeKey() === startKey,
-        onAdmitted: provisionalUser ? p.onAdmittedSend : undefined,
+        isCurrent,
+        onAdmitted: provisionalUser
+          ? () => {
+              if (
+                isCurrent() &&
+                draftSnapshot.text.trim() === provisionalUser.text.trim() &&
+                clearDraftText(startKey, draftSnapshot)
+              )
+                p.onAdmittedSend(provisionalUser.text);
+            }
+          : undefined,
         onResult: (v) => {
           if (notifyCreated && v.id) p.onSessionCreated(v.id);
         },
       });
       p.onSessionsChanged();
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("desktop.errSavedAgentFailed"),
-      );
+      if (isCurrent())
+        setError(
+          cause instanceof Error
+            ? plainErrorMessage(cause.message)
+            : t("desktop.errSavedAgentFailed"),
+        );
     }
   };
   return {
-    error,
+    error: () => error() || convQuery.error(),
     creatingNew: () => ids().creatingNew,
     scopeKey,
     convQuery,
@@ -241,13 +298,29 @@ export function createStandaloneConversation(p: {
     send(text: string) {
       if (!text || busy()) return;
       const [{ ticketID, sessionID, creatingNew }, commandId] = [ids(), crypto.randomUUID()];
+      const conversationId = ticketID
+        ? undefined
+        : creatingNew
+          ? (sessionID ?? crypto.randomUUID())
+          : (sessionID ?? convQuery.data()?.id);
+      const target = {
+        projectID: p.projectID(),
+        scopeKey: scopeKey(),
+        ticketID,
+        conversationId,
+        createNew: creatingNew,
+      };
       const scope = creatingNew
-        ? { createNew: true, conversationId: sessionID ?? crypto.randomUUID() }
-        : conversationScopePayload(ticketID, sessionID);
+        ? { createNew: true, conversationId }
+        : conversationScopePayload(ticketID, conversationId);
       void run(
+        target,
         (signal) =>
           rpc.sendConversationMessage(
-            { id: p.projectID(), input: { commandId, text, locale: resolvedLocale(), ...scope } },
+            {
+              id: target.projectID,
+              input: { commandId, text, locale: resolvedLocale(), ...scope },
+            },
             signal,
           ),
         { commandId, text },
@@ -257,33 +330,45 @@ export function createStandaloneConversation(p: {
     answer(questionEntryId: string, answer: { selectedOptionIds: string[]; customText: string }) {
       if (busy()) return;
       const { ticketID, sessionID } = ids();
-      void run((signal) =>
+      const conversationId = ticketID ? undefined : (sessionID ?? convQuery.data()?.id);
+      const target = { projectID: p.projectID(), scopeKey: scopeKey(), ticketID, conversationId };
+      void run(target, (signal) =>
         rpc.answerConversationQuestion(
           {
-            id: p.projectID(),
+            id: target.projectID,
             input: {
               commandId: crypto.randomUUID(),
               questionEntryId,
               answer,
               locale: resolvedLocale(),
-              ...conversationScopePayload(ticketID, sessionID),
+              ...conversationScopePayload(ticketID, conversationId),
             },
           },
           signal,
         ),
       );
     },
-    stop: () =>
+    stop: () => {
+      const startKey = scopeKey();
+      const conversationId = ids().sessionID ?? convQuery.data()?.id;
       void stopConversationTurn({
         projectID: p.projectID(),
         ticketID: ids().ticketID,
-        conversationId: ids().sessionID,
+        conversationId,
         turnID: convQuery.data()?.turn?.id ?? convState.activeStreamTurnId(),
         convState,
-        scopeKey,
-        isCurrent: () => true,
+        scopeKey: () => startKey,
+        isCurrent: () =>
+          scopeKey() === startKey &&
+          Boolean(
+            ids().ticketID ||
+              ids().sessionID ||
+              !conversationId ||
+              convQuery.data()?.id === conversationId,
+          ),
         onError: setError,
-      }),
+      });
+    },
   };
 }
 
@@ -367,6 +452,7 @@ export function createChatCommands(deps: {
         if (
           !v.ticketId &&
           v.id &&
+          c.store.session.kind !== "latest" &&
           (c.store.session.kind !== "session" || c.store.session.id !== v.id)
         )
           c.setStore((s) => {
@@ -381,34 +467,6 @@ export function createChatCommands(deps: {
       if (value.ticketId) await reads.refreshTicketDetail(value.ticketId);
     }
     if (value.turn?.state === "completed" && document.hidden) playNotificationSound("message");
-  };
-
-  const resolveSendTarget = (options?: {
-    ticketId?: string | null | undefined;
-    createNew?: boolean | undefined;
-    conversationId?: string | undefined;
-  }) => {
-    const ticketID =
-      options && "ticketId" in options ? (options.ticketId ?? undefined) : c.assistantTicketID();
-    const creatingNew = Boolean(
-      !ticketID && (options?.createNew || c.store.session.kind === "draft"),
-    );
-    const activeConvID =
-      options?.conversationId ??
-      (creatingNew
-        ? c.store.session.kind === "draft"
-          ? c.store.session.id
-          : crypto.randomUUID()
-        : currentConvID(ticketID));
-    if (creatingNew && activeConvID)
-      c.setStore((s) => {
-        s.session = { kind: "draft", id: activeConvID };
-      });
-    else if (!ticketID && activeConvID && selectedSessionId(c.store.session) !== activeConvID)
-      c.setStore((s) => {
-        s.session = { kind: "session", id: activeConvID };
-      });
-    return { ticketID, creatingNew, activeConvID };
   };
 
   async function recoverSend(opts: {
@@ -454,61 +512,68 @@ export function createChatCommands(deps: {
   }
 
   async function sendProjectMessage(
+    target: ConversationCommandTarget,
     text: string,
     intent?: PlanningIntent,
     contextItemsOverride?: readonly ContextItem[],
     onAdmitted?: () => void,
     options?: {
-      ticketId?: string | null | undefined;
-      createNew?: boolean | undefined;
-      conversationId?: string | undefined;
       prevDraftScope?: string | undefined;
       preserveComposer?: boolean | undefined;
     },
   ): Promise<boolean> {
-    const projectID = c.selectedProjectID();
+    const projectID = target.projectID;
     if (!projectID) return false;
-    const prevTicketID =
-      options && "ticketId" in options ? (options.ticketId ?? undefined) : c.assistantTicketID();
+    const ticketID = target.ticketID;
+    const creatingNew = !ticketID && Boolean(target.createNew);
+    const activeConvID = target.conversationId;
     const prevScope =
       options?.prevDraftScope ??
-      agentState.agentCommandScope(
-        "project-message",
-        prevTicketID ?? sessionSelectionKey(c.store.session) ?? null,
-      );
-    const { ticketID, creatingNew, activeConvID } = resolveSendTarget(options);
-    const streamKey = buildConversationScopeKey(
-      projectID,
-      ticketID,
-      ticketID ? undefined : activeConvID,
-    );
+      agentState.agentCommandScope("project-message", ticketID ?? target.selectionID ?? null);
+    const streamKey = target.scopeKey;
     const scope = agentState.agentCommandScope("project-message", ticketID ?? activeConvID ?? null);
     const passive = ticketID ? undefined : resolvePassiveContextItem(c);
+    const pinnedItems = [...c.studio.pinnedContextItems()];
     const contextItems = normalizeContextItems(
       contextItemsOverride ?? [
         ...(passive && !c.studio.isPassiveDismissed(`${passive.kind}:${passive.id}`)
           ? [passive]
           : []),
-        ...c.studio.pinnedContextItems(),
+        ...pinnedItems,
       ],
     );
-    let [commandId, cleared] = [undefined as string | undefined, false];
-    const isCurrent = () => matchesScope(projectID, ticketID, streamKey);
+    let commandId: string | undefined;
+    const isCurrent = () =>
+      matchesScope(projectID, ticketID, streamKey) &&
+      Boolean(
+        ticketID ||
+          c.store.session.kind !== "latest" ||
+          !activeConvID ||
+          currentConvID(ticketID) === activeConvID,
+      );
+    const targetDraft = draftTextSnapshot(scope);
+    const previousDraft = draftTextSnapshot(prevScope);
     const clearDraft = () => {
-      if (cleared || options?.preserveComposer) return;
-      cleared = true;
-      clearDraftText(scope);
-      if (prevScope !== scope) clearDraftText(prevScope);
-      if (isCurrent()) {
-        c.studio.clearPinnedContextItems();
+      if (options?.preserveComposer) return;
+      const clearedTarget =
+        targetDraft.text.trim() === text.trim() && clearDraftText(scope, targetDraft);
+      const clearedPrevious =
+        prevScope !== scope &&
+        previousDraft.text.trim() === text.trim() &&
+        clearDraftText(prevScope, previousDraft);
+      if (isCurrent() && (clearedTarget || clearedPrevious)) {
+        const currentPinned = c.studio.pinnedContextItems();
+        if (
+          currentPinned.length === pinnedItems.length &&
+          currentPinned.every((item, index) => item === pinnedItems[index])
+        )
+          c.studio.clearPinnedContextItems();
         onAdmitted?.();
       }
     };
 
     const result = await c.mutate(
       async () => {
-        await Promise.resolve();
-        if (!isCurrent()) return;
         const cid = crypto.randomUUID();
         commandId = cid;
         await runStreamedConversation({
@@ -532,7 +597,7 @@ export function createChatCommands(deps: {
               signal,
             ),
           onAdmitted: () => {
-            if (creatingNew && activeConvID)
+            if (isCurrent() && creatingNew && activeConvID)
               c.setStore((s) => {
                 s.session = { kind: "session", id: activeConvID };
               });
@@ -574,6 +639,7 @@ export function createChatCommands(deps: {
     ];
     if (c.assistantPending() || !projectID) return;
     const isCurrent = () => matchesScope(projectID, ticketID, contextKey);
+    const conversationId = currentConvID(ticketID);
     const normalized = normalizeInterviewAnswer(question, answer);
     const pendingAnswer = {
       key: contextKey,
@@ -595,7 +661,7 @@ export function createChatCommands(deps: {
                 {
                   id: projectID,
                   input: {
-                    ...conversationScopePayload(ticketID, currentConvID(ticketID)),
+                    ...conversationScopePayload(ticketID, conversationId),
                     questionEntryId: questionEntryID,
                     commandId: crypto.randomUUID(),
                     answer,
@@ -638,17 +704,15 @@ export function createChatCommands(deps: {
             : c.conversationState.activeStreamTurnId();
         if (!projectID || !turnID) return;
         const ticketID = c.assistantTicketID();
+        const contextKey = c.conversationScopeKey();
         await stopConversationTurn({
           projectID,
           ticketID,
           conversationId: currentConvID(ticketID),
           turnID,
           convState: c.conversationState,
-          scopeKey: c.conversationScopeKey,
-          isCurrent: () =>
-            !c.isDisposed() &&
-            c.selectedProjectID() === projectID &&
-            c.assistantTicketID() === ticketID,
+          scopeKey: () => contextKey,
+          isCurrent: () => matchesScope(projectID, ticketID, contextKey),
           onError: c.setError,
         });
       },
@@ -714,7 +778,11 @@ export function createChatCommands(deps: {
           if (!moved.ok) return;
         }
         if (c.selectedProjectID() === projectID && c.assistantTicketID() === ticketID)
-          await sendProjectMessage(PLANNING_PROMPTS[intent], intent);
+          await sendProjectMessage(
+            conversationCommandTarget(c, ticketID),
+            PLANNING_PROMPTS[intent],
+            intent,
+          );
       },
       async answerInterview(
         event: SubmitEvent,
@@ -748,36 +816,59 @@ export function createChatCommands(deps: {
         if (change)
           await c.mutate(async () => publishIfSelected(change.id, await rpc.stopCoding(change.id)));
       },
-      async sendBuildText(text: string, onAdmitted?: () => void): Promise<boolean> {
-        const change = presentation.threadChange();
-        if (c.assistantContextLoading() || !change || !text) return false;
-        const targetKey = c.conversationScopeKey();
+      async sendBuildText(
+        target: ConversationCommandTarget,
+        text: string,
+        onAdmitted?: () => void,
+        options?: { draftScope?: string; preserveComposer?: boolean },
+      ): Promise<boolean> {
+        const change = c
+          .changes()
+          .find((change) => change.id === target.ticketID && change.projectId === target.projectID);
+        if (!change || !text) return false;
+        const targetKey = buildConversationScopeKey(target.projectID, target.ticketID);
+        const isCurrent = () => matchesScope(target.projectID, target.ticketID, targetKey);
+        const draftScope = agentState.agentCommandScope("project-message", change.id);
+        const targetDraft = draftTextSnapshot(draftScope);
+        const previousDraft = options?.draftScope
+          ? draftTextSnapshot(options.draftScope)
+          : undefined;
         let ok = false;
-        await c.mutate(async () => {
-          if (!isBuildActive(change.id, targetKey) || presentation.conversationMode() !== "build")
-            return;
-          const commandId = crypto.randomUUID();
-          c.conversationState.publishProvisionalUserMessage(targetKey, {
-            commandId,
-            text,
-            createdAt: new Date().toISOString(),
-            state: "sending",
-          });
-          let value: AgentView;
-          try {
-            value = await rpc.sendCodingPrompt({ id: change.id, input: { commandId, text } });
-          } catch (cause) {
-            failOrClearProvisional(targetKey, commandId, isBuildActive(change.id, targetKey));
-            throw cause;
-          }
-          clearDraftText(agentState.agentCommandScope("project-message", change.id));
-          c.conversationState.clearProvisionalUserMessage(targetKey, commandId);
-          if (isBuildActive(change.id, targetKey)) {
-            agentState.publishAgentView(change.id, value);
-            onAdmitted?.();
-          }
-          ok = true;
-        });
+        await c.mutate(
+          async () => {
+            const commandId = crypto.randomUUID();
+            c.conversationState.publishProvisionalUserMessage(targetKey, {
+              commandId,
+              text,
+              createdAt: new Date().toISOString(),
+              state: "sending",
+            });
+            let value: AgentView;
+            try {
+              value = await rpc.sendCodingPrompt({ id: change.id, input: { commandId, text } });
+            } catch (cause) {
+              failOrClearProvisional(targetKey, commandId, isCurrent());
+              throw cause;
+            }
+            const clearedTarget =
+              !options?.preserveComposer &&
+              targetDraft.text.trim() === text.trim() &&
+              clearDraftText(draftScope, targetDraft);
+            const clearedPrevious =
+              !options?.preserveComposer &&
+              options?.draftScope &&
+              previousDraft?.text.trim() === text.trim() &&
+              clearDraftText(options.draftScope, previousDraft);
+            c.conversationState.clearProvisionalUserMessage(targetKey, commandId);
+            if (isCurrent()) {
+              agentState.publishAgentView(change.id, value);
+              if (clearedTarget || clearedPrevious) onAdmitted?.();
+            }
+            ok = true;
+          },
+          isCurrent,
+          targetKey,
+        );
         return ok;
       },
     },

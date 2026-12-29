@@ -6,10 +6,10 @@ import {
   IDEChromeLayoutToggles,
   type IDEChromeState,
 } from "../../coding/ide/ide-chrome";
-import { retryableMainPreview } from "../../coding/runtime/runtime-workspace-state";
 import {
   type PreviewPaneTarget,
   previewRuntimeURL,
+  retryableMainPreview,
 } from "../../coding/runtime/runtime-workspace-state";
 import { openLocalConnect } from "../../coding/workspace/client";
 import { ticketReference } from "../../planning/projects/contracts";
@@ -49,15 +49,9 @@ const matchesPreview = (
 
 export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencies) {
   const { core: c, agentState, presentation, nav, reads } = deps;
-  const preparing = new Set<string>();
-  const withLock = async <T,>(id: string, task: () => Promise<T>): Promise<T> => {
-    preparing.add(id);
-    try {
-      return await task();
-    } finally {
-      preparing.delete(id);
-    }
-  };
+  type Preparation = { projectID: string | undefined; paneID: string };
+  let idePreparation: Preparation | undefined;
+  let previewPreparation: Preparation | undefined;
   const setIDENav = (
     pid: string,
     wsID: string | undefined,
@@ -89,6 +83,12 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       ...(change ? { ticketID: change.id } : {}),
     };
     const opening: IDEPaneState = { ...baseIDE, ...(workspaceID ? { workspaceID } : {}) };
+    const preparation = { projectID, paneID: target.tabID };
+    idePreparation = preparation;
+    const ownsSelection = () =>
+      idePreparation === preparation &&
+      c.selectedProjectID() === projectID &&
+      c.panes.ide()?.id === preparation.paneID;
     c.panes.setIDE(opening, projectID);
     if (activate) void nav.openPane("ide");
     await c.mutate(
@@ -99,22 +99,24 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
             ? rpc.ensureChangeSource(target.changeId)
             : rpc.ensurePersonalSource(projectID)
         ).catch((cause: unknown) => {
-          c.panes.setIDE(
-            {
-              ...opening,
-              preparationFailure:
-                cause instanceof Error
-                  ? plainErrorMessage(cause.message)
-                  : t("desktop.errWorkspaceFilesFailed"),
-            },
-            projectID,
-          );
+          if (ownsSelection())
+            c.panes.setIDE(
+              {
+                ...opening,
+                preparationFailure:
+                  cause instanceof Error
+                    ? plainErrorMessage(cause.message)
+                    : t("desktop.errWorkspaceFilesFailed"),
+              },
+              projectID,
+            );
           throw cause;
         });
+        if (!ownsSelection()) return;
         c.panes.setIDE({ ...baseIDE, workspaceID: source.workspaceID }, projectID);
         if (source.workspaceID !== workspaceID) await reads.refreshLifecycleState();
       },
-      () => c.selectedProjectID() === projectID,
+      ownsSelection,
       `runtime:${target.tabID}`,
     );
   }
@@ -128,7 +130,8 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
     if (
       existing &&
       matchesPreview(existing, target) &&
-      (preparing.has(existing.id) ||
+      ((previewPreparation?.projectID === projectID &&
+        previewPreparation?.paneID === existing.id) ||
         (target.attemptId
           ? existing.attemptID === target.attemptId
           : Boolean(existing.attemptID) || (!target.projectId && Boolean(existing.appChannel))))
@@ -146,20 +149,32 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       ...(target.appChannel ? { appChannel: target.appChannel } : {}),
     };
     c.panes.setPreview(previewPane, projectID);
+    const preparation = { projectID, paneID: target.tabID };
+    previewPreparation = preparation;
+    const ownsSelection = () =>
+      previewPreparation === preparation &&
+      c.selectedProjectID() === projectID &&
+      c.panes.preview()?.id === preparation.paneID;
     if (activate) void nav.openPane("preview");
-    if (target.attemptId || !target.projectId) return;
+    if (target.attemptId || !target.projectId) {
+      previewPreparation = undefined;
+      return;
+    }
     const stagingProjectID = target.projectId;
-    await withLock(target.tabID, () =>
-      c.mutate(
+    try {
+      await c.mutate(
         async () => {
           const attempt = await rpc.ensureStaging(stagingProjectID);
+          if (!ownsSelection()) return;
           c.panes.setPreview({ ...previewPane, attemptID: attempt.id }, projectID);
           await reads.refreshLifecycleState();
         },
-        () => c.selectedProjectID() === projectID,
+        ownsSelection,
         `runtime:${target.tabID}`,
-      ),
-    );
+      );
+    } finally {
+      if (previewPreparation === preparation) previewPreparation = undefined;
+    }
   }
 
   return {
@@ -171,11 +186,15 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
         agentState.ideTargets().find((e) => e.kind === "personal") ?? agentState.ideTargets()[0];
       if (!c.permissions.canDevelopProject() || !projectID || !target) return;
       await openIDETarget(target);
-      setIDENav(projectID, c.panes.ide()?.workspaceID, {
-        path: filePath.replace(/^\/+/, "").trim(),
-        kind: "file",
-        ...(line && line > 0 ? { line } : {}),
-      });
+      setIDENav(
+        projectID,
+        c.panes.ide()?.id === target.tabID ? c.panes.ide()?.workspaceID : undefined,
+        {
+          path: filePath.replace(/^\/+/, "").trim(),
+          kind: "file",
+          ...(line && line > 0 ? { line } : {}),
+        },
+      );
     },
     async openChatActivity(message: AgentMessage, kind: "file" | "diff") {
       const [nav, projectID, changeID] = [
@@ -195,8 +214,9 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
     },
     async retryMainPreview(preview: PreviewPaneTarget) {
       const projectID = c.selectedProjectID();
-      const lockID = preview.id ?? `preview:staging:${projectID ?? ""}`;
-      if (!projectID || preparing.has(lockID)) return;
+      const pane = c.panes.preview();
+      if (!projectID || !pane || pane.id !== preview.id || previewPreparation?.paneID === pane.id)
+        return;
       if (
         !retryableMainPreview(
           c.attempts().find((a) => a.id === preview.attemptID && a.projectId === projectID),
@@ -204,12 +224,26 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
         )
       )
         throw new Error(t("desktop.errMainPreviewNotSettled"));
-      await withLock(lockID, async () => {
-        const attempt = await rpc.ensureStaging(projectID);
-        const cur = c.panes.preview();
-        if (cur) c.panes.setPreview({ ...cur, attemptID: attempt.id }, projectID);
-        await reads.refreshLifecycleState();
-      });
+      const preparation = { projectID, paneID: pane.id };
+      previewPreparation = preparation;
+      const ownsSelection = () =>
+        previewPreparation === preparation &&
+        c.selectedProjectID() === projectID &&
+        c.panes.preview()?.id === preparation.paneID;
+      try {
+        await c.mutate(
+          async () => {
+            const attempt = await rpc.ensureStaging(projectID);
+            if (!ownsSelection()) return;
+            c.panes.setPreview({ ...pane, attemptID: attempt.id }, projectID);
+            await reads.refreshLifecycleState();
+          },
+          ownsSelection,
+          `runtime:${pane.id}`,
+        );
+      } finally {
+        if (previewPreparation === preparation) previewPreparation = undefined;
+      }
     },
     ticketPreviewTarget(changeID: string | undefined): TypedRuntimeTarget | undefined {
       if (!changeID) return undefined;

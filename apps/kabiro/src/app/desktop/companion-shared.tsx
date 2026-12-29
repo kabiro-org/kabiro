@@ -12,7 +12,6 @@ import {
   conversationQuestion,
 } from "../../agents/conversations/conversation-components";
 import { ChatMessageBubble } from "../../agents/conversations/conversation-message-parts";
-import { ticketReference } from "../../planning/projects/contracts";
 import { formatRequirementMarkdown } from "../../planning/tickets/ticket-workspace-draft";
 import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
@@ -30,6 +29,7 @@ import {
   selectRunningBuilds,
 } from "./companion-context";
 import {
+  conversationCommandTarget,
   createStandaloneConversation,
   extractInterviewFormAnswer,
   type StandaloneConversationTarget,
@@ -161,19 +161,27 @@ export async function dispatchQueuedMessage(
   entry: ComposerQueueEntry,
   stopCurrent = false,
 ) {
+  const target = conversationCommandTarget(
+    shell,
+    entry.targetTicketId === undefined
+      ? shell.assistantTicketID()
+      : (entry.targetTicketId ?? undefined),
+  );
   if (entry.isBuild) {
     if (stopCurrent) await shell.commands.coding.stopAgent();
-    return void (await shell.commands.coding.sendBuildText(entry.text));
+    return void (await shell.commands.coding.sendBuildText(target, entry.text, undefined, {
+      preserveComposer: true,
+    }));
   }
   if (stopCurrent) await shell.commands.conversation.stopProjectTurn();
   await shell.commands.conversation.sendProjectMessage(
+    target,
     entry.text,
     undefined,
     entry.contextItems,
     undefined,
     {
       preserveComposer: true,
-      ...(entry.targetTicketId !== undefined ? { ticketId: entry.targetTicketId } : {}),
     },
   );
 }
@@ -283,13 +291,32 @@ export function useCompanionSurface(options: {
     }
     if (!rawText) return;
     if (s.presentation.agentTurnBusy()) {
-      if (s.composerQueue.enqueue(queueScope(), { text: rawText, isBuild: true })) clearInput();
+      if (
+        s.composerQueue.enqueue(queueScope(), {
+          text: rawText,
+          isBuild: true,
+          targetTicketId: s.assistantTicketID() ?? null,
+        })
+      )
+        clearInput();
       return;
     }
-    void s.commands.coding.sendBuildText(rawText, () => clearInput(rawText));
+    const draftScope = companionDraftScope(s);
+    void s.commands.coding.sendBuildText(
+      conversationCommandTarget(s, s.assistantTicketID()),
+      rawText,
+      () => {
+        if (companionDraftScope(s) === draftScope) clearInput(rawText);
+      },
+      { draftScope },
+    );
   };
   const submitIsland = (rawText: string, targetTicket: string | undefined) => {
-    const [prevDraftScope, clear] = [companionDraftScope(s), () => clearInput(rawText)];
+    const prevDraftScope = companionDraftScope(s);
+    const clear = () => {
+      if (companionDraftScope(s) === prevDraftScope) clearInput(rawText);
+    };
+    const target = conversationCommandTarget(s, targetTicket);
     if (targetTicket) {
       const ch = s.changes().find((c) => c.id === targetTicket);
       const isTicketBuild =
@@ -301,9 +328,8 @@ export function useCompanionSurface(options: {
         st.islandMode = "peek";
       });
       return void (isTicketBuild
-        ? s.commands.coding.sendBuildText(rawText, clear)
-        : s.commands.conversation.sendProjectMessage(rawText, undefined, undefined, clear, {
-            ticketId: targetTicket,
+        ? s.commands.coding.sendBuildText(target, rawText, clear, { draftScope: prevDraftScope })
+        : s.commands.conversation.sendProjectMessage(target, rawText, undefined, undefined, clear, {
             prevDraftScope,
           }));
     }
@@ -312,8 +338,7 @@ export function useCompanionSurface(options: {
       st.islandMode = "peek";
     });
     if (s.store.session.kind === "draft") s.conversationState.replace(undefined);
-    void s.commands.conversation.sendProjectMessage(rawText, undefined, undefined, clear, {
-      ticketId: null,
+    void s.commands.conversation.sendProjectMessage(target, rawText, undefined, undefined, clear, {
       prevDraftScope,
     });
   };
@@ -349,13 +374,13 @@ export function useCompanionSurface(options: {
     },
     contextEntries(ticketID: string | undefined): ContextChipEntry[] {
       if (!ticketID || surface !== "island") return buildComposerContextEntries(s, !ticketID);
-      const title = ticketTitleFor(s, ticketID);
+      const title = ticketTitleFor(s, ticketID)?.trim();
       return normalizeContextEntries([
         {
           item: {
             kind: "ticket",
             id: ticketID,
-            label: title ? `${ticketReference(ticketID)} · ${title}` : ticketReference(ticketID),
+            label: title || t("desktop.ticket"),
           },
           passive: true,
         },
@@ -407,7 +432,8 @@ export function useCompanionSurface(options: {
         s.assistantPending() &&
         (surface === "sidebar" || targetTicket === s.assistantTicketID())
       ) {
-        const targetTicketId = surface === "island" ? (targetTicket ?? null) : undefined;
+        const targetTicketId =
+          surface === "island" ? (targetTicket ?? null) : (s.assistantTicketID() ?? null);
         if (
           s.composerQueue.enqueue(queueScope(), {
             text: rawText,
@@ -422,8 +448,12 @@ export function useCompanionSurface(options: {
       }
       opts.onBeforeSend?.();
       if (surface === "sidebar")
-        return void s.commands.conversation.sendProjectMessage(rawText, undefined, undefined, () =>
-          clearInput(rawText),
+        return void s.commands.conversation.sendProjectMessage(
+          conversationCommandTarget(s, s.assistantTicketID()),
+          rawText,
+          undefined,
+          undefined,
+          () => clearInput(rawText),
         );
       submitIsland(rawText, targetTicket);
     },
@@ -651,7 +681,9 @@ export function StandaloneConversationPane(p: {
   const conv = createStandaloneConversation({
     projectID: () => p.projectID,
     target: () => p.target,
-    onAdmittedSend: () => setDraft(""),
+    onAdmittedSend: (text) => {
+      if (draft().trim() === text.trim()) setDraft("");
+    },
     onSessionCreated: (id) => p.onSessionCreated(id),
     onSessionsChanged: () => p.onSessionsChanged(),
   });

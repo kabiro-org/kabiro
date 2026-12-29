@@ -35,6 +35,7 @@ import {
   readStoredDesktopState,
   writeStoredDesktopState,
 } from "./kabiro-window-state";
+import { desktopQueryError } from "./reads";
 
 const withRoot = <T>(fn: () => T): T =>
   createRoot((dispose) => {
@@ -47,7 +48,201 @@ const withRoot = <T>(fn: () => T): T =>
 const makeConv = (overrides: Record<string, unknown> = {}) =>
   ({ projectId: "p1", ticketId: null, entries: [], ...overrides }) as unknown as ConversationView;
 
+async function runReactiveDesktopTest(script: string) {
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--conditions=development",
+      "--conditions=browser",
+      "--no-env-file",
+      "-e",
+      script,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+}
+
+test.each(["ticket", "session"])(
+  "stream admission is reactive and owned by its %s scope",
+  async (kind) => {
+    await runReactiveDesktopTest(`
+    import assert from "node:assert/strict";
+    import { createMemo, createRoot, createSignal, flush } from "solid-js";
+    import { createConversationState } from ${JSON.stringify(new URL("./conversation-state.ts", import.meta.url).pathname)};
+    let state, active, scope, setScope;
+    const dispose = createRoot(end => {
+      [scope, setScope] = createSignal(${JSON.stringify(`${kind}:A`)});
+      state = createConversationState({ scopeKey: scope, current: () => undefined, setCurrent() {} });
+      active = createMemo(state.activeStreamTurnId); return end;
+    });
+      const stream = state.trackStream(new AbortController(), scope());
+      flush(); assert.equal(state.hasActiveStream(), true); assert.equal(active(), undefined);
+      stream.admit("turn-A"); flush(); assert.equal(active(), "turn-A");
+      setScope(${JSON.stringify(`${kind}:B`)}); flush();
+      assert.equal(active(), undefined); assert.equal(state.hasActiveStream(), false); assert.equal(state.isStreamingTurn("turn-A"), false);
+      setScope(${JSON.stringify(`${kind}:A`)}); flush(); assert.equal(active(), "turn-A");
+      stream.detach(); flush(); assert.equal(active(), undefined); dispose();
+  `);
+  },
+);
+
+test.each(["success", "failure"])(
+  "IDE/Preview preparation A cannot replace selected B on %s",
+  async (outcome) => {
+    await runReactiveDesktopTest(`
+    import assert from "node:assert/strict";
+    import { createRoot, createSignal, flush } from "solid-js";
+    import { mock } from "bun:test";
+    mock.module("@solidjs/web/jsx-dev-runtime", () => ({ jsxDEV() {}, Fragment() {} }));
+    mock.module("@solidjs/web/jsx-runtime", () => ({ jsx() {}, jsxs() {}, Fragment() {} }));
+    mock.module(${JSON.stringify(new URL("../ui/select.tsx", import.meta.url).pathname)}, () => ({ ChoiceSelect() {} }));
+    mock.module(${JSON.stringify(new URL("./thread-switcher.tsx", import.meta.url).pathname)}, () => ({ CompanionCollapsedPill() {} }));
+    mock.module(${JSON.stringify(new URL("./window-header.tsx", import.meta.url).pathname)}, () => ({ WindowHeader() {} }));
+    mock.module(${JSON.stringify(new URL("../../coding/ide/ide-chrome.tsx", import.meta.url).pathname)}, () => ({ IDEChromeCenterPill() {}, IDEChromeLayoutToggles() {} }));
+    const { createRuntimeNavigation } = await import(${JSON.stringify(new URL("./desktop-runtime-panes.tsx", import.meta.url).pathname)});
+    const gates = new Map(); const errors = [];
+    globalThis.fetch = async (url, init) => {
+      const key = JSON.parse(init.body); const id = typeof key === "string" ? key : key.id;
+      const gate = Promise.withResolvers(); gates.set(id, gate); return gate.promise;
+    };
+    let navigation, ide, preview;
+    const dispose = createRoot(end => {
+      const [i, si] = createSignal(), [p, sp] = createSignal(); ide = i; preview = p;
+      navigation = createRuntimeNavigation({
+        core: { selectedProjectID: () => "project", permissions: { canDevelopProject: () => true }, changes: () => [],
+          panes: { ide: i, preview: p, personalWorkspaceID: () => undefined, setIDE: si, setPreview: sp },
+          mutate: async (run, owns) => { try { await run(); return { ok: true }; } catch(e) { if (owns()) errors.push(e.message); return { ok: false }; } } },
+        agentState: {}, presentation: {}, nav: { openPane() {} }, reads: { async refreshLifecycleState() {} },
+      }); return end;
+    });
+    const respond = value => Response.json({ result: value });
+    for (const pane of ["ide", "preview"]) {
+      const open = pane === "ide" ? navigation.openIDETarget : navigation.openPreviewTarget;
+      const a = open({ tabID: pane + ":A", label: "A", ...(pane === "ide" ? { workspaceId: "A" } : { projectId: "A" }) }); flush();
+      const b = open({ tabID: pane + ":B", label: "B", ...(pane === "ide" ? { workspaceId: "B" } : { projectId: "B" }) }); flush();
+      gates.get("B").resolve(respond(pane === "ide" ? { workspaceID: "workspace-B" } : { id: "attempt-B" })); await b; flush();
+      ${outcome === "failure" ? 'gates.get("A").reject(new Error("stale A"));' : 'gates.get("A").resolve(respond(pane === "ide" ? { workspaceID: "workspace-A" } : { id: "attempt-A" }));'}
+      await a; flush(); const current = pane === "ide" ? ide() : preview();
+      assert.equal(current.id, pane + ":B"); assert.equal(current.preparationFailure, undefined);
+      assert.equal(pane === "ide" ? current.workspaceID : current.attemptID, pane === "ide" ? "workspace-B" : "attempt-B");
+    }
+    assert.deepEqual(errors, []); dispose();
+  `);
+  },
+);
+
+test.each([
+  ["build", "success"],
+  ["build", "failure"],
+  ["plan", "success"],
+  ["plan", "failure"],
+] as const)(
+  "Island %s sends explicit B before selection flush and fences %s",
+  async (mode, outcome) => {
+    await runReactiveDesktopTest(`
+    import assert from "node:assert/strict";
+    import { createRoot, createSignal, createStore, flush } from "solid-js";
+    import { createChatCommands, conversationCommandTarget } from ${JSON.stringify(new URL("./conversation-commands.ts", import.meta.url).pathname)};
+    import { conversationScopeKey, createConversationState, useDraftText } from ${JSON.stringify(new URL("./conversation-state.ts", import.meta.url).pathname)};
+    const gate = Promise.withResolvers(), calls = [], errors = [], published = [];
+    globalThis.document = { hidden: false };
+    globalThis.fetch = async (url, init) => { calls.push(JSON.parse(init.body)); return gate.promise; };
+    let c, commands, draft, setDraft, admission = 0;
+    const dispose = createRoot(end => {
+      const [store, setStore] = createStore({ chatTarget: { kind: "ticket", ticketID: "A" }, session: { kind: "latest" } });
+      const [view, setView] = createSignal();
+      c = { store, setStore, selectedProjectID: () => "project", assistantTicketID: () => store.chatTarget.ticketID, isDisposed: () => false,
+        changes: () => ["A", "B", "C"].map(id => ({ id, projectId: "project", state: "active" })),
+        conversationScopeKey: () => conversationScopeKey("project", store.chatTarget.ticketID),
+        studio: { clearPinnedContextItems() {}, pinnedContextItems: () => [] },
+        mutate: async (run, owns) => { try { await run(); return { ok: true }; } catch(e) { if (owns()) errors.push(e.message); return { ok: false }; } },
+      };
+      c.conversationState = createConversationState({ scopeKey: c.conversationScopeKey, current: view, setCurrent: setView });
+      [draft, setDraft] = useDraftText(() => "draft:" + c.assistantTicketID());
+      commands = createChatCommands({ core: c, agentState: { agentCommandScope: (_kind, id) => "draft:" + id, publishAgentView: (id) => published.push(id) }, presentation: {}, reads: {} });
+      return end;
+    });
+    const target = conversationCommandTarget(c, "B");
+    setDraft(${JSON.stringify(mode === "build" ? "Build B" : "Plan B")}); flush();
+    c.setStore(s => { s.chatTarget = { kind: "ticket", ticketID: "B" }; });
+    assert.equal(c.assistantTicketID(), "A");
+    const sending = ${mode === "build" ? 'commands.coding.sendBuildText(target, "Build B", () => admission++, { draftScope: "draft:A" })' : 'commands.conversation.sendProjectMessage(target, "Plan B", undefined, undefined, () => admission++, { prevDraftScope: "draft:A" })'};
+    assert.equal(${mode === "build" ? "calls[0].id" : "calls[0].input.ticketId"}, "B"); flush();
+    c.setStore(s => { s.chatTarget = { kind: "ticket", ticketID: "C" }; }); flush();
+    setDraft("unsent C"); flush();
+    ${outcome === "failure" ? 'gate.reject(new Error("B failed late"));' : mode === "build" ? 'gate.resolve(Response.json({ result: { state: "working", messages: [] } }));' : 'gate.resolve(new Response([{ type: "admitted", turnId: "turn-B" }, { type: "complete", conversation: { id: "conversation-B", ticketId: "B", entries: [], turn: { id: "turn-B", state: "completed" } } }].map(d => JSON.stringify({d}) + "\\n").join(""), { headers: { "content-type": "application/x-ndjson" } }));'}
+    assert.equal(await sending, ${outcome === "success"}); flush();
+    assert.deepEqual(errors, []); assert.deepEqual(published, []); assert.equal(admission, 0); assert.equal(c.assistantTicketID(), "C"); assert.equal(draft(), "unsent C");
+    c.setStore(s => { s.chatTarget = { kind: "ticket", ticketID: "A" }; }); flush();
+    assert.equal(draft(), ${JSON.stringify(outcome === "success" ? "" : mode === "build" ? "Build B" : "Plan B")}); dispose();
+  `);
+  },
+);
+
 describe("desktop state", () => {
+  test.each(["ticket", "latest"])(
+    "%s admission/completion retain a retyped draft and its new context",
+    async (kind) => {
+      await runReactiveDesktopTest(`
+      import assert from "node:assert/strict";
+      import { createRoot, createSignal, createStore, flush } from "solid-js";
+      import { createChatCommands, conversationCommandTarget } from ${JSON.stringify(new URL("./conversation-commands.ts", import.meta.url).pathname)};
+      import { conversationScopeKey, createConversationState, useDraftText } from ${JSON.stringify(new URL("./conversation-state.ts", import.meta.url).pathname)};
+      let c, commands, draft, setDraft, pins, setPins, stream; let cleared = 0; const calls = [];
+      const turn = async () => { await new Promise(setImmediate); flush(); };
+      globalThis.document = { hidden: false };
+      globalThis.fetch = async (url, init) => {
+        calls.push(JSON.parse(init.body));
+        return new Response(new ReadableStream({ start(ctrl) { stream = ctrl; } }), { headers: { "content-type": "application/x-ndjson" } });
+      };
+      const dispose = createRoot(end => {
+        const [store, setStore] = createStore({ chatTarget: ${kind === "ticket" ? '{ kind: "ticket", ticketID: "A" }' : '{ kind: "orchestrator" }'}, session: { kind: "latest" } });
+        const [view, setView] = createSignal({ id: "conversation-A", ticketId: ${kind === "ticket" ? '"A"' : "null"}, entries: [] });
+        [pins, setPins] = createSignal([{ kind: "file", id: "old.ts", label: "Old" }]);
+        c = { store, setStore, selectedProjectID: () => "project", assistantTicketID: () => store.chatTarget.ticketID, isDisposed: () => false,
+          conversationScopeKey: () => conversationScopeKey("project", store.chatTarget.ticketID, store.session.kind === "session" ? store.session.id : undefined),
+          windowState: { desktopSpace: () => "ticket" }, studio: { pinnedContextItems: pins, activeContextItem: () => undefined, clearPinnedContextItems() { cleared++; setPins([]); } },
+          mutate: async (run) => { await run(); return { ok: true }; }, reloadSessions() {},
+        };
+        c.conversationState = createConversationState({ scopeKey: c.conversationScopeKey, current: view, setCurrent: setView });
+        const agentState = { agentCommandScope: (_kind, id) => "draft:" + id };
+        [draft, setDraft] = useDraftText(() => agentState.agentCommandScope("project-message", c.assistantTicketID() ?? (store.session.kind === "session" ? store.session.id : null)));
+        commands = createChatCommands({ core: c, agentState, presentation: {}, reads: { async refreshConversation() {}, async refreshTicketDetail() {} } }); return end;
+      });
+      setDraft("repeat"); flush();
+      const target = conversationCommandTarget(c, c.assistantTicketID());
+      const sending = commands.conversation.sendProjectMessage(target, "repeat"); await turn();
+      assert.equal(calls[0].input.${kind === "ticket" ? "ticketId" : "conversationId"}, ${JSON.stringify(kind === "ticket" ? "A" : "conversation-A")});
+      const emit = d => stream.enqueue(new TextEncoder().encode(JSON.stringify({d}) + "\\n"));
+      emit({ type: "admitted", turnId: "turn-A" }); await turn(); assert.equal(draft(), ""); assert.equal(cleared, 1);
+      setDraft("repeat"); setPins([{ kind: "file", id: "new.ts", label: "New" }]); flush();
+      emit({ type: "complete", conversation: { id: "conversation-A", ticketId: ${kind === "ticket" ? '"A"' : "null"}, entries: [], turn: { id: "turn-A", state: "completed" } } });
+      await sending; await turn(); assert.equal(draft(), "repeat"); assert.equal(pins()[0].id, "new.ts"); assert.equal(cleared, 1); dispose();
+    `);
+    },
+  );
+
+  test.each([
+    [["ticket failed", ""], "ticket failed"],
+    [["", "conversation failed"], "conversation failed"],
+    [["ticket failed", "conversation failed"], "ticket failed"],
+    [["", ""], ""],
+  ])("sync errors follow all active queries: %j", (errors, expected) => {
+    withRoot(() => {
+      const [first, setFirst] = createSignal(errors[0] ?? "");
+      const [second, setSecond] = createSignal(errors[1] ?? "");
+      const queries = [{ error: first }, { error: second }];
+      expect(desktopQueryError(queries)).toBe(expected);
+      setFirst("");
+      flush();
+      expect(desktopQueryError(queries)).toBe(errors[1] ?? "");
+      setSecond("");
+      flush();
+      expect(desktopQueryError(queries)).toBe("");
+    });
+  });
   test("conversation-state scopes, provisional messages, streams, and cleanup", () => {
     withRoot(() => {
       const [project, setProject] = createSignal<string | undefined>("p1");
@@ -81,7 +276,8 @@ describe("desktop state", () => {
       expect(state.provisionalUserMessages()[0]?.state).toBe("failed");
 
       const ac = new AbortController();
-      const detach = state.trackStream(ac, () => "turn-1");
+      const stream = state.trackStream(ac, scope);
+      stream.admit("turn-1");
       state.publishProvisional(scope, "turn-1", "Draft");
       state.publishProgress(scope, "turn-1", { phase: "searching", completedLookups: 2 });
       expect([
@@ -96,7 +292,7 @@ describe("desktop state", () => {
         undefined,
         undefined,
       ]);
-      detach();
+      stream.detach();
       setProject("p2");
       flush();
       expect(scopeKey()).toBe("assistant:p2:t1:original");

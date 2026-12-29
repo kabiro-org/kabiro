@@ -19,6 +19,7 @@ import {
   changeStatusLabel,
 } from "./chat-primitives";
 import { openProposalEntry, proposalTicketID } from "./companion-shared";
+import { conversationCommandTarget } from "./conversation-commands";
 import {
   type DesktopShellContextValue,
   isRunningProjectChange,
@@ -392,9 +393,10 @@ export function AssistantThread(p: {
                           msg().commandId,
                         );
                         bumpScroll();
+                        const target = conversationCommandTarget(s, s.assistantTicketID());
                         void (isBuild()
-                          ? s.commands.coding.sendBuildText(text)
-                          : s.commands.conversation.sendProjectMessage(text));
+                          ? s.commands.coding.sendBuildText(target, text)
+                          : s.commands.conversation.sendProjectMessage(target, text));
                       }}
                     >
                       {t("common.retry")}
