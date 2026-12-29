@@ -43,7 +43,7 @@ export const skillRevisionInput = z.object({
   content: skillContentInput,
 });
 export type SkillRevision = z.infer<typeof skillRevisionInput>;
-export const skillScopeInput = z.enum(["system", "project", "personal"]);
+const skillScopeInput = z.enum(["system", "project", "personal"]);
 export type SkillScope = z.infer<typeof skillScopeInput>;
 export type LibraryCapabilities = { canManageSystem: boolean; canManageProject: boolean };
 

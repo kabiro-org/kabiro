@@ -4,7 +4,6 @@ export {
   type ModelUsageSink,
   mergeUsageCounters,
   prepareOpenCodeUsage,
-  pruneUsageOperations,
   recordedModelUsage,
   recordRelayUsage,
 } from "./journal";
