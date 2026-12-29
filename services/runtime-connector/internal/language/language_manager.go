@@ -225,8 +225,7 @@ func NewManager(ctx context.Context, a protocol.Assignment) *Manager {
 }
 
 func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, workspaceID string) {
-	ch, ok := m.assignment.Channel("ide")
-	if _, supported := languageSpecs[lang]; !ok || ch.Kind != "ide" || !supported || !protocol.IdentityPattern.MatchString(workspaceID) {
+	if _, supported := languageSpecs[lang]; !m.assignment.Interactive || !supported || !protocol.IdentityPattern.MatchString(workspaceID) {
 		http.Error(w, "Language tools are unavailable for this Workspace.", http.StatusForbidden)
 		return
 	}

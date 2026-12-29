@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,4 +89,16 @@ func TestLanguageFramingURIsInitConfigBackpressureAndNativeCommand(t *testing.T)
 	pyCmd, pyErr := nativeLanguageCommand(t.Context(), a, toolsRoot, bunRoot, "python")
 	testutil.Must(t, pyErr)
 	testutil.Check(t, reflect.DeepEqual(cmd.Args, []string{bunPath, "--config=/dev/null", "--no-env-file", "--no-install", script, "--stdio"}) && reflect.DeepEqual(pyCmd.Args, []string{pyBin, "--stdio"}) && !strings.Contains(strings.Join(cmd.Env, "\n"), "NODE_OPTIONS=") && badLang != nil, "cmd")
+
+	// ServeWebSocket gates on Interactive (not removed "ide" channel): non-interactive -> 403, interactive -> passes auth gate (503 without bundled tools).
+	for _, tc := range []struct {
+		interactive bool
+		wantStatus  int
+	}{{false, http.StatusForbidden}, {true, http.StatusServiceUnavailable}} {
+		la := testutil.ValidAssignment()
+		la.Interactive, la.WorkspaceFolder = tc.interactive, t.TempDir()
+		rec := httptest.NewRecorder()
+		NewManager(t.Context(), la).ServeWebSocket(rec, httptest.NewRequest(http.MethodGet, "/lsp", nil), "typescript", wsID)
+		testutil.Check(t, rec.Code == tc.wantStatus, tc, rec.Code)
+	}
 }

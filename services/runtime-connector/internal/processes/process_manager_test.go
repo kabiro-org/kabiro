@@ -86,6 +86,12 @@ func TestProcessLifecycleSupervisionDiagnosticsAndOutput(t *testing.T) {
 	md.processes["app"].recent.Data = []byte("\x1b[31merror: APP_SECRET=owned-plain-secret\x1b[0m\n")
 	msg := md.StartupFailure(ad).Error()
 	testutil.Check(t, strings.Contains(msg, "[REDACTED]") && !strings.Contains(msg, "owned-plain-secret"), msg)
+	// Interactive workspace app crashes must never fail Workspace startup.
+	ai := testutil.ValidAssignment()
+	ai.Interactive, ai.Processes = true, []protocol.Process{{Name: "app"}}
+	mi := NewManager(t.Context(), ai)
+	mi.processes["app"].state, mi.processes["app"].exitCode = "failed", &c1
+	testutil.Check(t, mi.StartupFailure(ai) == nil, "interactive app crash must not be fatal")
 
 	dir, falseVal := t.TempDir(), false
 	al := testutil.ValidAssignment()

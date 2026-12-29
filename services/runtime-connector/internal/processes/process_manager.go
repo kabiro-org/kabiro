@@ -149,6 +149,9 @@ func (m *Manager) StartupFailure(a protocol.Assignment) error {
 	order := slices.Clone(m.order)
 	m.mutex.Unlock()
 	for _, name := range order {
+		if a.Interactive && !m.failureIsFatal(name) {
+			continue
+		}
 		m.mutex.Lock()
 		p := m.processes[name]
 		if p == nil || p.state != "failed" {
