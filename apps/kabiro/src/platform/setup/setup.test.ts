@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseSubstrateProjectTemplate } from "../../coding/runtime/substrate-template";
+import { parseSystemContract, SYSTEM_CONTRACT_PATH } from "#domain/system-contract";
 import {
   requiredConfiguration,
   SetupConfigurationError,
@@ -9,59 +9,62 @@ import {
 } from "./configuration";
 import { nativeStarterImages, starterFiles } from "./starter";
 
-const tplPath = ".kabiro/actor-template.json";
 const wfPath = ".forgejo/workflows/kabiro-verification.yml";
 const [dA, dB] = ["a".repeat(64), "b".repeat(64)];
 
-const tpl = (envVal?: string) =>
+const sysJson = (envVal?: string) =>
   JSON.stringify({
-    containers: [
+    version: 1,
+    runtime: {
+      containers: [
+        {
+          name: "work",
+          image: `registry.example.test/work@sha256:${dA}`,
+          env: [
+            envVal !== undefined
+              ? { name: "APP_VALUE", value: envVal }
+              : { name: "DATABASE_URL", value: "postgres://postgres/project" },
+          ],
+          volumeMounts: [{ name: "source", mountPath: "/workspaces/project" }],
+        },
+        {
+          name: "postgres",
+          image: `registry.example.test/postgres@sha256:${dB}`,
+          command: ["/usr/local/bin/docker-entrypoint.sh", "postgres"],
+          env: [{ name: "PGDATA", value: "/data/pgdata" }],
+          volumeMounts: [{ name: "database", mountPath: "/data" }],
+        },
+      ],
+      volumes: [
+        { name: "source", durableDir: {} },
+        { name: "database", durableDir: {} },
+      ],
+    },
+    primaryApp: "web",
+    apps: [
       {
-        name: "work",
-        image: `registry.example.test/work@sha256:${dA}`,
-        env: [
-          envVal !== undefined
-            ? { name: "APP_VALUE", value: envVal }
-            : { name: "DATABASE_URL", value: "postgres://postgres/project" },
-        ],
-        volumeMounts: [{ name: "source", mountPath: "/workspaces/project" }],
+        id: "web",
+        label: "Web",
+        command: ["bun", "run", "dev"],
+        port: 3000,
+        healthPath: "/health",
       },
-      {
-        name: "postgres",
-        image: `registry.example.test/postgres@sha256:${dB}`,
-        command: ["/usr/local/bin/docker-entrypoint.sh", "postgres"],
-        env: [{ name: "PGDATA", value: "/data/pgdata" }],
-        volumeMounts: [{ name: "database", mountPath: "/data" }],
-      },
-    ],
-    volumes: [
-      { name: "source", durableDir: {} },
-      { name: "database", durableDir: {} },
     ],
   });
-
-const sysJson = JSON.stringify({
-  version: 1,
-  primaryApp: "web",
-  apps: [
-    { id: "web", label: "Web", command: ["bun", "run", "dev"], port: 3000, healthPath: "/health" },
-  ],
-});
 const wfYaml =
   "on: pull_request\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - run: bun test\n";
 const validFiles = () => [
-  { path: tplPath, content: tpl() },
-  { path: ".kabiro/system.json", content: sysJson },
+  { path: SYSTEM_CONTRACT_PATH, content: sysJson() },
   { path: wfPath, content: wfYaml },
 ];
 
 describe("deterministic setup configuration and starter templates", () => {
-  test("validates factory files, actor template bounds, adoption batch, and repo scan", async () => {
+  test("validates factory files, system runtime bounds, adoption batch, and repo scan", async () => {
     expect(() => validateConfiguration(validFiles())).not.toThrow();
     expect(() =>
-      validateConfiguration([{ path: tplPath, content: tpl(`$\u007BSECRET}`) }]),
+      validateConfiguration([{ path: SYSTEM_CONTRACT_PATH, content: sysJson(`$\u007BSECRET}`) }]),
     ).toThrow("interpolation is not supported");
-    expect(() => validateConfiguration([{ path: ".kabiro/system.json", content: "{}" }])).toThrow();
+    expect(() => validateConfiguration([{ path: SYSTEM_CONTRACT_PATH, content: "{}" }])).toThrow();
     expect(() =>
       validateConfiguration([{ path: wfPath, content: wfYaml.replace("pull_request", "push") }]),
     ).toThrow(SetupConfigurationError);
@@ -81,11 +84,11 @@ describe("deterministic setup configuration and starter templates", () => {
     const badBatch = validateAdoptionFiles([
       first,
       first,
-      { path: ".kabiro/system.json", content: "bad" },
+      { path: wfPath, content: "on: push\njobs: {}\n" },
     ]);
     expect([badBatch.valid, badBatch.errors.map((e) => e.path)]).toEqual([
       false,
-      [tplPath, ".kabiro/system.json"],
+      [SYSTEM_CONTRACT_PATH, wfPath],
     ]);
 
     const scan = scanRepositoryAdoption([
@@ -105,7 +108,7 @@ describe("deterministic setup configuration and starter templates", () => {
     expect(scanRepositoryAdoption(requiredConfiguration).ready).toBe(true);
   });
 
-  test("validates starter images and parses generated actor template", async () => {
+  test("validates starter images and parses generated system contract with runtime", async () => {
     const images = {
       platform: "linux/arm64" as const,
       development: `r/dev@sha256:${dA}`,
@@ -115,8 +118,9 @@ describe("deterministic setup configuration and starter templates", () => {
     expect(() => nativeStarterImages("linux/amd64", images)).toThrow("do not match");
     expect(() => nativeStarterImages("linux/arm64", undefined)).toThrow("KABIRO_STARTER_IMAGES");
     const sFiles = await starterFiles({ platform: "linux/arm64", images });
-    const tplFile = sFiles.find((f) => f.path === tplPath);
-    if (!tplFile) throw new Error("Expected starter actor template");
-    expect(() => parseSubstrateProjectTemplate(tplFile.content)).not.toThrow();
+    const sysFile = sFiles.find((f) => f.path === SYSTEM_CONTRACT_PATH);
+    if (!sysFile) throw new Error("Expected starter .kabiro/system.json");
+    const parsed = parseSystemContract(sysFile.content);
+    expect(parsed.runtime?.containers.map((c) => c.name)).toEqual(["work", "postgres"]);
   });
 });

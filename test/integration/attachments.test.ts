@@ -10,6 +10,7 @@ import {
   prepareBuildRunIn,
   prepareReviewRun,
 } from "../../apps/kabiro/src/agents/agent/prepare-run";
+import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import { createAttachmentRoutes } from "../../apps/kabiro/src/planning/attachments/routes";
@@ -198,11 +199,11 @@ test(
         f.changeID,
         f.userID,
         { kind: "change-start" },
-        { model: buildModelID },
+        { model: (tx, ctx) => createModelsController(database).resolveRole("build", tx, ctx) },
       );
       const [commit, reviewID] = [h.sha("d"), uid()];
       await sql`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', updated_at=now() WHERE id=${f.changeID}`;
-      await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,state,summary,completed_at,review_id,review_state) VALUES(${uid()},${f.changeID},${commit},1,${f.userID},'succeeded','Owned exact CI',now(),${reviewID},'pending')`;
+      await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,completed_at,review_id,review_state) VALUES(${uid()},${f.changeID},${commit},1,${f.userID},now(),${reviewID},'pending')`;
       const review = createVisualReviewController(database);
       const jpeg = new Uint8Array(Buffer.from(ownedBrowserJPEG, "base64"));
       const orig = memoryPrivateObjects();
@@ -261,7 +262,9 @@ test(
               f.changeID,
               f.userID,
               { kind: "change-prompt", commandId, text },
-              { model: buildModelID },
+              {
+                model: (tx, ctx) => createModelsController(database).resolveRole("build", tx, ctx),
+              },
             );
             activeRuns.start(prepared.run);
             return prepared.run.id;

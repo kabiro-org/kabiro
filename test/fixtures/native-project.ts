@@ -8,7 +8,7 @@ import template from "./native-project/actor-template.json";
 
 const content = `${JSON.stringify(template, null, 2)}\n`;
 export const nativeProjectTemplate = {
-  path: ".kabiro/actor-template.json",
+  path: ".kabiro/system.json",
   content,
   sha256: createHash("sha256").update(content).digest("hex"),
 };

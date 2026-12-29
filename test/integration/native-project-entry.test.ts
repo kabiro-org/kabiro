@@ -96,11 +96,19 @@ test(
             projectTemplate: nativeProjectTemplate,
           });
         const spec = buildSpec(await readEnvIntent());
-        await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,actor_uid,spec,created_by)
-        VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${sha("a")},'starting',${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${workspaceID.replaceAll("-", "")}`},${actorUID},${spec}::text::jsonb,${f.userID})
-        ON CONFLICT (id) DO UPDATE SET state='starting', actor_uid=EXCLUDED.actor_uid, spec=EXCLUDED.spec, updated_at=now()`;
+        await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,atespace,actor_name,actor_uid,spec,created_by)
+        VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${sha("a")},${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${workspaceID.replaceAll("-", "")}`},${actorUID},${spec}::text::jsonb,${f.userID})
+        ON CONFLICT (id) DO UPDATE SET actor_uid=EXCLUDED.actor_uid, spec=EXCLUDED.spec, updated_at=now()`;
 
-        const endpoint = createRuntimeBootstrapEndpoint(f.database, secrets, secret);
+        const endpoint = createRuntimeBootstrapEndpoint(
+          f.database,
+          secrets,
+          secret,
+          buildInstallConfig(f.config, {
+            tokenFile: "/unused/owner-token",
+            workerSelector: { pool: "owned" },
+          }),
+        );
         const call = (overrides: Record<string, string | null> = {}, method = "GET") => {
           const headers = new Headers({
             authorization: `Bearer ${runtimeProjectEntryToken(secret, f.projectID, "work")}`,
@@ -150,9 +158,7 @@ test(
         expect((await call()).status).toBe(503);
         stored.set(secretKey, orig);
 
-        await sql`UPDATE kabiro.workspace SET state='stopped' WHERE id=${workspaceID}`;
-        expect((await call()).status).toBe(404);
-        await sql`UPDATE kabiro.workspace SET state='starting', spec=spec - 'projectTemplate' WHERE id=${workspaceID}`;
+        await sql`UPDATE kabiro.workspace SET spec=spec - 'projectTemplate' WHERE id=${workspaceID}`;
         expect((await call()).status).toBe(403);
 
         await environments.save(f.projectID, f.userID, "development", {
@@ -168,7 +174,7 @@ test(
 
         const actor2 = uid();
         const spec2 = buildSpec(await readEnvIntent());
-        await sql`UPDATE kabiro.workspace SET state='starting', actor_uid=${actor2}, spec=${spec2}::text::jsonb WHERE id=${workspaceID}`;
+        await sql`UPDATE kabiro.workspace SET actor_uid=${actor2}, spec=${spec2}::text::jsonb WHERE id=${workspaceID}`;
         const blocked = await call({ "X-Kabiro-Runtime-Actor-UID": actor2 });
         expect([blocked.status, (await blocked.text()).includes("never-admit")]).toEqual([
           403,
@@ -246,7 +252,6 @@ test(
         };
         if (!activeRuns.start(turn)) throw new Error("Active browser run conflict");
         await f.execution(rpc).start(f.userID);
-        await sql`UPDATE kabiro.workspace SET state='ready', ready_at=now() WHERE id=${f.attemptID}`;
         await sql`UPDATE kabiro.ticket SET opencode_session_id=${agentSessionID}, delivery_state='building', updated_at=now() WHERE id=${f.changeID}`;
         f.hub.hasAppChannel = (_attempt, name) => name === "app";
         f.hub.parentOperation = async (_attempt, op) => {
@@ -264,13 +269,14 @@ test(
           };
         };
         const webm = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
+        const control = createSubstrateControl(rpc);
         const native = createSubstrateBrowsers(
           f.database,
           f.hub,
           "owned-browser-secret",
           installation,
           {
-            call: createSubstrateControl(rpc),
+            call: control,
             browser: {
               image: `registry.test/browser@sha256:${"b".repeat(64)}`,
               routerURL: "wss://atenet-router.ate-system.svc",
@@ -309,12 +315,14 @@ test(
         if (!auth) throw new Error("Browser auth unavailable");
         calls.length = 0;
 
-        const before = await activeSandboxesIn(f.database.db, f.projectID);
+        const before = await activeSandboxesIn(f.database.db, f.projectID, control);
         const open = () =>
           controller.call(auth.session, { name: "browser_open", arguments: { app: "app" } });
         try {
           expect((await open()).structuredContent?.headCommit).toBe(sha("a"));
           expect(calls.filter((c) => c.method.startsWith("Create")).map((c) => c.method)).toEqual([
+            "CreateAtespace",
+            "CreateAtespaceAccessPolicy",
             "CreateActorTemplate",
             "CreateActor",
             "CreateActorEgressPolicy",
@@ -366,7 +374,7 @@ test(
           expect([
             [...actors.values()].find((a) => isBrowser(a.metadata.name)),
             [...templates.values()].find((t) => isBrowser(t.metadata.name)),
-            await activeSandboxesIn(f.database.db, f.projectID),
+            await activeSandboxesIn(f.database.db, f.projectID, control),
           ]).toEqual([undefined, undefined, before]);
         } finally {
           await controller.closeTurn(turn.id);

@@ -8,8 +8,6 @@ import {
   inArray,
   isNotNull,
   isNull,
-  ne,
-  notInArray,
   or,
 } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
@@ -28,7 +26,9 @@ import {
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { nativeLifecycleWindowMS, runtimeProjectEntryToken } from "#domain/runtime";
 import {
+  defaultSystemRuntime,
   parseSystemContract,
+  SYSTEM_CONTRACT_PATH,
   type SystemContract,
   SystemContractError,
 } from "#domain/system-contract";
@@ -51,7 +51,6 @@ import { withRuntimeSingleflight } from "../../shared/singleflight";
 import {
   createActorLifecycle,
   selectWorkspace,
-  toRuntimeAttempt,
   WORKSPACE_COLUMNS,
   type WorkspaceActorRow,
 } from "./actor-lifecycle";
@@ -81,11 +80,6 @@ type Database = ReturnType<typeof createDatabase>;
 type ForgeClient = ReturnType<typeof createForgejoClient>;
 type ProjectEnvironments = typeof project.$inferSelect.environments;
 
-const PHASE_STATE: Record<string, "ready" | "failed"> = {
-  ready: "ready",
-  failed: "failed",
-  stopped: "failed",
-};
 const projectAtespaceName = (projectID: string) => `proj-${projectID.replaceAll("-", "")}`;
 const freshActorName = (id: string) =>
   `ws-${id.slice(0, 8)}-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
@@ -102,11 +96,8 @@ const INVENTORY_COLUMNS = {
   revision: workspace.revision,
   runtimeKind: workspace.kind,
   currentStaging: expression<boolean>`COALESCE(${project.stagingWorkspaceId} = ${workspace.id}, false)`,
-  state: workspace.state,
-  failure: workspace.failure,
   createdAt: workspace.createdAt,
   updatedAt: workspace.updatedAt,
-  readyAt: workspace.readyAt,
 };
 
 const normalizeAttempt = (row: Record<string, unknown>): RuntimeAttempt =>
@@ -121,7 +112,6 @@ async function loadProject(db: DbExecutor, projectID: string) {
     .select({
       repository: project.repositoryUrl,
       branch: project.defaultBranch,
-      actorTemplatePath: project.actorTemplatePath,
       environments: project.environments,
       stagingWorkspaceId: project.stagingWorkspaceId,
     })
@@ -191,7 +181,6 @@ export async function ensureWorkspaceRecord(
         ticketId: meta.approved?.ticketID ?? null,
         branch: meta.approved?.branch ?? meta.proj.branch,
         revision: rev,
-        state: "stopped",
         atespace: projectAtespaceName(meta.projectID),
         actorName: freshActorName(workspaceID),
         createdBy: userID,
@@ -215,20 +204,17 @@ function createProjectRepositoryReader(forge: ForgeClient) {
     }
   }
   const readContractOpt = async (url: string, rev: string) => {
-    const content = await readFile(url, rev, ".kabiro/system.json");
+    const content = await readFile(url, rev, SYSTEM_CONTRACT_PATH);
     return content === null ? null : parseSystemContract(content);
   };
   return {
-    async readWorkspaceConfiguration(repositoryURL: string, revision: string, path: string) {
-      const [systemContract, content] = await Promise.all([
-        readContractOpt(repositoryURL, revision),
-        readFile(repositoryURL, revision, path),
-      ]);
-      return { systemContract, actorTemplate: content === null ? null : { path, content } };
-    },
+    readWorkspaceConfiguration: readContractOpt,
     async readContract(repositoryURL: string, revision: string) {
       const contract = await readContractOpt(repositoryURL, revision);
-      if (!contract) throw new SystemContractError(".kabiro/system.json is required for Staging");
+      if (!contract?.apps.length)
+        throw new SystemContractError(
+          `${SYSTEM_CONTRACT_PATH} with at least one app is required for Staging`,
+        );
       return contract;
     },
   };
@@ -263,7 +249,8 @@ async function resolveVerificationJobHandle(
         eq(verification.id, verificationID),
         eq(verification.actionRunId, row.runID),
         eq(verification.commitSha, row.commit),
-        inArray(verification.state, ["pending", "runner-starting", "running"]),
+        isNull(verification.cancelledAt),
+        isNull(verification.completedAt),
       ),
     )
     .returning({ handle: verification.runnerJobHandle });
@@ -329,11 +316,10 @@ async function loadEphemeralScopeIn(
           .select({
             projectID: ticketTable.projectId,
             repository: project.repositoryUrl,
-            actorTemplatePath: project.actorTemplatePath,
             environments: project.environments,
             revision: verification.commitSha,
             ticketID: verification.ticketId,
-            active: expression<boolean>`${ticketTable.trashedAt} IS NULL AND ${verification.state} IN ('pending', 'runner-starting', 'running')`,
+            active: expression<boolean>`${ticketTable.trashedAt} IS NULL AND ${verification.cancelledAt} IS NULL AND ${verification.completedAt} IS NULL AND ${ticketTable.headSha} = ${verification.commitSha}`,
           })
           .from(verification)
           .innerJoin(ticketTable, eq(ticketTable.id, verification.ticketId))
@@ -343,7 +329,6 @@ async function loadEphemeralScopeIn(
           .select({
             projectID: projectRelease.projectId,
             repository: project.repositoryUrl,
-            actorTemplatePath: project.actorTemplatePath,
             environments: project.environments,
             revision: projectRelease.commitSha,
             ticketID: expression<null>`NULL`,
@@ -469,11 +454,7 @@ export function createRuntimeController(
     spec: WorkspaceSpec & { projectTemplate: { path: string; content: string } };
   } =>
     Boolean(
-      prior?.actorUID !== null &&
-        prior?.state !== "failed" &&
-        prior?.state !== "stopped" &&
-        prior?.revision === revision &&
-        prior?.spec?.projectTemplate,
+      prior?.actorUID !== null && prior?.revision === revision && prior?.spec?.projectTemplate,
     );
 
   async function readFreshConfiguration(
@@ -481,16 +462,17 @@ export function createRuntimeController(
     repository: string,
     branch: string,
     revision: string,
-    tplPath: string,
   ) {
     if (!readConfiguration)
       throw new Error("Native execution requires the normal exact-revision Project reader");
-    const cfg = await readConfiguration(repository, revision, tplPath);
-    if (cfg.actorTemplate || kind !== "personal") return { revision, cfg };
+    const contract = await readConfiguration(repository, revision);
+    if (contract?.runtime || kind !== "personal") return { revision, contract };
     const latestRev = await resolveRepositoryRevision(repository, branch).catch(() => null);
-    if (!latestRev || latestRev === revision) return { revision, cfg };
-    const latestCfg = await readConfiguration(repository, latestRev, tplPath).catch(() => null);
-    return latestCfg?.actorTemplate ? { revision: latestRev, cfg: latestCfg } : { revision, cfg };
+    if (!latestRev || latestRev === revision) return { revision, contract };
+    const latestContract = await readConfiguration(repository, latestRev).catch(() => null);
+    return latestContract?.runtime
+      ? { revision: latestRev, contract: latestContract }
+      : { revision, contract };
   }
 
   async function resolveTemplateAndContract(p: {
@@ -498,7 +480,7 @@ export function createRuntimeController(
     repository: string;
     branch: string;
     revision: string;
-    tplPath: string;
+    workloadImage: string;
     prior?: WorkspaceActorRow | null | undefined;
   }) {
     if (canReusePriorSpec(p.prior, p.revision))
@@ -507,25 +489,23 @@ export function createRuntimeController(
         projectTemplate: p.prior.spec.projectTemplate,
         contract: (p.prior.spec.systemContract as SystemContract | null) ?? null,
       };
-    const { revision, cfg } = await readFreshConfiguration(
+    const { revision, contract: rawContract } = await readFreshConfiguration(
       p.kind,
       p.repository,
       p.branch,
       p.revision,
-      p.tplPath,
     );
     const isDev = p.kind === "personal" || p.kind === "ticket";
-    if (!cfg.actorTemplate)
-      throw isDev
-        ? new CommandError("invalid", `Saved ${p.tplPath} is required for Workspace Start`)
-        : new Error(`Saved ${p.tplPath} is required for native execution`);
     const contract =
       p.kind === "staging"
         ? ((await readContract?.(p.repository, p.revision)) ?? null)
         : isDev
-          ? cfg.systemContract
+          ? rawContract
           : null;
-    return { revision, projectTemplate: cfg.actorTemplate, contract };
+    const runtime =
+      contract?.runtime ?? rawContract?.runtime ?? defaultSystemRuntime(p.workloadImage);
+    const projectTemplate = { path: SYSTEM_CONTRACT_PATH, content: JSON.stringify(runtime) };
+    return { revision, projectTemplate, contract };
   }
 
   async function provisionActor(
@@ -540,7 +520,6 @@ export function createRuntimeController(
       repository: string;
       branch: string;
       revision: string;
-      actorTemplatePath: string;
       environments: ProjectEnvironments | undefined;
       prior?: WorkspaceActorRow | null | undefined;
       currentStaging?: boolean | undefined;
@@ -557,17 +536,16 @@ export function createRuntimeController(
       applyTier: p.kind !== "publication",
       ...(isStaging ? { kind: "preview" as const } : {}),
     });
-    const tplPath = p.prior?.spec?.projectTemplate?.path ?? p.actorTemplatePath;
     const { revision, projectTemplate, contract } = await resolveTemplateAndContract({
       kind: p.kind,
       repository: p.repository,
       branch: p.branch,
       revision: p.revision,
-      tplPath,
+      workloadImage: effectiveInstall.workloadImage,
       prior: p.prior,
     });
     const nativeProject = readStoredProjectTemplate(projectTemplate, {
-      expectedPath: tplPath,
+      expectedPath: SYSTEM_CONTRACT_PATH,
       ...(isDev ? { errorCode: "invalid" as const } : {}),
     });
     const atespace = projectAtespaceName(p.projectID);
@@ -591,28 +569,18 @@ export function createRuntimeController(
     const mutable = {
       branch: p.branch,
       revision,
-      state: "starting" as const,
-      failure: null,
       declaredApps: contract?.apps.map((a) => declaredAppName(a.id, contract.primaryApp)) ?? [],
       actorName: freshActorName(p.id),
       actorUid: null,
       spec: {
-        connectorURL: effectiveInstall.connectorURL,
-        ...(effectiveInstall.publicOrigin ? { publicOrigin: effectiveInstall.publicOrigin } : {}),
-        egressHosts: effectiveInstall.egressHosts,
-        ...(effectiveInstall.openRegistryEgress !== undefined
-          ? { openRegistryEgress: effectiveInstall.openRegistryEgress }
-          : {}),
-        workerSelector: effectiveInstall.workerSelector,
         environment: resolveEnvironmentSpec(p.environments, p.prior?.spec?.environment, envScope),
         projectTemplate: { path: projectTemplate.path, content: projectTemplate.content },
         systemContract: (contract as Record<string, unknown> | null) ?? null,
       } satisfies WorkspaceSpec,
-      readyAt: null,
       updatedAt: expression`now()`,
     };
     const row = await database.db.transaction(async (tx) => {
-      await admitComputeIn(tx, p.projectID);
+      await admitComputeIn(tx, p.projectID, editor);
       if (p.beforeUpsert) await p.beforeUpsert(tx);
       const [saved] = await tx
         .insert(workspace)
@@ -633,11 +601,18 @@ export function createRuntimeController(
       if (!saved) throw new CommandError("not-found", "Workspace not found");
       return saved;
     });
-    return actors.ensureRunningRow(db, row, template, true, Boolean(p.currentStaging));
+    return actors.ensureRunningRow(
+      db,
+      row,
+      template,
+      true,
+      Boolean(p.currentStaging),
+      effectiveInstall,
+    );
   }
 
   async function checkReusableWorkspace(
-    db: DbExecutor,
+    _db: DbExecutor,
     existing: WorkspaceActorRow | null,
     input: {
       projectID: string;
@@ -670,25 +645,18 @@ export function createRuntimeController(
     });
 
     let crashed = false;
-    if (
-      !input.sourceOnly &&
-      existing?.actorUID &&
-      existing.state !== "stopped" &&
-      existing.state !== "failed" &&
-      !hub.connected(existing.id)
-    ) {
-      const observed = await actors.observe(db, existing).catch(() => null);
+    if (!input.sourceOnly && existing?.actorUID && !hub.connected(existing.id)) {
+      const observed = await actors.readActor(existing);
       if (observed?.status.state === "ACTOR_STATE_CRASHED") {
-        await actors.recordCrash(db, existing, observed);
         crashed = true;
       }
     }
-    const replace =
-      !input.sourceOnly && Boolean(existing?.actorUID) && (existing?.state === "failed" || crashed);
-    if (existing && replace) await actors.stopIn(db, existing, true);
-    return existing && existing.actorUID !== null && existing.state !== "stopped" && !replace
-      ? existing
-      : null;
+    if (!input.sourceOnly && crashed)
+      throw new CommandError(
+        "unavailable",
+        "The original native Actor crashed. Its workspace files remain preserved.",
+      );
+    return existing && existing.actorUID !== null ? existing : null;
   }
 
   async function provisionDevelopmentRow(
@@ -725,7 +693,6 @@ export function createRuntimeController(
       repository: proj.repository,
       branch,
       revision,
-      actorTemplatePath: proj.actorTemplatePath,
       environments: proj.environments,
       prior: existing,
       beforeUpsert: ticketID ? (tx) => assertUntrashedTicketIn(tx, ticketID) : undefined,
@@ -761,10 +728,7 @@ export function createRuntimeController(
       if (!scope) return null;
       await beforeStart?.();
       const existing = await selectWorkspace(db, ownerID);
-      if (existing?.actorUID && (existing.state === "starting" || existing.state === "ready"))
-        return actors.ensureRunningRow(db, existing);
-      if (existing?.actorUID && existing.state === "failed")
-        await actors.stopIn(db, existing, true);
+      if (existing?.actorUID) return actors.ensureRunningRow(db, existing);
       return provisionActor(db, {
         id: ownerID,
         projectID: scope.projectID,
@@ -774,14 +738,9 @@ export function createRuntimeController(
         repository: scope.repository,
         branch: scope.revision,
         revision: scope.revision,
-        actorTemplatePath: scope.actorTemplatePath,
         environments: scope.environments,
         afterUpsert: async (tx) => {
           if (kind === "verification") {
-            await tx
-              .update(verification)
-              .set({ state: "runner-starting", updatedAt: expression`now()` })
-              .where(and(eq(verification.id, ownerID), eq(verification.state, "pending")));
             if (scope.ticketID) await notifyChangeById(tx, scope.ticketID);
           } else {
             await notifyInvalidation(tx, [
@@ -809,60 +768,42 @@ export function createRuntimeController(
   async function requireReadyDevelopmentWorkspace(workspaceID: string) {
     const [ws] = await database.db
       .select({
-        ready: expression<boolean>`${workspace.state} = 'ready'`,
+        id: workspace.id,
         development: expression<boolean>`${workspace.kind} IN ('personal', 'ticket')`,
         spec: workspace.spec,
       })
       .from(workspace)
       .where(eq(workspace.id, workspaceID));
-    if (!ws?.ready || !ws.development) throw new Error("Development Workspace is not ready");
+    if (!ws?.development || !hub.connected(ws.id))
+      throw new Error("Development Workspace connector is not connected");
     return ws;
   }
 
   async function readProcessOutput(workspaceID: string) {
     const [ws] = await database.db
-      .select({ state: workspace.state })
+      .select({ id: workspace.id })
       .from(workspace)
       .where(eq(workspace.id, workspaceID));
     if (!ws) throw new CommandError("not-found", "Runtime Attempt not found");
-    if (!["starting", "ready"].includes(ws.state))
-      return { processes: [{ name: "app", state: ws.state, output: "" }] };
     const processes = hub.processes(workspaceID);
     return {
-      processes: processes.length
-        ? processes
-        : [{ name: "app", state: ws.state === "ready" ? "running" : "starting", output: "" }],
+      processes: processes.length ? processes : [],
     };
   }
 
   return {
     async recover() {
-      let observing = false;
       return () => {
-        if (observing) return;
-        observing = true;
         void (async () => {
           const rows = await database.db
             .select(WORKSPACE_COLUMNS)
             .from(workspace)
-            .where(
-              or(
-                inArray(workspace.state, ["starting", "ready", "paused"]),
-                and(
-                  ne(workspace.kind, "staging"),
-                  eq(workspace.state, "failed"),
-                  isNull(workspace.readyAt),
-                  isNotNull(workspace.failure),
-                ),
-              ),
-            )
+            .where(isNotNull(workspace.actorUid))
             .orderBy(asc(workspace.createdAt), asc(workspace.id));
           await runBounded(rows, 8, async (row) => {
             try {
-              await actors.lockOwner(row.id, async (db) => {
-                const fresh = await selectWorkspace(db, row.id);
-                if (fresh) await actors.recoverRow(db, fresh);
-              });
+              const actor = await actors.readActor(row);
+              if (actor?.status.state === "ACTOR_STATE_RUNNING") actors.attach(row, actor);
             } catch (cause) {
               if (row.kind === "staging" || !(cause instanceof CommandError))
                 reportFailure("Native runtime recovery skipped a workspace")(cause);
@@ -950,10 +891,7 @@ export function createRuntimeController(
       const workspaceID = initialProj.stagingWorkspaceId ?? substrateStagingOwner(projectID);
       return actors.lockOwner(workspaceID, async (db) => {
         const cur = await selectWorkspace(db, workspaceID);
-        if (cur && cur.state === "paused" && cur.actorUID !== null)
-          return actors.ensureRunningRow(db, cur, undefined, true, true);
-        if (cur && (cur.state === "ready" || (cur.state === "starting" && cur.actorUID !== null)))
-          return toRuntimeAttempt(cur, undefined, true);
+        if (cur?.actorUID) return actors.ensureRunningRow(db, cur, undefined, true, true);
         const proj = await loadProject(db, projectID);
         return provisionActor(db, {
           id: workspaceID,
@@ -965,7 +903,6 @@ export function createRuntimeController(
           revision:
             stagingOpts?.revision ??
             (await resolveRepositoryRevision(proj.repository, proj.branch)),
-          actorTemplatePath: proj.actorTemplatePath,
           environments: proj.environments,
           currentStaging: true,
           afterUpsert: async (tx) => {
@@ -1007,9 +944,7 @@ export function createRuntimeController(
           .where(
             and(
               eq(workspace.id, workspaceID),
-              isNotNull(workspace.readyAt),
               isNotNull(workspace.actorUid),
-              inArray(workspace.state, ["paused", "starting", "ready"]),
               or(
                 eq(workspace.kind, "personal"),
                 and(eq(workspace.kind, "ticket"), isNotNull(ticketTable.id)),
@@ -1028,7 +963,7 @@ export function createRuntimeController(
     ) =>
       actors.lockOwner(id, async (db) => {
         const row = await selectWorkspace(db, id);
-        return row && row.state !== "stopped" ? actors.ensureRunningRow(db, row, template) : null;
+        return row ? actors.ensureRunningRow(db, row, template) : null;
       }),
     async pauseWorkspace(userID: string, workspaceID: string) {
       await workspaceWriteAuthorityIn(database.db, workspaceID, userID);
@@ -1058,61 +993,58 @@ export function createRuntimeController(
       }
       const stopped = await actors.lockOwner(workspaceID, async (db) => {
         const row = await selectWorkspace(db, workspaceID);
-        return row
-          ? toRuntimeAttempt(await actors.stopIn(db, row), {
-              engine: "substrate",
-              state: "deleted",
-            })
-          : null;
+        if (!row) return null;
+        await actors.stopIn(db, row);
+        return actors.get(row.id);
       });
       if (codingTicketID && codingStop) await codingStop.confirm(codingTicketID);
       return stopped;
     },
     get: actors.get,
     async list(projectID: string | undefined, userID: string): Promise<RuntimeAttempt[]> {
-      return (
-        await database.db
-          .select(INVENTORY_COLUMNS)
-          .from(workspace)
-          .leftJoin(project, eq(project.id, workspace.projectId))
-          .where(
-            and(
-              inArray(workspace.kind, ["personal", "ticket", "staging"]),
-              projectID === undefined ? undefined : eq(workspace.projectId, projectID),
-              or(
-                expression`${workspace.kind} IS DISTINCT FROM 'personal'`,
-                eq(workspace.ownerUserId, userID),
-              ),
-              or(
-                exists(
-                  database.db
-                    .select({ one: expression`1` })
-                    .from(authUser)
-                    .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince))),
-                ),
-                exists(
-                  database.db
-                    .select({ one: expression`1` })
-                    .from(projectMembership)
-                    .where(
-                      and(
-                        eq(projectMembership.projectId, workspace.projectId),
-                        eq(projectMembership.userId, userID),
-                      ),
-                    ),
-                ),
-              ),
-              projectID === undefined
-                ? undefined
-                : or(
-                    notInArray(workspace.state, ["stopped", "failed"]),
-                    eq(project.stagingWorkspaceId, workspace.id),
-                    inArray(workspace.kind, ["personal", "ticket"]),
-                  ),
+      const rows = await database.db
+        .select(INVENTORY_COLUMNS)
+        .from(workspace)
+        .leftJoin(project, eq(project.id, workspace.projectId))
+        .where(
+          and(
+            inArray(workspace.kind, ["personal", "ticket", "staging"]),
+            projectID === undefined ? undefined : eq(workspace.projectId, projectID),
+            or(
+              expression`${workspace.kind} IS DISTINCT FROM 'personal'`,
+              eq(workspace.ownerUserId, userID),
             ),
-          )
-          .orderBy(desc(workspace.createdAt))
-      ).map(normalizeAttempt);
+            or(
+              exists(
+                database.db
+                  .select({ one: expression`1` })
+                  .from(authUser)
+                  .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince))),
+              ),
+              exists(
+                database.db
+                  .select({ one: expression`1` })
+                  .from(projectMembership)
+                  .where(
+                    and(
+                      eq(projectMembership.projectId, workspace.projectId),
+                      eq(projectMembership.userId, userID),
+                    ),
+                  ),
+              ),
+            ),
+          ),
+        )
+        .orderBy(desc(workspace.createdAt));
+      const result: RuntimeAttempt[] = [];
+      await runBounded(rows, 8, async (row, index) => {
+        result[index] = {
+          ...normalizeAttempt(row),
+          ...(await actors.get(row.id)),
+          currentStaging: row.currentStaging,
+        };
+      });
+      return result;
     },
     async processAction(
       workspaceID: string,
@@ -1151,32 +1083,16 @@ export function createRuntimeController(
       );
       return { closed: true };
     },
-    async status(workspaceID: string, phase: string, error?: string) {
-      const state = PHASE_STATE[phase];
-      if (!state || (state === "ready" && !hub.ready(workspaceID))) return;
+    async status(workspaceID: string, _phase: string, _error?: string) {
       const [changed] = await database.db
-        .update(workspace)
-        .set(
-          state === "ready"
-            ? {
-                state: "ready",
-                readyAt: expression`COALESCE(${workspace.readyAt}, now())`,
-                failure: null,
-                updatedAt: expression`now()`,
-              }
-            : {
-                state: "failed",
-                failure: error ?? `Connector ${phase}`,
-                updatedAt: expression`now()`,
-              },
-        )
-        .where(and(eq(workspace.id, workspaceID), inArray(workspace.state, ["starting", "ready"])))
-        .returning({
+        .select({
           id: workspace.id,
           kind: workspace.kind,
           projectId: workspace.projectId,
           ticketId: workspace.ticketId,
-        });
+        })
+        .from(workspace)
+        .where(eq(workspace.id, workspaceID));
       if (!changed) return;
       if (changed.kind === "verification" && changed.ticketId)
         return void (await notifyChangeById(database.db, changed.ticketId));

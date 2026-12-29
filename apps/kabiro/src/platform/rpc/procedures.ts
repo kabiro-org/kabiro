@@ -118,17 +118,12 @@ export const kabiroProcedures = {
   ),
 
   // Models & Skills
-  getModelSettings: p(empty, (k, a) => k.modelSettings.getForManager(a)),
-  getProjectModels: byId((k, a, i) => k.modelSettings.getInherited(i, a)),
-  saveProjectModels: byIdIn(projectModelInput, (k, a, i, x) => k.modelSettings.setProject(i, a, x)),
-  savePersonalModels: byIdIn(personalModelInput, (k, a, i, x) =>
-    k.modelSettings.setPersonal(i, a, x),
-  ),
-  getModelConnections: p(empty, (k, a) => k.modelConnections.catalogue(a)),
-  saveModelConnection: p(v(modelConnectionWrite), (k, a, d) => k.modelConnections.save(a, d)),
-  selectModelRole: p(v(modelRoleConnectionInput), (k, a, d) =>
-    k.modelConnections.selectRole(a, d, k.signal),
-  ),
+  getModelSettings: p(empty, (k, a) => k.models.getForManager(a)),
+  getProjectModels: byId((k, a, i) => k.models.getInherited(i, a)),
+  saveProjectModels: byIdIn(projectModelInput, (k, a, i, x) => k.models.setProject(i, a, x)),
+  savePersonalModels: byIdIn(personalModelInput, (k, a, i, x) => k.models.setPersonal(i, a, x)),
+  saveModelConnection: p(v(modelConnectionWrite), (k, a, d) => k.models.save(a, d)),
+  selectModelRole: p(v(modelRoleConnectionInput), (k, a, d) => k.models.selectRole(a, d, k.signal)),
   getSkillLibrary: p(
     v(
       z

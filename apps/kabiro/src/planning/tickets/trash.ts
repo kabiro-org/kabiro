@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
   changeInvalidationEvents,
@@ -7,29 +7,39 @@ import {
 } from "#db/invalidation";
 import { ticket, verification as verificationRecord, workspace } from "#db/schema";
 import { activeRuns } from "../../agents/active-runs";
+import { readWorkspaceCompute } from "../../coding/runtime/actor-lifecycle";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { notifyTicketIn } from "./service";
 
 export function createTicketTrashController(
   database: ReturnType<typeof createDatabase>,
-  runtime: { stop(id: string): Promise<unknown> },
+  runtime: {
+    stop(id: string): Promise<unknown>;
+    get?(id: string): Promise<{ state: string } | null | undefined>;
+  },
   agent: { stop(id: string): Promise<unknown> },
   verification: { stopForTrash(id: string): Promise<void> },
 ) {
   const running = new Set<string>();
   let closed = false;
-  const unstoppedWorkspaces = (ticketID: string, executor: DbExecutor = database.db) =>
+  const ticketWorkspaces = (ticketID: string, executor: DbExecutor = database.db) =>
     executor
       .select({ id: workspace.id })
       .from(workspace)
-      .where(
-        and(
-          eq(workspace.ticketId, ticketID),
-          eq(workspace.kind, "ticket"),
-          ne(workspace.state, "stopped"),
-        ),
-      );
+      .where(and(eq(workspace.ticketId, ticketID), eq(workspace.kind, "ticket")));
+  const unstoppedWorkspaces = async (ticketID: string, executor: DbExecutor = database.db) => {
+    const rows = await ticketWorkspaces(ticketID, executor);
+    const pending: typeof rows = [];
+    await runBounded(rows, 6, async (row) => {
+      const compute = await (runtime.get
+        ? runtime.get(row.id)
+        : readWorkspaceCompute(executor, row.id));
+      if (compute?.state !== "paused" && compute?.state !== "stopped") pending.push(row);
+    });
+    return pending;
+  };
 
   async function reconcile(ticketID: string) {
     if (closed || running.has(ticketID)) return;
@@ -40,7 +50,9 @@ export function createTicketTrashController(
         planningRun.abort.abort("Ticket moved to Trash.");
       await agent.stop(ticketID);
       await verification.stopForTrash(ticketID);
-      await Promise.all((await unstoppedWorkspaces(ticketID)).map((w) => runtime.stop(w.id)));
+      await runBounded(await ticketWorkspaces(ticketID), 6, async (w) => {
+        await runtime.stop(w.id);
+      });
       if (closed) return;
       const [row] = await database.db
         .select({ projectId: ticket.projectId })
@@ -75,15 +87,12 @@ export function createTicketTrashController(
         const cancelled = await tx
           .update(verificationRecord)
           .set({
-            state: "cancelled",
+            cancelledAt: sql<Date>`COALESCE(${verificationRecord.cancelledAt},now())`,
             completedAt: sql<Date>`COALESCE(${verificationRecord.completedAt},now())`,
             updatedAt: sql<Date>`now()`,
           })
           .where(
-            and(
-              eq(verificationRecord.ticketId, ticketID),
-              inArray(verificationRecord.state, ["pending", "runner-starting", "running"]),
-            ),
+            and(eq(verificationRecord.ticketId, ticketID), isNull(verificationRecord.completedAt)),
           )
           .returning({ id: verificationRecord.id });
         await notifyInvalidation(tx, [
@@ -131,7 +140,7 @@ export function createTicketTrashController(
         .selectDistinct({ id: ticket.id })
         .from(ticket)
         .innerJoin(workspace, and(eq(workspace.ticketId, ticket.id), eq(workspace.kind, "ticket")))
-        .where(and(isNotNull(ticket.trashedAt), ne(workspace.state, "stopped")));
+        .where(isNotNull(ticket.trashedAt));
       for (const row of tickets) void reconcile(row.id);
     },
     close() {

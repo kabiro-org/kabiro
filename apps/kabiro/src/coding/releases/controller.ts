@@ -18,11 +18,12 @@ import {
   type ReleaseArtifact,
   type ReleaseSettingsView,
   releaseArtifact,
-  releaseContract,
+  type releaseContract,
   releasePackageOwner,
   versionSuggestions,
 } from "#domain/project";
 import { runtimePublicationToken } from "#domain/runtime";
+import { parseSystemContract, SYSTEM_CONTRACT_PATH } from "#domain/system-contract";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
@@ -39,6 +40,7 @@ import {
   reconcileEphemeralJob,
   teardownEphemeralRunnerResources,
 } from "../delivery/verification";
+import { readWorkspaceCompute } from "../runtime/actor-lifecycle";
 
 export type ReleaseCredential = { username: string; password: string; token?: string | undefined };
 export type ReleaseSecrets = {
@@ -51,6 +53,7 @@ type ReleaseControllerOptions = {
   secrets: ReleaseSecrets;
   signingKey: string;
   runtime: {
+    get?(id: string): Promise<{ state: string } | null | undefined>;
     startPublication(id: string, userID: string): Promise<unknown>;
     stop(id: string): Promise<unknown>;
   };
@@ -139,11 +142,27 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     });
   const record = (id: string) =>
     db
-      .select({ ...getTableColumns(R), actorName: W.actorName, actorState: W.state })
+      .select({
+        ...getTableColumns(R),
+        actorName: W.actorName,
+        actorState: query<string | null>`NULL`,
+      })
       .from(R)
       .leftJoin(W, eq(W.id, R.id))
       .where(eq(R.id, id))
-      .then(([r]) => r as ReleaseRow | undefined);
+      .then(async ([r]) =>
+        r
+          ? ({
+              ...r,
+              actorState:
+                (
+                  await (options.runtime.get
+                    ? options.runtime.get(r.id)
+                    : readWorkspaceCompute(db, r.id))
+                )?.state ?? "unknown",
+            } as ReleaseRow)
+          : undefined,
+      );
   const patch = async (
     row: Pick<ReleaseRow, "id" | "projectId">,
     set: Partial<typeof R.$inferInsert>,
@@ -210,10 +229,10 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   };
 
   async function configuration(repo: ForgeRepository, sha: string) {
-    const src = await forge.getOptionalFile(repo, ".kabiro/release.json", sha);
+    const src = await forge.getOptionalFile(repo, SYSTEM_CONTRACT_PATH, sha);
     if (src === null) return null;
-    if (src.length > 65_536) throw new Error("Release contract is too large");
-    const contract = releaseContract.parse(JSON.parse(src));
+    const contract = parseSystemContract(src).release ?? null;
+    if (!contract) return null;
     if (
       (contract.images.length || contract.chart) &&
       new URL(options.publicURL).protocol !== "https:"
@@ -386,7 +405,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
                 null,
                 e instanceof CommandError && e.code === "unavailable"
                   ? e.message
-                  : "Release configuration is invalid. Check .kabiro/release.json and the release workflow.",
+                  : "Release configuration is invalid. Check .kabiro/system.json and the release workflow.",
               ] as const,
           )
         : ([null, null] as const);

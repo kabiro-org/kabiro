@@ -96,6 +96,14 @@ const PROD_RULES: readonly Rule[] = [
 ];
 
 const APP_RULES: readonly Rule[] = [
+  [
+    /\b(?:pollWatchedSession|pollRunLoop|pollOnce|observeTick|watchOpenCodeAttempt|createOpenCodeEvents|listOpenCodeSessionTree|liveSessionCache|liveMessagesCache)\b|workspaceCodingSession\.state/,
+    "removed duplicate OpenCode lifecycle forbidden (use the native Session adapter)",
+    (f) =>
+      /^apps\/kabiro\/src\/(?:agents\/agent|agents\/models|coding\/workspace|coding\/runtime)\//.test(
+        f,
+      ),
+  ],
   [/\brequest\.formData\s*\(/, "unbounded request.formData() forbidden"],
   [/\brequest\.json\s*\(/, "unbounded request.json() forbidden"],
   [/\bcreateForgejoClient\s*\(/, "controller must receive Forgejo client from wiring", isAppCtrl],

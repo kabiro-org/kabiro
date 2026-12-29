@@ -23,6 +23,19 @@ export const changeAgentPromptInput = z.strictObject({
 });
 export const changeAgentRepairInput = z.strictObject({ text: trimmed(20_000) });
 
+// The current human-admitted Coding request, not an OpenCode execution lifecycle.
+export const codingAdmissionInput = z.object({
+  id: z.uuid(),
+  commandId: z.string(),
+  kind: z.enum(["build", "repair", "review"]),
+  userId: z.uuid(),
+  modelId: z.string(),
+  modelConnection: z.object({ connectionID: z.uuid() }).optional(),
+  codingReasoning: codingReasoningInput.optional(),
+  skillRevisionIds: z.array(z.string()),
+});
+export type CodingAdmission = z.infer<typeof codingAdmissionInput>;
+
 const uid = z.string().regex(/^@?e[0-9]{1,8}$/);
 const appName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
 const emptyArgs = z.strictObject({});
@@ -134,31 +147,19 @@ export type VerificationReceipt = {
   changes: { baseCommit: string; tests: boolean; ci: boolean; removedTests: boolean } | null;
 };
 
-export const verificationDiagnosisInput = z.strictObject({
-  kind: z.enum([
-    "check-failed",
-    "execution-failed",
-    "cancelled",
-    "skipped",
-    "unavailable",
-    "pending",
-  ]),
-  summary: nonEmpty(1_000),
-  runtimeAttemptId: z.uuid().optional(),
-  jobs: z
-    .array(
-      z.strictObject({
-        id: posInt,
-        attempt: posInt,
-        name: z.string().max(200),
-        step: nonNegInt.optional(),
-        stepName: z.string().max(200).optional(),
-        output: z.string().max(2_400).optional(),
-      }),
-    )
-    .max(8),
-});
-export type VerificationDiagnosis = z.infer<typeof verificationDiagnosisInput>;
+export type VerificationDiagnosis = {
+  kind: "check-failed" | "execution-failed" | "cancelled" | "skipped" | "unavailable" | "pending";
+  summary: string;
+  runtimeAttemptId?: string | undefined;
+  jobs: Array<{
+    id: number;
+    attempt: number;
+    name: string;
+    step?: number | undefined;
+    stepName?: string | undefined;
+    output?: string | undefined;
+  }>;
+};
 
 export const verificationToolCallInput = toolCall(
   "verification_read",

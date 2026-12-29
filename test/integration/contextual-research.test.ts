@@ -3,6 +3,7 @@ import {
   buildKnowledgeContext,
   prepareBuildRun,
 } from "../../apps/kabiro/src/agents/agent/prepare-run";
+import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
 import {
   projectResearchTools,
   readResearch,
@@ -19,8 +20,6 @@ import {
   withTestDb,
 } from "../fixtures/integration-helpers";
 import { fixtureValue } from "../fixtures/value";
-
-const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
 
 test(
   "indexed research, code reads, Epic confirmation, and Build Knowledge freezing enforce roles & scope",
@@ -88,7 +87,7 @@ test(
           commandId: uid(),
           text: "Explain the starter preview",
         },
-        { model: buildModelID },
+        { model: (tx, ctx) => createModelsController(db).resolveRole("build", tx, ctx) },
       );
       expect(intent.text).toContain("Declared web App details.");
       expect(

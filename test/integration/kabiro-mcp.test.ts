@@ -130,7 +130,7 @@ test(
             membership: false,
           });
           const wsID = personalWorkspaceIdentity(project, owner).workspaceID;
-          await database.client`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,created_by) VALUES(${wsID},${project},'personal',${owner},'main',${sha("a")},'stopped',${`proj-${project.replaceAll("-", "")}`},${`runtime-${wsID.replaceAll("-", "")}`},${owner})`;
+          await database.client`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,atespace,actor_name,created_by) VALUES(${wsID},${project},'personal',${owner},'main',${sha("a")},${`proj-${project.replaceAll("-", "")}`},${`runtime-${wsID.replaceAll("-", "")}`},${owner})`;
           const [workG, readG] = await Promise.all([
             ownedMCPAuthorization(proc.base, cookie),
             ownedMCPAuthorization(proc.base, cookie, false),

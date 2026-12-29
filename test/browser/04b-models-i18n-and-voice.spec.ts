@@ -52,7 +52,7 @@ test.describe("Model settings", () => {
     test.setTimeout(60_000);
     await page.setViewportSize({ width: 1440, height: 960 });
     const settings = await openKabiroModels(page);
-    const connections = await unwrapRpc(browserRpc(page, "getModelConnections", undefined));
+    const { data: connections } = await unwrapRpc(browserRpc(page, "getModelSettings", undefined));
     await expect(settings.locator(".settings-content details")).toHaveCount(0);
     for (const role of connections.roles) {
       const expected = role.active?.modelId ?? "Not configured";
@@ -96,22 +96,34 @@ test.describe("Model settings", () => {
     const connectionID = crypto.randomUUID();
     const writes: unknown[] = [];
     await mockKabiroRpc(page, {
-      modelConnections: {
-        catalogue: async () => ({
-          providers: [{ provider: "openai", label: "OpenAI", models: ["plan", "gpt-6.1-sol"] }],
-          connections: [
-            {
-              connectionID,
-              version: 1,
-              provider: "openai",
-              endpoint: "https://owned.openai.azure.com/openai/v1",
+      models: {
+        getForManager: async () => ({
+          settings: makeModelView({
+            version,
+            models: ["plan", "gpt-6.1-sol"],
+            reasoningEffort,
+            connection: {
               configured: true,
+              host: "owned.openai.azure.com",
+              buildProvider: "openai",
             },
-          ],
-          roles: [
-            { role: "planning", active: { connectionID, modelId: "plan" } },
-            { role: "build", active: { connectionID, modelId: "gpt-6.1-sol" } },
-          ],
+          }),
+          data: {
+            providers: [{ provider: "openai", label: "OpenAI", models: ["plan", "gpt-6.1-sol"] }],
+            connections: [
+              {
+                connectionID,
+                version: 1,
+                provider: "openai",
+                endpoint: "https://owned.openai.azure.com/openai/v1",
+                configured: true,
+              },
+            ],
+            roles: [
+              { role: "planning", active: { connectionID, modelId: "plan" } },
+              { role: "build", active: { connectionID, modelId: "gpt-6.1-sol" } },
+            ],
+          },
         }),
         selectRole: async (_actor, value) => {
           writes.push(value);
@@ -125,19 +137,6 @@ test.describe("Model settings", () => {
           version++;
           return { role: value.role, active: { connectionID, modelId: value.modelId } };
         },
-      },
-      modelSettings: {
-        getForManager: async () =>
-          makeModelView({
-            version,
-            models: ["plan", "gpt-6.1-sol"],
-            reasoningEffort,
-            connection: {
-              configured: true,
-              host: "owned.openai.azure.com",
-              buildProvider: "openai",
-            },
-          }),
       },
     });
     const settings = await openKabiroModels(page);
@@ -171,25 +170,24 @@ test.describe("Model settings", () => {
     const writes: Array<{ endpoint: string | null }> = [];
     let roleCalls = 0;
     await mockKabiroRpc(page, {
-      modelSettings: {
-        getForManager: async () =>
-          makeModelView({
+      models: {
+        getForManager: async () => ({
+          settings: makeModelView({
             models: ["sdk-shared", "sdk-fallback"],
             connection: { configured: true, host: "proxy.example", buildProvider: "openai" },
           }),
-      },
-      modelConnections: {
-        catalogue: async () => ({
-          providers: [
-            { provider: "openai", label: "OpenAI", models: ["sdk-shared", "sdk-fallback"] },
-          ],
-          connections: saved
-            ? [{ ...saved, discoveredModels: ["live-discovered-1", "sdk-shared"] }]
-            : [],
-          roles: [
-            { role: "planning", active: null },
-            { role: "build", active: null },
-          ],
+          data: {
+            providers: [
+              { provider: "openai", label: "OpenAI", models: ["sdk-shared", "sdk-fallback"] },
+            ],
+            connections: saved
+              ? [{ ...saved, discoveredModels: ["live-discovered-1", "sdk-shared"] }]
+              : [],
+            roles: [
+              { role: "planning", active: null },
+              { role: "build", active: null },
+            ],
+          },
         }),
         selectRole: async () => {
           roleCalls++;

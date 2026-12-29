@@ -79,7 +79,7 @@ export function startKabiroLifecycle(app: KabiroApplication) {
         app.services.workspaces.sources.close(),
         app.services.workspaces.personalCoding.shutdown(),
         app.agentController.shutdown(),
-        app.openCodeEvents.shutdown(),
+        app.openCodeSessions.shutdown(),
       ]);
       closePersistentSubstrateBridges();
     })();

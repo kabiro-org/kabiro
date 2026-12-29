@@ -159,9 +159,9 @@ test(
         trash = createTicketTrashController(
           db,
           {
+            get: async (id) => ({ state: stopped.includes(`rt:${id}`) ? "paused" : "ready" }),
             stop: async (id) => {
               stopped.push(`rt:${id}`);
-              await db.client`UPDATE kabiro.workspace SET state='stopped' WHERE id=${id}`;
               return null;
             },
           },
@@ -170,13 +170,8 @@ test(
         );
         await trash.trash(owned.ticketID, owned.userID);
         await eventually(
-          async () =>
-            (
-              await db.client<
-                { state: string }[]
-              >`SELECT state FROM kabiro.workspace WHERE id=${owned.workspaceID}`
-            )[0],
-          (r) => r?.state === "stopped",
+          async () => stopped.length,
+          (count) => count === 3,
         );
         expect(stopped.sort()).toEqual([
           `ag:${owned.ticketID}`,
@@ -221,8 +216,8 @@ test(
               merge_sha=${sha("b")}, delivery_state='delivered',
               delivered_at=now(), state='done'
           WHERE id=${t1}`;
-        await db.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,state,created_by,completed_at)
-          VALUES(${uid()},${t1},${sha("b")},1,'succeeded',${owned.userID},now())`;
+        await db.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,completed_at)
+          VALUES(${uid()},${t1},${sha("b")},1,${owned.userID},now())`;
         await db.db.transaction((tx) => requireDeliveredPrerequisites(tx, owned.projectID, t2));
 
         const [rootId, childId] = [uid(), uid()];

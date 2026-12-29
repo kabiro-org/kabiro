@@ -53,7 +53,6 @@ export function createIdleCompute(
     and(
       eq(workspace.id, workspaceID),
       inArray(workspace.kind, ["personal", "ticket"]),
-      eq(workspace.state, "ready"),
       or(
         and(
           eq(workspace.kind, "personal"),
@@ -65,10 +64,7 @@ export function createIdleCompute(
                 .where(
                   and(
                     eq(workspaceCodingSession.workspaceId, workspace.id),
-                    or(
-                      eq(workspaceCodingSession.state, "working"),
-                      isNotNull(workspaceCodingSession.activePromptId),
-                    ),
+                    isNotNull(workspaceCodingSession.activePromptId),
                   ),
                 ),
             ),
@@ -87,7 +83,7 @@ export function createIdleCompute(
                         and(
                           eq(verification.ticketId, workspace.ticketId),
                           or(
-                            inArray(verification.state, ["pending", "runner-starting", "running"]),
+                            and(isNull(verification.cancelledAt), isNull(verification.completedAt)),
                             expression`${verification.updatedAt} > ${recentWindow}`,
                           ),
                         ),

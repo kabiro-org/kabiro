@@ -1,6 +1,4 @@
-import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { workspace } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import {
   type AuthorizedWorkspaceRow,
@@ -191,14 +189,6 @@ export function createEnsureWorkspaceReady(
       },
       observe: async () => {
         checkOpen();
-        const [current] = await database.db
-          .select({ state: workspace.state })
-          .from(workspace)
-          .where(eq(workspace.id, workspaceID))
-          .limit(1);
-        if (!current)
-          throw new CommandError("conflict", "Workspace compute changed during preparation");
-        if (accessReady(workspaceID, current.state, sourceOnly)) return "done";
         const observed = await runtime.get(workspaceID);
         signal?.throwIfAborted();
         if (observed?.state === "starting" && observed.native?.state === "ACTOR_STATE_SUSPENDED")
@@ -257,7 +247,9 @@ export function createEnsureWorkspaceReady(
     if (closing()) throw new CommandError("unavailable", "Kabiro is stopping");
     signal?.throwIfAborted();
 
-    const { attemptID, attemptState } = access;
+    if (isConnected(workspaceID, sourceOnly)) return workspaceID;
+    const attemptID = access.attemptID;
+    const attemptState = (await runtime.get(workspaceID))?.state ?? null;
     if (sourceOnly && (!attemptID || attemptState === "stopped")) {
       await (access.changeID
         ? runtime.startPersisted(access.changeID, userID, write ? undefined : { sourceOnly: true })

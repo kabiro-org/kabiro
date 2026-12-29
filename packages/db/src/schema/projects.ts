@@ -1,7 +1,5 @@
-import { sql } from "drizzle-orm";
 import {
   boolean,
-  check,
   index,
   jsonb,
   primaryKey,
@@ -42,7 +40,6 @@ export const project = kabiroSchema.table(
     name: text("name").notNull(),
     repositoryUrl: text("repository_url").notNull(),
     defaultBranch: text("default_branch").notNull(),
-    actorTemplatePath: text("actor_template_path").notNull(),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => authUser.id),
@@ -59,13 +56,7 @@ export const project = kabiroSchema.table(
     executionPolicy: jsonb("execution_policy").$type<ProjectExecutionPolicyRecord | null>(),
     environments: jsonb("environments").$type<ProjectEnvironmentsMap>().default({}).notNull(),
   },
-  (t) => [
-    unique("project_slug_key").on(t.slug),
-    check(
-      "project_actor_template_path_check",
-      sql`(${t.actorTemplatePath} <> ''::text) AND (${t.actorTemplatePath} !~ '(^/|(^|/)\\.\\.(/|$))'::text)`,
-    ),
-  ],
+  (t) => [unique("project_slug_key").on(t.slug)],
 );
 
 export const projectMembership = kabiroSchema.table(

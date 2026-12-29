@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runtimeProjectEntryToken } from "#domain/runtime";
+import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import {
   authorizeRuntimeSourceIn,
   substrateStagingOwner,
 } from "../../apps/kabiro/src/coding/runtime/substrate-config";
-import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import { SubstrateRPCError } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { substrateBootstrapCA } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
@@ -22,7 +22,7 @@ import {
   withTempDir,
   writeFixtureCa,
 } from "../fixtures/integration-helpers";
-import { nativeProjectTemplate } from "../fixtures/native-project";
+import { nativeProjectDefinition } from "../fixtures/native-project";
 import {
   createMockSubstrateStore,
   makeSubstrateRuntime,
@@ -34,6 +34,7 @@ import {
 const secret = "owned-native-secret";
 const webSystemJson = JSON.stringify({
   version: 1,
+  runtime: nativeProjectDefinition,
   primaryApp: "web",
   apps: [{ id: "web", label: "Web", command: ["node", "server.mjs"], port: 4300, healthPath: "/" }],
 });
@@ -52,7 +53,6 @@ function withRepoSubstrate<T>(
     const repo = join(dir, "repository");
     const files = opts.files ?? {
       README: "boot\n",
-      [nativeProjectTemplate.path]: nativeProjectTemplate.content,
       ".kabiro/system.json": webSystemJson,
     };
     const revision = await initGitRepo(repo, files);
@@ -127,6 +127,7 @@ test(
           renew: async () => {},
         },
         secret,
+        config,
       );
       const res = await endpoint(
         new Request("https://kabiro.test/internal/runtime-bootstrap", {
@@ -138,7 +139,7 @@ test(
           },
         }),
       );
-      expect(res.status).toBe(200);
+      expect(res.status, await res.clone().text()).toBe(200);
       const body = (await res.json()) as {
         assignment: {
           runtimeAttemptId: string;
@@ -198,7 +199,7 @@ test(
       expect((await runtime.resumeForApp(started.id, f.userID))?.native?.state).toBe(
         "ACTOR_STATE_RUNNING",
       );
-      expect((await runtime.stop(started.id))?.state).toBe("stopped");
+      expect((await runtime.stop(started.id))?.state).toBe("paused");
       expect(f.hub.connected(started.id)).toBe(false);
     }),
   60_000,
@@ -225,7 +226,7 @@ test(
       const attempt1 = substrateStagingOwner(f.projectID);
       await expect(runtime.ensureStaging(f.projectID, uid())).rejects.toThrow();
       await expect(runtime.ensureStaging(f.projectID, f.userID)).rejects.toBe(resumeFailure);
-      expect((await runtime.get(attempt1))?.state).toBe("failed");
+      expect((await runtime.get(attempt1))?.state).toBe("paused");
       expect((await runtime.stop(attempt1))?.state).toBe("stopped");
       resumeFailure = undefined;
 
@@ -270,7 +271,7 @@ test(
           await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,runner_uuid,runner_token,runner_job_handle)
           VALUES(${verID},${f.changeID},${revision},1,${f.userID},${uid()},'secret-ver-token','ver-job')`;
           const verAttempt = await runtime.startVerification(verID, f.userID);
-          expect(verAttempt?.state).toBe("starting");
+          expect(verAttempt?.state).toBe("ready");
           const [verWs1] = await sql<
             { actor_name: string; spec: unknown }[]
           >`SELECT actor_name, spec FROM kabiro.workspace WHERE id=${verID}`;
@@ -285,8 +286,43 @@ test(
           ]);
           expect(JSON.stringify(verWs1?.spec ?? {})).not.toContain("secret-ver-token");
           expect((await runtime.stop(verAttempt?.id ?? ""))?.state).toBe("stopped");
+          for (const auxiliary of [
+            { id: pubID, start: () => runtime.startPublication(pubID, f.userID) },
+            { id: verID, start: () => runtime.startVerification(verID, f.userID) },
+          ]) {
+            expect((await auxiliary.start())?.state).toBe("ready");
+            expect((await runtime.stop(auxiliary.id))?.state).toBe("stopped");
+          }
         },
       );
+    }),
+  60_000,
+);
+
+test(
+  "Workspace starts cleanly with default runtime-host image when repository has no .kabiro/system.json",
+  () =>
+    withRepoSubstrate({ files: { "README.md": "# Bare imported repo\n" } }, async ({ f, ca }) => {
+      const store = createMockSubstrateStore(f.config.runtime);
+      const config = substrateInstallConfig(f, ca);
+      const runtime = makeSubstrateRuntime(f, config, store.call);
+      const started = await runtime.start(f.projectID, f.userID, f.workspaceID);
+      if (!started) throw new Error("Attempt missing");
+      expect(JSON.parse(JSON.stringify(await runtime.get(started.id))).native).toMatchObject({
+        engine: "substrate",
+        state: "ACTOR_STATE_RUNNING",
+      });
+      const [row] = await f.database.client<
+        { spec: { projectTemplate?: { path?: string; content?: string } } }[]
+      >`SELECT spec FROM kabiro.workspace WHERE id=${started.id}`;
+      expect(row?.spec.projectTemplate?.path).toBe(".kabiro/system.json");
+      const fallback = JSON.parse(row?.spec.projectTemplate?.content ?? "{}") as {
+        containers?: Array<{ name?: string; image?: string }>;
+      };
+      expect(fallback.containers).toEqual([
+        expect.objectContaining({ name: "work", image: config.workloadImage }),
+      ]);
+      expect((await runtime.stop(started.id))?.state).toBe("paused");
     }),
   60_000,
 );

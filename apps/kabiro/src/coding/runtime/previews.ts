@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { authUser, project, ticket, workspace } from "#db/schema";
 import { parseSystemContract, type SystemContract } from "#domain/system-contract";
@@ -16,17 +16,20 @@ type PreviewForge = Pick<
 >;
 
 const appsFromContract = (c: SystemContract) =>
-  c.apps.map((app) => ({
-    channel: declaredAppName(app.id, c.primaryApp),
-    label: app.label,
-    port: app.port,
-  }));
+  !c.apps.length || !c.primaryApp
+    ? []
+    : c.apps.map((app) => ({
+        channel: declaredAppName(app.id, c.primaryApp),
+        label: app.label,
+        port: app.port,
+      }));
 
 export function createProjectAppPreviews(
   database: ReturnType<typeof createDatabase>,
   forge: PreviewForge,
   channels: (workspaceID: string) => readonly string[],
   processes: (workspaceID: string, channel: string) => PreviewProcess | undefined = () => undefined,
+  compute: (workspaceID: string) => Promise<{ state: string } | null> = async () => null,
 ) {
   const repositoryFor = (url: string) =>
     forgeRepositoryFromURL(
@@ -69,7 +72,6 @@ export function createProjectAppPreviews(
           defaultBranch: project.defaultBranch,
           revision: workspace.revision,
           workspaceID: workspace.id,
-          state: workspace.state,
           systemContract: sql<Record<string, unknown> | null>`${workspace.spec}->'systemContract'`,
         })
         .from(project)
@@ -81,7 +83,6 @@ export function createProjectAppPreviews(
           owner: authUser.name,
           title: ticket.title,
           apps: workspace.declaredApps,
-          state: workspace.state,
           revision: workspace.revision,
           systemContract: sql<Record<string, unknown> | null>`${workspace.spec}->'systemContract'`,
           repositoryURL: project.repositoryUrl,
@@ -93,7 +94,6 @@ export function createProjectAppPreviews(
         .where(
           and(
             eq(workspace.projectId, projectID),
-            inArray(workspace.state, ["starting", "ready", "paused"]),
             canDevelop
               ? or(
                   and(eq(workspace.kind, "personal"), eq(workspace.ownerUserId, userID)),
@@ -142,6 +142,7 @@ export function createProjectAppPreviews(
       const labels =
         appsFromContractJson(ws.systemContract) ??
         (await contractApps(ws.repositoryURL, ws.revision).catch(() => []));
+      const status = await compute(ws.id);
       grouped[index] = visible.map((channel) => {
         const declared = labels.find((app) => app.channel === channel);
         const proc = processes(ws.id, channel);
@@ -150,7 +151,7 @@ export function createProjectAppPreviews(
           projectID,
           channel,
           label: `${declared?.label ?? (channel === "app" ? "App" : channel.slice(4))} · ${ws.title ?? ws.owner ?? "Development"}`,
-          state: ws.state,
+          state: status?.state ?? "unknown",
           ...(declared ? { port: declared.port } : {}),
           ...(proc ? { process: proc } : {}),
         };
@@ -158,7 +159,8 @@ export function createProjectAppPreviews(
     });
     const development = grouped.flat();
     if (!staging || !stagingRead) return development;
-    const usable = ["starting", "ready", "paused"].includes(staging.state ?? "");
+    const status = staging.workspaceID ? await compute(staging.workspaceID) : null;
+    const usable = Boolean(staging.workspaceID);
     const stagingApps = staging.workspaceID
       ? await stagingRead
       : await stagingRead.catch((cause) => {
@@ -174,7 +176,7 @@ export function createProjectAppPreviews(
           projectID,
           channel,
           label: `Staging · ${label}`,
-          state: staging.state ?? "not-started",
+          state: status?.state ?? "not-started",
           port,
           ...(proc ? { process: proc } : {}),
         };

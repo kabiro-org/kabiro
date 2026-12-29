@@ -40,6 +40,7 @@ import {
 import {
   nativeInstallationFixture,
   nativeProjectBootstrap,
+  nativeProjectDefinition,
   nativeProjectTemplate,
   ownedRuntimeConfiguration,
 } from "./native-project";
@@ -177,8 +178,8 @@ export async function substrateFixture(
       );
       await sql`UPDATE kabiro.ticket SET branch_name=${branch}, base_sha=${sourceRevision}, delivery_state='building', updated_at=now() WHERE id=${ticketID}`;
     }
-    await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,ticket_id,branch,revision,state,atespace,actor_name,created_by)
-      VALUES(${workspaceID},${projectID},${kind},${kind === "personal" ? userID : null},${kind === "ticket" ? ticketID : null},${branch},${sourceRevision},'stopped',${atespace},${name},${userID})`;
+    await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,ticket_id,branch,revision,atespace,actor_name,created_by)
+      VALUES(${workspaceID},${projectID},${kind},${kind === "personal" ? userID : null},${kind === "ticket" ? ticketID : null},${branch},${sourceRevision},${atespace},${name},${userID})`;
   });
 
   const space = { metadata: mkMeta(atespace, uid()) };
@@ -282,7 +283,7 @@ export async function substrateFixture(
           ],
         },
       };
-      await database.client`UPDATE kabiro.workspace SET revision=${sourceRevision}, state='starting', actor_name=${name}, spec=${JSON.stringify(spec)}::text::jsonb, updated_at=now() WHERE id=${workspaceID}`;
+      await database.client`UPDATE kabiro.workspace SET revision=${sourceRevision}, actor_name=${name}, spec=${JSON.stringify(spec)}::text::jsonb, updated_at=now() WHERE id=${workspaceID}`;
       const policy = {
         metadata: mkMeta("default", uid()),
         bindings: [{ role: "editor", members: [EDITOR_PRINCIPAL] }],
@@ -392,7 +393,7 @@ export function nativeAdapterTemplate(
   return {
     template,
     projectTemplate: {
-      path: ".kabiro/actor-template.json",
+      path: ".kabiro/system.json",
       content: input.projectTemplateContent,
       sha256: sha256(input.projectTemplateContent),
     },
@@ -405,14 +406,17 @@ export async function nativeJobsFixture(
   contract: SystemContract = DEFAULT_CONTRACT,
 ) {
   const [scope] = await database.client<
-    { database: string; id: string; repository: string; actorTemplatePath: string }[]
-  >`SELECT current_database() AS database,id,repository_url AS repository,actor_template_path AS "actorTemplatePath" FROM kabiro.project WHERE id=${projectID}`;
+    { database: string; id: string; repository: string }[]
+  >`SELECT current_database() AS database,id,repository_url AS repository FROM kabiro.project WHERE id=${projectID}`;
   if (!scope || !/^owned_[a-f0-9]{32}$/.test(scope.database))
     throw Error("Controlled native jobs require their owned database and Project");
   const forge = new URL(process.env["KABIRO_FORGEJO_PUBLIC_URL"] ?? "");
   if (forge.protocol !== "https:" || forge.port)
     throw Error("Controlled native jobs require their explicit Forge TLS origin");
-  const declaration = systemContract.parse(contract);
+  const declaration = systemContract.parse({
+    ...contract,
+    runtime: contract.runtime ?? nativeProjectDefinition,
+  });
   const directory = await mkdtemp(join(tmpdir(), "kabiro-native-jobs-"));
   const ca = await writeFixtureCa(directory);
   const base = nativeInstallationFixture();
@@ -432,26 +436,12 @@ export async function nativeJobsFixture(
     egressHosts: [forge.hostname],
   };
   const [secret, hub] = [kabiroSigningSecret(), new RuntimeHub(async () => {})];
-  const projectReads: { repository: string; revision: string; actorTemplatePath: string }[] = [];
-  const projectConfig = {
-    systemContract: declaration,
-    actorTemplate: { ...nativeProjectTemplate, path: scope.actorTemplatePath },
-  };
-  const readConfiguration: ProjectConfigurationReader = async (
-    repository,
-    revision,
-    actorTemplatePath,
-  ) => {
-    if (
-      repository !== scope.repository ||
-      actorTemplatePath !== scope.actorTemplatePath ||
-      !/^[a-f0-9]{40}$/.test(revision)
-    )
-      throw Error(
-        "Controlled native Project reads require their exact repository, commit and path",
-      );
-    projectReads.push({ repository, revision, actorTemplatePath });
-    return structuredClone(projectConfig);
+  const projectReads: { repository: string; revision: string }[] = [];
+  const readConfiguration: ProjectConfigurationReader = async (repository, revision) => {
+    if (repository !== scope.repository || !/^[a-f0-9]{40}$/.test(revision))
+      throw Error("Controlled native Project reads require their exact repository and commit");
+    projectReads.push({ repository, revision });
+    return structuredClone(declaration);
   };
   const store = createMockSubstrateStore(configuration.runtime, {
     now: () => dbClock(database.client),

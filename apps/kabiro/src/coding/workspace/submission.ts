@@ -64,7 +64,6 @@ export function createWorkspaceSubmission(
                 and(
                   eq(workspace.id, input.workspaceID),
                   eq(workspace.kind, "ticket"),
-                  eq(workspace.state, "ready"),
                   isNull(ticket.trashedAt),
                   isNotNull(ticket.branchName),
                 ),

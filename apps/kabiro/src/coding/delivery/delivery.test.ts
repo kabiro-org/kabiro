@@ -3,7 +3,7 @@ import type { createDatabase } from "#db/client";
 import type { createForgejoClient } from "#forge/forge";
 import type { VerificationJobView } from "./contracts";
 import { createDeliveryController } from "./controller";
-import { extractVerificationJobs, prNum } from "./state";
+import { extractVerificationJobs, observeCandidateChecks, prNum } from "./state";
 
 test("Delivery shutdown joins admitted observation, refuses new work, and validates PR numbers", async () => {
   const [entered, finish] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
@@ -14,9 +14,7 @@ test("Delivery shutdown joins admitted observation, refuses new work, and valida
     await finish.promise;
     return [];
   };
-  let selects = 0;
   const chain = (): Record<string, unknown> => {
-    const isSubquery = ++selects % 2 === 1;
     const obj: Record<string, unknown> = {
       from: () => obj,
       innerJoin: () => obj,
@@ -25,7 +23,7 @@ test("Delivery shutdown joins admitted observation, refuses new work, and valida
       where: () => obj,
       orderBy: () => obj,
       as: () => obj,
-      limit: () => (isSubquery ? obj : query()),
+      limit: query,
     };
     return obj;
   };
@@ -66,6 +64,50 @@ test("Delivery shutdown joins admitted observation, refuses new work, and valida
 });
 
 test.each<{
+  status: "success" | "failure" | "pending" | "unknown";
+  eligible: boolean;
+}>([
+  { status: "success", eligible: true },
+  { status: "unknown", eligible: true },
+  { status: "failure", eligible: false },
+  { status: "pending", eligible: false },
+])(
+  "exact receipt $status controls eligibility even when the run list says success",
+  async ({ status, eligible }) => {
+    const commitSHA = "a".repeat(40);
+    const observed = await observeCandidateChecks(
+      {
+        listActionRuns: async () => [
+          {
+            id: 1,
+            commitSha: commitSHA,
+            workflowID: "kabiro-verification.yml",
+            event: "pull_request",
+            status: "success",
+            url: "https://forge.invalid/runs/1",
+          },
+        ],
+        observeVerification: async () => ({
+          commit: commitSHA,
+          runId: 1,
+          workflow: "kabiro-verification.yml",
+          status,
+          complete: status !== "unknown",
+          jobs: [],
+          changes: null,
+        }),
+        diagnoseVerification: async () => {
+          throw new Error("No failure was listed");
+        },
+      },
+      "https://forge.invalid/owned/project.git",
+      { commitSHA, actionRunID: 1 },
+    );
+    expect(observed.state === "succeeded").toBe(eligible);
+  },
+);
+
+test.each<{
   name: string;
   diagnosis: Parameters<typeof extractVerificationJobs>[0];
   expected: VerificationJobView[] | undefined;
@@ -79,7 +121,7 @@ test.each<{
     name: "extracts diagnosis jobs",
     diagnosis: {
       kind: "check-failed",
-      jobs: [{ id: 7, name: "typecheck", stepName: "tsc", output: "TS2322" }],
+      jobs: [{ id: 7, attempt: 1, name: "typecheck", stepName: "tsc", output: "TS2322" }],
     },
     expected: [
       {
@@ -99,6 +141,7 @@ test.each<{
         jobs: [
           {
             id: 3,
+            attempt: 1,
             name: "verify",
             status: "success",
             steps: [

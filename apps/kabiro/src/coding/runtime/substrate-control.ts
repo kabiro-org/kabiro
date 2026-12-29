@@ -37,7 +37,7 @@ export class SubstrateRPCError extends Error {
   }
 }
 
-export const isSubstrateRPCError = (error: unknown, code?: string): error is SubstrateRPCError =>
+const isSubstrateRPCError = (error: unknown, code?: string): error is SubstrateRPCError =>
   error instanceof SubstrateRPCError && (code === undefined || error.code === code);
 
 type SubstrateCallOptions = {
@@ -90,12 +90,19 @@ class PersistentSubstrateBridge {
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
     });
     this.#child = child;
-    void new Response(child.stderr)
-      .text()
-      .then((text) => {
-        this.#stderr = text.slice(0, 4096);
-      })
-      .catch(() => {});
+    void (async () => {
+      const reader = child.stderr.getReader();
+      const decoder = new TextDecoder();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          this.#stderr = (this.#stderr + decoder.decode(value, { stream: true })).slice(-4096);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    })().catch(() => {});
     const exited = child.exited.then((code) => {
       if (this.#child === child) {
         this.#child = null;

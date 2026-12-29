@@ -15,14 +15,7 @@ import { project } from "./projects";
 import { ticket } from "./tickets";
 
 export type WorkspaceKind = "personal" | "ticket" | "staging" | "verification" | "publication";
-export type WorkspaceState = "starting" | "ready" | "paused" | "stopped" | "failed";
-
 export type WorkspaceSpec = {
-  connectorURL: string;
-  publicOrigin?: string | null;
-  egressHosts: string[];
-  openRegistryEgress?: boolean;
-  workerSelector: Record<string, string>;
   environment?: {
     environment: "development" | "main-preview";
     version: number;
@@ -44,14 +37,11 @@ export const workspace = kabiroSchema.table(
     ticketId: uuid("ticket_id").references(() => ticket.id),
     branch: text("branch").notNull(),
     revision: text("revision").notNull(),
-    state: text("state").$type<WorkspaceState>().default("stopped").notNull(),
-    failure: text("failure"),
     declaredApps: jsonb("declared_apps").default([]).notNull(),
     atespace: text("atespace").notNull(),
     actorName: text("actor_name").notNull(),
     actorUid: uuid("actor_uid"),
     spec: jsonb("spec").$type<WorkspaceSpec | null>(),
-    readyAt: timestamp("ready_at", { withTimezone: true }),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => authUser.id),
@@ -63,7 +53,6 @@ export const workspace = kabiroSchema.table(
       .on(t.projectId, t.ownerUserId)
       .where(sql`${t.kind} = 'personal'::text`),
     uniqueIndex("workspace_one_ticket_uidx").on(t.ticketId).where(sql`${t.kind} = 'ticket'::text`),
-    index("workspace_project_state_idx").on(t.projectId, t.state),
     unique("workspace_actor_uid_key").on(t.actorUid),
   ],
 );
@@ -77,7 +66,6 @@ export const workspaceCodingSession = kabiroSchema.table(
       .references(() => workspace.id, { onDelete: "cascade" }),
     title: text("title").default("").notNull(),
     opencodeSessionId: text("opencode_session_id").notNull(),
-    state: text("state").$type<"idle" | "working" | "failed">().default("idle").notNull(),
     activePromptId: text("active_prompt_id"),
     modelId: text("model_id"),
     modelConnection: jsonb("model_connection"),

@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { ticket, workspace } from "#db/schema";
+import { ticket, verification, workspace } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
@@ -31,12 +31,22 @@ export async function requireStoppedAgentInputsIn(db: DbExecutor, workspaceID: s
 
 export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
   return {
-    async persist(ticketID: string, origin: "user" | "authority-loss" = "user") {
+    async persist(
+      ticketID: string,
+      origin: "user" | "authority-loss" = "user",
+      tx: DbExecutor = database.db,
+    ) {
       const summary =
         origin === "user"
           ? "Stopped by the user"
           : "Stopped because execution authority could not be renewed";
       const run = activeRuns.byChange(ticketID);
+      const [admitted] = await tx
+        .select({ grant: ticket.codingAdmission })
+        .from(ticket)
+        .where(eq(ticket.id, ticketID));
+      const reviewID =
+        run?.reviewId ?? (admitted?.grant?.kind === "review" ? admitted.grant.commandId : null);
       if (run) {
         run.abort.abort();
         activeRuns.finish(run.id, {
@@ -44,14 +54,39 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
           observation: buildTurnObservation(run, "stopped", summary),
         });
       }
-      const updated = await database.db
+      const updated = await tx
         .update(ticket)
-        .set({ deliveryState: "stopped", deliveryError: null, updatedAt: query`now()` })
+        .set({
+          deliveryState: "stopped",
+          deliveryError: null,
+          codingAdmission: null,
+          updatedAt: query`now()`,
+        })
         .where(
-          and(eq(ticket.id, ticketID), inArray(ticket.deliveryState, ["building", "reviewing"])),
+          and(
+            eq(ticket.id, ticketID),
+            inArray(ticket.deliveryState, ["building", "reviewing"]),
+            run?.id || admitted?.grant?.id
+              ? eq(
+                  query<string>`${ticket.codingAdmission}->>'id'`,
+                  run?.id ?? admitted?.grant?.id ?? "",
+                )
+              : query`${ticket.codingAdmission} is null`,
+          ),
         )
         .returning({ id: ticket.id });
-      if (updated.length || run) await notifyChangeById(database.db, ticketID);
+      if (updated.length || run) await notifyChangeById(tx, ticketID);
+      if (updated.length && reviewID)
+        await tx
+          .update(verification)
+          .set({ reviewState: "incomplete", updatedAt: query`now()` })
+          .where(
+            and(
+              eq(verification.ticketId, ticketID),
+              eq(verification.reviewId, reviewID),
+              eq(verification.reviewState, "running"),
+            ),
+          );
       return run;
     },
 
@@ -59,7 +94,6 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
       const [current] = await database.db
         .select({
           workspaceID: workspace.id,
-          workspaceState: workspace.state,
           sessionID: ticket.opencodeSessionId,
         })
         .from(ticket)
@@ -68,23 +102,14 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
         .limit(1);
       const sessionID = stoppedRun?.sessionId ?? current?.sessionID;
       const attemptID = stoppedRun?.attemptId ?? current?.workspaceID;
-      if (
-        sessionID &&
-        attemptID &&
-        current?.workspaceState === "ready" &&
-        hub.connected(attemptID)
-      ) {
+      if (sessionID && attemptID && hub.connected(attemptID)) {
         const client = createAttemptOpenCodeClient(hub, attemptID);
-        try {
-          const res = await interruptOpenCodeSession(client, sessionID);
-          if (res !== "absent" && stoppedRun?.promptId) {
-            const inbox = await client.session.inbox.list({ sessionID }).catch(() => []);
-            if (inbox.some((i) => i.id === stoppedRun.promptId))
-              await client.session.inbox
-                .cancel({ sessionID, inboxID: stoppedRun.promptId })
-                .catch(() => {});
-          }
-        } catch {}
+        const result = await interruptOpenCodeSession(client, sessionID);
+        if (result === "unconfirmed")
+          throw new CommandError(
+            "unavailable",
+            "OpenCode stop is not confirmed. Observe its native execution before stopping compute.",
+          );
       }
     },
   };

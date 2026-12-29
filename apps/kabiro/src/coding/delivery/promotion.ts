@@ -27,15 +27,7 @@ import { stopVerificationResources, verificationWorkflowPath } from "./verificat
 export async function ensurePullRequest(db: DbExecutor, forge: ForgeClient, state: DeliveryState) {
   if (!state.branchName) throw new CommandError("conflict", "Ticket has no implementation branch");
   const repository = forgeRepositoryFromURL(state.repositoryURL);
-  if (state.prNumber != null) {
-    const pullRequest = await forge.getPullRequest(
-      repository,
-      state.defaultBranch,
-      state.branchName,
-    );
-    if (!pullRequest) throw new Error("Persisted pull request is missing in Forgejo");
-    return { repository, pullRequest };
-  }
+  if (state.pullRequest) return { repository, pullRequest: state.pullRequest };
   await forge.protectBranch({
     repository,
     branch: state.defaultBranch,
@@ -49,24 +41,21 @@ export async function ensurePullRequest(db: DbExecutor, forge: ForgeClient, stat
     title: state.title,
     body: bounded(state.description, 10_000),
   });
-  await patchTicket(
-    db,
-    eq(T.id, state.id),
-    { prNumber: pullRequest.number, prUrl: pullRequest.url },
-    state.id,
-  );
+  await patchTicket(db, eq(T.id, state.id), { prNumber: pullRequest.number }, state.id);
   state.prNumber = pullRequest.number;
   state.prUrl = pullRequest.url;
   return { repository, pullRequest };
 }
 
+type DeliveryDependencies = {
+  database: Database;
+  runtime: Pick<RuntimeController, "ensureStaging" | "pause" | "stop">;
+  forge: ForgeClient;
+  retireBranch: (id: string) => Promise<void>;
+};
+
 export async function deliverApprovedTicket(
-  deps: {
-    database: Database;
-    runtime: Pick<RuntimeController, "ensureStaging" | "pause" | "stop">;
-    forge: ForgeClient;
-    retireBranch: (id: string) => Promise<void>;
-  },
+  deps: DeliveryDependencies,
   state: DeliveryState,
   verified: {
     repository: ForgeRepository;
@@ -110,6 +99,22 @@ export async function deliverApprovedTicket(
       );
   });
 
+  await completeApprovedDelivery(deps, state, verified, userID);
+}
+
+async function completeApprovedDelivery(
+  deps: DeliveryDependencies,
+  state: DeliveryState,
+  verified: {
+    repository: ForgeRepository;
+    pullRequest: NonNullable<DeliveryState["pullRequest"]>;
+    baseHeadSha: string;
+  },
+  userID: string,
+) {
+  const db = deps.database.db;
+  const commitSHA = state.commitSHA;
+  if (!commitSHA) throw new CommandError("conflict", "Approved candidate is missing");
   const { repository, pullRequest: pr, baseHeadSha } = verified;
   const alreadyMerged = baseHeadSha === commitSHA || Boolean(pr.merged && pr.headSha === commitSHA);
   let mergedHeadSha: string;
@@ -131,6 +136,8 @@ export async function deliverApprovedTicket(
           )
         ).headSha;
   } catch (cause) {
+    // A timeout can arrive after Forgejo committed the merge. Never erase its recovery claim.
+    if (isTransientForgeError(cause)) throw cause;
     const msg = failureMessage(cause, "Merge failed");
     await patchTicket(
       db,
@@ -138,10 +145,20 @@ export async function deliverApprovedTicket(
       { deliveryState: "ready", deliveryError: msg, version: query`${T.version} + 1` },
       state.id,
     );
-    if (isTransientForgeError(cause)) throw cause;
     throw new CommandError("conflict", msg);
   }
 
+  await finishDeliveredTicket(deps, state, mergedHeadSha, userID);
+}
+
+async function finishDeliveredTicket(
+  deps: DeliveryDependencies,
+  state: DeliveryState,
+  mergedHeadSha: string,
+  userID: string,
+) {
+  const db = deps.database.db;
+  const repository = forgeRepositoryFromURL(state.repositoryURL);
   await db.transaction(async (tx) => {
     await tx
       .update(T)
@@ -154,7 +171,13 @@ export async function deliverApprovedTicket(
         version: query`${T.version} + 1`,
         updatedAt: query`now()`,
       })
-      .where(eq(T.id, state.id));
+      .where(
+        and(
+          eq(T.id, state.id),
+          eq(T.deliveryState, "delivering"),
+          eq(T.headSha, state.commitSHA ?? ""),
+        ),
+      );
     await notifyTicketAndChange(tx, state.projectID, state.id, true);
   });
 
@@ -162,7 +185,7 @@ export async function deliverApprovedTicket(
     .select({
       id: V.id,
       actorName: workspace.actorName,
-      actorState: workspace.state,
+      actorState: query<string | null>`NULL`,
       runnerID: query<string | null>`${V.runnerId}::text`,
     })
     .from(V)
@@ -194,6 +217,31 @@ export type RetryDeliveryStep =
   | { kind: "bootstrap"; verificationID: string }
   | { kind: "review"; previousReviewID: string; agent: AgentController };
 
+export async function recoverApprovedDelivery(deps: DeliveryDependencies, state: DeliveryState) {
+  if (!state.commitSHA) return false;
+  const repository = forgeRepositoryFromURL(state.repositoryURL);
+  const pull = state.pullRequest;
+  if (
+    (pull?.merged && pull.headSha === state.commitSHA) ||
+    (await deps.forge.containsCommit(repository, state.defaultBranch, state.commitSHA))
+  ) {
+    await finishDeliveredTicket(deps, state, state.commitSHA, state.userID);
+    return true;
+  }
+  if (pull?.headSha !== state.commitSHA) return false;
+  await completeApprovedDelivery(
+    deps,
+    state,
+    {
+      repository,
+      pullRequest: pull,
+      baseHeadSha: (await deps.forge.getDefaultBranch(repository)).headSha,
+    },
+    state.userID,
+  );
+  return true;
+}
+
 export async function retryDeliveryStep(
   database: Database,
   ticketID: string,
@@ -212,6 +260,8 @@ export async function retryDeliveryStep(
       .from(T)
       .where(eq(T.id, ticketID));
     if (!locked) throw new CommandError("not-found", "Change not found");
+    if (!locked.available)
+      throw new CommandError("conflict", "Change is no longer available for retry");
     await (step.kind === "review" ? projectAuthorityIn : projectDevelopmentAuthorityIn)(
       tx,
       userID,
@@ -221,28 +271,31 @@ export async function retryDeliveryStep(
       const [reset] = await tx
         .update(V)
         .set({
-          state: "pending",
-          summary: null,
+          cancelledAt: null,
+          executionError: null,
           completedAt: null,
           updatedAt: query`now()`,
           runnerId: null,
           runnerUuid: null,
           runnerToken: null,
-          diagnosis: null,
         })
-        .where(and(eq(V.id, step.verificationID), eq(V.ticketId, ticketID), eq(V.state, "failed")))
+        .where(
+          and(
+            eq(V.id, step.verificationID),
+            eq(V.ticketId, ticketID),
+            isNotNull(V.completedAt),
+            isNull(V.runnerId),
+            isNull(V.reviewId),
+            isNull(V.cancelledAt),
+            query`NOT EXISTS (SELECT 1 FROM kabiro.workspace w WHERE w.id=${V.id} AND w.actor_uid IS NOT NULL)`,
+          ),
+        )
         .returning({ id: V.id });
       if (!reset)
         throw new CommandError("conflict", "Verification is not in a retryable failed state");
       await tx
         .delete(workspace)
-        .where(
-          and(
-            eq(workspace.id, step.verificationID),
-            eq(workspace.kind, "verification"),
-            inArray(workspace.state, ["stopped", "failed"]),
-          ),
-        );
+        .where(and(eq(workspace.id, step.verificationID), eq(workspace.kind, "verification")));
     } else {
       if (activeRuns.hasActiveChange(ticketID))
         throw new CommandError("conflict", "Wait for active work to finish before retrying review");

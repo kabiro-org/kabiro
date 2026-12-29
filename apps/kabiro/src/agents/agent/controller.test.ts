@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { classifyAgentTurn } from "./controller";
 import { createAgentFollower, firstChangedLine } from "./follow-agent";
 import {
   activityNavigation,
@@ -9,8 +8,9 @@ import {
   readableError,
 } from "./message-projection";
 import {
+  classifyOpenCodeInput,
   createOpenCodeClient,
-  listOpenCodeSessionTree,
+  createOpenCodeSessions,
   readOpenCodeInputMessages,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
@@ -36,14 +36,57 @@ describe("agent turn classification, projection, path/error invariants & paginat
     ...(error ? { error } : {}),
   });
   const provErr = { message: "model rejected" };
+  const idle = (outcome: string, error?: unknown, id = "idle-new") => ({
+    id,
+    type: "idle",
+    outcome,
+    ...(error ? { error } : {}),
+  });
 
   test.each([
     [[activeUser, asstTurn(100, "stop", undefined, "old")], false, { state: "pending" }],
     [[asstTurn(210), activeUser], true, { state: "pending" }],
-    [[asstTurn(210), activeUser], false, { state: "succeeded" }],
-    [[asstTurn(210, "error", provErr), activeUser], false, { state: "failed", error: provErr }],
-  ] as const)("classifyAgentTurn #%#", (msgs, busy, expected) => {
-    expect(classifyAgentTurn([...msgs], activeUser.id, busy)).toEqual(expected);
+    [[asstTurn(210), activeUser], false, { state: "pending" }],
+    [[asstTurn(210, "error", provErr), activeUser], false, { state: "pending" }],
+    [[idle("succeeded"), asstTurn(210), activeUser], false, { state: "succeeded" }],
+    [[idle("failed", provErr), activeUser], false, { state: "failed", error: provErr }],
+    [
+      [idle("failed", provErr), asstTurn(210), activeUser],
+      false,
+      { state: "failed", error: provErr },
+    ],
+    [[idle("interrupted"), activeUser], false, { state: "stopped" }],
+    [
+      [
+        idle("failed", provErr),
+        { id: "compact", type: "compaction", status: "failed" },
+        asstTurn(210),
+        activeUser,
+      ],
+      false,
+      { state: "failed", error: provErr },
+    ],
+    [
+      [
+        idle("succeeded"),
+        { id: "later-input", type: "user" },
+        idle("failed", provErr, "idle-old"),
+        asstTurn(210),
+        activeUser,
+      ],
+      false,
+      { state: "failed", error: provErr },
+    ],
+  ] as const)("classify native OpenCode input #%#", (msgs, busy, expected) => {
+    expect(classifyOpenCodeInput([...msgs], activeUser.id, busy)).toEqual(expected);
+  });
+  test("native idle failures without assistant messages remain visible", () => {
+    expect(
+      projectOpenCodeSession(
+        { data: [{ ...idle("failed", provErr), time: { created: 1 } }] },
+        { format: "timeline" },
+      ).messages,
+    ).toMatchObject([{ role: "assistant", text: "model rejected", activity: { status: "error" } }]);
   });
 
   test("projects tools/todos, gates paths/diffs, redacts errors, and tracks follower", () => {
@@ -215,20 +258,248 @@ describe("agent turn classification, projection, path/error invariants & paginat
       "m_shared",
       pid,
     ]);
-
-    const pages: Record<string, Array<{ id: string }>> = {
-      root: [{ id: "a" }, { id: "b" }],
-      a: [{ id: "c" }],
-    };
-    expect(
-      await listOpenCodeSessionTree(
-        {
-          session: {
-            list: async ({ parentID }) => ({ data: pages[parentID ?? ""] ?? [], cursor: {} }),
-          },
-        },
-        "root",
-      ),
-    ).toEqual(["root", "a", "b", "c"]);
   });
+
+  test.each([
+    "succeeded",
+    "failed",
+    "abort",
+    "form",
+    "child",
+    "compact",
+    "compact-failed",
+  ] as const)("shared native Session wait: %s, cache and observer ownership", async (outcome) => {
+    let finished = false;
+    let messageReads = 0;
+    let interrupts = 0;
+    const waiting = Promise.withResolvers<void>();
+    const completion = Promise.withResolvers<void>();
+    const abort = new AbortController();
+    let events: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const emit = (type: string) =>
+      events?.enqueue(
+        new TextEncoder().encode(
+          `data: ${JSON.stringify({ id: "evt_test", type, data: { sessionID: sid } })}\n\n`,
+        ),
+      );
+    const client = oc(async (request, path) => {
+      const u = new URL(`http://native${path}`);
+      const json = (data: unknown) => Response.json({ data, cursor: {} });
+      if (u.pathname === "/api/event")
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              events = controller;
+              request.signal.addEventListener("abort", () => controller.close(), { once: true });
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      if (u.pathname === "/api/session/active")
+        return json(
+          finished || outcome === "form"
+            ? {}
+            : { [outcome === "child" ? "ses_child" : sid]: { type: "running" } },
+        );
+      if (u.pathname === "/api/experimental/job" && outcome === "child" && !finished) {
+        waiting.resolve();
+        return json([
+          {
+            kind: "subagent",
+            id: "job_child",
+            sessionID: sid,
+            childSessionID: "ses_child",
+            status: "running",
+            time: { created: 1 },
+            agent: "build",
+            description: "Build",
+          },
+        ]);
+      }
+      if (u.pathname.endsWith("/form") && outcome === "form" && !finished) {
+        waiting.resolve();
+        return json([
+          {
+            id: "form_test",
+            sessionID: sid,
+            title: "Choose",
+            fields: [{ key: "choice", type: "string" }],
+          },
+        ]);
+      }
+      if (u.pathname.endsWith("/wait")) {
+        waiting.resolve();
+        await Promise.race([
+          completion.promise,
+          new Promise<void>((resolve) =>
+            request.signal.addEventListener("abort", () => resolve(), { once: true }),
+          ),
+        ]);
+        return new Response(null, { status: 204 });
+      }
+      if (u.pathname.endsWith("/message")) {
+        messageReads++;
+        if (outcome === "compact" || outcome === "compact-failed")
+          return json([
+            ...(finished
+              ? [
+                  {
+                    id: "idle-compact",
+                    type: "idle",
+                    outcome: outcome === "compact" ? "succeeded" : "failed",
+                    time: { created: 3 },
+                    ...(outcome === "compact-failed"
+                      ? { error: { message: "Could not compact" } }
+                      : {}),
+                  },
+                ]
+              : []),
+            {
+              id: pid,
+              type: "compaction",
+              status: finished ? (outcome === "compact" ? "completed" : "failed") : "running",
+              reason: "manual",
+              summary: "Compressed context",
+              time: { created: 1 },
+              ...(outcome === "compact-failed" ? { error: { message: "Could not compact" } } : {}),
+            },
+          ]);
+        return json([
+          ...(finished
+            ? [
+                {
+                  id: "idle-current",
+                  type: "idle",
+                  outcome: outcome === "failed" ? "failed" : "succeeded",
+                  time: { created: 3 },
+                  ...(outcome === "failed" ? { error: { message: "provider failed" } } : {}),
+                },
+              ]
+            : []),
+          ...(finished
+            ? [
+                {
+                  id: "assistant",
+                  type: "assistant",
+                  time: { created: 2, completed: 3 },
+                  finish: outcome === "failed" ? "error" : "stop",
+                  ...(outcome === "failed" ? { error: { message: "provider failed" } } : {}),
+                  content: [],
+                },
+              ]
+            : []),
+          { id: pid, type: "user", text: "Build", time: { created: 1 } },
+        ]);
+      }
+      if (u.pathname === `/api/session/${sid}`)
+        return json({ id: sid, location: { directory: "/workspace" } });
+      if (u.pathname.endsWith("/interrupt")) interrupts++;
+      return json([]);
+    });
+    const sessions = createOpenCodeSessions(() => client);
+    try {
+      await Promise.all([sessions.messages("workspace", sid), sessions.messages("workspace", sid)]);
+      expect(messageReads).toBe(1);
+      const done = sessions.waitForInput("workspace", sid, pid, {
+        signal: abort.signal,
+        onNotify: () => {},
+      });
+      await waiting.promise;
+      expect(messageReads).toBe(1);
+      if (outcome === "abort") abort.abort();
+      else {
+        finished = true;
+        completion.resolve();
+        if (outcome === "form") emit("form.replied");
+        if (outcome === "child") emit("job.updated");
+      }
+      expect(await done).toMatchObject({
+        state:
+          outcome === "abort"
+            ? "stopped"
+            : outcome === "failed" || outcome === "compact-failed"
+              ? "failed"
+              : "succeeded",
+      });
+      expect(interrupts).toBe(0);
+      if (outcome === "failed" || outcome === "compact-failed")
+        expect((await sessions.read("workspace", sid)).state).toBe("failed");
+      if (finished)
+        expect((await sessions.read("workspace", sid, "msg_unknown_admission")).state).toBe(
+          "unavailable",
+        );
+    } finally {
+      abort.abort();
+      completion.resolve();
+      await sessions.shutdown();
+    }
+  });
+
+  test.each([false, true])(
+    "native Stop delegates subagent/shell ownership and refuses false confirmation (unconfirmed=%s)",
+    async (unconfirmed) => {
+      let running = true;
+      let jobs = true;
+      const cancelled: string[] = [];
+      const interrupted: string[] = [];
+      let inbox = true;
+      const client = oc(async (request, path) => {
+        const u = new URL(`http://native${path}`);
+        const json = (data: unknown) => Response.json({ data, cursor: {} });
+        if (u.pathname === "/api/session/active")
+          return json(running ? { [sid]: { type: "running" } } : {});
+        if (u.pathname === "/api/experimental/job")
+          return json(
+            jobs
+              ? [
+                  {
+                    id: "job_child",
+                    kind: "subagent",
+                    sessionID: sid,
+                    childSessionID: "ses_child",
+                    status: "running",
+                    time: { created: 1 },
+                    agent: "build",
+                    description: "Build",
+                  },
+                  {
+                    id: "job_shell",
+                    kind: "shell",
+                    sessionID: sid,
+                    shellID: "shell_test",
+                    status: "running",
+                    time: { created: 1 },
+                    command: "build",
+                  },
+                ]
+              : [],
+          );
+        if (u.pathname.includes("/experimental/job/") && u.pathname.endsWith("/cancel"))
+          return new Response(null, { status: 204 });
+        if (u.pathname.endsWith("/interrupt")) {
+          interrupted.push(u.pathname.split("/").at(-2) ?? "");
+          running = false;
+          jobs = unconfirmed;
+          return Response.json({ interrupted: true });
+        }
+        if (u.pathname.endsWith("/inbox")) return json(inbox ? [{ id: `queued_${sid}` }] : []);
+        if (request.method === "DELETE" && u.pathname.includes("/inbox/")) {
+          cancelled.push(u.pathname.split("/").at(-1) ?? "");
+          inbox = false;
+          return new Response(null, { status: 204 });
+        }
+        return json({ id: sid, location: { directory: "/workspace" } });
+      });
+      const sessions = createOpenCodeSessions(() => client);
+      try {
+        expect(await sessions.interrupt("workspace", sid)).toBe(
+          unconfirmed ? "unconfirmed" : "interrupted",
+        );
+        expect(cancelled).toEqual([`queued_${sid}`]);
+        expect(interrupted).toEqual([sid]);
+      } finally {
+        await sessions.shutdown();
+      }
+    },
+  );
 });

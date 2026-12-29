@@ -28,7 +28,7 @@ export async function deleteKabiroProject(
       if (!scope || !/^owned_[a-f0-9]{32}$/.test(scope.name))
         throw Error("UI fixture deletion requires its explicitly owned disposable database");
       const [external] =
-        await tx`SELECT id FROM kabiro.workspace WHERE project_id = ${projectID} AND (actor_uid IS NOT NULL OR spec IS NOT NULL) AND COALESCE(spec->>'connectorURL', '') <> 'https://owned-kabiro.test/internal/runtime-ready' LIMIT 1`;
+        await tx`SELECT id FROM kabiro.workspace WHERE project_id = ${projectID} AND (actor_uid IS NOT NULL OR spec IS NOT NULL) AND COALESCE(actor_uid::text, '') NOT LIKE 'e205a11d-%' LIMIT 1`;
       if (external) throw Error("UI fixture has native execution or retained Source");
       // Break non-cascading FKs; remaining project children cascade via ON DELETE CASCADE.
       for (const table of ["review_feedback", "review_media", "verification"] as const)

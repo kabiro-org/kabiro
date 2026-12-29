@@ -397,6 +397,12 @@ export function createForgejoClient(options: ForgeClientOptions) {
     ) => saveHook(repo, id, url, secret, branch, events),
     getBranch,
     getDefaultBranch,
+    async containsCommit(repo: ForgeRepository, branch: string, commit: string) {
+      const compared = await transport.json<{ merge_base_commit: { sha: string } | null }>(
+        repositoryPath(repo, `/compare/${segment(commit)}...${segment(branch)}`),
+      );
+      return compared.merge_base_commit?.sha === commit;
+    },
     async ensureBranch(repo: ForgeRepository, branch: string, startSha: string) {
       try {
         const created = toBranch(
@@ -551,7 +557,7 @@ export function createForgejoClient(options: ForgeClientOptions) {
     getOptionalFile: (repo: ForgeRepository, path: string, ref: string) =>
       nullOnNotFound(() => getFile(repo, path, ref)),
     listFiles,
-    async listActionRuns(repo: ForgeRepository, commitSha: string) {
+    async listActionRuns(repo: ForgeRepository, commitSha?: string) {
       const { workflow_runs } = await transport.json<{
         workflow_runs: Array<{
           id: number;
@@ -561,7 +567,14 @@ export function createForgejoClient(options: ForgeClientOptions) {
           event: string;
           status: string;
         }>;
-      }>(actionsPath(repo, `/runs?head_sha=${encodeURIComponent(commitSha)}&limit=20`));
+      }>(
+        actionsPath(
+          repo,
+          commitSha
+            ? `/runs?head_sha=${encodeURIComponent(commitSha)}&limit=20`
+            : "/runs?limit=200",
+        ),
+      );
       return workflow_runs
         .filter((r) => r.event === "pull_request")
         .map(

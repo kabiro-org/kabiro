@@ -61,7 +61,8 @@ const store = createMockSubstrateStore(fixtureRuntime, {
   allowMissingDelete: true,
   onCreateActor(incoming) {
     const meta = incoming["metadata"] as { atespace?: string; name: string };
-    const id = crypto.randomUUID();
+    // Reserved UUID prefix lets cleanup identify owned UI actors without persisting transport URLs.
+    const id = `e205a11d${crypto.randomUUID().slice(8)}`;
     const listenAddr = reserveLoopbackAddr();
     procs.set(keyOf(meta.atespace, meta.name), { dir: join(workRoot, id), listenAddr, epoch: 0 });
     return {

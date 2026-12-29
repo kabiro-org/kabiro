@@ -1,15 +1,4 @@
-import {
-  and,
-  asc,
-  eq,
-  isNotNull,
-  isNull,
-  ne,
-  notExists,
-  notInArray,
-  or,
-  sql as query,
-} from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, ne, notExists, or, sql as query } from "drizzle-orm";
 import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
@@ -87,7 +76,6 @@ export function createAccessRevocation(options: {
         .from(workspace)
         .where(
           and(
-            notInArray(workspace.state, ["stopped", "failed"]),
             or(
               and(eq(workspace.kind, "personal"), eq(workspace.ownerUserId, userID)),
               and(eq(workspace.kind, "ticket"), eq(workspace.createdBy, userID)),

@@ -48,7 +48,6 @@ export type SeedProjectGraphOptions = {
   projectName?: string;
   repositoryUrl?: string;
   defaultBranch?: string;
-  actorTemplatePath?: string;
   desktopBackgroundKey?: DesktopBackgroundKey;
   membership?: false | MemberOpts;
   epic?: boolean | { id?: string; title?: string; description?: string };
@@ -341,8 +340,8 @@ export async function seedTicketWorkspace(
       WHERE id=${ticketID}`;
     const spec =
       '{"connectorURL":"https://owned-build.kabiro.invalid/internal/runtime-ready","egressHosts":[],"workerSelector":{},"environment":{"environment":"development","version":0,"secretKey":null}}';
-    await sql`INSERT INTO kabiro.workspace(id, project_id, kind, ticket_id, branch, revision, state, ready_at, atespace, actor_name, spec, created_by)
-      VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${branch}, ${baseSHA}, 'ready', now(), ${`proj-${projectID.replaceAll("-", "")}`}, ${`runtime-${workspaceID.replaceAll("-", "")}`}, ${spec}::text::jsonb, ${userID})`;
+    await sql`INSERT INTO kabiro.workspace(id, project_id, kind, ticket_id, branch, revision, atespace, actor_name, spec, created_by)
+      VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${branch}, ${baseSHA}, ${`proj-${projectID.replaceAll("-", "")}`}, ${`runtime-${workspaceID.replaceAll("-", "")}`}, ${spec}::text::jsonb, ${userID})`;
   });
   return {
     database,
@@ -551,9 +550,9 @@ export async function seedProjectGraph(sql: SqlExecutor, opts: SeedProjectGraphO
       ...(opts.userName !== undefined && { name: opts.userName }),
       ...(opts.admin && { admin: true }),
     });
-  await sql`INSERT INTO kabiro.project(id, slug, name, repository_url, default_branch, actor_template_path, created_by, desktop_background_key)
+  await sql`INSERT INTO kabiro.project(id, slug, name, repository_url, default_branch, created_by, desktop_background_key)
     VALUES(${projectId}, ${projectSlug}, ${opts.projectName ?? `Fixture Project ${suffix}`}, ${opts.repositoryUrl ?? `https://example.invalid/${projectSlug}.git`},
-      ${opts.defaultBranch ?? "main"}, ${opts.actorTemplatePath ?? ".kabiro/actor-template.json"}, ${userId}, ${opts.desktopBackgroundKey ?? "seaport-at-sunrise"})`;
+      ${opts.defaultBranch ?? "main"}, ${userId}, ${opts.desktopBackgroundKey ?? "seaport-at-sunrise"})`;
   if (opts.membership !== false)
     await seedMember(sql, projectId, userId, {
       role: opts.membership?.role ?? "developer",
@@ -620,18 +619,17 @@ export async function seedVerification(
   createdBy: string,
   opts: {
     id?: string;
-    state?: "pending" | "running" | "succeeded" | "failed";
+    completed?: boolean;
     pullRequestNumber?: number;
     actionRunId?: number;
-    summary?: string | null;
     runnerUuid?: string | null;
     runnerToken?: string | null;
     runnerJobHandle?: string | null;
   } = {},
 ): Promise<string> {
-  const [id, state] = [opts.id ?? uid(), opts.state ?? "succeeded"];
-  await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,state,summary,created_by,completed_at,runner_uuid,runner_token,runner_job_handle)
-    VALUES(${id},${ticketId},${commitSha},${opts.actionRunId ?? 1},${state},${opts.summary ?? null},${createdBy},${state === "succeeded" || state === "failed" ? sql`now()` : null},${opts.runnerUuid ?? null},${opts.runnerToken ?? null},${opts.runnerJobHandle ?? null})`;
+  const id = opts.id ?? uid();
+  await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,completed_at,runner_uuid,runner_token,runner_job_handle)
+    VALUES(${id},${ticketId},${commitSha},${opts.actionRunId ?? 1},${createdBy},${opts.completed === false ? null : sql`now()`},${opts.runnerUuid ?? null},${opts.runnerToken ?? null},${opts.runnerJobHandle ?? null})`;
   return id;
 }
 
@@ -681,7 +679,26 @@ export const mockForge = (over: Record<string, unknown> = {}) =>
     }),
     getFile: async () => "name: verify\n",
     listFiles: async () => [],
-    listActionRuns: async () => [],
+    listActionRuns: async (_repo: unknown, commit: string) => [
+      {
+        id: 1,
+        url: "https://forge.invalid/owned/repo/actions/runs/1",
+        commitSha: commit,
+        workflowID: "kabiro-verification.yml",
+        event: "pull_request",
+        status: "success",
+      },
+    ],
+    observeVerification: async (_repo: unknown, runID: number, commit: string) => ({
+      commit,
+      runId: runID,
+      workflow: "kabiro-verification.yml",
+      status: "success",
+      complete: true,
+      jobs: [],
+      changes: null,
+    }),
+    containsCommit: async () => false,
     deleteRunner: async () => {},
     ...over,
   }) as unknown as ReturnType<typeof import("#forge/forge").createForgejoClient>;

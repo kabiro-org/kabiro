@@ -4,9 +4,7 @@ import { ticket } from "#db/schema";
 import { asRecord } from "#domain/schema-primitives";
 import { type AgentMessage, agentMessageSchema } from "./contracts";
 import { projectOpenCodeSession } from "./message-projection";
-import type { createOpenCodeClient } from "./opencode-adapter";
-
-type Client = ReturnType<typeof createOpenCodeClient>;
+import type { createOpenCodeSessions } from "./opencode-adapter";
 export type CurrentTranscript = {
   changeID: string;
   turnID?: string | undefined;
@@ -29,37 +27,9 @@ export function parseRetainedMessages(raw: unknown): AgentMessage[] {
   });
 }
 
-export async function listOpenCodeSessionMessages(
-  client: Client,
-  sessionID: string,
-  promptInputs: ReadonlyMap<string, string | null>,
-  options?: {
-    timeoutMS?: number;
-    checkoutDirectory?: string | (() => Promise<string | undefined>);
-  },
-) {
-  const page = await client.message.list(
-    { sessionID, limit: MAX_RETAINED },
-    { signal: AbortSignal.timeout(options?.timeoutMS ?? 2_000) },
-  );
-  const checkoutDirectory =
-    typeof options?.checkoutDirectory === "function"
-      ? await options.checkoutDirectory()
-      : options?.checkoutDirectory;
-  return {
-    page,
-    checkoutDirectory,
-    messages: projectOpenCodeSession(page, {
-      format: "timeline",
-      admittedInputs: promptInputs,
-      checkoutDirectory,
-    }).messages,
-  };
-}
-
 export function createSessionArchives(
   database: ReturnType<typeof createDatabase>,
-  client: (attemptID: string) => Client,
+  readMessages: ReturnType<typeof createOpenCodeSessions>["messages"],
 ) {
   return {
     async retainedMessages(target: CurrentTranscript) {
@@ -80,12 +50,8 @@ export function createSessionArchives(
     },
     async snapshotTurn(target: CurrentTranscript) {
       try {
-        const { messages } = await listOpenCodeSessionMessages(
-          client(target.runtimeAttemptID),
-          target.sessionID,
-          target.promptInputs ?? new Map(),
-          { timeoutMS: 5_000 },
-        );
+        const page = await readMessages(target.runtimeAttemptID, target.sessionID);
+        const { messages } = projectOpenCodeSession(page, { admittedInputs: target.promptInputs });
         await database.db
           .update(ticket)
           .set({

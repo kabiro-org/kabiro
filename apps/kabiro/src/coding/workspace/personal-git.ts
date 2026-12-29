@@ -86,13 +86,7 @@ export async function personalGitRepository(
   const [record] = await database.db
     .select({ id: workspace.id })
     .from(workspace)
-    .where(
-      and(
-        eq(workspace.id, active.workspaceID),
-        eq(workspace.kind, active.kind),
-        eq(workspace.state, "ready"),
-      ),
-    );
+    .where(and(eq(workspace.id, active.workspaceID), eq(workspace.kind, active.kind)));
   if (!record) return null;
   if (active.kind === "personal")
     await workspaceAuthorityIn(database.db, active.workspaceID, active.userID);

@@ -24,6 +24,7 @@ import {
   deliverApprovedTicket,
   ensurePullRequest,
   type RetryDeliveryStep,
+  recoverApprovedDelivery,
   retryDeliveryStep,
 } from "./promotion";
 import {
@@ -34,7 +35,6 @@ import {
   type Database,
   type DeliveryIntegration,
   type DeliveryState,
-  type DiagnosisMeta,
   type ForgeClient,
   failureMessage,
   getDeliveryView,
@@ -87,7 +87,7 @@ const loadTicketRow = (db: DbExecutor, ticketID: string) =>
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
       workspaceId: workspace.id,
-      workspaceState: workspace.state,
+      workspaceState: query<string | null>`NULL`,
     })
     .from(T)
     .innerJoin(project, eq(project.id, T.projectId))
@@ -197,22 +197,12 @@ function needsDeliveryFollowUp(state: DeliveryState | null): boolean {
     state.deliveryState === "delivering"
   )
     return true;
-  if (
-    !state.commitSHA ||
-    !state.deliveryState ||
-    ["delivered", "failed", "stopped"].includes(state.deliveryState) ||
-    state.ticketState === "cancelled" ||
-    state.trashed ||
-    nextDeliveryAction(state) === "noop"
-  )
-    return false;
   return (
-    state.hasActiveTurn ||
-    !v ||
-    v.commitSHA !== state.commitSHA ||
-    ["pending", "runner-starting", "running"].includes(v.state) ||
-    (v.state === "succeeded" &&
-      (!state.latestReview || ["pending", "running"].includes(state.latestReview.state)))
+    nextDeliveryAction(state) === "verify-and-review" &&
+    (!v ||
+      ["pending", "running"].includes(v.state) ||
+      (v.state === "succeeded" &&
+        (!state.latestReview || ["pending", "running"].includes(state.latestReview.state))))
   );
 }
 
@@ -359,38 +349,14 @@ export function createDeliveryController(
     return state.latestReview;
   }
 
-  const prFilesCache = new Map<string, Awaited<ReturnType<typeof forge.listPullRequestFiles>>>();
-
-  async function cachedPullRequestFiles(
-    repo: ReturnType<typeof forgeRepositoryFromURL>,
-    prNumber: number,
-    headSha: string | null | undefined,
-    includePatches = true,
-    verified = false,
-  ) {
-    if (!headSha || !verified)
-      return forge.listPullRequestFiles(repo, prNumber, { includePatches });
-    const key = `${repo.owner}/${repo.name}#${prNumber}@${headSha}:${includePatches ? "p" : "s"}`;
-    const cached = prFilesCache.get(key);
-    if (cached !== undefined) return cached;
-    const listed = await forge.listPullRequestFiles(repo, prNumber, { includePatches });
-    if (listed) {
-      if (prFilesCache.size >= 64) prFilesCache.clear();
-      prFilesCache.set(key, listed);
-    }
-    return listed;
-  }
-
   async function loadReviewChangedFiles(state: DeliveryState): Promise<string | undefined> {
     const prNumber = prNum(state.prNumber);
     if (!prNumber) return undefined;
-    const listed = await cachedPullRequestFiles(
-      forgeRepositoryFromURL(state.repositoryURL),
-      prNumber,
-      state.commitSHA,
-      false,
-      Boolean(state.commitSHA && state.verification?.commitSHA === state.commitSHA),
-    ).catch(() => null);
+    const listed = await forge
+      .listPullRequestFiles(forgeRepositoryFromURL(state.repositoryURL), prNumber, {
+        includePatches: false,
+      })
+      .catch(() => null);
     if (!listed?.files.length) return undefined;
     return [
       `Changed files in PR #${prNumber} (${listed.files.length}${listed.truncated ? "+" : ""} file${listed.files.length === 1 ? "" : "s"}):`,
@@ -441,39 +407,13 @@ export function createDeliveryController(
 
   async function syncBase(state: DeliveryState, repo: ReturnType<typeof forgeRepositoryFromURL>) {
     if (!integration || !state.baseSHA) return { stop: false, state };
-    const base =
-      (state.defaultBranch && typeof forge.getBranch === "function"
-        ? await forge.getBranch(repo, state.defaultBranch)
-        : null) ?? (await forge.getDefaultBranch(repo));
+    const base = await forge.getDefaultBranch(repo);
     if (base.headSha === state.baseSHA) return { stop: false, state };
     if (!(await integration.reconcile(state.id, base.headSha))) return { stop: true, state };
-    const updated = await loadDeliveryState(db, state.id);
+    const updated = await loadDeliveryState(db, state.id, forge);
     return updated?.baseSHA === base.headSha
       ? { stop: false, state: updated }
       : { stop: true, state };
-  }
-
-  function mergeVerification(
-    state: DeliveryState,
-    ensured: NonNullable<Awaited<ReturnType<typeof checks.ensure>>>,
-  ) {
-    const r = ensured.row;
-    state.verification = {
-      id: r.id,
-      commitSHA: state.commitSHA ?? "",
-      state: r.state,
-      summary: state.verification?.summary ?? null,
-      diagnosis: (r.diagnosis ?? null) as DiagnosisMeta,
-      actionRunUrl: state.verification?.actionRunUrl ?? null,
-      runnerID: r.runnerID,
-      actorName: r.actorName,
-      actorState: r.actorState,
-    };
-    if (r.reviewId && r.reviewState)
-      state.latestReview = makeReviewSummary(r.reviewId, r.reviewState, r.reviewResult);
-    if ("deliveryState" in ensured && ensured.deliveryState)
-      state.deliveryState = ensured.deliveryState;
-    if (ensured.promptedRepair) state.hasActiveTurn = true;
   }
 
   async function runActiveReconcile(
@@ -495,7 +435,12 @@ export function createDeliveryController(
     if (nextDeliveryAction(state) !== "verify-and-review") return { progressed: false, state };
     const pull = await ensurePullRequest(db, forge, state);
     const ensured = await checks.ensure(state, pull.repository, pull.pullRequest);
-    if (ensured) mergeVerification(state, ensured);
+    if (ensured) {
+      state.verification = ensured.row;
+      if ("deliveryState" in ensured && ensured.deliveryState)
+        state.deliveryState = ensured.deliveryState;
+      if (ensured.promptedRepair) state.hasActiveTurn = true;
+    }
     if (pull.pullRequest.headSha === state.commitSHA && !pull.pullRequest.merged)
       await ensureCandidateReview(state);
     return { progressed: true, state };
@@ -506,9 +451,15 @@ export function createDeliveryController(
   ): Promise<{ progressed: boolean; followUp: ReconcileFollowUp }> {
     let latestState: DeliveryState | null = null;
     try {
-      const initial = await loadDeliveryState(db, ticketID);
+      const initial = await loadDeliveryState(db, ticketID, forge);
       if (!initial) return { progressed: false, followUp: "none" };
       latestState = initial;
+      if (initial.deliveryState === "delivering" && initial.commitSHA) {
+        const progressed = await mergeQueue.run(initial.projectID, () =>
+          recoverApprovedDelivery({ database, runtime, forge, retireBranch }, initial),
+        );
+        return { progressed, followUp: progressed ? "none" : "watch" };
+      }
       if (initial.deliveryState === "building" && !initial.workspaceID && !initial.commitSHA) {
         const res = await activateBranch(ticketID, undefined, true);
         if (res === "retry") return { progressed: false, followUp: "retry" };
@@ -535,7 +486,7 @@ export function createDeliveryController(
   }
 
   const requireState = async (ticketID: string) => {
-    const state = await loadDeliveryState(db, ticketID);
+    const state = await loadDeliveryState(db, ticketID, forge);
     if (!state) throw new CommandError("not-found", "Change not found");
     return state;
   };
@@ -628,11 +579,11 @@ export function createDeliveryController(
         throw new CommandError("conflict", "Change has no delivered commit candidate");
       await mergeQueue.run(state.projectID, async () => {
         const repository = forgeRepositoryFromURL(state.repositoryURL);
-        const [pullRequest, base] = await Promise.all([
-          forge.getPullRequest(repository, state.defaultBranch, branchName),
+        const [fresh, base] = await Promise.all([
+          loadDeliveryState(db, ticketID, forge),
           forge.getDefaultBranch(repository),
         ]);
-        const fresh = await loadDeliveryState(db, ticketID);
+        const pullRequest = fresh?.pullRequest;
         if (
           !pullRequest ||
           pullRequest.headSha !== commitSHA ||
@@ -643,35 +594,49 @@ export function createDeliveryController(
           throw new CommandError("conflict", "Current commit is not eligible for delivery");
         }
         if (!fresh) throw new CommandError("not-found", "Change not found");
-        await deliverApprovedTicket(
-          { database, runtime, forge, retireBranch },
-          fresh,
-          { repository, pullRequest, baseHeadSha: base.headSha },
-          userID,
-        );
+        try {
+          await deliverApprovedTicket(
+            { database, runtime, forge, retireBranch },
+            fresh,
+            { repository, pullRequest, baseHeadSha: base.headSha },
+            userID,
+          );
+        } finally {
+          if (!reconciler.isClosed()) reconciler.watch.schedule(ticketID, 1_000);
+        }
       });
-      return getDeliveryView(database, ticketID);
+      return getDeliveryView(database, ticketID, forge);
     },
     async retryStep(ticketID: string, userID: string, step: RetryStepInput) {
+      if (step.kind === "bootstrap") {
+        const state = await requireState(ticketID);
+        if (buildDeliveryView(state).checksRetryAttemptId !== step.verificationID)
+          throw new CommandError("conflict", "Verification is not eligible for bootstrap retry");
+      }
       const resolved: RetryDeliveryStep = step.kind === "review" ? { ...step, agent } : step;
       await retryDeliveryStep(database, ticketID, userID, resolved);
       if (step.kind !== "review") await reconcile(ticketID);
       else if (!reconciler.isClosed()) reconciler.watch.schedule(ticketID, 5_000);
-      return getDeliveryView(database, ticketID);
+      return getDeliveryView(database, ticketID, forge);
     },
     async stopForTrash(ticketID: string) {
       await reconciler.drain(ticketID);
-      const state = await loadDeliveryState(db, ticketID);
+      const state = await loadDeliveryState(db, ticketID, forge);
       if (!state) return;
       const repo = forgeRepositoryFromURL(state.repositoryURL);
       await checks.cancel(ticketID, repo);
       await checks.revokeRetainedRunners(ticketID, repo);
     },
-    get: (ticketID: string) => getDeliveryView(database, ticketID),
+    get: (ticketID: string) => getDeliveryView(database, ticketID, forge),
     getLifecycle: async (ticketID: string): Promise<TicketDeliverySummary | null> =>
-      (await loadDeliverySummaries(db, eq(T.id, ticketID)))[0] ?? null,
+      (await loadDeliverySummaries(db, forge, eq(T.id, ticketID)))[0] ?? null,
     listLifecycle: async (projectID?: string): Promise<TicketDeliverySummary[]> =>
-      loadDeliverySummaries(db, projectID == null ? undefined : eq(T.projectId, projectID), true),
+      loadDeliverySummaries(
+        db,
+        forge,
+        projectID == null ? undefined : eq(T.projectId, projectID),
+        true,
+      ),
     async view(userID: string, ticketID: string): Promise<DeliveryView> {
       const state = await requireState(ticketID);
       await projectAccessIn(db, userID, state.projectID);
@@ -686,15 +651,7 @@ export function createDeliveryController(
       const pr = existingPr
         ? { number: existingPr, url: state.prUrl || undefined }
         : await forge.getPullRequest(repo, state.defaultBranch, state.branchName);
-      const listed = pr?.number
-        ? await cachedPullRequestFiles(
-            repo,
-            pr.number,
-            state.commitSHA,
-            true,
-            Boolean(state.commitSHA && state.verification?.commitSHA === state.commitSHA),
-          )
-        : null;
+      const listed = pr?.number ? await forge.listPullRequestFiles(repo, pr.number) : null;
       const files = listed?.files ?? [];
       return {
         ...(pr?.number ? { pullRequestNumber: pr.number } : {}),

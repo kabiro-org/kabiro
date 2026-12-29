@@ -34,7 +34,7 @@ import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 
 type ModelScope = "system" | "project" | "personal";
-type Catalogue = Awaited<ReturnType<typeof rpc.getModelConnections>>;
+type Catalogue = Awaited<ReturnType<typeof rpc.getModelSettings>>["data"];
 type RoleDraft = {
   connectionID: string;
   model: string;
@@ -453,17 +453,7 @@ function SystemModelSettings(props: {
 }) {
   const sysQ = createAsyncRead<{ data: Catalogue; settings: ModelSettingsView }, "system">({
     scope: () => "system",
-    fetch: async (_s, signal) => {
-      const [settings, data] = await Promise.all([
-        rpc.getModelSettings(undefined, signal),
-        rpc.getModelConnections(undefined, signal).catch((cause) => {
-          throw cause instanceof Error
-            ? cause
-            : new Error(t("settingsCore.modelsLoadConnectionsFailed"));
-        }),
-      ]);
-      return { data, settings };
-    },
+    fetch: (_s, signal) => rpc.getModelSettings(undefined, signal),
     fallbackError: t("settingsCore.modelsLoadFailed"),
   });
   const action = createSettingsAction({ fallbackError: t("settingsCore.modelsSaveFailed") });

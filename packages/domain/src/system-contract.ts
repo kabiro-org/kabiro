@@ -1,5 +1,8 @@
 import { z } from "zod";
+import { environmentManifest, releaseContract } from "./project";
 import { nonEmpty, trimmed, trimmedOpt, utf8Bytes } from "./schema-primitives";
+
+export const SYSTEM_CONTRACT_PATH = ".kabiro/system.json";
 
 const appID = z
   .string()
@@ -29,6 +32,224 @@ const safeRepoPath = trimmed(240).refine((raw) => {
     )
   );
 }, "Path must be a clean repository-relative path without traversal");
+
+const nameSchema = z.string().regex(/^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
+export const substrateDigestImageSchema = z
+  .string()
+  .max(512)
+  .regex(/^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$/, "Use an immutable OCI image digest");
+
+const pathsOverlap = (a: string, b: string) =>
+  a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+const noNul = (v: string) => !v.includes("\0");
+const runtimeArgumentsList = z.array(z.string().min(1).max(4096).refine(noNul)).min(1).max(64);
+const RESERVED_NAMES = new Set([
+  "kabiro-tools",
+  "kabiro-trust",
+  "kabiro-identity",
+  "kabiro-skills",
+]);
+const RESERVED_PATHS = [
+  "/opt/kabiro",
+  "/opt/kabiro-tools",
+  "/run/kabiro-skills",
+  "/run/ate",
+  "/proc",
+  "/sys",
+  "/dev",
+];
+const TRANSPORT_VARS = new Set([
+  "SSL_CERT_FILE",
+  "GIT_SSL_CAINFO",
+  "NODE_EXTRA_CA_CERTS",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+]);
+export const isForbiddenTransportVar = (v: string): boolean =>
+  v.startsWith("ATE_") || TRANSPORT_VARS.has(v.toUpperCase());
+
+const mountPathSchema = z
+  .string()
+  .max(512)
+  .refine(
+    (v) =>
+      v !== "/" &&
+      v.startsWith("/") &&
+      !v.endsWith("/") &&
+      !v.includes("//") &&
+      !/[\0\\]/.test(v) &&
+      v
+        .split("/")
+        .slice(1)
+        .every((seg) => seg !== "" && seg !== "." && seg !== "..") &&
+      RESERVED_PATHS.every((p) => !pathsOverlap(v, p)),
+    "Use a clean absolute mount path outside Kabiro and system paths",
+  );
+const variableNameSchema = environmentManifest.shape.variables.element.shape.name.refine(
+  (v) => !isForbiddenTransportVar(v),
+  "This variable belongs to Kabiro's native transport",
+);
+
+const containerSchema = z.strictObject({
+  name: nameSchema,
+  image: substrateDigestImageSchema,
+  command: runtimeArgumentsList.optional(),
+  args: runtimeArgumentsList.optional(),
+  env: z
+    .array(z.strictObject({ name: variableNameSchema, value: z.string().max(32768).refine(noNul) }))
+    .max(32)
+    .optional(),
+  volumeMounts: z
+    .array(z.strictObject({ name: nameSchema, mountPath: mountPathSchema }))
+    .max(16)
+    .optional(),
+  wakeupProbe: z
+    .strictObject({
+      httpGet: z.strictObject({
+        path: z
+          .string()
+          .max(256)
+          .refine((v) => v.startsWith("/") && !v.startsWith("//") && !/[?#\0]/.test(v)),
+        port: z.number().int().min(1024).max(65535),
+      }),
+      timeoutSeconds: z.number().int().min(1).max(3600).optional(),
+    })
+    .optional(),
+});
+
+const projectVolumeSchema = z.union([
+  z.strictObject({ name: nameSchema, durableDir: z.strictObject({}) }),
+  z.strictObject({
+    name: nameSchema,
+    image: z.strictObject({ reference: substrateDigestImageSchema }),
+  }),
+]);
+
+type ParsedContainer = z.output<typeof containerSchema>;
+type ValidateRuntimeCtx = {
+  vNames: Set<string>;
+  workVolumes: Set<string>;
+  mounted: Set<string>;
+  ports: Set<number>;
+  issue: (path: (string | number)[], message: string) => void;
+};
+
+function validateContainerMounts(index: number, item: ParsedContainer, ctx: ValidateRuntimeCtx) {
+  const [paths, seen] = [[] as string[], new Set<string>()];
+  for (const [mi, m] of (item.volumeMounts ?? []).entries()) {
+    const mp = ["containers", index, "volumeMounts", mi];
+    if (item.name !== "work" && ctx.workVolumes.has(m.name))
+      ctx.issue(
+        mp,
+        "Source and work directories must not be shared with native services; run source-based Apps in work",
+      );
+    if (!ctx.vNames.has(m.name)) ctx.issue(mp, "Mount names an undeclared volume");
+    if (seen.has(m.name)) ctx.issue(mp, "Mount a volume once per container");
+    if (paths.some((p) => pathsOverlap(p, m.mountPath)))
+      ctx.issue(mp, "Native volume mounts must not overlap");
+    seen.add(m.name);
+    ctx.mounted.add(m.name);
+    paths.push(m.mountPath);
+  }
+}
+
+function validateTemplateContainer(index: number, item: ParsedContainer, ctx: ValidateRuntimeCtx) {
+  if (RESERVED_NAMES.has(item.name))
+    ctx.issue(["containers", index, "name"], "Container name is reserved by Kabiro");
+  if (item.name === "work") {
+    if (item.wakeupProbe)
+      ctx.issue(["containers", index], "Kabiro owns the work container readiness");
+    if (item.args && !item.command)
+      ctx.issue(
+        ["containers", index, "args"],
+        "Work arguments require an explicit preparation command",
+      );
+    if (item.volumeMounts?.filter((m) => m.name === "source").length !== 1)
+      ctx.issue(
+        ["containers", index, "volumeMounts"],
+        "The work container must mount source exactly once",
+      );
+  } else if (!item.command) {
+    ctx.issue(
+      ["containers", index, "command"],
+      "Native services need an explicit entrypoint command",
+    );
+  }
+  const vars = item.env?.map((v) => v.name) ?? [];
+  if (new Set(vars).size !== vars.length)
+    ctx.issue(["containers", index, "env"], "Environment variable names must be unique");
+  validateContainerMounts(index, item, ctx);
+  const port = item.wakeupProbe?.httpGet.port;
+  if (port === undefined) return;
+  if (port === 18081 || port === 18082 || ctx.ports.has(port))
+    ctx.issue(
+      ["containers", index, "wakeupProbe"],
+      "Readiness port conflicts inside the shared Actor network",
+    );
+  ctx.ports.add(port);
+}
+
+export const systemRuntimeSchema = z
+  .strictObject({
+    containers: z.array(containerSchema).min(1).max(8),
+    volumes: z.array(projectVolumeSchema).min(1).max(8),
+    snapshotConfig: z
+      .strictObject({
+        preferredFidelity: z.enum(["SNAPSHOT_FIDELITY_MEMORY", "SNAPSHOT_FIDELITY_ROOTFS"]),
+        goldenSnapshotMode: z
+          .enum(["GOLDEN_SNAPSHOT_MODE_DISABLED", "GOLDEN_SNAPSHOT_MODE_ENABLED"])
+          .optional(),
+      })
+      .optional(),
+  })
+  .superRefine((value, zCtx) => {
+    const issue: ValidateRuntimeCtx["issue"] = (path, message) =>
+      zCtx.addIssue({ code: "custom", path, message });
+    const cNames = value.containers.map((c) => c.name);
+    const vNames = new Set(value.volumes.map((v) => v.name));
+    if (new Set(cNames).size !== cNames.length)
+      issue(["containers"], "Container names must be unique");
+    if (vNames.size !== value.volumes.length) issue(["volumes"], "Volume names must be unique");
+    if (!cNames.includes("work")) issue(["containers"], "One native work container is required");
+    const sourceVol = value.volumes.find((v) => v.name === "source");
+    if (!sourceVol || !("durableDir" in sourceVol))
+      issue(["volumes"], "One source durable directory is required");
+
+    const durableNames = new Set(value.volumes.filter((v) => "durableDir" in v).map((v) => v.name));
+    const ctx: ValidateRuntimeCtx = {
+      vNames,
+      workVolumes: new Set(
+        value.containers
+          .find((c) => c.name === "work")
+          ?.volumeMounts?.map((m) => m.name)
+          .filter((n) => durableNames.has(n)),
+      ),
+      mounted: new Set(),
+      ports: new Set(),
+      issue,
+    };
+    for (const [i, item] of value.containers.entries()) validateTemplateContainer(i, item, ctx);
+    for (const [i, vol] of value.volumes.entries()) {
+      if (RESERVED_NAMES.has(vol.name))
+        issue(["volumes", i, "name"], "Volume name is reserved by Kabiro");
+      if (!ctx.mounted.has(vol.name))
+        issue(["volumes", i], "Every declared volume must be mounted");
+    }
+  });
+export type SystemRuntime = z.output<typeof systemRuntimeSchema>;
+
+export const defaultSystemRuntime = (workloadImage: string): SystemRuntime => ({
+  containers: [
+    {
+      name: "work",
+      image: workloadImage,
+      volumeMounts: [{ name: "source", mountPath: "/workspace" }],
+    },
+  ],
+  volumes: [{ name: "source", durableDir: {} }],
+});
 
 const systemArchitectureSchema = z.strictObject({
   summary: trimmed(240),
@@ -109,28 +330,29 @@ function validateArchitecture(
   });
 }
 
+const systemAppSchema = z.strictObject({
+  id: appID,
+  label: trimmed(64),
+  command: commandArgv,
+  port: z.int().min(1_024).max(65_535),
+  healthPath,
+  autoStart: z.boolean().optional(),
+});
+
 export const systemContract = z
   .strictObject({
     version: z.literal(1),
-    primaryApp: appID,
-    apps: z
-      .array(
-        z.strictObject({
-          id: appID,
-          label: trimmed(64),
-          command: commandArgv,
-          port: z.int().min(1_024).max(65_535),
-          healthPath,
-          autoStart: z.boolean().optional(),
-        }),
-      )
-      .min(1)
-      .max(8),
+    runtime: systemRuntimeSchema.optional(),
+    primaryApp: appID.optional(),
+    apps: z.array(systemAppSchema).max(8).default([]),
     architecture: systemArchitectureSchema.optional(),
+    release: releaseContract.optional(),
   })
   .superRefine((value, ctx) => {
     const fail = (message: string, path: (string | number)[]) =>
       ctx.addIssue({ code: "custom", message, path });
+    if (!value.runtime && !value.apps.length && !value.architecture && !value.release)
+      fail("Declare at least one section (runtime, apps, architecture, or release)", []);
     const [ids, ports] = [new Set<string>(), new Set<number>()];
     value.apps.forEach((app, i) => {
       if (ids.has(app.id)) fail(`App id ${app.id} is duplicated`, ["apps", i, "id"]);
@@ -138,7 +360,10 @@ export const systemContract = z
       ids.add(app.id);
       ports.add(app.port);
     });
-    if (!ids.has(value.primaryApp)) fail("Primary App must name one declared App", ["primaryApp"]);
+    if (value.apps.length > 0 && (!value.primaryApp || !ids.has(value.primaryApp)))
+      fail("Primary App must name one declared App", ["primaryApp"]);
+    if (value.apps.length === 0 && value.primaryApp !== undefined)
+      fail("Primary App requires at least one declared App", ["primaryApp"]);
     if (value.architecture) validateArchitecture(value.architecture, ids, fail);
   });
 
@@ -149,19 +374,19 @@ export class SystemContractError extends Error {
 
 export function parseSystemContract(content: string): SystemContract {
   if (utf8Bytes(content) > 64 * 1_024)
-    throw new SystemContractError(".kabiro/system.json exceeds 64 KiB");
+    throw new SystemContractError(`${SYSTEM_CONTRACT_PATH} exceeds 64 KiB`);
   let decoded: unknown;
   try {
     decoded = JSON.parse(content);
   } catch {
-    throw new SystemContractError(".kabiro/system.json is not valid JSON");
+    throw new SystemContractError(`${SYSTEM_CONTRACT_PATH} is not valid JSON`);
   }
   const parsed = systemContract.safeParse(decoded);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const loc = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
     throw new SystemContractError(
-      `.kabiro/system.json is invalid${loc}: ${issue?.message ?? "unknown error"}`,
+      `${SYSTEM_CONTRACT_PATH} is invalid${loc}: ${issue?.message ?? "unknown error"}`,
     );
   }
   return parsed.data;

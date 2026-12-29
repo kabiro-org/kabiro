@@ -22,16 +22,18 @@ import {
   notifyInvalidation,
   ticketInvalidationEvents,
 } from "#db/invalidation";
-import {
-  project,
-  ticket as T,
-  verification as V,
-  type WorkspaceState,
-  workspace,
-} from "#db/schema";
+import { project, ticket as T, verification as V, workspace } from "#db/schema";
+import type { VerificationDiagnosis, VerificationReceipt } from "#domain/agent-execution";
 import type { createForgejoClient } from "#forge/forge";
+import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
+import {
+  observeWorkspaceCompute,
+  WORKSPACE_COLUMNS,
+  type WorkspaceActorRow,
+} from "../runtime/actor-lifecycle";
 import type { RuntimeAttempt } from "../runtime/contracts";
 import type { DeliveryView, TicketDeliverySummary, VerificationJobView } from "./contracts";
 import type { createChangeIntegration } from "./integration";
@@ -65,14 +67,6 @@ export type AgentController = {
 export const ACTIVE_DELIVERY_STATES = ["building", "verifying", "reviewing", "ready"] as const;
 const ACTIVE_STATE_SET = new Set<string>(ACTIVE_DELIVERY_STATES);
 const ACTIVE_VER_STATES = new Set(["pending", "runner-starting", "running"]);
-const JOB_STATUSES = new Set<VerificationJobView["status"]>([
-  "success",
-  "failure",
-  "cancelled",
-  "skipped",
-  "pending",
-  "unknown",
-]);
 
 export const isActiveDeliveryState = (state: string | null | undefined) =>
   Boolean(state && ACTIVE_STATE_SET.has(state));
@@ -188,10 +182,11 @@ export async function promptAutomaticRepair(
     .where(
       and(
         eq(V.ticketId, opts.ticketID),
-        or(eq(V.state, "failed"), eq(V.reviewState, "changes-requested")),
+        ne(V.id, opts.verificationID),
+        or(isNotNull(V.repairPromptedAt), eq(V.reviewState, "changes-requested")),
       ),
     );
-  if (Number(cnt?.count ?? 0) >= 3) throw new Error(opts.limitError);
+  if (Number(cnt?.count ?? 0) >= 2) throw new Error(opts.limitError);
   const [claimed] = await db
     .update(V)
     .set({ [opts.column]: query`now()`, updatedAt: query`now()` })
@@ -207,26 +202,8 @@ export async function promptAutomaticRepair(
   return true;
 }
 
-export type DiagnosisMeta = {
-  kind?:
-    | "check-failed"
-    | "execution-failed"
-    | "cancelled"
-    | "skipped"
-    | "unavailable"
-    | "pending"
-    | undefined;
-  runtimeAttemptId?: string;
-  jobs?: Array<{ id?: number; name?: string; stepName?: string; output?: string }>;
-  receipt?: {
-    jobs?: Array<{
-      id?: number;
-      name?: string;
-      status?: VerificationJobView["status"];
-      steps?: Array<{ number?: number; name?: string; status?: VerificationJobView["status"] }>;
-    }>;
-  };
-} | null;
+type DiagnosisMeta =
+  (Partial<VerificationDiagnosis> & { receipt?: Pick<VerificationReceipt, "jobs"> }) | null;
 
 type ReviewResultShape = {
   summary?: string | null;
@@ -248,36 +225,101 @@ export const makeReviewSummary = (
   };
 };
 
-function latestVerificationSubquery(db: Database["db"]) {
-  const vw = alias(workspace, "ver_workspace");
-  return db
-    .select({
-      id: V.id,
-      commitSha: V.commitSha,
-      state: V.state,
-      summary: V.summary,
-      diagnosis: V.diagnosis,
-      actionRunUrl: V.actionRunUrl,
-      runnerId: query<string | null>`${V.runnerId}::text`.as("ver_runner_id"),
-      actorName: query<string | null>`${vw.actorName}`.as("ver_actor_name"),
-      actorState: query<WorkspaceState | null>`${vw.state}`.as("ver_actor_state"),
-      reviewId: V.reviewId,
-      reviewState: V.reviewState,
-      reviewResult: V.reviewResult,
-    })
-    .from(V)
-    .leftJoin(vw, eq(vw.id, V.id))
-    .where(and(eq(V.ticketId, T.id), eq(V.commitSha, T.headSha)))
-    .orderBy(desc(V.createdAt))
-    .limit(1)
-    .as("latest_verification");
+export const verificationColumns = {
+  id: V.id,
+  commitSHA: V.commitSha,
+  actionRunID: V.actionRunId,
+  cancelledAt: V.cancelledAt,
+  executionError: V.executionError,
+  runnerID: query<string | null>`${V.runnerId}::text`.as("ver_runner_id"),
+  runnerUUID: V.runnerUuid,
+  runnerToken: V.runnerToken,
+  reviewId: V.reviewId,
+  reviewState: V.reviewState,
+  reviewResult: V.reviewResult,
+};
+
+export async function observeCandidateChecks(
+  forge: Pick<ForgeClient, "listActionRuns" | "observeVerification" | "diagnoseVerification">,
+  repositoryURL: string,
+  candidate: {
+    commitSHA: string;
+    actionRunID: number | null;
+    cancelledAt?: Date | null;
+    executionError?: string | null;
+  },
+  listed?: Awaited<ReturnType<ForgeClient["listActionRuns"]>>,
+) {
+  const run = (
+    listed ??
+    (await Promise.resolve()
+      .then(() => forge.listActionRuns(forgeRepositoryFromURL(repositoryURL), candidate.commitSHA))
+      .catch(() => []))
+  ).find(
+    (r) =>
+      r.commitSha === candidate.commitSHA &&
+      r.workflowID === "kabiro-verification.yml" &&
+      r.event === "pull_request" &&
+      (candidate.actionRunID == null || r.id === candidate.actionRunID),
+  );
+  const repo = run ? forgeRepositoryFromURL(repositoryURL) : null;
+  let state = candidate.cancelledAt
+    ? "cancelled"
+    : candidate.executionError
+      ? "failed"
+      : ({
+          success: "succeeded",
+          failure: "failed",
+          cancelled: "failed",
+          skipped: "failed",
+          running: "running",
+        }[run?.status ?? ""] ?? "pending");
+  const [receipt, failure] = await Promise.all([
+    run && repo && !listed ? forge.observeVerification(repo, run.id, candidate.commitSHA) : null,
+    run && repo && !listed && state === "failed" && !candidate.executionError
+      ? forge.diagnoseVerification(repo, run.id)
+      : null,
+  ]);
+  if (state === "succeeded" && receipt && !["success", "unknown"].includes(receipt.status))
+    state = "pending";
+  const diagnosis: DiagnosisMeta = candidate.executionError
+    ? { kind: "execution-failed", jobs: [] }
+    : receipt
+      ? { ...failure, receipt }
+      : null;
+  return {
+    state,
+    run,
+    diagnosis,
+    failure: candidate.executionError
+      ? { kind: "execution-failed" as const, summary: candidate.executionError, jobs: [] }
+      : failure,
+    summary:
+      candidate.executionError ??
+      (diagnosis && "summary" in diagnosis
+        ? String(diagnosis.summary)
+        : state === "succeeded"
+          ? "CI checks passed."
+          : null),
+    actionRunUrl: run?.url ?? null,
+  };
 }
 
 export type DeliveryState = NonNullable<Awaited<ReturnType<typeof loadDeliveryState>>>;
 
-export async function loadDeliveryState(db: Database["db"], ticketID: string) {
-  const lv = latestVerificationSubquery(db);
-  const [r] = await db
+export async function loadDeliveryState(db: Database["db"], ticketID: string, forge: ForgeClient) {
+  return (await loadDeliveryStates(db, forge, eq(T.id, ticketID)))[0] ?? null;
+}
+
+async function loadDeliveryStates(
+  db: Database["db"],
+  forge: ForgeClient,
+  filter?: SQL,
+  listOrder = false,
+  evidence = true,
+) {
+  const vw = alias(workspace, "verification_actor");
+  const q = db
     .select({
       id: T.id,
       projectID: T.projectId,
@@ -290,81 +332,126 @@ export async function loadDeliveryState(db: Database["db"], ticketID: string) {
       baseSHA: T.baseSha,
       commitSHA: T.headSha,
       prNumber: T.prNumber,
-      prUrl: T.prUrl,
       deliveryState: T.deliveryState,
       deliveryError: T.deliveryError,
       deliveredAt: T.deliveredAt,
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
-      workspaceID: workspace.id,
-      workspaceState: workspace.state,
+      workspace: WORKSPACE_COLUMNS,
       openReviewThreads: query<number>`(SELECT count(*)::int FROM kabiro.review_feedback rf WHERE rf.ticket_id=${T.id} AND rf.state<>'resolved')`,
-      verId: lv.id,
-      verCommitSHA: lv.commitSha,
-      verState: lv.state,
-      verSummary: lv.summary,
-      verDiagnosis: lv.diagnosis,
-      verActionRunUrl: lv.actionRunUrl,
-      verRunnerID: lv.runnerId,
-      verActorName: lv.actorName,
-      verActorState: lv.actorState,
-      revId: lv.reviewId,
-      revState: lv.reviewState,
-      revResult: lv.reviewResult,
+      candidate: verificationColumns,
+      verificationActor: {
+        id: vw.id,
+        projectID: vw.projectId,
+        ownerUserID: vw.ownerUserId,
+        ticketID: vw.ticketId,
+        branch: vw.branch,
+        kind: vw.kind,
+        revision: vw.revision,
+        atespace: vw.atespace,
+        actorName: vw.actorName,
+        actorUID: vw.actorUid,
+        spec: vw.spec,
+        createdAt: vw.createdAt,
+        updatedAt: vw.updatedAt,
+      },
     })
     .from(T)
     .innerJoin(project, eq(project.id, T.projectId))
     .leftJoin(workspace, and(eq(workspace.ticketId, T.id), eq(workspace.kind, "ticket")))
-    .leftJoinLateral(lv, query`true`)
-    .where(and(eq(T.id, ticketID), isNotNull(T.branchName)))
-    .limit(1);
-  if (!r) return null;
-  const activeRun = activeRuns.byChange(ticketID) ?? null;
-  return {
-    ...r,
-    activeRun,
-    hasActiveTurn: Boolean(activeRun),
-    verification:
-      r.verId && r.verCommitSHA && r.verState
-        ? {
-            id: r.verId,
-            commitSHA: r.verCommitSHA,
-            state: r.verState,
-            summary: r.verSummary,
-            diagnosis: (r.verDiagnosis ?? null) as DiagnosisMeta,
-            actionRunUrl: r.verActionRunUrl,
-            runnerID: r.verRunnerID ?? null,
-            actorName: r.verActorName ?? null,
-            actorState: r.verActorState ?? null,
-          }
+    .leftJoin(V, and(eq(V.ticketId, T.id), eq(V.commitSha, T.headSha)))
+    .leftJoin(vw, eq(vw.id, V.id))
+    .where(and(isNotNull(T.branchName), filter));
+  const rows = listOrder
+    ? await q
+        .orderBy(
+          query`CASE WHEN ${inArray(T.deliveryState, [...ACTIVE_DELIVERY_STATES, "delivering"])} THEN 0 ELSE 1 END`,
+          desc(T.createdAt),
+        )
+        .limit(200)
+    : await q.limit(200);
+  const runsByRepository = new Map<string, Awaited<ReturnType<ForgeClient["listActionRuns"]>>>();
+  if (!evidence)
+    await runBounded([...new Set(rows.map((r) => r.repositoryURL))], 4, async (url) => {
+      runsByRepository.set(
+        url,
+        await Promise.resolve()
+          .then(() => forge.listActionRuns(forgeRepositoryFromURL(url)))
+          .catch(() => []),
+      );
+    });
+  const projectState = async (r: (typeof rows)[number]) => {
+    const [compute, verCompute, checks, pull] = await Promise.all([
+      r.workspace ? observeWorkspaceCompute(r.workspace) : null,
+      evidence && r.verificationActor?.id
+        ? observeWorkspaceCompute(r.verificationActor as WorkspaceActorRow)
         : null,
-    latestReview:
-      r.revId && r.revState ? makeReviewSummary(r.revId, r.revState, r.revResult) : null,
+      r.candidate
+        ? observeCandidateChecks(
+            forge,
+            r.repositoryURL,
+            r.candidate,
+            runsByRepository.get(r.repositoryURL),
+          )
+        : null,
+      evidence && r.branchName
+        ? Promise.resolve()
+            .then(() =>
+              forge.getPullRequest(
+                forgeRepositoryFromURL(r.repositoryURL),
+                r.defaultBranch,
+                r.branchName ?? "",
+              ),
+            )
+            .catch(() => null)
+        : null,
+    ]);
+    const activeRun = activeRuns.byChange(r.id) ?? null;
+    return {
+      ...r,
+      activeRun,
+      hasActiveTurn: Boolean(activeRun),
+      workspaceID: r.workspace?.id ?? null,
+      workspaceState: compute?.state ?? null,
+      prNumber: pull?.number ?? r.prNumber,
+      prUrl: pull?.url ?? null,
+      pullRequest: pull,
+      verification:
+        r.candidate && checks
+          ? {
+              ...r.candidate,
+              ...checks,
+              actorName: r.verificationActor?.actorName ?? null,
+              actorState: verCompute?.state ?? null,
+            }
+          : null,
+      latestReview:
+        r.candidate?.reviewId && r.candidate.reviewState
+          ? makeReviewSummary(
+              r.candidate.reviewId,
+              r.candidate.reviewState,
+              r.candidate.reviewResult,
+            )
+          : null,
+    };
   };
+  const projected: Array<Awaited<ReturnType<typeof projectState>>> = [];
+  await runBounded(rows, 8, async (r, i) => {
+    projected[i] = await projectState(r);
+  });
+  return projected;
 }
 
 const isActorFailed = (
   verState: string | null | undefined,
-  actorState: WorkspaceState | null | undefined,
+  actorState: string | null | undefined,
 ) => actorState === "failed" && ACTIVE_VER_STATES.has(verState ?? "");
 
-function toSummary(row: {
-  id: string;
-  projectId: string;
-  ticketState: string;
-  branchName: string | null;
-  baseSha: string | null;
-  headSha: string | null;
-  deliveryState: TicketDeliverySummary["deliveryState"] | null;
-  deliveryError: string | null;
-  workspaceState: WorkspaceState | null;
-  verificationState: string | null;
-  verificationActorState: WorkspaceState | null;
-}): TicketDeliverySummary {
+function toSummary(row: DeliveryState): TicketDeliverySummary {
   const run = activeRuns.byChange(row.id);
-  const verState = isActorFailed(row.verificationState, row.verificationActorState)
+  const verState = isActorFailed(row.verification?.state, row.verification?.actorState)
     ? "failed"
-    : (row.verificationState ?? undefined);
+    : row.verification?.state;
   const state =
     row.deliveryState && ["delivered", "delivering", "failed"].includes(row.deliveryState)
       ? row.deliveryState
@@ -373,11 +460,11 @@ function toSummary(row: {
         : "active";
   return {
     id: row.id,
-    projectId: row.projectId,
+    projectId: row.projectID,
     branchName: row.branchName ?? "",
-    baseSha: row.baseSha ?? "",
+    baseSha: row.baseSHA ?? "",
     state,
-    ...(row.headSha ? { headSha: row.headSha } : {}),
+    ...(row.commitSHA ? { headSha: row.commitSHA } : {}),
     ...(row.deliveryState ? { deliveryState: row.deliveryState } : {}),
     ...(row.deliveryError ? { failure: row.deliveryError } : {}),
     ...(row.workspaceState ? { runtimeState: row.workspaceState } : {}),
@@ -394,37 +481,11 @@ function toSummary(row: {
 
 export async function loadDeliverySummaries(
   db: Database["db"],
+  forge: ForgeClient,
   filter?: SQL,
   listOrder = false,
 ): Promise<TicketDeliverySummary[]> {
-  const lv = latestVerificationSubquery(db);
-  const q = db
-    .select({
-      id: T.id,
-      projectId: T.projectId,
-      ticketState: T.state,
-      branchName: T.branchName,
-      baseSha: T.baseSha,
-      headSha: T.headSha,
-      deliveryState: T.deliveryState,
-      deliveryError: T.deliveryError,
-      workspaceState: workspace.state,
-      verificationState: lv.state,
-      verificationActorState: lv.actorState,
-    })
-    .from(T)
-    .leftJoin(workspace, and(eq(workspace.ticketId, T.id), eq(workspace.kind, "ticket")))
-    .leftJoinLateral(lv, query`true`)
-    .where(filter ? and(isNotNull(T.branchName), filter) : isNotNull(T.branchName));
-  const rows = listOrder
-    ? await q
-        .orderBy(
-          query`CASE WHEN ${inArray(T.deliveryState, [...ACTIVE_DELIVERY_STATES, "delivering"])} THEN 0 ELSE 1 END`,
-          desc(T.createdAt),
-        )
-        .limit(200)
-    : await q;
-  return rows.map(toSummary);
+  return (await loadDeliveryStates(db, forge, filter, listOrder, false)).map(toSummary);
 }
 
 export function nextDeliveryAction(s: DeliveryState): "cancel" | "noop" | "verify-and-review" {
@@ -483,44 +544,37 @@ export const listReconcilableChanges = (db: DbExecutor) =>
             .from(V)
             .leftJoin(workspace, eq(workspace.id, V.id))
             .where(
-              and(
-                eq(V.ticketId, T.id),
-                or(isNotNull(V.runnerId), inArray(workspace.state, ["starting", "ready"])),
-              ),
+              and(eq(V.ticketId, T.id), or(isNotNull(V.runnerId), isNotNull(workspace.actorUid))),
             ),
         ),
         and(isNotNull(T.branchName), isNotNull(T.headSha), activeDeliveryWhere()),
+        eq(T.deliveryState, "delivering"),
       ),
     )
     .orderBy(asc(T.createdAt), asc(T.id));
 
-const jobStatus = (v: unknown): VerificationJobView["status"] =>
-  typeof v === "string" && JOB_STATUSES.has(v as VerificationJobView["status"])
-    ? (v as VerificationJobView["status"])
-    : "unknown";
-
 export function extractVerificationJobs(
   diagnosis: DiagnosisMeta | null | undefined,
 ): VerificationJobView[] | undefined {
-  const failures = new Map(
-    (diagnosis?.jobs ?? [])
-      .filter(
-        (r): r is { id: number; name?: string; stepName?: string; output?: string } =>
-          typeof r.id === "number" && r.id > 0,
-      )
-      .map((r) => [r.id, r]),
-  );
-  const receipt = (diagnosis?.receipt?.jobs ?? []).flatMap((r): VerificationJobView[] => {
-    if (typeof r.id !== "number" || r.id <= 0 || !r.name) return [];
-    const f = failures.get(r.id);
+  const failures = diagnosis?.jobs ?? [];
+  const jobs = diagnosis?.receipt?.jobs?.length
+    ? diagnosis.receipt.jobs
+    : failures.map((f) => ({
+        ...f,
+        status: "failure" as const,
+        steps: f.stepName ? [{ number: 1, name: f.stepName, status: "failure" as const }] : [],
+      }));
+  const result = (jobs ?? []).flatMap((r): VerificationJobView[] => {
+    if (!r.id || !r.name) return [];
+    const f = failures.find((f) => f.id === r.id);
     return [
       {
         id: r.id,
         name: r.name,
-        status: jobStatus(r.status),
+        status: r.status ?? "unknown",
         steps: (r.steps ?? []).flatMap((s) =>
-          typeof s.number === "number" && s.name
-            ? [{ number: s.number, name: s.name, status: jobStatus(s.status) }]
+          s.number != null && s.name
+            ? [{ number: s.number, name: s.name, status: s.status ?? "unknown" }]
             : [],
         ),
         ...(f?.stepName ? { failedStepName: f.stepName } : {}),
@@ -528,22 +582,7 @@ export function extractVerificationJobs(
       },
     ];
   });
-  if (receipt.length) return receipt;
-  const diagnosed = (diagnosis?.jobs ?? []).flatMap((r): VerificationJobView[] =>
-    typeof r.id === "number" && r.id > 0 && r.name
-      ? [
-          {
-            id: r.id,
-            name: r.name,
-            status: "failure",
-            steps: r.stepName ? [{ number: 1, name: r.stepName, status: "failure" }] : [],
-            ...(r.stepName ? { failedStepName: r.stepName } : {}),
-            ...(r.output ? { failureOutput: r.output } : {}),
-          },
-        ]
-      : [],
-  );
-  return diagnosed.length ? diagnosed : undefined;
+  return result.length ? result : undefined;
 }
 
 const opt = <T>(v: T | null | undefined): T | undefined => (v == null ? undefined : v);
@@ -587,7 +626,8 @@ export function buildDeliveryView(s: DeliveryState): DeliveryView {
 export const getDeliveryView = async (
   database: Database,
   ticketID: string,
+  forge: ForgeClient,
 ): Promise<DeliveryView | null> => {
-  const state = await loadDeliveryState(database.db, ticketID);
+  const state = await loadDeliveryState(database.db, ticketID, forge);
   return state ? buildDeliveryView(state) : null;
 };

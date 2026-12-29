@@ -1,7 +1,8 @@
 import { expect } from "@playwright/test";
 import { canonicalRequirementContent } from "#domain/requirement";
+import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { test } from "../fixtures/browser-test";
-import { approveTicketRequirement } from "../fixtures/integration-helpers";
+import { approveTicketRequirement, mockForge } from "../fixtures/integration-helpers";
 import { mockKabiroRpc } from "../fixtures/rpc";
 import { createBrowserSession } from "./support/browser-seed";
 import { SAMPLE_QA_WEBM } from "./support/qa-sample-webm";
@@ -10,17 +11,19 @@ test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
 
 let session: Awaited<ReturnType<typeof createBrowserSession>>;
+let checks: ReturnType<typeof createDeliveryController> | undefined;
 
 test.beforeEach(async ({ page }) => {
   session = await createBrowserSession(page, {
     projectDefaults: {
-      repositoryUrl: "https://example.invalid/coding-review.git",
+      repositoryUrl: "https://forge.invalid/owned/coding-review.git",
       desktopBackgroundKey: "the-harvesters",
     },
   });
 });
 
 test.afterEach(async ({ page }) => {
+  await checks?.close();
   await session?.dispose(page);
 });
 
@@ -62,30 +65,14 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
       base_sha = ${baseSha},
       head_sha = ${headSha},
       delivery_state = 'ready',
-      pr_number = 7,
-      pr_url = 'https://forge.invalid/owned/repo/pulls/7'
+      pr_number = 7
     WHERE id = ${ticketID}`;
   await sql`
     INSERT INTO kabiro.verification (
-      id, ticket_id, commit_sha, state, summary, diagnosis, created_by, completed_at,
+      id, ticket_id, commit_sha, created_by, completed_at,
       review_id, review_state, review_result, review_scenarios
     ) VALUES (
-      ${verificationID}, ${ticketID}, ${headSha}, 'succeeded', 'All 18 checks passed.',
-      ${JSON.stringify({
-        receipt: {
-          jobs: [
-            {
-              id: 3,
-              name: "verify",
-              status: "success",
-              steps: [
-                { number: 0, name: "Set up job", status: "success" },
-                { number: 1, name: "Run checkout checks", status: "success" },
-              ],
-            },
-          ],
-        },
-      })}::text::jsonb,
+      ${verificationID}, ${ticketID}, ${headSha},
       ${session.userID}, now(),
       ${reviewID}, 'passed',
       ${JSON.stringify({
@@ -170,8 +157,57 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
       'recording', 'complete', ${headSha}, 12000
     )`;
 
+  // Keep the real DB-backed Delivery projection; only Forgejo is an external fixture.
+  checks = createDeliveryController(
+    session.database,
+    {
+      startVerification: async () => null,
+      pause: async () => null,
+      stop: async () => null,
+    },
+    { prompt: async () => {} },
+    async () => {},
+    {
+      owner: "owned",
+      client: mockForge({
+        getPullRequest: async () => ({
+          number: 7,
+          headSha,
+          url: "https://forge.invalid/owned/repo/pulls/7",
+          merged: false,
+        }),
+        listActionRuns: async () => [
+          {
+            id: 3,
+            commitSha: headSha,
+            url: "https://forge.invalid/actions/runs/3",
+            workflowID: "kabiro-verification.yml",
+            event: "pull_request",
+            status: "success",
+          },
+        ],
+        observeVerification: async () => ({
+          status: "success",
+          complete: true,
+          jobs: [
+            {
+              id: 3,
+              name: "verify",
+              status: "success",
+              steps: [
+                { number: 0, name: "Set up job", status: "success" },
+                { number: 1, name: "Run checkout checks", status: "success" },
+              ],
+            },
+          ],
+        }),
+      }),
+    },
+  );
+  const delivery = checks;
   await mockKabiroRpc(page, {
     delivery: {
+      view: (_userID, id) => delivery.view(session.userID, id),
       diff: async () => ({
         baseBranch: "main",
         headBranch: `kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`,
@@ -393,7 +429,7 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   await codePanel.getByRole("button", { name: /1 check passed|CI passed/ }).click();
   const checksDrawer = page.getByRole("complementary", { name: "CI checks and verification" });
   await expect(checksDrawer).toBeVisible();
-  await expect(checksDrawer.getByText("All 18 checks passed.")).toBeVisible();
+  await expect(checksDrawer.getByText("CI checks passed.", { exact: true })).toBeVisible();
   await checksDrawer.getByRole("button", { name: /verify/ }).click();
   await expect(checksDrawer.getByText("Run checkout checks")).toBeVisible();
   await codePanel.getByRole("button", { name: "1/1 criteria verified" }).click();

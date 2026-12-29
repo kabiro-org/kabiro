@@ -8,6 +8,7 @@ export type RuntimeAttempt = {
   currentStaging?: boolean | undefined;
   ownerUserId?: string | undefined;
   state: string;
+  connected?: boolean | undefined;
   failure?: string | undefined;
   revision?: string | undefined;
   createdAt?: string | undefined;

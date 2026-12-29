@@ -21,7 +21,7 @@ import {
   type ConversationEntry,
   readConversation,
 } from "../conversations/api";
-import type { createModelConnections } from "../models/api";
+import type { createModelsController } from "../models/api";
 import { knownModelRejection } from "../models/execution-policy";
 import type { createSkillController } from "../skills/api";
 import { ProjectAgentOutputError } from "./adapter";
@@ -34,6 +34,10 @@ export type ProjectResponseObserver = {
   answerText?(turnId: string, text: string): void;
 };
 export type WorkerCoordinator = {
+  readChecks?(ticketID: string): Promise<{
+    verificationState?: string | undefined;
+    verificationSummary?: string | undefined;
+  } | null>;
   promptWorker(changeID: string, text: string, userID: string, commandID: string): Promise<unknown>;
   stopWorker(changeID: string): Promise<unknown>;
 };
@@ -90,7 +94,7 @@ export type LiveTurnState = {
 };
 export type ProjectTurnExecutionDeps = {
   database: ProjectAgentDatabase;
-  modelConnections: ReturnType<typeof createModelConnections>;
+  models: ReturnType<typeof createModelsController>;
   skills: ReturnType<typeof createSkillController>;
   isClosed: () => boolean;
   knowledge?: ProjectKnowledgeTools;

@@ -138,7 +138,6 @@ test(
           name: "Reconciled",
           repositoryUrl: `https://forge.test/kabiro/${slug}.git`,
           defaultBranch: "main",
-          actorTemplatePath: ".kabiro/actor-template.json",
           createdBy: adminID,
         }),
       );
@@ -188,8 +187,8 @@ test(
         workerSelector: {},
         environment: { environment: "development", version: 0, secretKey: null },
       });
-      await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,spec,created_by)
-          VALUES(${ws},${owned.projectID},'personal',${owned.userID},'main',${"a".repeat(40)},'ready',${`proj-${owned.projectID.replaceAll("-", "")}`},${`runtime-${ws.replaceAll("-", "")}`},${spec}::text::jsonb,${owned.userID})`;
+      await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,atespace,actor_name,spec,created_by)
+          VALUES(${ws},${owned.projectID},'personal',${owned.userID},'main',${"a".repeat(40)},${`proj-${owned.projectID.replaceAll("-", "")}`},${`runtime-${ws.replaceAll("-", "")}`},${spec}::text::jsonb,${owned.userID})`;
       const collab = await seedDeveloper(sql, owned.projectID, owned.userID, { name: "Collab" });
       await expect(requireRuntimeIn(database.db, collab, ws, "app")).rejects.toThrow(
         "Workspace not found",

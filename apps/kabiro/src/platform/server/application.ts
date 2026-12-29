@@ -6,7 +6,7 @@ import { createDatabase } from "#db/client";
 import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
 import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
-import { createAttemptOpenCodeClient, createOpenCodeEvents } from "../../agents/agent/api";
+import { createAttemptOpenCodeClient, createOpenCodeSessions } from "../../agents/agent/api";
 import { createBuildBrowserController } from "../../agents/agent/browser-controller";
 import { createBuildBrowserEndpoint } from "../../agents/agent/browser-endpoint";
 import { createCandidateReviewController } from "../../agents/agent/candidate-review";
@@ -17,12 +17,7 @@ import {
   ORCHESTRATOR_FORGE_EVENTS,
 } from "../../agents/agent/triggers";
 import { createVerificationTools } from "../../agents/agent/verification-tools";
-import {
-  createModelConnections,
-  createModelSettingsController,
-  createOpenBaoModelSecrets,
-  readRoleConnectionReference,
-} from "../../agents/models/api";
+import { createModelsController } from "../../agents/models/api";
 import { createModelRelay } from "../../agents/models/relay";
 import { createProjectAgentController } from "../../agents/orchestrator/controller";
 import { createSkillController } from "../../agents/skills/controller";
@@ -165,11 +160,8 @@ async function createKabiroCore() {
     throw new CommandError("unavailable", "Coding Stop is not ready; compute was retained");
   };
 
-  const modelSettings = createModelSettingsController(database);
-  const modelConnections = createModelConnections(database, createOpenBaoModelSecrets(), [
-    ...modelAllowedOrigins,
-  ]);
-  const modelOpts = { modelSettings, modelConnections, modelAllowedOrigins };
+  const models = createModelsController(database, { allowedOrigins: modelAllowedOrigins });
+  const modelOpts = { models };
   const environmentSecrets = createOpenBaoEnvironmentSecrets();
   const environmentController = createEnvironmentController(database, environmentSecrets);
   const reviewMedia = createReviewMedia(database);
@@ -241,17 +233,17 @@ async function createKabiroCore() {
   });
   const observeRecoveredRuntimes = await runtimeController.recover();
 
-  const openCodeEvents = createOpenCodeEvents((id) => createAttemptOpenCodeClient(runtimeHub, id));
+  const openCodeSessions = createOpenCodeSessions((id) =>
+    createAttemptOpenCodeClient(runtimeHub, id),
+  );
   agentController = createAgentController(
     database,
     runtimeHub,
     runtimeController,
     buildBrowserController,
     {
-      settings: modelSettings,
-      connections: modelConnections,
-      allowedOrigins: modelAllowedOrigins,
-      events: openCodeEvents,
+      controller: models,
+      sessions: openCodeSessions,
     },
   );
   deliveryController = createDeliveryController(
@@ -281,10 +273,10 @@ async function createKabiroCore() {
     deliveryController,
   );
   const knowledgeController = createKnowledgeController(database, forgeClient);
+  await agentController.recover();
   await Promise.all([
     deliveryController.recover(),
     buildBrowserController.recover(),
-    agentController.recover(),
     ticketTrash.recover(),
   ]);
 
@@ -292,7 +284,11 @@ async function createKabiroCore() {
     agentController.prompt(cid, text, uid, cmd);
   const projectAgentController = createProjectAgentController(database, knowledgeController, {
     ...modelOpts,
-    coordinator: { promptWorker, stopWorker: (cid) => agentController.stop(cid) },
+    coordinator: {
+      promptWorker,
+      stopWorker: (cid) => agentController.stop(cid),
+      readChecks: (id) => deliveryController.get(id),
+    },
   });
   const monitoringController = createMonitoringController(database, kabiroOrigin);
 
@@ -385,8 +381,7 @@ async function createKabiroCore() {
     systemTopology: systemTopologyController,
     tickets: ticketService,
     usage: createUsagePolicy(database),
-    modelSettings,
-    modelConnections,
+    models,
     environments: environmentController,
     access: createAccessService({
       database,
@@ -405,7 +400,7 @@ async function createKabiroCore() {
       forgeOrigins: { browser: publicOrigin, transport: transportOrigin },
       modelAvailability: async () =>
         config.fallbackModelConfigured ||
-        Boolean(await readRoleConnectionReference(database.db, "build")),
+        Boolean((await models.resolveRole("build", database.db)).modelConnection),
       readInitialPlanning: createInitialPlanningReader(planningService),
     }),
     setup: {
@@ -433,15 +428,16 @@ async function createKabiroCore() {
       personalCoding: createPersonalCoding(
         database,
         runtimeHub,
-        modelSettings,
+        models,
         personalGit,
-        openCodeEvents,
+        openCodeSessions,
         reconcileDelivery,
       ),
     },
     knowledge: knowledgeController,
   };
 
+  await services.workspaces.personalCoding.recover();
   return {
     kabiroAuth,
     environmentSecrets,
@@ -450,8 +446,10 @@ async function createKabiroCore() {
       database,
       environmentSecrets,
       runtimeSecret,
+      undefined,
+      models,
     ),
-    relayModel: createModelRelay(database, runtimeSecret, undefined, modelConnections),
+    relayModel: createModelRelay(database, runtimeSecret, undefined, models, openCodeSessions),
     reviewMedia,
     reviewMediaRoutes: createReviewMediaRoutes(reviewMedia),
     attachmentRoutes: createAttachmentRoutes(attachmentStore),
@@ -470,7 +468,7 @@ async function createKabiroCore() {
     idleCompute: createIdleCompute(database, runtimeHub, runtimeController),
     developerIDERuntime,
     observeRecoveredRuntimes,
-    openCodeEvents,
+    openCodeSessions,
     demandRuntime: createRuntimeDemand(runtimeController, runtimeHub),
     agentController,
     monitoringRoutes: createMonitoringRoutes(monitoringController),

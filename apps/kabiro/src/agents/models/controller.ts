@@ -1,17 +1,14 @@
-import { and, asc, eq, sql as expression } from "drizzle-orm";
+import { and, asc, eq, sql as expression, getTableColumns } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { modelConnection, modelPreference } from "#db/schema";
 import {
   approvedModelCatalogue,
-  codingReasoningInput,
   type EffectiveModel,
   type InheritedModelSettingsView,
   type ModelConnectionMetadata,
-  type ModelConnectionReference,
   type ModelConnectionView,
   type ModelConnectionWrite,
-  type ModelProvider,
   type ModelRole,
   type ModelRoleConnectionView,
   type ModelSettingsView,
@@ -26,7 +23,7 @@ import {
   projectModelInput,
 } from "#domain/models";
 import { projectAuthorityIn, requireSystemManagerIn } from "../../platform/access/authority";
-import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
+import { createTypedOpenBaoStore } from "../../platform/secrets/openbao";
 import { CommandError } from "../../shared/command-error";
 import {
   discoverProviderModels,
@@ -56,13 +53,6 @@ const roleIdOf = (
   record: { planningModelId: string | null; buildModelId: string | null },
   role: ModelRole,
 ) => (role === "planning" ? record.planningModelId : record.buildModelId);
-
-export const createOpenBaoModelSecrets = (input?: OpenBaoOptions): ModelSecrets =>
-  createTypedOpenBaoStore<StoredModelConnection>((key) => {
-    if (!/^models\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/.test(key))
-      throw new Error("Invalid model secret identity");
-    return key;
-  }, input);
 
 export function readModelEnv(role?: ModelRole) {
   const pick = (key: string) =>
@@ -109,7 +99,7 @@ export function installationPlanningConnection(): ResolvedModelConnection {
   };
 }
 
-const readRolePrefs = (db: DbExecutor, role?: ModelRole) =>
+const readRolePrefs = (db: DbExecutor) =>
   db
     .select({
       scopeKey: modelPreference.scopeKey,
@@ -118,50 +108,17 @@ const readRolePrefs = (db: DbExecutor, role?: ModelRole) =>
       settings: modelPreference.settings,
     })
     .from(modelPreference)
-    .where(
-      role
-        ? and(eq(modelPreference.scopeType, "role_connection"), eq(modelPreference.scopeKey, role))
-        : eq(modelPreference.scopeType, "role_connection"),
-    );
+    .where(eq(modelPreference.scopeType, "role_connection"));
 
+const connectionColumns = getTableColumns(modelConnection);
 const readConnection = async (db: DbExecutor, id: string) =>
   (
     await db
-      .select({
-        version: modelConnection.version,
-        provider: modelConnection.provider,
-        endpoint: modelConnection.endpoint,
-        secretKey: modelConnection.secretKey,
-      })
+      .select(connectionColumns)
       .from(modelConnection)
       .where(eq(modelConnection.id, id))
       .limit(1)
   )[0];
-
-export async function codingReasoningIn(db: DbExecutor) {
-  const [row] = await readRolePrefs(db, "build");
-  return codingReasoningInput.parse(row?.settings["reasoningEffort"] ?? "medium");
-}
-
-export async function readRoleConnectionReference(
-  db: DbExecutor,
-  role: ModelRole,
-): Promise<ModelConnectionReference | undefined> {
-  const [row] = await readRolePrefs(db, role);
-  return row?.connectionID ? { connectionID: row.connectionID } : undefined;
-}
-
-export async function resolveRoleModelConnection(db: DbExecutor, role: ModelRole) {
-  const [row] = await readRolePrefs(db, role);
-  const conn = row?.connectionID ? await readConnection(db, row.connectionID) : undefined;
-  const roleModel =
-    typeof row?.settings["modelId"] === "string" ? row.settings["modelId"].trim() : "";
-  return {
-    reference: row?.connectionID && conn ? { connectionID: row.connectionID } : null,
-    provider: conn?.provider ?? null,
-    defaultModelId: roleModel || null,
-  };
-}
 
 async function upsertScopedPreferenceIn(
   tx: DbExecutor,
@@ -263,10 +220,25 @@ async function upsertConnectionIn(
   }
 }
 
-export function createModelSettingsController(
+export function createModelsController(
   database: ModelsDatabase,
-  environment = modelEnvironment(),
+  options: {
+    secrets?: ModelSecrets;
+    allowedOrigins?: readonly string[];
+    discover?: typeof discoverProviderModels;
+    environment?: ReturnType<typeof modelEnvironment>;
+  } = {},
 ) {
+  const environment = options.environment ?? modelEnvironment();
+  const secrets =
+    options.secrets ??
+    createTypedOpenBaoStore<StoredModelConnection>((key) => {
+      if (!/^models\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/.test(key))
+        throw new Error("Invalid model secret identity");
+      return key;
+    });
+  const discover = options.discover ?? discoverProviderModels;
+  const endpointOrigins = [...new Set(options.allowedOrigins ?? readModelEnv().allowedOrigins)];
   const { baseURL, apiKey } = environment;
   const readScope = async (db: DbExecutor, scopeType: "project" | "personal", scopeKey: string) =>
     (
@@ -278,19 +250,15 @@ export function createModelSettingsController(
         )
     )[0];
 
-  async function get(db: DbExecutor = database.db): Promise<ModelSettingsView> {
-    const connections = await db
-      .select({
-        role: modelPreference.scopeKey,
-        version: modelPreference.version,
-        provider: modelConnection.provider,
-        settings: modelPreference.settings,
-        endpoint: modelConnection.endpoint,
-        discoveredModels: modelConnection.discoveredModels,
-      })
-      .from(modelPreference)
-      .innerJoin(modelConnection, eq(modelConnection.id, modelPreference.connectionId))
-      .where(eq(modelPreference.scopeType, "role_connection"));
+  async function readSystem(db: DbExecutor = database.db) {
+    const [preferences, rows] = await Promise.all([
+      readRolePrefs(db),
+      db.select(connectionColumns).from(modelConnection).orderBy(asc(modelConnection.id)),
+    ]);
+    const connections = preferences.flatMap((p) => {
+      const row = rows.find((r) => r.id === p.connectionID);
+      return row ? [{ ...row, ...p, role: p.scopeKey }] : [];
+    });
     const catalogue = providerCatalogue();
     const modelOf = (b: (typeof connections)[number] | undefined) =>
       typeof b?.settings["modelId"] === "string" ? b.settings["modelId"] : undefined;
@@ -298,17 +266,13 @@ export function createModelSettingsController(
       connections.find((b) => b.role === "planning"),
       connections.find((b) => b.role === "build"),
     ];
-    return {
+    const settings: ModelSettingsView = {
       version: connections.reduce((max, e) => Math.max(max, e.version), 0),
       planningModelId: modelOf(plan) ?? environment.planningModelId,
       buildModelId: modelOf(build) ?? environment.buildModelId,
       reasoning: modelReasoningInput.parse({
-        ...(plan?.settings["reasoningEffort"] !== undefined
-          ? { planning: plan.settings["reasoningEffort"] }
-          : {}),
-        ...(build?.settings["reasoningEffort"] !== undefined
-          ? { build: build.settings["reasoningEffort"] }
-          : {}),
+        planning: plan?.settings["reasoningEffort"],
+        build: build?.settings["reasoningEffort"],
       }),
       source: connections.length > 0 ? "administrator" : "environment",
       models: [
@@ -331,17 +295,30 @@ export function createModelSettingsController(
             : null,
       },
     };
+    return {
+      settings,
+      data: {
+        providers: catalogue,
+        connections: rows.map((r) => toView(r.id, r)),
+        roles: modelRoles.map((role): ModelRoleConnectionView => {
+          const r = connections.find((c) => c.role === role);
+          return { role, active: r ? { connectionID: r.id, modelId: modelOf(r) ?? "" } : null };
+        }),
+      },
+    };
   }
+  const get = async (db: DbExecutor = database.db) => (await readSystem(db)).settings;
 
   async function inherited(
     db: DbExecutor,
     projectID: string,
     userID: string,
     personalSelection = true,
+    systemView?: ModelSettingsView,
   ): Promise<InheritedModelSettingsView> {
     const [canManageProject, system, projectRow, personalRow] = await Promise.all([
       projectAuthorityIn(db, userID, projectID),
-      get(db),
+      systemView ?? get(db),
       readScope(db, "project", projectID),
       personalSelection ? readScope(db, "personal", personalKey(projectID, userID)) : undefined,
     ]);
@@ -399,53 +376,9 @@ export function createModelSettingsController(
       return inherited(tx, projectID, userID);
     });
 
-  return {
-    get,
-    async getForManager(userID: string): Promise<ModelSettingsView> {
-      await requireSystemManagerIn(database.db, userID);
-      return get();
-    },
-    getInherited: (projectID: string, userID: string) =>
-      database.db.transaction((tx) => inherited(tx, projectID, userID)),
-    async resolve(
-      role: ModelRole,
-      tx: DbExecutor,
-      context: { projectID: string; userID: string; personal?: boolean },
-    ) {
-      const view = await inherited(
-        tx,
-        context.projectID,
-        context.userID,
-        context.personal !== false,
-      );
-      const effective = (context.personal === false ? view.projectEffective : view.effective)[role];
-      if (!effective.available)
-        throw new CommandError(
-          "unavailable",
-          "The effective model is no longer approved. Ask a manager to update model settings.",
-        );
-      return effective.modelId;
-    },
-    setProject: (projectID: string, userID: string, value: ProjectModelSettings) =>
-      saveScoped("project", projectID, userID, projectModelInput.parse(value)),
-    setPersonal: (projectID: string, userID: string, value: PersonalModelSettings) =>
-      saveScoped("personal", projectID, userID, personalModelInput.parse(value)),
-  };
-}
-
-export function createModelConnections(
-  database: ModelsDatabase,
-  secrets: ModelSecrets,
-  allowedOrigins: readonly string[] = [],
-  discover: typeof discoverProviderModels = discoverProviderModels,
-) {
-  const endpointOrigins = [...new Set(allowedOrigins)];
   const toView = (
     connectionID: string,
-    row: {
-      version: number;
-      provider: ModelProvider;
-      endpoint: string | null;
+    row: Pick<typeof modelConnection.$inferSelect, "version" | "provider" | "endpoint"> & {
       discoveredModels?: readonly string[];
     },
   ): ModelConnectionView => ({
@@ -457,7 +390,7 @@ export function createModelConnections(
     ...(row.discoveredModels?.length ? { discoveredModels: [...row.discoveredModels] } : {}),
   });
 
-  async function resolve(connectionID: string): Promise<ResolvedModelConnection> {
+  async function resolveConnection(connectionID: string): Promise<ResolvedModelConnection> {
     const row = await readConnection(database.db, connectionID);
     if (!row?.provider || !row.endpoint || !row.secretKey)
       throw new CommandError("unavailable", "The admitted model connection is unavailable");
@@ -469,21 +402,52 @@ export function createModelConnections(
   }
 
   return {
-    resolve,
-    reference: (role: ModelRole, db: DbExecutor) => readRoleConnectionReference(db, role),
-    roles: (userID: string): Promise<ModelRoleConnectionView[]> =>
+    get,
+    resolveConnection,
+    getForManager: (userID: string) =>
       database.db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, userID);
-        const byRole = new Map((await readRolePrefs(tx)).map((r) => [r.scopeKey, r]));
-        return modelRoles.map((role) => {
-          const r = byRole.get(role);
-          const modelId = typeof r?.settings["modelId"] === "string" ? r.settings["modelId"] : "";
-          return {
-            role,
-            active: r?.connectionID ? { connectionID: r.connectionID, modelId } : null,
-          };
-        });
+        return readSystem(tx);
       }),
+    getInherited: (projectID: string, userID: string) =>
+      database.db.transaction((tx) => inherited(tx, projectID, userID)),
+    async resolveRole(
+      role: ModelRole,
+      tx: DbExecutor,
+      context?: { projectID: string; userID: string; personal?: boolean },
+    ) {
+      const { settings, data } = await readSystem(tx);
+      const view = context
+        ? await inherited(
+            tx,
+            context.projectID,
+            context.userID,
+            context.personal !== false,
+            settings,
+          )
+        : undefined;
+      const effective = view
+        ? (context?.personal === false ? view.projectEffective : view.effective)[role]
+        : undefined;
+      if (effective && !effective.available)
+        throw new CommandError(
+          "unavailable",
+          "The effective model is no longer approved. Ask a manager to update model settings.",
+        );
+      const active = data.roles.find((r) => r.role === role)?.active;
+      return {
+        modelId: effective?.modelId ?? roleIdOf(settings, role) ?? "",
+        modelConnection: active ? { connectionID: active.connectionID } : undefined,
+        provider:
+          data.connections.find((c) => c.connectionID === active?.connectionID)?.provider ??
+          readModelEnv(role).provider,
+        reasoning: settings.reasoning,
+      };
+    },
+    setProject: (projectID: string, userID: string, value: ProjectModelSettings) =>
+      saveScoped("project", projectID, userID, projectModelInput.parse(value)),
+    setPersonal: (projectID: string, userID: string, value: PersonalModelSettings) =>
+      saveScoped("personal", projectID, userID, personalModelInput.parse(value)),
     async selectRole(
       userID: string,
       value: z.output<typeof modelRoleConnectionInput>,
@@ -500,10 +464,12 @@ export function createModelConnections(
             "Reasoning selection is available for OpenAI models only.",
           );
         return input.role === "build"
-          ? (input.reasoningEffort ?? (await codingReasoningIn(tx)))
+          ? (input.reasoningEffort ?? (await get(tx)).reasoning.build)
           : input.reasoningEffort;
       });
-      const discovered = await discover(await resolve(input.connectionID), signal).catch(() => []);
+      const discovered = await discover(await resolveConnection(input.connectionID), signal).catch(
+        () => [],
+      );
       await database.db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, userID);
         const roleSettings = {
@@ -541,21 +507,6 @@ export function createModelConnections(
         active: { connectionID: input.connectionID, modelId: input.modelId },
       };
     },
-    list: (userID: string): Promise<ModelConnectionView[]> =>
-      database.db.transaction(async (tx) => {
-        await requireSystemManagerIn(tx, userID);
-        const rows = await tx
-          .select({
-            id: modelConnection.id,
-            version: modelConnection.version,
-            provider: modelConnection.provider,
-            endpoint: modelConnection.endpoint,
-            discoveredModels: modelConnection.discoveredModels,
-          })
-          .from(modelConnection)
-          .orderBy(asc(modelConnection.id));
-        return rows.map((r) => toView(r.id, r));
-      }),
     async save(userID: string, value: ModelConnectionWrite): Promise<ModelConnectionView> {
       await requireSystemManagerIn(database.db, userID);
       const input = modelConnectionWrite.parse(value);
@@ -592,19 +543,5 @@ export function createModelConnections(
         discoveredModels: discovered,
       });
     },
-    async catalogue(userID: string) {
-      const [connections, roles] = await Promise.all([this.list(userID), this.roles(userID)]);
-      return { providers: providerCatalogue(), connections, roles };
-    },
   };
 }
-
-export const createDefaultModelConnections = (
-  database: ModelsDatabase,
-  options?: { allowedOrigins?: readonly string[] },
-) =>
-  createModelConnections(
-    database,
-    createOpenBaoModelSecrets(),
-    options?.allowedOrigins ? [...options.allowedOrigins] : readModelEnv().allowedOrigins,
-  );

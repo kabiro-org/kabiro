@@ -163,7 +163,7 @@ test(
         ]).toEqual([1, false, "Updated body"]);
 
         const workspaceId = uid();
-        await db.client`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,created_by) VALUES(${workspaceId},${project},'personal',${user},'main',${sha("a")},'starting',${`proj-${project.replaceAll("-", "")}`},${`runtime-${workspaceId.replaceAll("-", "")}`},${user})`;
+        await db.client`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,atespace,actor_name,created_by) VALUES(${workspaceId},${project},'personal',${user},'main',${sha("a")},${`proj-${project.replaceAll("-", "")}`},${`runtime-${workspaceId.replaceAll("-", "")}`},${user})`;
         await notifyPersonalWorkspaceInvalidation(db.db, { workspaceId });
         await expectScopes(userEvents, ["personal-coding"], {
           pid: project,

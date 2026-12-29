@@ -32,7 +32,6 @@ export type SetupCreateProjectIn = (
     name: string;
     repositoryUrl: string;
     defaultBranch: string;
-    actorTemplatePath: string;
     createdBy: string;
   },
 ) => Promise<unknown>;
@@ -250,7 +249,6 @@ export function createProjectSetupController(options: {
                   name: value.name,
                   repositoryUrl,
                   defaultBranch: branch,
-                  actorTemplatePath: ".kabiro/actor-template.json",
                   createdBy: userID,
                 }),
             },

@@ -248,7 +248,6 @@ CREATE TABLE "kabiro"."project" (
 	"name" text NOT NULL,
 	"repository_url" text NOT NULL,
 	"default_branch" text NOT NULL,
-	"actor_template_path" text NOT NULL,
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -258,8 +257,7 @@ CREATE TABLE "kabiro"."project" (
 	"wiki_hook_state" text,
 	"wiki_hook_url" text,
 	"execution_policy" jsonb,
-	"environments" jsonb DEFAULT '{}' NOT NULL,
-	CONSTRAINT "project_actor_template_path_check" CHECK (("actor_template_path" <> ''::text) AND ("actor_template_path" !~ '(^/|(^|/)\.\.(/|$))'::text))
+	"environments" jsonb DEFAULT '{}' NOT NULL
 );
 
 CREATE TABLE "kabiro"."project_membership" (
@@ -359,10 +357,10 @@ CREATE TABLE "kabiro"."ticket" (
 	"base_sha" text,
 	"head_sha" text,
 	"pr_number" bigint,
-	"pr_url" text,
 	"merge_sha" text,
 	"opencode_session_id" text,
 	"coding_transcript" jsonb,
+	"coding_admission" jsonb,
 	"delivery_state" text,
 	"delivery_error" text,
 	"delivered_at" timestamp with time zone
@@ -418,10 +416,8 @@ CREATE TABLE "kabiro"."verification" (
 	"ticket_id" uuid NOT NULL,
 	"commit_sha" text NOT NULL,
 	"action_run_id" bigint,
-	"action_run_url" text,
-	"state" text DEFAULT 'pending' NOT NULL,
-	"summary" text,
-	"diagnosis" jsonb,
+	"cancelled_at" timestamp with time zone,
+	"execution_error" text,
 	"runner_id" bigint,
 	"runner_uuid" uuid,
 	"runner_token" text,
@@ -447,14 +443,11 @@ CREATE TABLE "kabiro"."workspace" (
 	"ticket_id" uuid,
 	"branch" text NOT NULL,
 	"revision" text NOT NULL,
-	"state" text DEFAULT 'stopped' NOT NULL,
-	"failure" text,
 	"declared_apps" jsonb DEFAULT '[]' NOT NULL,
 	"atespace" text NOT NULL,
 	"actor_name" text NOT NULL,
 	"actor_uid" uuid CONSTRAINT "workspace_actor_uid_key" UNIQUE,
 	"spec" jsonb,
-	"ready_at" timestamp with time zone,
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -465,7 +458,6 @@ CREATE TABLE "kabiro"."workspace_coding_session" (
 	"workspace_id" uuid NOT NULL,
 	"title" text DEFAULT '' NOT NULL,
 	"opencode_session_id" text NOT NULL,
-	"state" text DEFAULT 'idle' NOT NULL,
 	"active_prompt_id" text,
 	"model_id" text,
 	"model_connection" jsonb,
@@ -519,10 +511,8 @@ CREATE INDEX "usage_operation_user_time_idx" ON "kabiro"."usage_operation" ("use
 CREATE INDEX "usage_operation_created_at_idx" ON "kabiro"."usage_operation" ("created_at");
 CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" ("user_id","created_at");
 CREATE INDEX "verification_active_runner_idx" ON "kabiro"."verification" ("ticket_id") WHERE "runner_id" IS NOT NULL;
-CREATE UNIQUE INDEX "verification_one_active_per_ticket" ON "kabiro"."verification" ("ticket_id") WHERE "state" = ANY (ARRAY['pending'::text, 'runner-starting'::text, 'running'::text]);
 CREATE UNIQUE INDEX "workspace_one_personal_uidx" ON "kabiro"."workspace" ("project_id","owner_user_id") WHERE "kind" = 'personal'::text;
 CREATE UNIQUE INDEX "workspace_one_ticket_uidx" ON "kabiro"."workspace" ("ticket_id") WHERE "kind" = 'ticket'::text;
-CREATE INDEX "workspace_project_state_idx" ON "kabiro"."workspace" ("project_id","state");
 CREATE INDEX "workspace_coding_session_workspace_idx" ON "kabiro"."workspace_coding_session" ("workspace_id","updated_at");
 ALTER TABLE "kabiro"."attachment" ADD CONSTRAINT "attachment_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."attachment" ADD CONSTRAINT "attachment_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id");

@@ -38,6 +38,10 @@ export type KabiroToolsInput = {
   requireDevelopment?: () => Promise<void>;
   inspectStudio?: boolean;
   coordinator?: {
+    readChecks?(ticketID: string): Promise<{
+      verificationState?: string | undefined;
+      verificationSummary?: string | undefined;
+    } | null>;
     promptWorker(
       changeID: string,
       text: string,
@@ -117,7 +121,13 @@ async function loadEpic(db: DbExecutor, pid: string, eid: string) {
   return row;
 }
 
-async function readWorkerStatus(db: DB, pid: string, ticketId: string, dev: boolean) {
+async function readWorkerStatus(
+  db: DB,
+  pid: string,
+  ticketId: string,
+  dev: boolean,
+  readChecks?: NonNullable<KabiroToolsInput["coordinator"]>["readChecks"],
+) {
   const r = await loadTicket(db, pid, ticketId);
   const ticketRow = {
     id: r.id,
@@ -129,7 +139,11 @@ async function readWorkerStatus(db: DB, pid: string, ticketId: string, dev: bool
   if (r.branchName === null && r.deliveryState === null)
     return { ticket: ticketRow, worker: null, observedAt };
   const live = activeRuns.byChange(r.id) ?? activeRuns.byTicket(r.id);
-  const { latestVerification: lv, latestReview: lr } = await readLatestChangeChecks(db, r.id);
+  const { latestVerification: lv, latestReview: lr } = await readLatestChangeChecks(
+    db,
+    r.id,
+    readChecks,
+  );
   const latestTurn = live
     ? {
         id: live.id,
@@ -266,7 +280,13 @@ export function createKabiroTools(input: KabiroToolsInput): Record<string, Model
       z.strictObject({ ticketId: uid }),
       async ({ ticketId }) => {
         const dev = (await input.canDevelop?.()) ?? false;
-        const res = await readWorkerStatus(database.db, pid, ticketId, dev);
+        const res = await readWorkerStatus(
+          database.db,
+          pid,
+          ticketId,
+          dev,
+          coordinator?.readChecks,
+        );
         input.observedTicket?.(res.ticket.id);
         return res;
       },

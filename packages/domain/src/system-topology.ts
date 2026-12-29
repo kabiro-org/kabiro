@@ -114,7 +114,7 @@ const prefixOrTop = (prefix: string) => (p: string) =>
 const ARTIFACT_RULES: ReadonlyArray<
   readonly [RegExp, SystemDeliveryArtifact["kind"], string, ((p: string) => string)?]
 > = [
-  [/^\.kabiro\/release\.json$/i, "release", "Kabiro Release"],
+  [/^\.kabiro\/system\.json$/i, "release", "Kabiro System"],
   [/^\.github\/workflows\/[^/]+\.ya?ml$/i, "ci", "GitHub Actions", () => ".github/workflows/"],
   [/^\.gitlab-ci\.ya?ml$/i, "ci", "GitLab CI"],
   [
@@ -268,37 +268,38 @@ function createGraph() {
 
 type Graph = ReturnType<typeof createGraph>;
 
+function addArchitectureGraph(g: Graph, architecture: SystemArchitecture, declared: boolean) {
+  const idMap = new Map<string, string>();
+  for (const c of architecture.components) {
+    const id = `${isCompute(c.kind) ? "service" : c.kind}:${c.id}`;
+    idMap.set(c.id, id);
+    g.ensure({
+      id,
+      kind: c.kind,
+      tier: c.tier,
+      label: c.name,
+      subtitle: c.role,
+      tech: c.tech,
+      source: declared ? "declared" : "repo",
+      evidencePaths: c.paths.length ? [...c.paths] : declared ? [SYS_JSON] : [],
+    });
+  }
+  for (const conn of architecture.connections) {
+    const [fromId, toId] = [idMap.get(conn.from), idMap.get(conn.to)];
+    if (!fromId || !toId) continue;
+    const tk = g.nodes.get(toId)?.kind;
+    g.addEdge(
+      fromId,
+      toId,
+      tk === "datastore" || tk === "external" ? "uses" : "calls",
+      [conn.label, conn.protocol].filter(Boolean).join(" · "),
+    );
+  }
+}
+
 function addDeclaredOrRepo(g: Graph, input: SystemTopologyInput) {
   const architecture = input.contract?.architecture;
-  if (architecture) {
-    const idMap = new Map<string, string>();
-    for (const c of architecture.components) {
-      const id = `${isCompute(c.kind) ? "service" : c.kind}:${c.id}`;
-      idMap.set(c.id, id);
-      g.ensure({
-        id,
-        kind: c.kind,
-        tier: c.tier,
-        label: c.name,
-        subtitle: c.role,
-        tech: c.tech,
-        source: "declared",
-        evidencePaths: c.paths.length ? [...c.paths] : [SYS_JSON],
-      });
-    }
-    for (const conn of architecture.connections) {
-      const [fromId, toId] = [idMap.get(conn.from), idMap.get(conn.to)];
-      if (!fromId || !toId) continue;
-      const tk = g.nodes.get(toId)?.kind;
-      g.addEdge(
-        fromId,
-        toId,
-        tk === "datastore" || tk === "external" ? "uses" : "calls",
-        [conn.label, conn.protocol].filter(Boolean).join(" · "),
-      );
-    }
-    return;
-  }
+  if (architecture) return addArchitectureGraph(g, architecture, true);
   if (input.contract?.apps.length) {
     for (const app of input.contract.apps)
       g.ensure({
@@ -309,14 +310,6 @@ function addDeclaredOrRepo(g: Graph, input: SystemTopologyInput) {
         source: "repo",
         evidencePaths: [SYS_JSON],
       });
-  } else if (input.repoPaths.some((rp) => !IGNORED_REPO_PATH.test(rp))) {
-    g.ensure({
-      id: `service:${slugify(input.projectName)}`,
-      kind: "service",
-      label: input.projectName,
-      subtitle: "Repository",
-      source: "repo",
-    });
   }
 }
 

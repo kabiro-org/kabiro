@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { workspace } from "#db/schema";
@@ -11,6 +11,7 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { waitAbortable } from "../../shared/event-stream";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
+import { createNativeActorLifecycle } from "./actor-lifecycle";
 import { postActorOperation, resolveRouterEndpoint } from "./app-headers";
 import { appRuntimeSocketContext, type RuntimeHub } from "./hub";
 import {
@@ -244,6 +245,7 @@ export function createSubstrateBrowsers(
     { atespace: string; actorName: string; attemptID: string }
   >();
   const control = options.call ?? cachedPersistentControl(installation.connection);
+  const actors = createNativeActorLifecycle(control, control, installation);
   const connect = options.connect ?? connectSubstrateBrowser;
   const token = (id: string) =>
     createHmac("sha256", secret).update(`kabiro-native-browser-v2:${id}`).digest("hex");
@@ -280,8 +282,7 @@ export function createSubstrateBrowsers(
     if (!provisioned || provisioned.attemptID !== attemptID) return;
     const target = { atespace: provisioned.atespace, name: provisioned.actorName };
     const inUse = [...connections.values()].some((c) => c.actorName === provisioned.actorName);
-    const completed =
-      !inUse && (await control.deleteActor(target)) && (await control.deleteActorTemplate(target));
+    const completed = !inUse && (await actors.destroy(target, true));
     if (completed) {
       provisionedActors.delete(sessionId);
       await notifyRuntimeAttemptById(database.db, attemptID);
@@ -299,7 +300,7 @@ export function createSubstrateBrowsers(
         spec: workspace.spec,
       })
       .from(workspace)
-      .where(and(eq(workspace.id, scope.attemptID), eq(workspace.state, "ready")));
+      .where(eq(workspace.id, scope.attemptID));
     const contract = a?.uid ? parseSpecSystemContract(a.spec?.systemContract) : null;
     const apps = contract ? buildAppChannels(contract) : undefined;
     if (!a?.uid || !apps || a.kind === "staging")
@@ -318,10 +319,7 @@ export function createSubstrateBrowsers(
         effective.computeTier !== "small"
           ? computeTierResources(effective.computeTier, "browser")
           : (installation.browserResources ?? substrateBrowserResources),
-      actorSelector:
-        a.spec?.workerSelector ??
-        installation.workerSelector ??
-        substrateActorSelector(secret, scope.attemptID),
+      actorSelector: installation.workerSelector ?? substrateActorSelector(secret, scope.attemptID),
     };
   }
 
@@ -365,28 +363,20 @@ export function createSubstrateBrowsers(
           const connectorParsed = new URL(installation.connectorURL);
           const kabiroCA = substrateBootstrapCA(installation.kabiroCAFile);
           const ref = { atespace, name: actorName };
-          await control.ensureActorTemplateExists(
-            renderSubstrateBrowserTemplate({
-              atespace,
-              actorName,
-              image,
-              workerSelector: actorSelector,
-              resources,
-              runtimeAttemptId: scope.attemptID,
-              ...wireScope(scope),
-              token: sessionToken,
-              appProxyUrl: `${connectorParsed.origin}/internal/browser-app/${scope.id}`,
-              ...(kabiroCA ? { kabiroCA } : {}),
-              apps,
-            }),
-            { signal },
-          );
-          const created = await control.ensureActor(
-            ref,
-            { metadata: ref, actorTemplate: ref, workerSelector: { matchLabels: actorSelector } },
-            { signal },
-          );
-          if (!created.metadata.uid) throw new Error("Native Actor UID is missing");
+          const template = renderSubstrateBrowserTemplate({
+            atespace,
+            actorName,
+            image,
+            workerSelector: actorSelector,
+            resources,
+            runtimeAttemptId: scope.attemptID,
+            ...wireScope(scope),
+            token: sessionToken,
+            appProxyUrl: `${connectorParsed.origin}/internal/browser-app/${scope.id}`,
+            ...(kabiroCA ? { kabiroCA } : {}),
+            apps,
+          });
+          const created = await actors.create(ref, template, actorSelector);
           await control.ensureActorEgressPolicy(
             ref,
             resolveActorEgressRules({
@@ -397,11 +387,7 @@ export function createSubstrateBrowsers(
             }),
             { signal },
           );
-          const actor =
-            (await control.resumeActor(ref, { signal })) ??
-            (await control.getActor(ref, { signal }));
-          if (actor?.status.state !== "ACTOR_STATE_RUNNING")
-            throw new Error("Native Actor did not enter running state");
+          const actor = await actors.activate(ref, created);
           const client = await connect(
             {
               ...transport,

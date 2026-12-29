@@ -3,14 +3,11 @@ import { z } from "zod";
 import { type SkillContent, skillRevisionInput } from "#domain/skills-and-mcp";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
+import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { starterSkills } from "../../apps/kabiro/src/agents/skills/starters";
-import {
-  fixture as buildFixture,
-  buildModelID,
-  disableStarterSkillsIn,
-} from "../fixtures/change-agent-turns";
+import { fixture as buildFixture, disableStarterSkillsIn } from "../fixtures/change-agent-turns";
 import {
   applyEnv,
   chatCompletionResponse,
@@ -170,7 +167,10 @@ test(
             cur.changeID,
             admin,
             { kind: "change-prompt", commandId: uid(), text: "Continue" },
-            { model: buildModelID },
+            {
+              model: (tx, ctx) =>
+                createModelsController(cur.database).resolveRole("build", tx, ctx),
+            },
           );
           expect(next.run.skillRevisionIds).toEqual([sysLibId]);
           const manifestBody = Buffer.from(

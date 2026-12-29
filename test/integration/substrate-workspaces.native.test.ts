@@ -151,9 +151,9 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     parsed.snapshotConfig = { preferredFidelity: "SNAPSHOT_FIDELITY_ROOTFS" };
     const repo = `${live.directory}/project-${projectID}`;
     await initGitRepo(repo, {
-      ".kabiro/actor-template.json": JSON.stringify(parsed),
       ".kabiro/system.json": JSON.stringify({
         version: 1,
+        runtime: parsed,
         primaryApp: "web",
         apps: [
           { id: "web", label: "App", command: ["node", "server.mjs"], port: 4300, healthPath: "/" },
@@ -184,8 +184,8 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     const workspaceID = personalWorkspaceIdentity(projectID, userID).workspaceID;
     const attemptID = runtimeIdentity(workspaceID, 1).attemptID;
     await database.client.begin(async (tx) => {
-      await tx`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES(${projectID},${`native-${projectID}`},'Native',${localForge.repositoryURL},'main','.kabiro/actor-template.json',${userID})`;
+      await tx`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,created_by)
+        VALUES(${projectID},${`native-${projectID}`},'Native',${localForge.repositoryURL},'main',${userID})`;
       await tx`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${userID},'developer',${userID})`;
     });
 

@@ -1,6 +1,6 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { workspace, workspaceCodingSession } from "#db/schema";
+import { ticket, workspace, workspaceCodingSession } from "#db/schema";
 import {
   type ModelConnectionReference,
   type ModelProvider,
@@ -10,12 +10,9 @@ import { runtimeModelToken } from "#domain/runtime";
 import type { UsageCounters } from "#domain/usage";
 import { json, maximumHTTPRequestBytes, readBoundedRequestBody } from "../../platform/server/http";
 import { extractRelayUsage, mergeUsageCounters, recordRelayUsage } from "../../platform/usage/api";
-import { activeRuns, timingSafeEqualString } from "../active-runs";
-import {
-  createDefaultModelConnections,
-  type createModelConnections,
-  readModelEnv,
-} from "./controller";
+import { timingSafeEqualString } from "../active-runs";
+import type { createOpenCodeSessions } from "../agent/opencode-adapter";
+import { createModelsController, readModelEnv } from "./controller";
 import { providerAuthHeaders } from "./native";
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -189,11 +186,18 @@ async function resolveWorkspaceRelayTarget(
   database: ReturnType<typeof createDatabase>,
   ws: { id: string; kind: "personal" | "ticket"; ticketId: string | null },
   attemptID: string,
+  nativeSessionID: string,
+  sessions?: Pick<ReturnType<typeof createOpenCodeSessions>, "root">,
 ): Promise<RelayTarget | Response> {
+  const rootOf = (roots: string[]) =>
+    sessions
+      ? sessions.root(attemptID, nativeSessionID, roots)
+      : Promise.resolve(roots.includes(nativeSessionID) ? nativeSessionID : null);
   if (ws.kind === "personal") {
-    const [personal] = await database.db
+    const admitted = await database.db
       .select({
         id: workspaceCodingSession.id,
+        sessionID: workspaceCodingSession.opencodeSessionId,
         activePromptId: workspaceCodingSession.activePromptId,
         modelId: workspaceCodingSession.modelId,
         codingReasoning: workspaceCodingSession.codingReasoning,
@@ -203,11 +207,11 @@ async function resolveWorkspaceRelayTarget(
       .where(
         and(
           eq(workspaceCodingSession.workspaceId, ws.id),
-          eq(workspaceCodingSession.state, "working"),
+          isNotNull(workspaceCodingSession.activePromptId),
         ),
-      )
-      .orderBy(desc(workspaceCodingSession.updatedAt))
-      .limit(1);
+      );
+    const root = await rootOf(admitted.map((s) => s.sessionID));
+    const personal = admitted.find((s) => s.sessionID === root);
     if (!personal) return json({ error: "No active Personal Workspace coding turn" }, 403);
     const r = personal.codingReasoning;
     return {
@@ -220,14 +224,18 @@ async function resolveWorkspaceRelayTarget(
         : undefined,
     };
   }
-  const active =
-    activeRuns
-      .all()
-      .find(
-        (r) =>
-          r.kind !== "plan" &&
-          (r.attemptId === attemptID || (ws.ticketId !== null && r.ticketId === ws.ticketId)),
-      ) ?? null;
+  const [binding] = await database.db
+    .select({
+      admission: ticket.codingAdmission,
+      state: ticket.deliveryState,
+      sessionID: ticket.opencodeSessionId,
+    })
+    .from(ticket)
+    .where(eq(ticket.id, ws.ticketId as string));
+  const grant =
+    binding && ["building", "reviewing"].includes(binding.state ?? "") ? binding.admission : null;
+  const root = grant && binding?.sessionID ? await rootOf([binding.sessionID]) : null;
+  const active = binding?.sessionID === root ? grant : null;
   if (!active) return json({ error: "No active Build authority for model inference" }, 403);
   return {
     modelConnection: active.modelConnection ?? null,
@@ -237,7 +245,7 @@ async function resolveWorkspaceRelayTarget(
 
 async function executeRelay(
   database: ReturnType<typeof createDatabase>,
-  connections: ReturnType<typeof createModelConnections>,
+  models: ReturnType<typeof createModelsController>,
   fallbackConnection: { baseURL: string | undefined; apiKey: string | undefined },
   request: Request,
   suffix: string,
@@ -250,7 +258,7 @@ async function executeRelay(
     readModelRequest(request),
     (async () => {
       if (!target.modelConnection) return { ...fallbackConnection, provider: fallbackProvider };
-      const r = await connections.resolve(
+      const r = await models.resolveConnection(
         modelConnectionReference.parse(target.modelConnection).connectionID,
       );
       return { ...r, provider: (r.provider || "openai") as ModelProvider };
@@ -326,9 +334,10 @@ export function createModelRelay(
   database: ReturnType<typeof createDatabase>,
   secret: string,
   fallbackConnection: { baseURL: string | undefined; apiKey: string | undefined } = readModelEnv(),
-  connectionsOverride?: ReturnType<typeof createModelConnections>,
+  modelsOverride?: ReturnType<typeof createModelsController>,
+  sessions?: Pick<ReturnType<typeof createOpenCodeSessions>, "root">,
 ) {
-  const connections = connectionsOverride ?? createDefaultModelConnections(database);
+  const models = modelsOverride ?? createModelsController(database);
   return async (request: Request, attemptID: string, suffix: string) => {
     if (request.headers.has("origin"))
       return json({ error: "Browser-origin model relay requests are not permitted" }, 403);
@@ -342,7 +351,7 @@ export function createModelRelay(
     const [ws] = await database.db
       .select({ id: workspace.id, kind: workspace.kind, ticketId: workspace.ticketId })
       .from(workspace)
-      .where(and(eq(workspace.id, attemptID), eq(workspace.state, "ready")));
+      .where(eq(workspace.id, attemptID));
     const token = ws ? runtimeModelToken(secret, attemptID, 1) : "";
     if (
       !ws ||
@@ -352,13 +361,18 @@ export function createModelRelay(
     )
       return new Response("Unauthorized", { status: 401 });
 
+    const nativeSessionID = request.headers.get("x-opencode-session-id");
+    if (!nativeSessionID)
+      return json({ error: "Native OpenCode session identity is required" }, 403);
     const target = await resolveWorkspaceRelayTarget(
       database,
       { id: ws.id, kind: ws.kind, ticketId: ws.ticketId },
       attemptID,
+      nativeSessionID,
+      sessions,
     );
     return target instanceof Response
       ? target
-      : executeRelay(database, connections, fallbackConnection, request, suffix, target);
+      : executeRelay(database, models, fallbackConnection, request, suffix, target);
   };
 }

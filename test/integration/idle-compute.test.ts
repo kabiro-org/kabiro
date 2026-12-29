@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
+import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
 import {
   createIdleCompute,
   executionIdleMS,
@@ -8,8 +9,6 @@ import {
   executionReviewMS,
 } from "../../apps/kabiro/src/coding/runtime/idle";
 import { seedTicketWorkspace, sha, uid, withTestDb } from "../fixtures/integration-helpers";
-
-const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
 
 test(
   "idle compute retains active/pending work, pauses ready workspaces under singleflight, and respects env windows",
@@ -47,7 +46,6 @@ test(
           {
             pause: async (id) => {
               expect(id).toBe(owned.attemptID);
-              await database.client`UPDATE kabiro.workspace SET state='paused' WHERE id=${id}`;
               pauses++;
             },
           },
@@ -61,7 +59,7 @@ test(
             owned.changeID,
             owned.userID,
             { kind: "change-prompt", commandId: uid(), text: "Work" },
-            { model: buildModelID },
+            { model: (tx, ctx) => createModelsController(database).resolveRole("build", tx, ctx) },
           );
           activeRuns.start(prepared.run);
           expect(await guard.check(owned.attemptID)).toBe(false);
@@ -98,7 +96,7 @@ test(
       const f = await seedTicketWorkspace(database);
       const commit = sha("d");
       await database.client`UPDATE kabiro.ticket SET head_sha=${commit}, delivery_state='verifying', updated_at=now() WHERE id=${f.changeID}`;
-      await database.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,state,summary,completed_at,review_id,review_state) VALUES(${uid()},${f.changeID},${commit},1,${f.userID},'succeeded','Owned exact CI',now(),${uid()},'pending')`;
+      await database.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,action_run_id,created_by,completed_at,review_id,review_state) VALUES(${uid()},${f.changeID},${commit},1,${f.userID},now(),${uid()},'pending')`;
       const paused: string[] = [];
       let [rejectPause, activeUse] = [false, false];
       const makeIdle = (reviewMS = 0) =>
@@ -124,11 +122,11 @@ test(
         await f.database
           .client`UPDATE kabiro.verification SET updated_at=now()-interval '31 minutes' WHERE ticket_id=${f.changeID}`;
         await f.database
-          .client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,created_by,state) SELECT ${uid()},${f.changeID},${sha("a")},created_by,'pending' FROM kabiro.ticket WHERE id=${f.changeID}`;
+          .client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,created_by) SELECT ${uid()},${f.changeID},${sha("a")},created_by FROM kabiro.ticket WHERE id=${f.changeID}`;
         expect(await warm.check(f.attemptID)).toBe(false);
         expect(paused).toEqual([]);
         await f.database
-          .client`UPDATE kabiro.verification SET state='cancelled',completed_at=now(),updated_at=now()-interval '31 minutes' WHERE ticket_id=${f.changeID}`;
+          .client`UPDATE kabiro.verification SET cancelled_at=now(),completed_at=now(),updated_at=now()-interval '31 minutes' WHERE ticket_id=${f.changeID}`;
 
         rejectPause = true;
         await expect(cold.check(f.attemptID)).rejects.toThrow("Pause unavailable");

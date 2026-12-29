@@ -12,7 +12,7 @@ import upstream from "../../upstream.json";
 import { applyEnv, openOwnedDatabase, seedTicketWorkspace, uid } from "./integration-helpers";
 import { fixtureValue } from "./value";
 
-export const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
+const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
 
 export async function disableStarterSkillsIn(
   db: DbExecutor,
@@ -94,6 +94,8 @@ export async function fixture(
   let [requested, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   let [payloadStart, acceptedPrompts, interruptRequests] = [0, 0, 0];
   let [loseResponse, finished] = [true, false];
+  let nativeFailure: string | undefined;
+  let messageFailures = 0;
   let completionText = `\`\`\`kabiro-build-result\n${JSON.stringify({
     status: "ready",
     summary: "Owned fixture implementation and checks completed.",
@@ -217,6 +219,10 @@ export async function fixture(
           });
     if (path.endsWith("/active")) return json({});
     if (path.endsWith("/message")) {
+      if (messageFailures) {
+        messageFailures--;
+        return new Response("Native history is temporarily unavailable", { status: 503 });
+      }
       if (!finished)
         return json([
           {
@@ -229,13 +235,30 @@ export async function fixture(
       const prompt = payloads.at(-1);
       return json([
         {
-          id: `${prompt?.id}_assistant`,
-          type: "assistant",
-          time: { created: 2, completed: 3 },
-          finish: "stop",
-          content: [{ type: "text", text: completionText }],
+          id: `${prompt?.id}_idle`,
+          type: "idle",
+          outcome: nativeFailure ? "failed" : "succeeded",
+          time: { created: 4 },
+          ...(nativeFailure ? { error: { message: nativeFailure } } : {}),
         },
-        { id: prompt?.id, type: "user", time: { created: 1 }, text: prompt?.text },
+        ...(!nativeFailure
+          ? [
+              {
+                id: `${prompt?.id}_assistant`,
+                type: "assistant",
+                time: { created: 2, completed: 3 },
+                finish: "stop",
+                content: [{ type: "text", text: completionText }],
+              },
+            ]
+          : []),
+        {
+          id: prompt?.id,
+          type: "user",
+          time: { created: 1 },
+          text: prompt?.text,
+          metadata: prompt?.metadata,
+        },
       ]);
     }
     return json([]);
@@ -263,7 +286,25 @@ export async function fixture(
     if (failed?.status === "rejected") throw failed.reason;
   };
   const controller = (startPersisted: () => Promise<null> = async () => null) => {
-    const active = createAgentController(database, hub, { startPersisted });
+    const active = createAgentController(database, hub, {
+      startPersisted,
+      get: async (id) =>
+        hub.connected(id)
+          ? ({
+              id,
+              workspaceId: id,
+              projectId: seeded.projectID,
+              changeId: seeded.changeID,
+              workspaceKind: "ticket",
+              runtimeKind: "ticket",
+              revision: baseSHA,
+              state: "ready",
+              connected: true,
+              createdAt: new Date(0).toISOString(),
+              updatedAt: new Date(0).toISOString(),
+            } as const)
+          : null,
+    });
     controllers.add(active);
     return active;
   };
@@ -287,6 +328,14 @@ export async function fixture(
       finished = true;
       loseResponse = false;
       if (text !== undefined) completionText = text;
+    },
+    failNative(message: string) {
+      nativeFailure = message;
+      finished = true;
+      loseResponse = false;
+    },
+    failMessageRead() {
+      messageFailures++;
     },
     commitCalls,
     get requested() {

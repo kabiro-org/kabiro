@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { emergencyAdministratorID } from "#auth/policy";
+import { workspace, workspaceCodingSession } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { hashConnectorToken, runtimeConnectorToken } from "#domain/runtime";
 import { workspaceSSHUsername } from "#domain/workspace";
-import {
-  type RuntimeHub,
-  RuntimeParentOperationError,
-} from "../../apps/kabiro/src/coding/runtime/hub";
+import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
+import { RuntimeHub, RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { createDeveloperIDERuntime } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
+import { createPersonalCoding } from "../../apps/kabiro/src/coding/workspace/personal-coding";
 import {
   createPersonalGit,
   personalGitRepository,
@@ -28,11 +29,134 @@ import {
   withOwnedResource,
   withTestDb,
 } from "../fixtures/integration-helpers";
+import { eventually } from "../fixtures/kabiro-process";
 import { createMockSubstrateStore, substrateFixture } from "../fixtures/substrate";
 
 const noCompute = async (): Promise<never> => {
   throw new Error("Unexpected compute");
 };
+
+test.each(["read", "recover"] as const)(
+  "Personal Coding %s: constant sidebar reads and explicit native recovery",
+  (mode) =>
+    withTestDb(async (database) => {
+      const owned = await seedTicketWorkspace(database);
+      const workspaceID = uid();
+      await database.db.insert(workspace).values({
+        id: workspaceID,
+        projectId: owned.projectID,
+        kind: "personal",
+        ownerUserId: owned.userID,
+        branch: "main",
+        revision: sha("a"),
+        atespace: "personal-view",
+        actorName: "personal-view",
+        createdBy: owned.userID,
+      });
+      const first = {
+        id: uid(),
+        workspaceId: workspaceID,
+        opencodeSessionId: "ses_first",
+        activePromptId: "msg_first",
+      };
+      const second = {
+        ...first,
+        id: uid(),
+        opencodeSessionId: "ses_second",
+        activePromptId: "msg_second",
+      };
+      await database.db.insert(workspaceCodingSession).values([first, second]);
+      const hub = new RuntimeHub(async () => {});
+      hub.connected = () => true;
+      const requests: string[] = [];
+      const waiting = Promise.withResolvers<void>();
+      hub.parentOperation = async () => ({
+        data: JSON.stringify({ head: sha("a"), branch: "main", files: [] }),
+      });
+      hub.request = async (_workspace, _channel, request) => {
+        const url = new URL(request.url);
+        requests.push(url.pathname);
+        const json = (data: unknown) => Response.json({ data, cursor: {} });
+        if (url.pathname === "/api/event")
+          return new Response(
+            new ReadableStream({
+              start(c) {
+                request.signal.addEventListener("abort", () => c.close(), { once: true });
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        if (url.pathname.endsWith("/wait")) {
+          waiting.resolve();
+          await new Promise<void>((resolve) =>
+            request.signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+          return new Response(null, { status: 204 });
+        }
+        if (url.pathname === "/api/session/active")
+          return json({ ses_second: { type: "running" } });
+        if (url.pathname.endsWith("/message")) {
+          const selected = url.pathname.includes("ses_first") ? first : second;
+          return json([
+            ...(selected === first
+              ? [
+                  { id: "idle_first", type: "idle", outcome: "succeeded", time: { created: 4 } },
+                  {
+                    id: "asst_first",
+                    type: "assistant",
+                    finish: "stop",
+                    time: { created: 2, completed: 3 },
+                    content: [],
+                  },
+                ]
+              : []),
+            { id: selected.activePromptId, type: "user", text: "Build", time: { created: 1 } },
+          ]);
+        }
+        if (url.pathname === "/api/session/ses_first" || url.pathname === "/api/session/ses_second")
+          return json({
+            id: url.pathname.split("/").at(-1),
+            location: { directory: "/workspace" },
+          });
+        if (url.pathname.endsWith("/prompt"))
+          throw new Error("Observation must not start inference");
+        return json([]);
+      };
+      const personal = createPersonalCoding(
+        database,
+        hub,
+        createModelsController(database),
+        createPersonalGit(database, hub),
+      );
+      try {
+        const view = await personal.view(owned.userID, workspaceID, { sessionId: first.id });
+        expect(view.state).toBe("idle");
+        expect(view.sessions.find((s) => s.id === second.id)?.state).toBe("working");
+        expect(requests.filter((p) => p === "/api/session/ses_second")).toHaveLength(0);
+        expect(requests.filter((p) => p === "/api/event")).toHaveLength(0);
+        expect(requests.filter((p) => p === "/api/session/active").length).toBeLessThanOrEqual(2);
+        if (mode === "recover") {
+          await personal.recover();
+          await waiting.promise;
+          await eventually(
+            async () =>
+              (
+                await database.db
+                  .select({ input: workspaceCodingSession.activePromptId })
+                  .from(workspaceCodingSession)
+                  .where(eq(workspaceCodingSession.id, first.id))
+              )[0]?.input,
+            (input) => input === null,
+            "Completed native admission was not cleared",
+          );
+          expect(requests.some((p) => p.endsWith("/prompt"))).toBe(false);
+        }
+      } finally {
+        await personal.shutdown();
+      }
+    }),
+  30_000,
+);
 
 test(
   "Workspace IDE runtime routes, multi-language LSP sockets, and SSH SSO identity policy",
@@ -83,7 +207,6 @@ test(
       });
       f.hub.connect(f.attemptID);
       for (let i = 0; i < 20 && !f.hub.ready(f.attemptID); i++) await Bun.sleep(10);
-      await sql`UPDATE kabiro.workspace SET state='ready', ready_at=now() WHERE id=${f.attemptID}`;
 
       const sources = createWorkspaceSourceController(f.database, f.hub);
       try {
@@ -149,8 +272,8 @@ test(
           f.projectID,
           emergencyAdministratorID,
         ).workspaceID;
-        await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,actor_uid,ready_at,created_by)
-            VALUES(${emWorkspaceID},${f.projectID},'personal',${emergencyAdministratorID},'main',${sha("a")},'ready',${f.atespace},${`runtime-${emWorkspaceID.replaceAll("-", "")}`},${uid()},now(),${emergencyAdministratorID})`;
+        await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,atespace,actor_name,actor_uid,created_by)
+            VALUES(${emWorkspaceID},${f.projectID},'personal',${emergencyAdministratorID},'main',${sha("a")},${f.atespace},${`runtime-${emWorkspaceID.replaceAll("-", "")}`},${uid()},${emergencyAdministratorID})`;
         await sql`INSERT INTO kabiro.user_ssh_key(id,user_id,title,key_type,fingerprint) VALUES (${uid()},${f.userID},'reg','ssh-ed25519','SHA256:reg'),(${uid()},${emergencyAdministratorID},'em','ssh-ed25519','SHA256:em')`;
         const policy = { companySignIn: true };
         const sshGateway = createWorkspaceSSHGateway({
@@ -271,7 +394,7 @@ test(
           const workspaceID = personalWorkspaceIdentity(f.projectID, f.userID).workspaceID;
           const personalSpec =
             '{"connectorURL":"https://owned-build.kabiro.invalid/internal/runtime-ready","egressHosts":[],"workerSelector":{},"environment":{"environment":"development","version":0,"secretKey":null}}';
-          await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,ready_at,atespace,actor_name,spec,created_by) VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${baseSHA},'ready',now(),${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${workspaceID.replaceAll("-", "")}`},${personalSpec}::text::jsonb,${f.userID})`;
+          await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,atespace,actor_name,spec,created_by) VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${baseSHA},${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${workspaceID.replaceAll("-", "")}`},${personalSpec}::text::jsonb,${f.userID})`;
           const attemptID = workspaceID;
           let [mode, remoteHead] = ["ok" as "ok" | "rejected", baseSHA];
           const hub: Pick<RuntimeHub, "connected" | "parentOperation"> = {

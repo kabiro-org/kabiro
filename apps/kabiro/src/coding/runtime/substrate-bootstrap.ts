@@ -1,4 +1,4 @@
-import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
@@ -19,16 +19,16 @@ import {
   runtimePublicationToken,
 } from "#domain/runtime";
 import { activeRuns, timingSafeEqualString } from "../../agents/active-runs";
-import {
-  codingReasoningIn,
-  modelEnvironment,
-  resolveRoleModelConnection,
-} from "../../agents/models/api";
+import { createModelsController, modelEnvironment } from "../../agents/models/api";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { type EnvironmentSecrets, emptyEnvironment } from "../environments/openbao";
 import { runtimeAgentProcess, runtimeVerificationProcess } from "./agent-process";
 import { forgeActorOrigin, kabiroCallbackURL } from "./app-headers";
+import {
+  configuredSubstrateInstallation,
+  type SubstrateInstallationConfiguration,
+} from "./substrate-config";
 import {
   buildDeclaredAppAssignment,
   buildRuntimeSourceURL,
@@ -108,7 +108,13 @@ async function loadSelectedBundle(
   return stored ? { version, selected: filter(stored.bundle) } : null;
 }
 
-async function workspaceAgentConfigIn(tx: DbExecutor, row: ActorAssignmentRecord, secret: string) {
+async function workspaceAgentConfigIn(
+  tx: DbExecutor,
+  row: ActorAssignmentRecord,
+  secret: string,
+  installation: SubstrateInstallationConfiguration,
+  models: ReturnType<typeof createModelsController>,
+) {
   const activeRun = row.ticketID ? activeRuns.byTicket(row.ticketID) : undefined;
   let admittedProvider: ModelProvider | null = null;
   if (activeRun?.modelConnection) {
@@ -122,22 +128,20 @@ async function workspaceAgentConfigIn(tx: DbExecutor, row: ActorAssignmentRecord
   const fallback =
     activeRun?.modelId && admittedProvider
       ? undefined
-      : await Promise.all([resolveRoleModelConnection(tx, "build"), codingReasoningIn(tx)]).then(
-          ([r, reasoningEffort]) => ({
-            modelID: r.defaultModelId ?? undefined,
-            provider: r.provider ?? ("openai" as ModelProvider),
-            reasoningEffort,
-          }),
-        );
+      : await models.resolveRole("build", tx).then((r) => ({
+          modelID: r.modelConnection ? r.modelId : undefined,
+          provider: r.provider,
+          reasoningEffort: r.reasoning.build,
+        }));
   const modelID =
     activeRun?.modelId ??
     fallback?.modelID ??
     (process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model");
   const reasoningEffort = activeRun?.codingReasoning ?? fallback?.reasoningEffort;
   return runtimeAgentProcess({
-    modelBaseURL: kabiroCallbackURL(row.spec, `/internal/model/${row.id}/v1`),
+    modelBaseURL: kabiroCallbackURL(installation, `/internal/model/${row.id}/v1`),
     modelToken: runtimeModelToken(secret, row.id),
-    browserURL: kabiroCallbackURL(row.spec, `/internal/build-browser/${row.id}`),
+    browserURL: kabiroCallbackURL(installation, `/internal/build-browser/${row.id}`),
     browserToken: runtimeBuildBrowserToken(secret, row.id),
     modelID,
     modelIDs: activeRun?.modelId || fallback?.modelID ? [modelID] : modelEnvironment().models,
@@ -150,13 +154,19 @@ async function buildWorkloadIn(
   tx: DbExecutor,
   secret: string,
   row: ActorAssignmentRecord,
+  installation: SubstrateInstallationConfiguration,
+  models: ReturnType<typeof createModelsController>,
 ): Promise<{
   interactive?: boolean;
   channels: SubstrateAssignmentChannel[];
   processes: SubstrateAssignmentProcess[];
   branch: string | undefined;
 }> {
-  const { spec } = row;
+  const spec = {
+    ...row.spec,
+    connectorURL: installation.connectorURL,
+    ...(installation.publicOrigin ? { publicOrigin: installation.publicOrigin } : {}),
+  };
   if (row.kind === "personal" || row.kind === "ticket") {
     const contract = parseSpecSystemContract(spec.systemContract);
     const appSpec = contract ? buildDeclaredAppAssignment(contract, spec, row.id) : null;
@@ -166,7 +176,7 @@ async function buildWorkloadIn(
       processes: [
         ...(appSpec?.processes ?? []),
         {
-          ...(await workspaceAgentConfigIn(tx, row, secret)),
+          ...(await workspaceAgentConfigIn(tx, row, secret, installation, models)),
           ...(row.kind === "personal" ? { autoStart: false } : {}),
         },
       ],
@@ -195,7 +205,8 @@ async function buildWorkloadIn(
         .where(
           and(
             eq(verification.id, row.id),
-            inArray(verification.state, ["pending", "runner-starting", "running"]),
+            isNull(verification.cancelledAt),
+            isNull(verification.completedAt),
           ),
         )
     : await tx
@@ -254,6 +265,8 @@ async function resolveActorBootstrapIn(
   projectID: string,
   actorUID: string,
   container: string,
+  models: ReturnType<typeof createModelsController>,
+  providedInstallation?: SubstrateInstallationConfiguration,
 ) {
   const [ws] = await tx
     .select({
@@ -272,7 +285,6 @@ async function resolveActorBootstrapIn(
       and(
         eq(workspace.projectId, projectID),
         eq(workspace.actorUid, actorUID),
-        inArray(workspace.state, ["starting", "ready"]),
         isNotNull(workspace.spec),
         expression`NULLIF(${workspace.spec}->'environment', 'null'::jsonb) IS NOT NULL`,
       ),
@@ -281,15 +293,15 @@ async function resolveActorBootstrapIn(
   if (!ws?.spec?.environment) return { ok: false as const, status: 404 as const };
   const environment = ws.spec.environment;
   const row: ActorAssignmentRecord = { ...ws, spec: ws.spec };
-  if (!row.spec.connectorURL)
-    throw new CommandError("forbidden", "Native runtime configuration is missing");
+  const installation = providedInstallation ?? configuredSubstrateInstallation();
+  if (!installation) throw new CommandError("forbidden", "Native runtime configuration is missing");
   const tpl = readStoredProjectTemplate(row.spec.projectTemplate, { errorCode: "forbidden" });
   if (!tpl.containers.some((e) => e.name === container))
     return { ok: false as const, status: 403 as const };
   const baseAssignment = {
     version: 1 as const,
     runtimeAttemptId: row.id,
-    controlUrl: row.spec.connectorURL,
+    controlUrl: installation.connectorURL,
     environmentVersion: Number(environment.version ?? 0),
   };
   if (container !== "work")
@@ -300,8 +312,8 @@ async function resolveActorBootstrapIn(
       assignment: baseAssignment,
     };
   const sourceMount = substrateProjectSource(tpl);
-  const workload = await buildWorkloadIn(tx, secret, row);
-  const repositoryURL = buildRuntimeSourceURL(row.spec.connectorURL, row.id);
+  const workload = await buildWorkloadIn(tx, secret, row, installation, models);
+  const repositoryURL = buildRuntimeSourceURL(installation.connectorURL, row.id);
   return {
     ok: true as const,
     verification: row.kind === "verification",
@@ -345,6 +357,8 @@ export function createRuntimeBootstrapEndpoint(
   database: Database,
   secrets: EnvironmentSecrets,
   secret: string,
+  installation?: SubstrateInstallationConfiguration,
+  models = createModelsController(database),
 ) {
   return async (request: Request): Promise<Response> => {
     const auth = parseActorAuthHeaders(request, (pid, container) =>
@@ -353,7 +367,15 @@ export function createRuntimeBootstrapEndpoint(
     if (!auth) return noStoreText("Unauthorized", 401);
     try {
       const entry = await database.db.transaction((tx) =>
-        resolveActorBootstrapIn(tx, secret, auth.projectID, auth.actorUID, auth.container),
+        resolveActorBootstrapIn(
+          tx,
+          secret,
+          auth.projectID,
+          auth.actorUID,
+          auth.container,
+          models,
+          installation,
+        ),
       );
       if (!entry.ok)
         return noStoreText(entry.status === 404 ? "Not found" : "Forbidden", entry.status);

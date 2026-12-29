@@ -15,6 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { CodingAdmission } from "#domain/agent-execution";
 import type { TicketState } from "#domain/ticket";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
@@ -88,10 +89,10 @@ export const ticket = kabiroSchema.table(
     baseSha: text("base_sha"),
     headSha: text("head_sha"),
     prNumber: bigint("pr_number", { mode: "number" }),
-    prUrl: text("pr_url"),
     mergeSha: text("merge_sha"),
     opencodeSessionId: text("opencode_session_id"),
     codingTranscript: jsonb("coding_transcript").$type<Record<string, unknown> | null>(),
+    codingAdmission: jsonb("coding_admission").$type<CodingAdmission | null>(),
     deliveryState: text("delivery_state").$type<TicketDeliveryState>(),
     deliveryError: text("delivery_error"),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),

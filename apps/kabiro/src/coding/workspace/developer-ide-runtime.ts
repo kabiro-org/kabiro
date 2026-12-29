@@ -7,6 +7,7 @@ import {
 } from "../../platform/access/workspace";
 import { compressedJson, json, readBoundedJSON } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
+import { readWorkspaceCompute } from "../runtime/actor-lifecycle";
 import type { createRuntimeController, RuntimeHub, RuntimeSocketData } from "../runtime/api";
 import { createPersonalGit } from "./personal-git";
 
@@ -31,13 +32,17 @@ export function createDeveloperIDERuntime(
   runtimes: Pick<
     ReturnType<typeof createRuntimeController>,
     "startWorkspace" | "processAction" | "closeTerminal"
-  >,
+  > &
+    Partial<Pick<ReturnType<typeof createRuntimeController>, "get">>,
   hub: RuntimeHub,
   git: ReturnType<typeof createPersonalGit> = createPersonalGit(database, hub),
 ) {
   const toContext = (
     workspaceID: string,
-    row: Pick<AuthorizedWorkspaceRow, "available" | "kind" | "state" | "failure">,
+    row: Pick<AuthorizedWorkspaceRow, "available" | "kind"> & {
+      state: string;
+      failure: string | null;
+    },
     activeCodingTurn = false,
   ) =>
     !row.available
@@ -60,19 +65,26 @@ export function createDeveloperIDERuntime(
 
   async function resolveContext(workspaceID: string, userID: string, write = false) {
     const row = await resolveAuthorizedWorkspaceIn(database.db, { workspaceID, userID }, { write });
+    const compute = await (runtimes.get
+      ? runtimes.get(workspaceID)
+      : readWorkspaceCompute(database.db, workspaceID));
     return {
       row,
       context: toContext(
         workspaceID,
-        row,
+        { ...row, state: compute?.state ?? "unknown", failure: compute?.failure ?? null },
         Boolean(row.available && row.changeID && activeRuns.byTicket(row.changeID)),
       ),
     };
   }
 
   async function requireConnected(wsID: string, userID: string, write = false) {
-    const { row, context } = await resolveContext(wsID, userID, write);
-    if (context.state !== "ready" || !hub.connected(wsID))
+    const row = await resolveAuthorizedWorkspaceIn(
+      database.db,
+      { workspaceID: wsID, userID },
+      { write },
+    );
+    if (!row.available || !hub.connected(wsID))
       throw new CommandError(
         "conflict",
         "This Runtime Attempt is not connected. Reopen the selected Workspace to resume compute.",

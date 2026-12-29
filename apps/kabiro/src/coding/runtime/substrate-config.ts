@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { and, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import { project, ticket as ticketTable, workspace } from "#db/schema";
@@ -219,8 +219,6 @@ export async function authorizeRuntimeSourceIn(
         eq(workspace.id, workspaceID),
         isNotNull(workspace.spec),
         isNotNull(workspace.actorUid),
-        inArray(workspace.state, ["starting", "ready"]),
-        isNull(workspace.readyAt),
         or(
           isNull(workspace.ticketId),
           and(isNotNull(ticketTable.id), isNull(ticketTable.trashedAt)),

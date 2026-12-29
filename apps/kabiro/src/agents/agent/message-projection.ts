@@ -1,9 +1,9 @@
+import { asRecord } from "#domain/schema-primitives";
 import {
   plainErrorMessage,
   plainFailureMessage,
   unreachableMessage,
 } from "../../shared/command-error";
-import { asRecord } from "#domain/schema-primitives";
 import type { AgentMessage, AgentTodoItem } from "./contracts";
 import { firstChangedLine } from "./follow-agent";
 
@@ -63,6 +63,7 @@ type ActivityStatus = NonNullable<AgentMessage["activity"]>["status"];
 type RawOpenCodeMessage = {
   id: string;
   type?: string;
+  outcome?: string;
   role?: string;
   text?: string;
   time?: { created?: number; completed?: number; ran?: number };
@@ -248,13 +249,6 @@ export const navigationMessages = (messages: AgentMessage[], allowed: boolean): 
         return { ...m, activity };
       });
 
-export const readOpenCodePageMessages = (page: unknown): unknown[] =>
-  Array.isArray(page)
-    ? page
-    : Array.isArray(asRecord(page)?.["data"])
-      ? (asRecord(page)?.["data"] as unknown[])
-      : [];
-
 function parseTodoList(list: readonly unknown[]): AgentTodoItem[] {
   const [items, seen]: [AgentTodoItem[], Set<string>] = [[], new Set()];
   for (let i = 0; i < list.length && items.length < 30; i++) {
@@ -276,8 +270,13 @@ function parseTodoList(list: readonly unknown[]): AgentTodoItem[] {
   return items;
 }
 
+function nativeMessageItems(page: unknown): unknown[] {
+  const items = Array.isArray(page) ? page : asRecord(page)?.["data"];
+  return Array.isArray(items) ? items : [];
+}
+
 export function extractOpenCodeTodos(page: unknown): AgentTodoItem[] {
-  const assistantTools = readOpenCodePageMessages(page)
+  const assistantTools = nativeMessageItems(page)
     .flatMap((entry, index) => {
       const raw = asRecord(entry) as RawOpenCodeMessage | null;
       const ex = raw ? extractCanonical(raw) : null;
@@ -426,6 +425,16 @@ function projectTimelineItem(
   options: ProjectTimelineOptions,
 ): AgentMessage[] {
   if (typeof item.id !== "string") return [];
+  if (item.type === "idle" && item.outcome === "failed")
+    return [
+      {
+        id: item.id,
+        role: "assistant",
+        text: readableError(item.error) ?? "OpenCode execution failed.",
+        at: item.time?.created ?? 0,
+        activity: { name: "OpenCode", status: "error" },
+      },
+    ];
   const created = typeof item.time?.created === "number" ? item.time.created : 0;
   if (item.type === "shell" && item.command) return projectShellItem(item, created);
   const ex = extractCanonical(item);
@@ -472,7 +481,7 @@ export function projectOpenCodeSession(
     stripUserPrefix?: ((raw: string) => string) | undefined;
   } = {},
 ): { messages: AgentMessage[]; contextTokens: number | null } {
-  const raw = readOpenCodePageMessages(page).filter((v): v is RawOpenCodeMessage =>
+  const raw = nativeMessageItems(page).filter((v): v is RawOpenCodeMessage =>
     Boolean(v && typeof v === "object"),
   );
   const items = raw.slice(0, options.limit ?? 100).reverse();

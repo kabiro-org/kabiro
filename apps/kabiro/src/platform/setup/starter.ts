@@ -45,8 +45,8 @@ async function loadBaseFiles() {
         }),
       )
     ).filter((f): f is { path: string; content: string } => f !== null);
-    if (files.some((f) => f.path === ".kabiro/actor-template.json"))
-      throw new Error("Starter ActorTemplate must use the selected published image catalog");
+    if (!files.some((f) => f.path === ".kabiro/system.json"))
+      throw new Error("Starter project requires .kabiro/system.json");
     return files;
   })().catch((cause) => {
     basePromise = undefined;
@@ -74,37 +74,37 @@ export async function starterFiles(input?: { platform?: string; images?: unknown
       JSON.parse(catalog),
     );
   }
-  const tpl = `${JSON.stringify(
-    {
-      containers: [
-        {
-          name: "work",
-          image: images.development,
-          command: ["/bin/sh", "-ec", WORK_BOOT_CMD],
-          volumeMounts: [{ name: "source", mountPath: "/workspace" }],
-        },
-        {
-          name: "postgres",
-          image: images.postgres,
-          command: ["/usr/local/bin/docker-entrypoint.sh", "postgres", "-h", "127.0.0.1"],
-          env: [
-            { name: "POSTGRES_DB", value: "app" },
-            { name: "POSTGRES_USER", value: "app" },
-            { name: "PGDATA", value: "/data/pgdata" },
-          ],
-          volumeMounts: [{ name: "database", mountPath: "/data" }],
-        },
-      ],
-      volumes: [
-        { name: "source", durableDir: {} },
-        { name: "database", durableDir: {} },
-      ],
-    },
-    null,
-    2,
-  )}\n`;
-  const files = [...(await loadBaseFiles()), { path: ".kabiro/actor-template.json", content: tpl }];
+  const runtime = {
+    containers: [
+      {
+        name: "work",
+        image: images.development,
+        command: ["/bin/sh", "-ec", WORK_BOOT_CMD],
+        volumeMounts: [{ name: "source", mountPath: "/workspace" }],
+      },
+      {
+        name: "postgres",
+        image: images.postgres,
+        command: ["/usr/local/bin/docker-entrypoint.sh", "postgres", "-h", "127.0.0.1"],
+        env: [
+          { name: "POSTGRES_DB", value: "app" },
+          { name: "POSTGRES_USER", value: "app" },
+          { name: "PGDATA", value: "/data/pgdata" },
+        ],
+        volumeMounts: [{ name: "database", mountPath: "/data" }],
+      },
+    ],
+    volumes: [
+      { name: "source", durableDir: {} },
+      { name: "database", durableDir: {} },
+    ],
+  };
+  const files = (await loadBaseFiles()).map((f) => {
+    if (f.path !== ".kabiro/system.json") return { ...f };
+    const parsed = JSON.parse(f.content) as Record<string, unknown>;
+    return { path: f.path, content: `${JSON.stringify({ ...parsed, runtime }, null, 2)}\n` };
+  });
   if (files.length > 100 || files.reduce((n, f) => n + Buffer.byteLength(f.content), 0) > 2_000_000)
     throw new Error("Starter exceeds the supported source bounds");
-  return files.map((f) => ({ ...f })).sort((a, b) => a.path.localeCompare(b.path));
+  return files.sort((a, b) => a.path.localeCompare(b.path));
 }

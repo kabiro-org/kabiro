@@ -126,7 +126,7 @@ test("starter-app system.json, OTLP merge, and fallback parsing", () => {
   expect(parseSystemJsonSafe("{bad")).toBeNull();
   expect(
     topo({ projectName: "Plain Repo", repoPaths: ["apps/api/index.ts"] }).nodes.map((n) => n.id),
-  ).toEqual(["service:plain-repo"]);
+  ).toEqual([]);
 });
 
 test.each<[string, Record<string, unknown>]>([
@@ -183,11 +183,11 @@ test.each<[string, string[], SystemDeliveryArtifact[]]>([
     ],
   ],
   [
-    "Pulumi/Release/Cloudflare/GHA",
-    ["infra/Pulumi.yaml", ".kabiro/release.json", "wrangler.toml", ".github/workflows/ci.yml"],
+    "Pulumi/System/Cloudflare/GHA",
+    ["infra/Pulumi.yaml", ".kabiro/system.json", "wrangler.toml", ".github/workflows/ci.yml"],
     [
       { kind: "iac", tool: "Pulumi", path: "infra/" },
-      { kind: "release", tool: "Kabiro Release", path: ".kabiro/release.json" },
+      { kind: "release", tool: "Kabiro System", path: ".kabiro/system.json" },
       { kind: "hosting", tool: "Cloudflare", path: "wrangler.toml" },
       { kind: "ci", tool: "GitHub Actions", path: ".github/workflows/" },
     ],

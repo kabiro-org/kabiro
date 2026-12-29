@@ -67,13 +67,19 @@ export function defineZodMcpTool<T extends z.ZodType>(
   };
 }
 
-export async function readLatestChangeChecks(db: MCPDb, ticketID: string) {
+export async function readLatestChangeChecks(
+  db: MCPDb,
+  ticketID: string,
+  readChecks?: (ticketID: string) => Promise<{
+    verificationState?: string | undefined;
+    verificationSummary?: string | undefined;
+  } | null>,
+) {
+  const observed = await readChecks?.(ticketID);
   const [latest] = await db
     .select({
       verificationID: verification.id,
       commitSha: verification.commitSha,
-      state: verification.state,
-      summary: verification.summary,
       completedAt: verification.completedAt,
       updatedAt: verification.updatedAt,
       reviewID: verification.reviewId,
@@ -93,8 +99,8 @@ export async function readLatestChangeChecks(db: MCPDb, ticketID: string) {
       ? {
           verificationID: latest.verificationID,
           commitSha: latest.commitSha,
-          state: latest.state,
-          summary: latest.summary,
+          state: observed?.verificationState ?? "unknown",
+          summary: observed?.verificationSummary ?? null,
           completedAt: latest.completedAt,
         }
       : null,

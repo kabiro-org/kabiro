@@ -1,18 +1,24 @@
-import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notInArray,
+  or,
+  sql as query,
+} from "drizzle-orm";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
-import {
-  knowledgePage,
-  modelConnection as modelConnectionTable,
-  ticket,
-  ticketConversation,
-  verification,
-} from "#db/schema";
+import { knowledgePage, ticket, ticketConversation, verification } from "#db/schema";
 import {
   buildBrowserInstructions,
   changeAgentPromptInput,
   changeAgentRepairInput,
   changeAgentStartInput,
+  codingAdmissionInput,
 } from "#domain/agent-execution";
 import type { CodingReasoning, ModelConnectionReference } from "#domain/models";
 import {
@@ -26,7 +32,7 @@ import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platfor
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import { ensureConversationIn } from "../conversations/api";
-import { codingReasoningIn } from "../models/api";
+import type { createModelsController } from "../models/api";
 import { createSkillController, nativeInputSkills, nativeSkillManifest } from "../skills/api";
 import type { BuildIntent, Database, PreparedRun } from "./controller";
 
@@ -36,13 +42,10 @@ export type BuildRunInput =
   | { kind: "change-repair"; commandId?: string; text: string; personal?: boolean };
 
 export type BuildRunOptions = {
-  model:
-    | string
-    | ((
-        tx: DbExecutor,
-        ctx: { projectID: string; userID: string; personal?: boolean },
-      ) => Promise<string>);
-  resolveConnection?: (tx: DbExecutor) => Promise<ModelConnectionReference | undefined>;
+  model: (
+    tx: DbExecutor,
+    ctx: { projectID: string; userID: string; personal?: boolean },
+  ) => ReturnType<ReturnType<typeof createModelsController>["resolveRole"]>;
 };
 
 const specSchema = z.object({
@@ -64,14 +67,35 @@ export function buildGoalInstructions(criteria: number) {
   ].join("\n");
 }
 
-function makePreparedRun(
+async function makePreparedRun(
+  tx: DbExecutor,
   run: Omit<ActiveRun, "promptId" | "abort" | "startedAt" | "changeId"> & {
     ticketId: string;
     sessionId: string;
   },
   intent: Omit<BuildIntent, "sessionID" | "promptID">,
-): PreparedRun {
+): Promise<PreparedRun> {
   const promptId = `msg_kabiro_${run.id.replaceAll("-", "")}`;
+  const admitted = await tx
+    .update(ticket)
+    .set({
+      codingAdmission: codingAdmissionInput.parse(run),
+      opencodeSessionId: run.sessionId,
+      deliveryState: intent.isReview ? "reviewing" : "building",
+    })
+    .where(
+      and(
+        eq(ticket.id, run.ticketId),
+        or(
+          isNull(ticket.codingAdmission),
+          isNull(ticket.deliveryState),
+          notInArray(ticket.deliveryState, ["building", "reviewing"]),
+        ),
+      ),
+    )
+    .returning({ id: ticket.id });
+  if (!admitted.length)
+    throw new CommandError("conflict", "A Coding request already owns this Ticket.");
   return {
     run: {
       ...run,
@@ -112,29 +136,20 @@ async function resolveBuildModel(
   options: BuildRunOptions,
   personal: boolean,
 ) {
-  const [modelID, modelConnection, fallbackReasoning] = await Promise.all([
-    typeof options.model === "string"
-      ? options.model
-      : options.model(tx, { projectID, userID, personal }),
-    options.resolveConnection?.(tx),
-    requested ?? codingReasoningIn(tx),
-  ]);
-  const [conn] = modelConnection
-    ? await tx
-        .select({ provider: modelConnectionTable.provider })
-        .from(modelConnectionTable)
-        .where(eq(modelConnectionTable.id, modelConnection.connectionID))
-    : [];
-  const provider = conn?.provider ?? process.env["KABIRO_MODEL_PROVIDER"] ?? "openai";
+  const { modelId, modelConnection, provider, reasoning } = await options.model(tx, {
+    projectID,
+    userID,
+    personal,
+  });
   if (requested && provider !== "openai")
     throw new CommandError(
       "conflict",
       "Reasoning selection is available for OpenAI Coding models only.",
     );
   return {
-    modelID,
+    modelID: modelId,
     modelConnection,
-    codingReasoning: provider === "openai" ? fallbackReasoning : undefined,
+    codingReasoning: provider === "openai" ? (requested ?? reasoning.build) : undefined,
   };
 }
 
@@ -258,6 +273,7 @@ export async function prepareBuildRunIn(
     .join("\n\n");
 
   return makePreparedRun(
+    tx,
     {
       id: runID,
       commandId: isStart ? runID : (input.commandId ?? runID),
@@ -304,7 +320,7 @@ export function prepareReviewRun(
   resolveModel: (
     tx: DbExecutor,
     ctx: { projectID: string; userID: string },
-  ) => Promise<{ modelId: string; modelConnection?: ModelConnectionReference }>,
+  ) => Promise<{ modelId: string; modelConnection?: ModelConnectionReference | undefined }>,
   changedFiles?: string,
 ): Promise<PreparedRun> {
   return database.db.transaction(async (tx) => {
@@ -333,7 +349,9 @@ export function prepareReviewRun(
           isNull(ticket.trashedAt),
           isNotNull(ticket.requirementApprovedAt),
           isNotNull(ticket.currentContent),
-          eq(verification.state, "succeeded"),
+          isNotNull(verification.completedAt),
+          isNull(verification.cancelledAt),
+          isNull(verification.executionError),
           isNull(verification.runnerId),
           eq(verification.commitSha, ticket.headSha),
           or(isNull(ticketConversation.id), eq(ticketConversation.mode, "build")),
@@ -394,6 +412,7 @@ export function prepareReviewRun(
     ].join("\n\n");
 
     return makePreparedRun(
+      tx,
       {
         id: runID,
         commandId: reviewID,

@@ -128,6 +128,18 @@ test("files, action runs, job handles, branches, errors, protection, and mirrors
   await pm.remove(repo, "m1");
 });
 
+test.each([
+  { ancestor: sha, contained: true },
+  { ancestor: shaB, contained: false },
+  { ancestor: null, contained: false },
+])("containsCommit uses Forgejo's merge base: $ancestor", async ({ ancestor, contained }) => {
+  const client = mk(async (url) => {
+    expect(String(url)).toContain(`/compare/${sha}...main`);
+    return J({ merge_base_commit: ancestor ? { sha: ancestor } : null });
+  });
+  expect(await client.containsCommit(repo, "main", sha)).toBe(contained);
+});
+
 test("mergeFastForward, releases, and PR files", async () => {
   const cli = mk(async (u) => (String(u).endsWith("/branches/main") ? J(br("main", sha)) : S(204)));
   expect((await cli.mergeFastForward(repo, 7, shaB, "main"))?.headSha).toBe(shaB);

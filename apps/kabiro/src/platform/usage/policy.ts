@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, lt, notInArray, sql as query } from "drizzle-orm";
+import { and, asc, eq, gte, isNotNull, lt, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
@@ -18,7 +18,12 @@ import {
   type UsageSummaryRow,
   usageMonth,
 } from "#domain/usage";
+import {
+  cachedPersistentControl,
+  configuredSubstrateInstallation,
+} from "../../coding/runtime/substrate-config";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
 
 const EXECUTION_POLICY_KEY = "execution_policy";
@@ -90,26 +95,47 @@ export async function policyIn(sql: DbExecutor, projectID: string | null) {
 export async function activeSandboxesIn(
   sql: DbExecutor,
   projectID: string | null,
+  control?: Pick<ReturnType<typeof cachedPersistentControl>, "getActor">,
 ): Promise<number> {
-  const [row] = await sql
-    .select({ count: query<number>`count(*)::int` })
+  const rows = await sql
+    .select({ atespace: workspace.atespace, name: workspace.actorName })
     .from(workspace)
     .where(
       and(
-        notInArray(workspace.state, ["paused", "stopped", "failed"]),
+        isNotNull(workspace.actorUid),
         ...(projectID ? [eq(workspace.projectId, projectID)] : []),
       ),
     );
-  return row?.count ?? 0;
+  if (!rows.length) return 0;
+  const installation = configuredSubstrateInstallation();
+  const native =
+    control ?? (installation ? cachedPersistentControl(installation.connection) : null);
+  if (!native) throw new CommandError("unavailable", "Substrate compute status is unavailable.");
+  let count = 0;
+  await runBounded(rows, 8, async (row) => {
+    const actor = await native.getActor(row);
+    if (
+      actor &&
+      ["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING", "ACTOR_STATE_SUSPENDING"].includes(
+        actor.status.state,
+      )
+    )
+      count++;
+  });
+  return count;
 }
 
-export async function admitComputeIn(sql: DbExecutor, projectID: string | null): Promise<void> {
+export async function admitComputeIn(
+  sql: DbExecutor,
+  projectID: string | null,
+  control?: Pick<ReturnType<typeof cachedPersistentControl>, "getActor">,
+): Promise<void> {
   const policy = await policyIn(sql, projectID);
   const [kLim, pLim] = [policy.kabiro.sandboxes, projectID ? policy.effective.sandboxes : null];
   if (kLim === null && pLim === null) return;
   const [kUsed, pUsed] = await Promise.all([
-    kLim !== null ? activeSandboxesIn(sql, null) : 0,
-    pLim !== null && projectID ? activeSandboxesIn(sql, projectID) : 0,
+    kLim !== null ? activeSandboxesIn(sql, null, control) : 0,
+    pLim !== null && projectID ? activeSandboxesIn(sql, projectID, control) : 0,
   ]);
   if ((kLim !== null && kUsed + 1 > kLim) || (pLim !== null && pUsed + 1 > pLim))
     throw new ComputeCapacityError();

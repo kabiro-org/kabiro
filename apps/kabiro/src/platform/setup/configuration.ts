@@ -1,16 +1,12 @@
 import { parseDocument } from "yaml";
 import { z } from "zod";
 import { setupFile } from "#domain/project";
-import { parseSystemContract } from "#domain/system-contract";
+import { parseSystemContract, SYSTEM_CONTRACT_PATH } from "#domain/system-contract";
 import { detectRepoDeliveryArtifacts, type SystemDeliveryArtifact } from "#domain/system-topology";
-import {
-  parseSubstrateProjectTemplate,
-  SubstrateProjectTemplateError,
-} from "../../coding/runtime/substrate-template";
+import { SubstrateProjectTemplateError } from "../../coding/runtime/substrate-template";
 
 export const requiredConfiguration = [
-  ".kabiro/actor-template.json",
-  ".kabiro/system.json",
+  SYSTEM_CONTRACT_PATH,
   ".forgejo/workflows/kabiro-verification.yml",
 ];
 
@@ -24,14 +20,11 @@ export class SetupConfigurationError extends Error {
   }
 }
 
-function validateActorTemplate(content: string) {
-  if (
-    parseSubstrateProjectTemplate(content).containers.some((c) =>
-      c.env?.some(({ value }) => /\$\{|\$\(/.test(value)),
-    )
-  )
+function validateSystemFile(content: string) {
+  const parsed = parseSystemContract(content);
+  if (parsed.runtime?.containers.some((c) => c.env?.some(({ value }) => /\$\{|\$\(/.test(value))))
     throw new SubstrateProjectTemplateError(
-      `Project ActorTemplate environment values are literals; \${...} and $(...) interpolation is not supported. Configure Project Environments or use literal values.`,
+      `Project runtime environment values are literals; \${...} and $(...) interpolation is not supported. Configure Project Environments or use literal values.`,
     );
 }
 
@@ -106,8 +99,7 @@ const setupFilesList = z.array(setupFile).max(6);
 
 export function validateConfiguration(files: readonly { path: string; content: string }[]) {
   for (const file of setupFilesList.parse(files)) {
-    if (file.path === ".kabiro/actor-template.json") validateActorTemplate(file.content);
-    else if (file.path === ".kabiro/system.json") parseSystemContract(file.content);
+    if (file.path === SYSTEM_CONTRACT_PATH) validateSystemFile(file.content);
     else if (file.path === ".forgejo/workflows/kabiro-verification.yml")
       validateWorkflow(file.content);
   }

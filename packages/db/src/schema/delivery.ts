@@ -7,15 +7,11 @@ import {
   text,
   timestamp,
   unique,
-  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { ticket } from "./tickets";
-
-export type VerificationState =
-  "pending" | "runner-starting" | "running" | "succeeded" | "failed" | "cancelled";
 
 export const verification = kabiroSchema.table(
   "verification",
@@ -26,10 +22,8 @@ export const verification = kabiroSchema.table(
       .references(() => ticket.id),
     commitSha: text("commit_sha").notNull(),
     actionRunId: bigint("action_run_id", { mode: "number" }),
-    actionRunUrl: text("action_run_url"),
-    state: text("state").$type<VerificationState>().default("pending").notNull(),
-    summary: text("summary"),
-    diagnosis: jsonb("diagnosis").$type<Record<string, unknown> | null>(),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    executionError: text("execution_error"),
     runnerId: bigint("runner_id", { mode: "number" }),
     runnerUuid: uuid("runner_uuid"),
     runnerToken: text("runner_token"),
@@ -54,11 +48,6 @@ export const verification = kabiroSchema.table(
   },
   (t): PgTableExtraConfigValue[] => [
     index("verification_active_runner_idx").on(t.ticketId).where(sql`${t.runnerId} IS NOT NULL`),
-    uniqueIndex("verification_one_active_per_ticket")
-      .on(t.ticketId)
-      .where(
-        sql`${t.state} = ANY (ARRAY['pending'::text, 'runner-starting'::text, 'running'::text])`,
-      ),
     unique("verification_ticket_commit_sha_key").on(t.ticketId, t.commitSha),
     unique("verification_review_id_key").on(t.reviewId),
   ],

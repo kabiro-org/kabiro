@@ -203,11 +203,11 @@ async function prepareTurnExecutionContext(
   owner: ProjectTurn,
   live: LiveTurnState,
 ) {
-  const { database, modelConnections, skills } = deps;
+  const { database, models, skills } = deps;
   const { command, authority } = owner;
   const resolveConn = () =>
     authority.modelConnection
-      ? modelConnections.resolve(authority.modelConnection.connectionID)
+      ? models.resolveConnection(authority.modelConnection.connectionID)
       : Promise.resolve(undefined);
   const isAnswer = command.kind === "project-answer";
   const [rawHistory, canDevelop, prefetched] = await Promise.all([

@@ -5,12 +5,127 @@ import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencod
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/session-archive";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
-import { buildModelID, fixture } from "../fixtures/change-agent-turns";
+import { fixture } from "../fixtures/change-agent-turns";
 import { sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 
 describe("Agent outcomes, stop fencing & transcript archives", () => {
+  test(
+    "BFF restart closes orphaned Coding and unfinished QA without persisted compute state",
+    () =>
+      withOwnedResource(fixture, async (owned) => {
+        const controller = owned.controller();
+        const commandID = uid();
+        await controller.prompt(
+          owned.changeID,
+          "Observe Workspace termination",
+          owned.userID,
+          commandID,
+        );
+        await owned.requested;
+        owned.acceptResponse();
+        owned.release();
+        await eventually(
+          () => owned.turn(commandID),
+          (turn) => turn?.state === "running",
+          "Native input not admitted",
+        );
+        await controller.shutdown();
+        await owned.database
+          .client`UPDATE kabiro.ticket SET coding_admission=null WHERE id=${owned.changeID}`;
+        await owned.database
+          .client`UPDATE kabiro.ticket SET head_sha=${sha("a")} WHERE id=${owned.changeID}`;
+        await owned.database
+          .client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,completed_at,review_id,review_state,created_by)
+        VALUES(${uid()},${owned.changeID},${sha("a")},now(),${uid()},'running',${owned.userID})`;
+        await owned.controller().recover();
+        expect(
+          (
+            await owned.database
+              .client`SELECT delivery_state, coding_admission FROM kabiro.ticket WHERE id=${owned.changeID}`
+          )[0],
+        ).toEqual({ delivery_state: "failed", coding_admission: null });
+        expect(
+          (
+            await owned.database
+              .client`SELECT review_state FROM kabiro.verification WHERE ticket_id=${owned.changeID}`
+          )[0]?.["review_state"],
+        ).toBe("incomplete");
+        expect(owned.requests()).toBe(1);
+      }),
+    30_000,
+  );
+  test.each(["received", "lost", "503", "idle503"] as const)(
+    "BFF restart observes native input after %s acknowledgement without re-prompting or inventing failure",
+    (acknowledgement) =>
+      withOwnedResource(fixture, async (owned) => {
+        const first = owned.controller();
+        const commandID = uid();
+        await first.prompt(
+          owned.changeID,
+          "Keep native work across BFF restart",
+          owned.userID,
+          commandID,
+        );
+        await owned.requested;
+        if (acknowledgement !== "lost") owned.acceptResponse();
+        owned.release();
+        await eventually(
+          () => owned.turn(commandID),
+          (turn) => turn?.state === "running",
+          "Native input not admitted",
+        );
+        await first.shutdown();
+        const recovered = owned.controller();
+        if (acknowledgement === "idle503") owned.finish();
+        if (acknowledgement.includes("503")) owned.failMessageRead();
+        await recovered.recover();
+        if (acknowledgement !== "idle503")
+          expect((await owned.turn(commandID))?.state).toBe("running");
+        expect(owned.requests()).toBe(1);
+        owned.finish("Finished the original native input");
+        await eventually(
+          () => recovered.get(owned.changeID),
+          (view) => view.state === "committed",
+          "Recovered input not submitted",
+        );
+        expect(owned.requests()).toBe(1);
+        expect(owned.commitCalls).toEqual(["git-prepare-commit", "git-push"]);
+      }),
+    30_000,
+  );
+
+  test.each(["preparation failed", "automatic compaction failed"])(
+    "native %s without an assistant closes its original admission",
+    (error) =>
+      withOwnedResource(fixture, async (owned) => {
+        const first = owned.controller();
+        await first.prompt(owned.changeID, "Keep the native failure visible", owned.userID, uid());
+        await owned.requested;
+        owned.acceptResponse();
+        owned.release();
+        await first.shutdown();
+        owned.failNative(error);
+        const recovered = owned.controller();
+        await recovered.recover();
+        await eventually(
+          () => recovered.get(owned.changeID),
+          (view) => view.state === "failed",
+          "Native failure was not observed",
+        );
+        expect(
+          (
+            await owned.database
+              .client`SELECT coding_admission FROM kabiro.ticket WHERE id=${owned.changeID}`
+          )[0]?.["coding_admission"],
+        ).toBeNull();
+        expect(owned.requests()).toBe(1);
+        expect(owned.commitCalls).toEqual([]);
+      }),
+    30_000,
+  );
   test(
     "read-only turn reports no submission without creating verifications",
     () =>
@@ -68,7 +183,8 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
         const sql = owned.database.client;
         const prepare = (input: Parameters<typeof prepareBuildRun>[3]) =>
           prepareBuildRun(owned.database, owned.changeID, owned.userID, input, {
-            model: buildModelID,
+            model: (tx, ctx) =>
+              createModelsController(owned.database).resolveRole("build", tx, ctx),
           });
         const until = (check: () => Promise<boolean>) =>
           eventually(check, Boolean, "Assertion did not become true", 5_000);
@@ -81,6 +197,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           code: "conflict",
         });
         activeRuns.finish(first.run.id);
+        await createChangeAgentStop(owned.database, owned.hub).persist(owned.changeID);
 
         // 2. Prompt dispatches, commits, archives transcript, and Stop confirms interruption.
         const ctl = owned.controller();
@@ -102,7 +219,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
             >`SELECT head_sha AS sha FROM kabiro.ticket WHERE id=${owned.changeID}`
           )[0]?.sha,
         ).toBe(sha("d"));
-        const archives = createSessionArchives(owned.database, () =>
+        const archives = createSessionArchives(owned.database, (_attemptID, sessionID) =>
           createOpenCodeClient(async () =>
             Response.json({
               data: [
@@ -123,7 +240,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
                 },
               ],
             }),
-          ),
+          ).message.list({ sessionID }),
         );
         const ref = {
           changeID: owned.changeID,
@@ -157,9 +274,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           await sql`UPDATE kabiro.ticket SET delivery_state='building', updated_at=now() WHERE id=${owned.changeID}`;
           const stop = createChangeAgentStop(owned.database, owned.hub);
           const stoppedRun = await stop.persist(owned.changeID);
-          await sql`UPDATE kabiro.workspace SET state='stopped', updated_at=now() WHERE id=${owned.attemptID}`;
           await stop.confirm(owned.changeID, stoppedRun);
-          await sql`UPDATE kabiro.workspace SET state='ready', updated_at=now() WHERE id=${owned.attemptID}`;
         } finally {
           owned.hub.connected = origConnected;
         }

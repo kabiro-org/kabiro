@@ -2,21 +2,18 @@ import { describe, expect, test } from "bun:test";
 import type { FormInfo } from "@opencode/client";
 import type { createDatabase } from "#db/client";
 import { requirementContentInput } from "#domain/requirement";
-import { createActivityWake, type createOpenCodeClient } from "../../agents/agent/api";
 import {
   offlineWorkspaceState,
   parseDirtyFiles,
   personalCodingFormReplyInput,
   personalCodingPromptInput,
-  pollWatchedSession,
-  readPendingForm,
+  projectPendingForm,
   type ShippedWorkspaceRecord,
   sessionPermissionsForMode,
   shipWorkspaceToReview,
 } from "./personal-coding";
 import type { createPersonalGit } from "./personal-git";
 
-type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
 type Database = ReturnType<typeof createDatabase>;
 
 const [WORKSPACE_ID, PROJECT_ID, USER_ID, OC_SESSION_ID] = [
@@ -54,7 +51,7 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
     expect(offlineWorkspaceState(state)).toBe(expected);
   });
 
-  test("mode permissions, dirty file mapping, and readPendingForm filtering", async () => {
+  test("mode permissions, dirty file mapping, and native form projection", () => {
     const planPerms = sessionPermissionsForMode("plan");
     expect([
       planPerms.some((r) => r.action === "question" && r.effect === "allow"),
@@ -88,28 +85,8 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
         { key: "retries", type: "integer", default: "NaN" },
       ],
     };
-    expect(
-      (
-        await readPendingForm(
-          { session: { form: { list: async () => [form] } } } as unknown as OpenCodeClient,
-          OC_SESSION_ID,
-        )
-      )?.fields.map((f) => f.key),
-    ).toEqual(["retries"]);
-    expect(
-      await readPendingForm(
-        {
-          session: {
-            form: {
-              list: async () => {
-                throw new Error("timeout");
-              },
-            },
-          },
-        } as unknown as OpenCodeClient,
-        OC_SESSION_ID,
-      ),
-    ).toBeNull();
+    expect(projectPendingForm([form])?.fields.map((f) => f.key)).toEqual(["retries"]);
+    expect(projectPendingForm([])).toBeNull();
   });
 
   test.each([
@@ -173,80 +150,4 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
       expect(res.branch).toMatch(/^kabiro\/change-[0-9a-f]{12}$/);
     },
   );
-
-  test("pollWatchedSession waits through running/forms, settles on idle, and stops on abort", async () => {
-    let running = true;
-    let hasForm = false;
-    let [formNotifies, settled] = [0, 0];
-    const abort = new AbortController();
-    const wake = createActivityWake(abort.signal);
-    const client = {
-      session: {
-        active: async () => (running ? { [OC_SESSION_ID]: { type: "running" } } : {}),
-        form: {
-          list: async () =>
-            hasForm
-              ? [
-                  {
-                    id: "f1",
-                    sessionID: OC_SESSION_ID,
-                    title: "Q",
-                    fields: [{ key: "k", type: "string" }],
-                  },
-                ]
-              : [],
-        },
-      },
-    } as unknown as OpenCodeClient;
-
-    const done = pollWatchedSession({
-      client,
-      sessionID: OC_SESSION_ID,
-      connected: () => true,
-      signal: abort.signal,
-      wake,
-      onForm: () => {
-        formNotifies++;
-      },
-      onSettled: async () => {
-        settled++;
-      },
-      idleConfirmMs: 10,
-      pollMs: 25,
-    });
-    await Bun.sleep(30);
-    expect(settled).toBe(0);
-    running = false;
-    hasForm = true;
-    wake.notify();
-    await Bun.sleep(30);
-    expect([formNotifies > 0, settled]).toEqual([true, 0]);
-    hasForm = false;
-    wake.notify();
-    await done;
-    expect(settled).toBe(1);
-    wake.dispose();
-
-    const abort2 = new AbortController();
-    const wake2 = createActivityWake(abort2.signal);
-    let settled2 = 0;
-    running = true;
-    const done2 = pollWatchedSession({
-      client,
-      sessionID: OC_SESSION_ID,
-      connected: () => true,
-      signal: abort2.signal,
-      wake: wake2,
-      onForm: () => {},
-      onSettled: async () => {
-        settled2++;
-      },
-      idleConfirmMs: 10,
-      pollMs: 5_000,
-    });
-    abort2.abort();
-    await done2;
-    expect(settled2).toBe(0);
-    wake2.dispose();
-  });
 });

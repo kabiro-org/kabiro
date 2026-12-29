@@ -4,6 +4,11 @@ import { chmod, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import {
+  defaultSystemRuntime,
+  parseSystemContract,
+  SYSTEM_CONTRACT_PATH,
+} from "#domain/system-contract";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/api";
 import { runtimeSourceCapability } from "../../apps/kabiro/src/coding/runtime/git-http";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
@@ -101,10 +106,13 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
     live.relaySocket !== `${live.directory}/relay/connection.sock`
   )
     throw new Error("Native fixture ownership mismatch");
-  const projectTemplateContent = await readRepositoryFileAtRevision(
+  const rawSystem = await readRepositoryFileAtRevision(
     pathToFileURL(resolve(live.repositoryDirectory)).href,
     live.sourceRevision,
-    ".kabiro/actor-template.json",
+    SYSTEM_CONTRACT_PATH,
+  );
+  const projectTemplateContent = JSON.stringify(
+    parseSystemContract(rawSystem).runtime ?? defaultSystemRuntime(live.workloadImage),
   );
 
   await withOwnedResource(

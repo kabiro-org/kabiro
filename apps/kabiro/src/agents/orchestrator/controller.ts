@@ -29,11 +29,7 @@ import {
   readConversationEntries,
   settleConversation,
 } from "../conversations/api";
-import {
-  createDefaultModelConnections,
-  type createModelConnections,
-  createModelSettingsController,
-} from "../models/api";
+import { createModelsController } from "../models/api";
 import { createSkillController } from "../skills/api";
 import type { ConversationView } from "./contracts";
 import { projectResponseStream } from "./response-stream";
@@ -198,16 +194,14 @@ export function createProjectAgentController(
   database: ProjectAgentDatabase,
   knowledge?: ProjectKnowledgeTools,
   deps?: {
-    modelSettings?: ReturnType<typeof createModelSettingsController>;
-    modelConnections?: ReturnType<typeof createModelConnections>;
+    models?: ReturnType<typeof createModelsController>;
     modelAllowedOrigins?: readonly string[];
     coordinator?: WorkerCoordinator;
   },
 ) {
-  const modelSettings = deps?.modelSettings ?? createModelSettingsController(database);
-  const modelConnections =
-    deps?.modelConnections ??
-    createDefaultModelConnections(database, {
+  const models =
+    deps?.models ??
+    createModelsController(database, {
       ...(deps?.modelAllowedOrigins && { allowedOrigins: deps.modelAllowedOrigins }),
     });
   const skills = createSkillController(database);
@@ -217,7 +211,7 @@ export function createProjectAgentController(
 
   const executionDeps = {
     database,
-    modelConnections,
+    models,
     skills,
     isClosed: () => closed,
     ...(knowledge && { knowledge }),
@@ -268,10 +262,9 @@ export function createProjectAgentController(
         ? await validateAnswerIn(tx, current.id, command)
         : undefined;
     const scope = { projectID: request.projectId, userID: request.createdBy };
-    const [modelId, modelConnection, assignedSkills, ticketContext, projectContext] =
+    const [{ modelId, modelConnection }, assignedSkills, ticketContext, projectContext] =
       await Promise.all([
-        modelSettings.resolve("planning", tx, scope),
-        modelConnections.reference("planning", tx),
+        models.resolveRole("planning", tx, scope),
         skills.resolveAssignment("planning", tx, scope),
         admittedTicketContext(tx, command.projectId, command.ticketId),
         admittedProjectContext(tx, command.projectId, command.ticketId),

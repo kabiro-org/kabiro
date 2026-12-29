@@ -54,13 +54,7 @@ export function createChangeIntegration(
     const [ready] = await db
       .select({ id: workspace.id, spec: workspace.spec })
       .from(workspace)
-      .where(
-        and(
-          eq(workspace.ticketId, ticketID),
-          eq(workspace.kind, "ticket"),
-          eq(workspace.state, "ready"),
-        ),
-      )
+      .where(and(eq(workspace.ticketId, ticketID), eq(workspace.kind, "ticket")))
       .limit(1);
     return ready ?? null;
   }

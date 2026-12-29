@@ -3,7 +3,7 @@ import type { AgentMessage } from "../../agents/agent/contracts";
 export type PersonalCodingSessionSummary = {
   id: string;
   title: string;
-  state: "idle" | "working" | "failed";
+  state: "idle" | "working" | "failed" | "unavailable";
   updatedAt: string;
 };
 

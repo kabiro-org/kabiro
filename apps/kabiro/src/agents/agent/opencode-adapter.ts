@@ -5,6 +5,7 @@ import type { RuntimeHub } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
 import { waitAbortable } from "../../shared/event-stream";
 import { runBounded } from "../../shared/run-bounded";
+import { createLiveTTLCache } from "../../shared/singleflight";
 
 type AgentTransport = (request: Request, path: string) => Promise<Response>;
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
@@ -22,7 +23,6 @@ const nativeDirectory = z
     "OpenCode workspace directory is invalid",
   );
 const t = (ms = 5_000) => ({ signal: AbortSignal.timeout(ms) });
-const activeSessionsSchema = z.record(z.string(), z.object({ type: z.literal("running") }));
 
 export async function readOpenCodeWorkspace(
   client: OpenCodeClient,
@@ -38,9 +38,33 @@ export async function readOpenCodeWorkspace(
   return { location: { directory }, checkoutDirectory };
 }
 
-export const isOpenCodeObservationTransportError = (error: unknown) =>
-  (error instanceof ClientError && error.reason === "Transport") ||
+const isOpenCodeObservationTransportError = (error: unknown) =>
+  (error instanceof ClientError && ["Transport", "UnexpectedStatus"].includes(error.reason)) ||
   (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError"));
+
+export function classifyOpenCodeInput(
+  messages: readonly {
+    id: string;
+    type: string;
+    error?: unknown;
+    outcome?: string;
+  }[],
+  inputID: string | null,
+  running: boolean,
+) {
+  if (!inputID || running) return { state: "pending" as const };
+  const index = messages.findIndex(
+    (m) => (m.type === "user" || m.type === "compaction") && m.id === inputID,
+  );
+  if (index < 0) return { state: "pending" as const };
+  // Native idle messages delimit executions; assistant finishes do not.
+  const terminal = messages.slice(0, index).findLast((m) => m.type === "idle");
+  if (terminal?.outcome === "succeeded") return { state: "succeeded" as const };
+  if (terminal?.outcome === "interrupted") return { state: "stopped" as const };
+  if (terminal?.outcome === "failed")
+    return { state: "failed" as const, error: terminal.error ?? "OpenCode execution failed" };
+  return { state: "pending" as const };
+}
 
 export async function readOpenCodeInputMessages(
   client: OpenCodeClient,
@@ -69,96 +93,33 @@ export async function readOpenCodeInputMessages(
   }
 }
 
-export async function listOpenCodeSessionTree(
-  client: {
-    session: {
-      list(
-        input: { parentID?: string; limit?: number; cursor?: string },
-        options?: { signal?: AbortSignal },
-      ): Promise<{ data: ReadonlyArray<{ id: string }>; cursor: { next?: string | null } }>;
-    };
-  },
-  root: string,
-): Promise<string[]> {
-  const result = [root];
-  const seen = new Set(result);
-  for (let frontier = [root]; frontier.length > 0; ) {
-    const levels: string[][] = Array.from({ length: frontier.length }, () => []);
-    await runBounded(frontier, 4, async (parentID, index) => {
-      for (let cursor: string | undefined; ; ) {
-        const page = await client.session.list(
-          { parentID, limit: 100, ...(cursor ? { cursor } : {}) },
-          t(),
-        );
-        for (const child of page.data)
-          if (!seen.has(child.id)) {
-            seen.add(child.id);
-            levels[index]?.push(child.id);
-          }
-        cursor = page.cursor.next ?? undefined;
-        if (!cursor) break;
-      }
-    });
-    frontier = levels.flat();
-    result.push(...frontier);
-  }
-  return result;
-}
-
-export async function observeOpenCodeWork(client: OpenCodeClient, root: string) {
-  const session = await client.session.get({ sessionID: root }, t());
-  const location = { directory: nativeDirectory.parse(session.location.directory) };
-  const [tree, rawShells, rawActive] = await Promise.all([
-    listOpenCodeSessionTree(client, root),
-    client.shell.list({ location }, t()),
+async function observeOpenCodeWork(client: OpenCodeClient, root: string) {
+  const [session, jobs, inbox, active] = await Promise.all([
+    client.session.get({ sessionID: root }, t()),
+    client.experimental.job.list({ sessionID: root, status: "running" }, t()),
+    client.session.inbox.list({ sessionID: root }, t()),
     client.session.active(t()),
   ]);
-  const sessionIDs = new Set(tree);
-  const shells = rawShells.data.filter((s) => s.status === "running");
-  const active = activeSessionsSchema.parse(rawActive);
-  const shellSid = (s: (typeof shells)[number]) =>
-    typeof s.metadata?.["sessionID"] === "string" && s.metadata["sessionID"]
-      ? s.metadata["sessionID"]
-      : null;
-  const ownedShells = shells.filter((s) => {
-    const sid = shellSid(s);
-    return sid !== null && sessionIDs.has(sid);
-  });
-  const unknownShell = shells.some((s) => shellSid(s) === null);
-  const sessionsRunning = [...sessionIDs].some((id) => Object.hasOwn(active, id));
+  const agentRunning = Object.hasOwn(active, root);
   return {
-    location,
-    sessionIDs: [...sessionIDs],
-    shells: ownedShells,
-    running: unknownShell || ownedShells.length > 0 || sessionsRunning,
-    sessionsRunning,
-    unknownShell,
+    session,
+    jobs,
+    inbox,
+    running: agentRunning || jobs.length > 0 || inbox.length > 0,
+    activeSessionIDs: agentRunning ? [root] : [],
   };
 }
 
 export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID: string) {
   try {
-    const result = await client.session.interrupt({ sessionID }, t());
-    const work = await observeOpenCodeWork(client, sessionID);
-    const children = work.sessionIDs.toReversed().filter((child) => child !== sessionID);
-    await Promise.all([
-      runBounded(children, 4, async (child) => {
-        await client.session.interrupt({ sessionID: child }, t());
-        const inbox = await client.session.inbox.list({ sessionID: child }, t());
-        await Promise.all(
-          inbox.map((i) => client.session.inbox.cancel({ sessionID: child, inboxID: i.id }, t())),
-        );
-      }),
-      runBounded(work.shells, 4, (s) =>
-        client.shell.remove({ id: s.id, location: work.location }, t()),
-      ),
-    ]);
-    if (work.shells.length || work.sessionIDs.length > 1)
-      await client.session.interrupt({ sessionID }, t());
-    if (work.unknownShell) return "unconfirmed";
-    return result.interrupted || !(await observeOpenCodeWork(client, sessionID)).running
-      ? "interrupted"
-      : "unconfirmed";
+    await client.session.interrupt({ sessionID }, t());
+    const inbox = await client.session.inbox.list({ sessionID }, t());
+    await runBounded(inbox, 4, (i) =>
+      client.session.inbox.cancel({ sessionID, inboxID: i.id }, t()),
+    );
+    const jobs = await client.experimental.job.list({ sessionID, status: "running" }, t());
+    await runBounded(jobs, 4, (job) => client.experimental.job.cancel({ id: job.id }, t()));
+    return !(await observeOpenCodeWork(client, sessionID)).running ? "interrupted" : "unconfirmed";
   } catch (cause) {
     if (
       typeof cause === "object" &&
@@ -170,6 +131,16 @@ export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID
     )
       return "absent";
     throw cause;
+  }
+}
+
+export async function admitOpenCodeInput(work: () => Promise<{ id: string }>) {
+  try {
+    const admitted = await work();
+    if (!admitted?.id) throw new Error("OpenCode returned an invalid durable admission");
+  } catch (cause) {
+    if (!isOpenCodeObservationTransportError(cause)) throw cause;
+    // An ambiguous acknowledgement requires native observation, never a repeated prompt.
   }
 }
 
@@ -315,31 +286,191 @@ export async function connectOpenCodeBrowser(
 const isMajorOpenCodeEvent = (type: string) =>
   !type.endsWith(".delta") && type !== "session.tool.progress";
 
-export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClient) {
+type OpenCodeEvent = { type: string; data?: Record<string, unknown> };
+async function waitForNativeChange(
+  client: OpenCodeClient,
+  ids: string[],
+  changed: Promise<void>,
+  signal: AbortSignal,
+) {
+  const waiting = new AbortController();
+  try {
+    const running = ids.length
+      ? runBounded(ids, 4, (sessionID) =>
+          client.experimental.session.wait(
+            { sessionID },
+            { signal: AbortSignal.any([signal, waiting.signal]) },
+          ),
+        )
+      : changed;
+    await Promise.race([changed, running]);
+  } finally {
+    waiting.abort();
+  }
+}
+type NativeSnapshot = {
+  page: Awaited<ReturnType<OpenCodeClient["message"]["list"]>>;
+  work: Awaited<ReturnType<typeof observeOpenCodeWork>>;
+  forms: Awaited<ReturnType<OpenCodeClient["session"]["form"]["list"]>>;
+};
+type NativeInputOutcome = Exclude<
+  ReturnType<typeof classifyOpenCodeInput>,
+  { state: "pending" }
+> & {
+  input?: NativeSnapshot["page"]["data"][number] | undefined;
+};
+function sessionViewState(
+  snapshot: NativeSnapshot,
+  outcome: ReturnType<typeof classifyOpenCodeInput>,
+  inputID: string | null,
+) {
+  if (snapshot.work.running || snapshot.forms.length) return "working" as const;
+  if (outcome.state === "failed") return "failed" as const;
+  if (outcome.state === "succeeded" || outcome.state === "stopped" || !inputID)
+    return "idle" as const;
+  return "unavailable" as const;
+}
+async function inputOutcome(
+  client: OpenCodeClient,
+  snapshot: NativeSnapshot,
+  inputID: string,
+  signal: AbortSignal,
+) {
+  const page = snapshot.page.data.some((m) => m.id === inputID)
+    ? snapshot.page
+    : await readOpenCodeInputMessages(
+        client,
+        snapshot.work.session.id,
+        inputID,
+        AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+      );
+  const { work, forms } = snapshot;
+  const outcome = classifyOpenCodeInput(page.data, inputID, work.running || forms.length > 0);
+  if (outcome.state === "pending") return;
+  return { ...outcome, input: page.data.find((m) => m.id === inputID) };
+}
+
+export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeClient) {
   let closed = false;
+  const messages = createLiveTTLCache<Awaited<ReturnType<OpenCodeClient["message"]["list"]>>>();
   const active = new Map<
     string,
-    { controller: AbortController; listeners: Set<(t: string) => void> }
+    { controller: AbortController; listeners: Set<(event: OpenCodeEvent) => void> }
   >();
   const done = new Set<Promise<void>>();
+  const followers = new Map<string, { inputID: string; controller: AbortController }>();
+  const cancelFollower = (attemptID: string, sessionID: string) => {
+    const key = `${attemptID}:${sessionID}`;
+    for (const [inputKey, entry] of followers)
+      if (inputKey.startsWith(`${key}:`)) {
+        entry.controller.abort();
+        followers.delete(inputKey);
+      }
+  };
   const stopSource = (
     attemptID: string,
-    src: { controller: AbortController; listeners: Set<(t: string) => void> },
+    src: { controller: AbortController; listeners: Set<(event: OpenCodeEvent) => void> },
   ) => {
     if (active.get(attemptID) !== src) return;
     active.delete(attemptID);
     src.listeners.clear();
     src.controller.abort();
   };
-  return {
-    subscribe(attemptID: string, notify: (type: string) => void) {
+  const invalidate = (attemptID?: string, sessionID?: string) =>
+    messages.deletePrefix(attemptID ? `${attemptID}:${sessionID ?? ""}` : undefined);
+  const readMessages = (attemptID: string, sessionID: string) =>
+    messages.get(`${attemptID}:${sessionID}`, 600, () =>
+      client(attemptID).message.list({ sessionID, limit: 100, order: "desc" }, t()),
+    );
+  const read = async (attemptID: string, sessionID: string, admittedInputID?: string) => {
+    const native = client(attemptID);
+    const [page, work, forms] = await Promise.all([
+      readMessages(attemptID, sessionID),
+      observeOpenCodeWork(native, sessionID),
+      native.session.form.list({ sessionID }, t()),
+    ]);
+    const inputID =
+      admittedInputID ??
+      page.data.find((m) => m.type === "user" || m.type === "compaction")?.id ??
+      null;
+    const outcome = classifyOpenCodeInput(page.data, inputID, work.running || forms.length > 0);
+    return {
+      page,
+      work,
+      forms,
+      outcome,
+      state: sessionViewState({ page, work, forms }, outcome, inputID),
+    };
+  };
+  const api = {
+    invalidate,
+    messages: readMessages,
+    read,
+    active: (attemptID: string) => client(attemptID).session.active(t()),
+    async root(
+      attemptID: string,
+      sessionID: string,
+      roots: readonly string[],
+    ): Promise<string | null> {
+      if (!roots.length) return null;
+      const seen = new Set<string>();
+      for (let id: string | undefined = sessionID; id && !seen.has(id); ) {
+        if (roots.includes(id)) return id;
+        seen.add(id);
+        id = (await client(attemptID).session.get({ sessionID: id }, t())).parentID;
+      }
+      return null;
+    },
+    async interrupt(attemptID: string, sessionID: string) {
+      invalidate(attemptID, sessionID);
+      const result = await interruptOpenCodeSession(client(attemptID), sessionID);
+      if (result !== "unconfirmed") cancelFollower(attemptID, sessionID);
+      return result;
+    },
+    followInput(
+      attemptID: string,
+      sessionID: string,
+      inputID: string,
+      options: {
+        signal: AbortSignal;
+        onNotify: () => void;
+        onSettled: (outcome: NativeInputOutcome) => Promise<void>;
+        onError: (cause: unknown) => void;
+      },
+    ) {
+      if (closed || options.signal.aborted) return;
+      const key = `${attemptID}:${sessionID}:${inputID}`;
+      if (followers.has(key)) return;
+      const controller = new AbortController();
+      followers.set(key, { inputID, controller });
+      const task = api
+        .waitForInput(attemptID, sessionID, inputID, {
+          signal: AbortSignal.any([options.signal, controller.signal]),
+          onNotify: options.onNotify,
+        })
+        .then((outcome) => {
+          if (!controller.signal.aborted && !options.signal.aborted)
+            return options.onSettled(outcome);
+        })
+        .catch(options.onError)
+        .finally(() => {
+          if (followers.get(key)?.controller === controller) followers.delete(key);
+          done.delete(task);
+        });
+      done.add(task);
+    },
+    subscribe(attemptID: string, notify: (event: OpenCodeEvent) => void) {
       if (closed) return () => {};
       let src = active.get(attemptID);
       if (!src) {
         const controller = new AbortController();
-        const listeners = new Set<(type: string) => void>();
-        const emit = (type: string) => {
-          for (const l of listeners) if (!closed && !controller.signal.aborted) l(type);
+        const listeners = new Set<(event: OpenCodeEvent) => void>();
+        const emit = (event: OpenCodeEvent) => {
+          invalidate(
+            attemptID,
+            typeof event.data?.["sessionID"] === "string" ? event.data["sessionID"] : undefined,
+          );
+          for (const l of listeners) if (!closed && !controller.signal.aborted) l(event);
         };
         const loop = (async () => {
           for (let failures = 0; !controller.signal.aborted; ) {
@@ -349,11 +480,11 @@ export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClie
               })) {
                 if (controller.signal.aborted) break;
                 failures = 0;
-                emit(ev.type);
+                emit(ev);
               }
             } catch {}
             if (controller.signal.aborted) break;
-            emit("kabiro.disconnected");
+            emit({ type: "kabiro.disconnected" });
             await waitAbortable(controller.signal, Math.min(5_000, 250 * 2 ** failures++));
           }
         })().finally(() => done.delete(loop));
@@ -370,111 +501,80 @@ export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClie
     },
     async shutdown() {
       closed = true;
+      messages.clear();
+      for (const follower of followers.values()) follower.controller.abort();
+      followers.clear();
       for (const [id, src] of active) stopSource(id, src);
       await Promise.all([...done]);
     },
-  };
-}
-
-function subscribeDebouncedOpenCodeEvents(
-  events: ReturnType<typeof createOpenCodeEvents>,
-  attemptID: string,
-  options: {
-    debounceMs: number;
-    ignoreDisconnect?: boolean | undefined;
-    wake: ReturnType<typeof createActivityWake>;
-    onNotify: () => void;
-    active?: (() => boolean) | undefined;
-  },
-) {
-  let notifyTimer: ReturnType<typeof setTimeout> | undefined;
-  const isActive = () => options.active?.() ?? true;
-  const emit = () => {
-    if (isActive()) options.onNotify();
-  };
-  const detach = events.subscribe(attemptID, (type) => {
-    if (options.ignoreDisconnect && type === "kabiro.disconnected") return;
-    if (isMajorOpenCodeEvent(type)) {
-      clearTimeout(notifyTimer);
-      notifyTimer = undefined;
-      emit();
-      options.wake.notify();
-    } else if (!notifyTimer && isActive()) {
-      notifyTimer = setTimeout(() => {
-        notifyTimer = undefined;
-        emit();
-      }, options.debounceMs);
-      notifyTimer.unref?.();
-    }
-  });
-  return {
-    notifyNow() {
-      clearTimeout(notifyTimer);
-      notifyTimer = undefined;
-      emit();
-    },
-    dispose() {
-      clearTimeout(notifyTimer);
-      notifyTimer = undefined;
-      detach();
-    },
-  };
-}
-
-export async function watchOpenCodeAttempt<T>(
-  events: ReturnType<typeof createOpenCodeEvents>,
-  attemptID: string,
-  options: {
-    signal: AbortSignal;
-    debounceMs: number;
-    ignoreDisconnect?: boolean | undefined;
-    active?: (() => boolean) | undefined;
-    onNotify: () => void;
-  },
-  run: (ctx: { wake: ReturnType<typeof createActivityWake>; notifyNow: () => void }) => Promise<T>,
-): Promise<T> {
-  const wake = createActivityWake(options.signal);
-  const subscription = subscribeDebouncedOpenCodeEvents(events, attemptID, {
-    debounceMs: options.debounceMs,
-    ignoreDisconnect: options.ignoreDisconnect,
-    wake,
-    active: options.active,
-    onNotify: options.onNotify,
-  });
-  try {
-    return await run({ wake, notifyNow: subscription.notifyNow });
-  } finally {
-    subscription.dispose();
-    wake.dispose();
-  }
-}
-
-export function createActivityWake(signal: AbortSignal) {
-  let revision = 0;
-  let release: (() => void) | undefined;
-  const notify = () => {
-    revision++;
-    release?.();
-  };
-  signal.addEventListener("abort", notify, { once: true });
-  return {
-    notify,
-    revision: () => revision,
-    wait(after: number, timeout: number) {
-      if (signal.aborted || after !== revision) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        const finish = () => {
-          clearTimeout(timer);
-          release = undefined;
-          resolve();
-        };
-        const timer = setTimeout(finish, timeout);
-        release = finish;
+    async waitForInput(
+      attemptID: string,
+      sessionID: string,
+      inputID: string,
+      options: { signal: AbortSignal; onNotify: () => void },
+    ): Promise<NativeInputOutcome> {
+      const { signal } = options;
+      let changed = Promise.withResolvers<void>();
+      const wake = () => changed.resolve();
+      signal.addEventListener("abort", wake, { once: true });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const detach = api.subscribe(attemptID, (event) => {
+        if (
+          event.data?.["sessionID"] &&
+          event.data["sessionID"] !== sessionID &&
+          !event.type.startsWith("session.execution.") &&
+          !event.type.startsWith("shell.")
+        )
+          return;
+        if (isMajorOpenCodeEvent(event.type)) {
+          wake();
+          options.onNotify();
+        } else if (!timer)
+          timer = setTimeout(() => {
+            timer = undefined;
+            if (!signal.aborted) options.onNotify();
+          }, 600);
       });
-    },
-    dispose() {
-      signal.removeEventListener("abort", notify);
-      release?.();
+      const native = client(attemptID);
+      const observe = async () => {
+        const snapshot = await read(attemptID, sessionID, inputID);
+        return { snapshot, outcome: await inputOutcome(native, snapshot, inputID, signal) };
+      };
+      try {
+        while (!closed && !signal.aborted) {
+          const observed = changed;
+          const latest = await observe().catch(async (cause) => {
+            if (signal.aborted || closed) return undefined;
+            if (!(cause instanceof ClientError) && !isOpenCodeObservationTransportError(cause))
+              throw cause;
+            await waitForNativeChange(native, [sessionID], observed.promise, signal);
+            return observe().catch((retryError) => {
+              if (
+                !(retryError instanceof ClientError) &&
+                !isOpenCodeObservationTransportError(retryError)
+              )
+                throw retryError;
+              return undefined;
+            });
+          });
+          if (signal.aborted || closed) break;
+          if (latest?.outcome) return latest.outcome;
+          await waitForNativeChange(
+            native,
+            latest?.snapshot.work.activeSessionIDs ?? [],
+            observed.promise,
+            signal,
+          );
+          invalidate(attemptID, sessionID);
+          if (changed === observed) changed = Promise.withResolvers<void>();
+        }
+        return { state: "stopped" };
+      } finally {
+        clearTimeout(timer);
+        detach();
+        signal.removeEventListener("abort", wake);
+      }
     },
   };
+  return api;
 }

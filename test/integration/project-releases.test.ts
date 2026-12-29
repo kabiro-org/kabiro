@@ -134,6 +134,7 @@ test(
             const controlled = makeCtl({
               signingKey,
               runtime: {
+                get: async () => ({ state: "ready" }),
                 startPublication: async () => {
                   throw Error("No restart");
                 },
@@ -203,7 +204,7 @@ test(
                 getOptionalFile: async (_r: unknown, p: string) =>
                   p === publicationWorkflow
                     ? Bun.file("templates/release/kabiro-release.yml").text()
-                    : JSON.stringify(contract),
+                    : JSON.stringify({ version: 1, release: contract }),
                 deleteRunner: async () => {},
               } as unknown as Forge,
               publication: mockPub({

@@ -13,9 +13,7 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
     });
     test.setTimeout(30_000);
 
-    test("creates a starter project, displays readiness, and opens the project", async ({
-      page,
-    }) => {
+    test("creates a starter project and immediately opens it", async ({ page }) => {
       const projectID = crypto.randomUUID();
       await mockKabiroRpc(page, {
         setup: {
@@ -37,13 +35,12 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
       const panel = await openSetupDialog(page);
       await panel.getByLabel("Project name").fill("Starter Demo");
       await panel.getByRole("button", { name: "Create project", exact: true }).click();
-      await expect(panel.getByRole("button", { name: "Open project", exact: true })).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/projects/${projectID}$`));
+      await expect(panel).toBeHidden();
       await expectNoHorizontalOverflow(page);
     });
 
-    test("imports an existing Git repository and guides Orchestrator adoption", async ({
-      page,
-    }) => {
+    test("imports an existing Git repository and immediately opens it", async ({ page }) => {
       const projectID = crypto.randomUUID();
       await mockKabiroRpc(page, {
         setup: {
@@ -67,8 +64,8 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
       await panel.getByLabel("Project name").fill("Imported Demo");
       await panel.getByLabel("Git URL").fill("https://github.com/team/imported.git");
       await panel.getByRole("button", { name: "Import project", exact: true }).click();
-      await expect(panel.getByText(/Orchestrator/)).toBeVisible();
-      await expect(panel.getByRole("button", { name: "Open project", exact: true })).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/projects/${projectID}$`));
+      await expect(panel).toBeHidden();
     });
   });
 }

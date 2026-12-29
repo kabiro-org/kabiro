@@ -368,13 +368,7 @@ export function createBuildBrowserController(
       const [ws] = await database.db
         .select({ id: workspace.id })
         .from(workspace)
-        .where(
-          and(
-            eq(workspace.id, attemptID),
-            eq(workspace.state, "ready"),
-            eq(workspace.ticketId, run.changeId),
-          ),
-        )
+        .where(and(eq(workspace.id, attemptID), eq(workspace.ticketId, run.changeId)))
         .limit(1);
       if (!ws) return null;
       const existing = sessions.get(id);

@@ -23,8 +23,6 @@ export type AuthorizedWorkspaceRow = WorkspaceAuthority & {
   available: boolean;
   authorName: string | null;
   authorEmail: string | null;
-  state: string;
-  failure: string | null;
   attemptID: string | null;
   attemptState: string | null;
   attemptReadable: boolean;
@@ -59,8 +57,6 @@ export async function resolveAuthorizedWorkspaceIn(
     available: expression<boolean>`${workspace.kind} = 'personal' OR (${ticketChangeActiveSql})`,
     authorName: authUser.name,
     authorEmail: authUser.email,
-    state: workspace.state,
-    failure: workspace.failure,
     actorUid: workspace.actorUid,
     spec: options.includeBinding ? workspace.spec : expression<unknown>`NULL`,
   })
@@ -81,8 +77,8 @@ export async function resolveAuthorizedWorkspaceIn(
       "Coding agent is working on this Ticket. Stop Coding before editing.",
     );
 
-  const includeAttempt = options.attempt !== "ready" || row.state === "ready";
-  const liveActor = row.actorUid !== null && row.state !== "stopped";
+  const includeAttempt = true;
+  const liveActor = row.actorUid !== null;
   return {
     workspaceID: row.workspaceID,
     projectID: row.projectID,
@@ -97,12 +93,9 @@ export async function resolveAuthorizedWorkspaceIn(
     available: row.available,
     authorName: row.authorName,
     authorEmail: row.authorEmail,
-    state: row.state,
-    failure: row.failure,
     attemptID: includeAttempt ? row.workspaceID : null,
-    attemptState: includeAttempt ? row.state : null,
-    attemptReadable:
-      includeAttempt && (row.state === "starting" || row.state === "ready") && liveActor,
+    attemptState: null,
+    attemptReadable: includeAttempt && liveActor,
     attemptBinding: includeAttempt ? row.spec : null,
   };
 }

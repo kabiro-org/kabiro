@@ -58,7 +58,6 @@ export async function admittedProjectContext(
       id: projectModel.id,
       name: projectModel.name,
       defaultBranch: projectModel.defaultBranch,
-      actorTemplatePath: projectModel.actorTemplatePath,
     })
     .from(projectModel)
     .where(eq(projectModel.id, projectID));

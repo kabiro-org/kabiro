@@ -15,13 +15,12 @@ const projectFields = {
   desktopBackgroundKey: project.desktopBackgroundKey,
   repositoryUrl: project.repositoryUrl,
   defaultBranch: project.defaultBranch,
-  actorTemplatePath: project.actorTemplatePath,
   createdAt: project.createdAt,
 };
 
 export type CreateProjectInInput = Pick<
   typeof project.$inferInsert,
-  "id" | "slug" | "name" | "repositoryUrl" | "defaultBranch" | "actorTemplatePath" | "createdBy"
+  "id" | "slug" | "name" | "repositoryUrl" | "defaultBranch" | "createdBy"
 >;
 
 export async function createProjectIn(db: DbExecutor, input: CreateProjectInInput) {

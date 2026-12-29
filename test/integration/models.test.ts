@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
+import { ticket, workspace, workspaceCodingSession } from "#db/schema";
+import { codingAdmissionInput } from "#domain/agent-execution";
 import { runtimeModelToken } from "#domain/runtime";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import {
-  createModelConnections,
-  createModelSettingsController,
+  createModelsController,
   type StoredModelConnection,
 } from "../../apps/kabiro/src/agents/models/controller";
 import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
@@ -31,18 +33,17 @@ test(
       let discovered = ["discovered-alpha", "discovered-beta"];
 
       // 1. Model connections enforce System Manager authority, secret masking, CAS, origin allowlist, and role binding.
-      const ctrl = createModelConnections(
-        db,
-        createMemorySecrets(stored),
-        [],
-        async () => discovered,
-      );
-      const settings = createModelSettingsController(db, {
-        planningModelId: "system-model",
-        buildModelId: "system-model",
-        models: ["system-model", "project-model", "personal-model"],
-        baseURL: undefined,
-        apiKey: undefined,
+      const ctrl = createModelsController(db, {
+        secrets: createMemorySecrets(stored),
+        allowedOrigins: [],
+        discover: async () => discovered,
+        environment: {
+          planningModelId: "system-model",
+          buildModelId: "system-model",
+          models: ["system-model", "project-model", "personal-model"],
+          baseURL: undefined,
+          apiKey: undefined,
+        },
       });
       const connectionID = uid();
       const base = {
@@ -79,7 +80,7 @@ test(
         role: "build",
         active: { connectionID, modelId: "sol" },
       });
-      expect(await settings.get()).toMatchObject({
+      expect(await ctrl.get()).toMatchObject({
         planningModelId: "fast",
         buildModelId: "sol",
         source: "administrator",
@@ -94,35 +95,35 @@ test(
 
       // 2. Scoped project & personal model hierarchy + idempotent Build admission.
       await expect(
-        settings.setProject(owned.projectID, owned.userID, {
+        ctrl.setProject(owned.projectID, owned.userID, {
           version: 0,
           planningModelId: "project-model",
           buildModelId: "project-model",
         }),
       ).rejects.toThrow("Manager");
       await db.client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
-      await settings.setProject(owned.projectID, owned.userID, {
+      await ctrl.setProject(owned.projectID, owned.userID, {
         version: 0,
         planningModelId: "project-model",
         buildModelId: "project-model",
       });
       await expect(
-        settings.setPersonal(owned.projectID, owned.userID, {
+        ctrl.setPersonal(owned.projectID, owned.userID, {
           version: 0,
           planningModelId: "personal-model",
           buildModelId: "unapproved-model",
         }),
       ).rejects.toThrow();
-      await settings.setPersonal(owned.projectID, owned.userID, {
+      await ctrl.setPersonal(owned.projectID, owned.userID, {
         version: 0,
         planningModelId: "personal-model",
         buildModelId: "personal-model",
       });
       const buildOpts = {
         model: (
-          sql: Parameters<typeof settings.resolve>[1],
-          ctx: Parameters<typeof settings.resolve>[2],
-        ) => settings.resolve("build", sql, ctx),
+          sql: Parameters<typeof ctrl.resolveRole>[1],
+          ctx: Parameters<typeof ctrl.resolveRole>[2],
+        ) => ctrl.resolveRole("build", sql, ctx),
       };
       const prepared = await prepareBuildRun(
         db,
@@ -132,17 +133,40 @@ test(
         buildOpts,
       );
       expect(prepared.run.modelId).toBe("personal-model");
+      expect(prepared.run.modelConnection).toEqual({ connectionID });
+      expect(prepared.run.codingReasoning).toBe("medium");
+      const systemView = await ctrl.getForManager(manager);
+      expect(systemView.settings.buildModelId).toBe("sol");
+      expect(systemView.data.roles.find((r) => r.role === "build")?.active).toEqual({
+        connectionID,
+        modelId: "sol",
+      });
+      await expect(ctrl.getForManager(outsider)).rejects.toThrow("System Manager");
 
       // 3. Model relay enforces auth/size/stop bounds and streams >4MB media payloads.
+      const relayedModels: string[] = [];
       await withMockHttpServer(
         async (req) => {
           expect(req.headers.get("authorization")).toBe("Bearer key");
+          relayedModels.push(((await req.json()) as { model: string }).model);
           return new Response("data: ok\n\n", {
             headers: { "content-type": "text/event-stream", "x-secret-header": "never" },
           });
         },
         async ({ url }) => {
           prepared.run.attemptId = owned.attemptID;
+          await db.db
+            .update(ticket)
+            .set({
+              deliveryState: "building",
+              codingAdmission: codingAdmissionInput.parse({
+                ...prepared.run,
+                modelConnection: undefined,
+                bootstrap: false,
+                userText: "Admitted Build",
+              }),
+            })
+            .where(eq(ticket.id, owned.changeID));
           expect(activeRuns.start(prepared.run)).toBe(true);
           try {
             await expect(
@@ -168,6 +192,7 @@ test(
                 method: "POST",
                 headers: {
                   authorization: `Bearer ${token ?? runtimeModelToken(secret, owned.attemptID, 1)}`,
+                  "x-opencode-session-id": prepared.run.sessionId ?? "",
                   "content-type": "application/json",
                 },
                 body,
@@ -197,7 +222,53 @@ test(
             const ok = await relay(req(media), owned.attemptID, "responses");
             expect([ok.status, ok.headers.get("x-secret-header")]).toEqual([200, null]);
             activeRuns.finish(prepared.run.id);
+            await db.db
+              .update(ticket)
+              .set({ deliveryState: "stopped", codingAdmission: null })
+              .where(eq(ticket.id, owned.changeID));
             expect((await relay(req(), owned.attemptID, "responses")).status).toBe(403);
+            const personalID = uid();
+            await db.db.insert(workspace).values({
+              id: personalID,
+              projectId: owned.projectID,
+              kind: "personal",
+              ownerUserId: owned.userID,
+              atespace: "personal-relay",
+              branch: "main",
+              revision: "a".repeat(40),
+              actorName: "personal-relay",
+              createdBy: owned.userID,
+            });
+            const first = {
+              id: uid(),
+              workspaceId: personalID,
+              opencodeSessionId: "ses_personal_one",
+              activePromptId: "msg_one",
+              modelId: "personal-one",
+            };
+            const second = {
+              ...first,
+              id: uid(),
+              opencodeSessionId: "ses_personal_two",
+              activePromptId: "msg_two",
+              modelId: "personal-two",
+            };
+            await db.db.insert(workspaceCodingSession).values([first, second]);
+            for (const session of [first, second]) {
+              const request = new Request("http://kabiro.invalid/internal/model", {
+                method: "POST",
+                headers: {
+                  authorization: `Bearer ${runtimeModelToken(secret, personalID, 1)}`,
+                  "x-opencode-session-id": session.opencodeSessionId,
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify({ model: "wrong-model", stream: true }),
+              });
+              const result = await relay(request, personalID, "responses");
+              expect(result.status).toBe(200);
+              await result.text();
+            }
+            expect(relayedModels.slice(-2)).toEqual(["personal-one", "personal-two"]);
           } finally {
             activeRuns.finish(prepared.run.id);
             activeRuns.clearProject(owned.projectID);

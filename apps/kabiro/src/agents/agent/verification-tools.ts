@@ -3,12 +3,12 @@ import type { createDatabase } from "#db/client";
 import { project, ticket, verification } from "#db/schema";
 import {
   type BuildBrowserResult,
-  verificationDiagnosisInput,
   verificationToolCallInput,
   verificationToolCatalogue,
 } from "#domain/agent-execution";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
+import { observeCandidateChecks } from "../../coding/delivery/state";
 import { CommandError } from "../../shared/command-error";
 import { activeRuns } from "../active-runs";
 
@@ -43,7 +43,7 @@ export function createVerificationTools(
         .select({
           id: verification.id,
           commit: verification.commitSha,
-          diagnosis: verification.diagnosis,
+          actionRunID: verification.actionRunId,
           repository: project.repositoryUrl,
         })
         .from(verification)
@@ -53,7 +53,6 @@ export function createVerificationTools(
           and(
             eq(verification.id, run.commandId),
             eq(verification.ticketId, run.ticketId),
-            eq(verification.state, "failed"),
             isNotNull(verification.actionRunId),
           ),
         );
@@ -62,10 +61,16 @@ export function createVerificationTools(
           "not-found",
           "No failed Verification is admitted for this correction.",
         );
-      const diagnosis = verificationDiagnosisInput.parse(cur.diagnosis);
+      if (!forge) throw new CommandError("unavailable", "Forge client is not configured");
+      const diagnosis = (
+        await observeCandidateChecks(forge, cur.repository, {
+          commitSHA: cur.commit,
+          actionRunID: cur.actionRunID,
+        })
+      ).failure;
       if (
         cur.id !== args.verificationId ||
-        !diagnosis.jobs.some(
+        !diagnosis?.jobs.some(
           (j) => j.id === args.jobId && j.attempt === args.attempt && j.step === args.step,
         )
       )

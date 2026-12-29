@@ -43,10 +43,10 @@ export async function isRuntimeReady(
   attemptID: string,
 ): Promise<boolean> {
   const [ws] = await database.db
-    .select({ state: workspace.state })
+    .select({ id: workspace.id })
     .from(workspace)
     .where(eq(workspace.id, attemptID));
-  return ws?.state === "ready";
+  return Boolean(ws);
 }
 
 async function handleRuntimeAccess(

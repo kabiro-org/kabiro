@@ -15,7 +15,6 @@ export type ProjectSummary = {
   desktopBackgroundKey: (typeof desktopBackgroundKeys)[number];
   repositoryUrl: string;
   defaultBranch: string;
-  actorTemplatePath: string;
   createdAt: number | string;
 };
 
