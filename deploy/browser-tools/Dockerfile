@@ -7,7 +7,7 @@ COPY services/runtime-connector ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build \
   CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-browser-tools ./cmd/kabiro-browser-tools
 
-FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS agent-browser
+FROM docker.io/library/node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS agent-browser
 ARG TARGETARCH
 WORKDIR /tmp/agent-browser
 COPY upstream.json /tmp/upstream.json
