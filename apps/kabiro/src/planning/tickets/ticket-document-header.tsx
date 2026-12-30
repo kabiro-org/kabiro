@@ -12,10 +12,11 @@ import { downloadJsonFile } from "../../shared/download-json";
 import { DocumentTitle } from "../editor/document-title";
 import {
   type BuildStatusView,
-  canEditTicketSpecification,
   effectiveOpenReviewThreads,
   type TicketBanner,
+  type TicketEditLock,
   type TicketRecoveryAction,
+  ticketEditLock,
 } from "./ticket-section-state";
 import type { TicketDraftController } from "./ticket-workspace-draft";
 
@@ -175,6 +176,13 @@ export function TicketDocumentHeader(props: {
   visibleDisabledReason: string | undefined;
   banner: TicketBanner | undefined;
   recovery: TicketRecoveryAction | undefined;
+  specSyncNotice?:
+    | {
+        readonly sending: boolean;
+        readonly onSend: () => void;
+        readonly onDismiss: () => void;
+      }
+    | undefined;
   reviewActions: ReviewActions | undefined;
   openReviewThreads: number | undefined;
   runReceipt?: RunReceipt | null | undefined;
@@ -187,6 +195,11 @@ export function TicketDocumentHeader(props: {
 }) {
   const s = useDesktopShell();
   const tk = () => props.current.ticket;
+  const editLock = (): TicketEditLock | undefined =>
+    ticketEditLock(tk(), {
+      changeState: s.presentation.selectedChange()?.state,
+      inReview: s.board.lane(tk()) === "review",
+    });
   const [exportingProvenance, setExportingProvenance] = createSignal(false);
   const exportTicketProvenance = () => {
     if (exportingProvenance()) return;
@@ -236,24 +249,28 @@ export function TicketDocumentHeader(props: {
           </Button>
         )}
       </For>
-      <Show when={!canEditTicketSpecification(tk(), s.presentation.selectedChange()?.state)}>
-        <span
-          class="ticket-readonly-badge inline-flex h-6 flex-none items-center gap-1 rounded-pill border border-line-subtle bg-subpane px-2.5 text-[11px] font-medium text-ink-muted whitespace-nowrap [&_svg]:size-3"
-          role="status"
-        >
-          <Icon name="lock" />
-          <span>
-            {t(
-              tk().trashedAt
-                ? "tickets.readOnlyTrashed"
-                : tk().state === "cancelled"
-                  ? "tickets.readOnlyCancelled"
-                  : tk().state === "done" || s.presentation.selectedChange()?.state === "delivered"
-                    ? "tickets.readOnlyDone"
-                    : "tickets.readOnlyPublishing",
-            )}
+      <Show when={editLock()}>
+        {(lock) => (
+          <span
+            class="ticket-readonly-badge inline-flex h-6 flex-none items-center gap-1 rounded-pill border border-line-subtle bg-subpane px-2.5 text-[11px] font-medium text-ink-muted whitespace-nowrap [&_svg]:size-3"
+            role="status"
+          >
+            <Icon name="lock" />
+            <span>
+              {t(
+                lock() === "trashed"
+                  ? "tickets.readOnlyTrashed"
+                  : lock() === "cancelled"
+                    ? "tickets.readOnlyCancelled"
+                    : lock() === "review"
+                      ? "tickets.readOnlyReview"
+                      : lock() === "publishing"
+                        ? "tickets.readOnlyPublishing"
+                        : "tickets.readOnlyDone",
+              )}
+            </span>
           </span>
-        </span>
+        )}
       </Show>
       <Show when={s.presentation.selectedChange()?.state === "delivered"}>
         <Button
@@ -345,7 +362,7 @@ export function TicketDocumentHeader(props: {
           <DocumentTitle
             value={props.draft.fields().title}
             label={t("tickets.ticketTitleLabel")}
-            editable={canEditTicketSpecification(tk(), s.presentation.selectedChange()?.state)}
+            editable={!editLock()}
             placeholder={t("tickets.untitledTicket")}
             class="ticket-inline-title"
             onChange={props.onEditTitle}
@@ -358,6 +375,38 @@ export function TicketDocumentHeader(props: {
             </div>
             <div class="flex flex-none items-center gap-2 empty:hidden">{receiptPills()}</div>
           </div>
+        </Show>
+        <Show when={props.specSyncNotice}>
+          {(notice) => (
+            <div
+              class="ticket-spec-sync-notice mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-subtle bg-subpane px-3 py-1.5 text-xs text-ink-muted animate-[board-bar-in_var(--duration-fast)_var(--ease-enter)]"
+              role="status"
+            >
+              <span class="inline-flex min-w-0 items-center gap-1.5 [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-river-deep">
+                <Icon name="agent" />
+                <span class="truncate">{t("tickets.specUpdatedNotice")}</span>
+              </span>
+              <div class="inline-flex flex-none items-center gap-1">
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  disabled={notice().sending}
+                  onClick={() => notice().onSend()}
+                >
+                  {t(notice().sending ? "tickets.sendingSpecToAgent" : "tickets.sendSpecToAgent")}
+                </Button>
+                <Button
+                  variant="icon"
+                  size="xs"
+                  class="size-6 min-h-0 text-ink-faint hover:text-ink [&_svg]:size-3"
+                  aria-label={t("common.dismiss")}
+                  onClick={() => notice().onDismiss()}
+                >
+                  <Icon name="close" />
+                </Button>
+              </div>
+            </div>
+          )}
         </Show>
         <Show when={props.recovery}>
           {(r) => (

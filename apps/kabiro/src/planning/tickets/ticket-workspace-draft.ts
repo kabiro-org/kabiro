@@ -18,7 +18,7 @@ type Base = { expectedVersion: number };
 
 export type TicketDraftInput = {
   ticket: () => TicketView;
-  changeState?: () => string | undefined;
+  editOpts?: () => { changeState?: string | undefined; inReview?: boolean | undefined };
   requirement: () => RequirementContent | null | undefined;
   drafts: Map<string, TicketDraft>;
   onSaveDocument: (input: TicketDraft, ticketID: string) => Promise<TicketDocumentSave | undefined>;
@@ -56,7 +56,7 @@ const toPayload = (f: Fields, b: Base): TicketDraft => ({
 });
 
 export function createTicketDraft(input: TicketDraftInput) {
-  const canEdit = () => canEditTicketSpecification(input.ticket(), input.changeState?.());
+  const canEdit = () => canEditTicketSpecification(input.ticket(), input.editOpts?.());
   const originalReq = (): RequirementContent => {
     const tk = input.ticket();
     return (

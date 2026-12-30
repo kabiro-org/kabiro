@@ -3,7 +3,11 @@ import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { ticketDependency, ticket as ticketTable } from "#db/schema";
+import {
+  ticketDependency,
+  ticket as ticketTable,
+  verification as verificationTable,
+} from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { attachmentIDs } from "#domain/conversation";
 import type { CodingReasoning } from "#domain/models";
@@ -88,6 +92,7 @@ async function persistTicketDocumentIn(
       description: ticketTable.description,
       currentContent: ticketTable.currentContent,
       state: ticketTable.state,
+      headSha: ticketTable.headSha,
       requirementApprovedAt: ticketTable.requirementApprovedAt,
       deliveryApproval: ticketTable.deliveryApproval,
     })
@@ -103,6 +108,28 @@ async function persistTicketDocumentIn(
     throw new CommandError("conflict", "Completed Tickets are read-only.");
   if (ticket.deliveryApproval != null)
     throw new CommandError("conflict", "Tickets in the publish queue are read-only.");
+  if (ticket.headSha) {
+    const [ver] = await tx
+      .select({
+        completedAt: verificationTable.completedAt,
+        executionError: verificationTable.executionError,
+        reviewId: verificationTable.reviewId,
+      })
+      .from(verificationTable)
+      .where(
+        and(
+          eq(verificationTable.ticketId, ticketID),
+          eq(verificationTable.commitSha, ticket.headSha),
+          isNull(verificationTable.cancelledAt),
+        ),
+      )
+      .limit(1);
+    if (ver && ((ver.completedAt != null && ver.executionError == null) || ver.reviewId != null))
+      throw new CommandError(
+        "conflict",
+        "Tickets in review are read-only. Submit review feedback to request changes.",
+      );
+  }
   const referenced = `${input.description}\n${canonical ?? ""}`;
   if (attachmentIDs(referenced).length)
     await bindAttachmentReferencesIn(tx, {
