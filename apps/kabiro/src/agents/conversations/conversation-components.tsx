@@ -25,7 +25,6 @@ import {
   ASSISTANT_BUBBLE_SURFACE,
   BUBBLE_CARD_SURFACE,
   BUBBLE_CHOICE_CARD_CLASS,
-  BUBBLE_FLOATING_COPY_CLASS,
   BubbleChoiceList,
   BubbleTimestamp,
   ChatMessageBubble,
@@ -133,25 +132,46 @@ const OptionLabel = (p: { label: string; description?: string }) => (
 export function ChangeAgentMessage(props: {
   message: AgentMessage;
   stopped?: boolean;
+  streaming?: boolean;
   onActivityToggle?: (open: boolean) => void;
   onNavigate?: ((message: AgentMessage, kind: "file" | "diff") => void) | undefined;
+  onRewind?: ((messageId: string) => void) | undefined;
 }) {
   return (
     <Show
       when={props.message.activity}
       fallback={
-        <ChatMessageBubble
-          sender={props.message.role === "reasoning" ? "assistant" : props.message.role}
-          text={props.message.text}
-          id={`coding-message-${props.message.id}`}
-          copyScope={props.message.id}
-          timestamp={props.message.at}
-          showTime={props.message.role !== "tool"}
-          truncated={props.message.truncated}
-          actorLabel={t(
-            props.message.role === "user" ? "common.chatActorYou" : "common.chatActorAssistant",
-          )}
-        />
+        <div class="group/cmsg relative flex flex-col">
+          <ChatMessageBubble
+            sender={props.message.role === "reasoning" ? "assistant" : props.message.role}
+            text={props.message.text}
+            streaming={props.streaming}
+            id={`coding-message-${props.message.id}`}
+            copyScope={props.message.id}
+            timestamp={props.message.at}
+            showTime={props.message.role !== "tool"}
+            truncated={props.message.truncated}
+            actorLabel={t(
+              props.message.role === "user" ? "common.chatActorYou" : "common.chatActorAssistant",
+            )}
+            footer={
+              props.message.role === "user" && props.onRewind ? (
+                <div class="mt-0.5 flex justify-end px-1">
+                  <button
+                    type="button"
+                    class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-ink-faint opacity-0 transition-opacity group-hover/cmsg:opacity-100 focus-visible:opacity-100 hover:text-ink [&_svg]:size-3"
+                    aria-label={t("workspace.ideAgentRevertHere")}
+                    data-tip={t("workspace.ideAgentRevertHere")}
+                    onClick={() => props.onRewind?.(props.message.id)}
+                  >
+                    <Icon name="undo" />
+                    <span>{t("desktop.rewindToCheckpoint")}</span>
+                  </button>
+                </div>
+              ) : undefined
+            }
+          />
+        </div>
       }
     >
       {(activity) => {
@@ -162,11 +182,7 @@ export function ChangeAgentMessage(props: {
             onOpenChange={(o) => props.onActivityToggle?.(o)}
           >
             <CollapsibleTrigger
-              class={[
-                "agent-activity-heading w-fit max-w-full border border-line-subtle/60 bg-subpane/75 leading-[1.25] [&>svg]:text-ink-faint group-data-[open]/activity:[&>svg]:rotate-0",
-                ROW_CLS,
-                status() === "error" && "border-line-danger bg-danger-surface",
-              ]}
+              class={`agent-activity-heading w-fit max-w-full border border-line-subtle/60 bg-subpane/75 leading-[1.25] [&>svg]:text-ink-faint group-data-[open]/activity:[&>svg]:rotate-0 ${ROW_CLS}${status() === "error" ? " border-line-danger bg-danger-surface" : ""}`}
             >
               <Icon name="chevron" />
               <Show when={props.message.text !== activity().name}>
@@ -670,8 +686,8 @@ export function ConversationEntryCard(props: CardProps) {
                   CARD_BASE,
                   `conversation-question gap-2 mt-2.5 py-3 ${BUBBLE_CARD_SURFACE}`,
                   props.answered
-                    ? "is-answered w-full border-glass-border-strong [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
-                    : "w-full border-line-accent",
+                    ? "is-answered w-full border-line-subtle/75 [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
+                    : "w-full border-line-accent/60",
                 ]}
                 id={`conversation-entry-${props.entry.id}`}
                 tabindex="-1"
@@ -763,14 +779,6 @@ export function ConversationEntryCard(props: CardProps) {
                   </Match>
                   <Match when={props.canAnswer && q().type === "free-text"}>{null}</Match>
                 </Switch>
-                <div class={`${BUBBLE_FLOATING_COPY_CLASS} right-2`}>
-                  <MessageCopy
-                    text={[String(props.entry.payload["message"] ?? ""), props.entry.body]
-                      .filter(Boolean)
-                      .join("\n\n")}
-                    scope={props.entry.id}
-                  />
-                </div>
               </article>
               <Show when={props.answered && props.answerSummary}>
                 <ChatMessageBubble

@@ -8,6 +8,7 @@ import {
 } from "../../coding/ide/ide-chrome";
 import {
   closedPreviewPort,
+  formatPreviewElementPrompt,
   type PreviewPaneTarget,
   previewRuntimeURL,
   retryableMainPreview,
@@ -476,8 +477,20 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
   const previewOptions = createMemo(() =>
     formatOptions(s.agentState.previewTargets(), "staging", "desktop.liveAppMain"),
   );
-  const openSelectedIDE = (target: TypedRuntimeTarget) =>
-    s.commands.runtime.openIDETarget(target, { activate: s.windowState.desktopSpace() === "ide" });
+  const syncCompanionToIDE = (target: TypedRuntimeTarget) => {
+    s.setStore((st) => {
+      st.chatTarget =
+        target.kind === "change" && target.changeId
+          ? { kind: "ticket", ticketID: target.changeId }
+          : { kind: "coding" };
+    });
+  };
+  const openSelectedIDE = (target: TypedRuntimeTarget) => {
+    syncCompanionToIDE(target);
+    return s.commands.runtime.openIDETarget(target, {
+      activate: s.windowState.desktopSpace() === "ide",
+    });
+  };
   const idePopoutURL = createMemo(() => {
     const [pid, wsID] = [
       s.selectedProjectID(),
@@ -489,8 +502,9 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
     return `/projects/${encodeURIComponent(pid)}/ide?${qs.toString()}`;
   });
   const dockCoding = (openOnlyIfClosed = false) => {
+    const ticketID = s.panes.ide()?.ticketID ?? s.panes.ide()?.changeID;
     s.setStore((st) => {
-      st.chatTarget = { kind: "coding" };
+      st.chatTarget = ticketID ? { kind: "ticket", ticketID } : { kind: "coding" };
     });
     s.windowState.dockChat(openOnlyIfClosed ? { openOnlyIfClosed: true } : undefined);
   };
@@ -575,7 +589,11 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
               next === undefined && expected && cur !== expected ? cur : next,
             )
           }
-          onFocusCompanion={() => dockCoding(true)}
+          onFocusCompanion={() => {
+            const stale = s.codingDraftRequest();
+            if (stale) s.consumeCodingDraft(stale.seq);
+            dockCoding(true);
+          }}
         />
       </RuntimePaneShell>
 
@@ -615,6 +633,16 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           userID={s.bootstrap.session.user.id}
           canDevelop={s.permissions.canDevelopProject()}
           onRetryMainPreview={s.commands.runtime.retryMainPreview}
+          onPickElementForAgent={
+            s.permissions.canDevelopProject()
+              ? (picked) => {
+                  const stale = s.ideBridge()?.draftRequest();
+                  if (stale) s.ideBridge()?.consumeDraftRequest(stale.seq);
+                  dockCoding(true);
+                  s.requestCodingDraft(formatPreviewElementPrompt(picked));
+                }
+              : undefined
+          }
           onViewLogsInIDE={
             s.permissions.canDevelopProject()
               ? (process?: string) => {

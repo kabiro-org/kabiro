@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -32,7 +31,6 @@ type InspectionContext struct {
 	HeadCommit          string `json:"headCommit"`
 	WorkingTreeModified bool   `json:"workingTreeModified"`
 	ObservedAt          string `json:"observedAt"`
-	RecordingTimeMS     *int64 `json:"recordingTimeMs,omitempty"`
 	Page                string `json:"page,omitempty"`
 }
 
@@ -42,17 +40,9 @@ type browserMCPReply struct {
 	Error  json.RawMessage `json:"error"`
 }
 
-type browserRegion struct {
-	X      float64 `json:"x"`
-	Y      float64 `json:"y"`
-	Width  float64 `json:"width"`
-	Height float64 `json:"height"`
-}
-
 type browserToolDispatch struct {
-	Name, App, PagePath, Selector string
-	Width, Height                 int
-	Arguments                     map[string]any
+	Name, App, PagePath string
+	Arguments           map[string]any
 }
 
 type browserMCPItem struct {
@@ -63,11 +53,9 @@ type browserMCPItem struct {
 }
 
 type browserMCPContent struct {
-	IsError         bool             `json:"isError,omitempty"`
-	Content         []browserMCPItem `json:"content"`
-	Page            string           `json:"page,omitempty"`
-	RecordingTimeMS *int64           `json:"recordingTimeMs,omitempty"`
-	Region          *browserRegion   `json:"region,omitempty"`
+	IsError bool             `json:"isError,omitempty"`
+	Content []browserMCPItem `json:"content"`
+	Page    string           `json:"page,omitempty"`
 }
 
 func decodeBrowserRuntimeRequest(msg protocol.Message, a protocol.Assignment) (RuntimeRequest, error) {
@@ -158,49 +146,26 @@ func resolveBrowserTool(channels []protocol.Channel, pageOpened bool, call ToolC
 	case "browser_console":
 		return browserToolDispatch{Name: "agent_browser_console", Arguments: map[string]any{}}, nil
 	case "browser_screenshot":
-		return browserToolDispatch{Name: "agent_browser_screenshot", Arguments: map[string]any{"format": "jpeg", "quality": 80, "fullPage": false}}, nil
+		return browserToolDispatch{Name: "agent_browser_screenshot", Arguments: map[string]any{"format": "jpeg", "quality": 82, "fullPage": false}}, nil
 	case "browser_click":
 		if ref == "" {
 			return browserToolDispatch{}, denied
 		}
-		return browserToolDispatch{Name: "agent_browser_click", Selector: ref, Arguments: map[string]any{"selector": ref}}, nil
+		return browserToolDispatch{Name: "agent_browser_click", Arguments: map[string]any{"selector": ref}}, nil
 	case "browser_fill":
 		if ref == "" {
 			return browserToolDispatch{}, denied
 		}
-		return browserToolDispatch{Name: "agent_browser_fill", Selector: ref, Arguments: map[string]any{"selector": ref, "text": args.Value}}, nil
+		return browserToolDispatch{Name: "agent_browser_fill", Arguments: map[string]any{"selector": ref, "text": args.Value}}, nil
 	case "browser_wait":
 		return browserToolDispatch{Name: "agent_browser_wait_for_text", Arguments: map[string]any{"text": args.Text}}, nil
 	case "browser_resize":
-		return browserToolDispatch{Name: "agent_browser_set_viewport", Width: args.Width, Height: args.Height, Arguments: map[string]any{"width": args.Width, "height": args.Height}}, nil
+		return browserToolDispatch{Name: "agent_browser_set_viewport", Arguments: map[string]any{"width": args.Width, "height": args.Height}}, nil
 	case "browser_press_key":
 		return browserToolDispatch{Name: "agent_browser_press", Arguments: map[string]any{"key": args.Key}}, nil
 	default:
 		return browserToolDispatch{}, denied
 	}
-}
-
-func normalizeElementRegion(raw json.RawMessage, viewportW, viewportH int) *browserRegion {
-	m := unwrapStructured(raw)
-	if viewportW <= 0 || viewportH <= 0 || m == nil {
-		return nil
-	}
-	x, _ := m["x"].(float64)
-	y, _ := m["y"].(float64)
-	w, _ := m["width"].(float64)
-	h, _ := m["height"].(float64)
-	if w <= 0 || h <= 0 || math.IsNaN(x+y+w+h) || math.IsInf(x+y+w+h, 0) {
-		return nil
-	}
-	vw, vh := float64(viewportW), float64(viewportH)
-	x1, y1, x2, y2 := max(0.0, min(vw, x)), max(0.0, min(vh, y)), max(0.0, min(vw, x+w)), max(0.0, min(vh, y+h))
-	r4 := func(v float64) float64 { return math.Round(v*10000) / 10000 }
-	nx, ny := r4(x1/vw), r4(y1/vh)
-	nw, nh := min(r4((x2-x1)/vw), r4(1-nx)), min(r4((y2-y1)/vh), r4(1-ny))
-	if nw <= 0 || nh <= 0 {
-		return nil
-	}
-	return &browserRegion{X: nx, Y: ny, Width: nw, Height: nh}
 }
 
 func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
@@ -209,7 +174,7 @@ func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 	if len(raw) > 3<<20 || json.Unmarshal(raw, &result) != nil || len(result.Content) == 0 || len(result.Content) > 16 {
 		return browserMCPContent{}, invalid
 	}
-	result.Page, result.RecordingTimeMS, result.Region = "", nil, nil
+	result.Page = ""
 	remaining, images := 32<<10, 0
 	if name == "browser_console" {
 		remaining = 8 << 10

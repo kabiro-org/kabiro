@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { formatRunReceipt, type RunReceipt } from "#domain/usage";
 import { type TicketDetail, useDesktopShell } from "../../app/desktop/desktop-space-state";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -172,6 +173,8 @@ export function TicketDocumentHeader(props: {
   recovery: TicketRecoveryAction | undefined;
   reviewActions: ReviewActions | undefined;
   openReviewThreads: number | undefined;
+  runReceipt?: RunReceipt | null | undefined;
+  carriedApprovalActive?: boolean | undefined;
   compact?: boolean | undefined;
   onEditTitle: (value: string) => void;
   onFocusBody: () => void;
@@ -239,21 +242,48 @@ export function TicketDocumentHeader(props: {
     return out;
   };
 
+  const receiptLabel = () => formatRunReceipt(props.runReceipt);
+  const receiptPills = () => (
+    <>
+      <Show when={props.carriedApprovalActive}>
+        <span
+          class="inline-flex h-5 flex-none items-center rounded-pill bg-river-soft/70 px-2 text-[11px] font-medium text-river-deep"
+          role="status"
+        >
+          {t("tickets.carriedApprovalActive")}
+        </span>
+      </Show>
+      <Show when={receiptLabel()}>
+        {(text) => (
+          <span
+            class="ticket-run-receipt flex-none font-mono text-[11px] tabular-nums text-ink-faint"
+            title={t("tickets.runReceiptTitle")}
+          >
+            {text()}
+          </span>
+        )}
+      </Show>
+    </>
+  );
+
   return (
     <header
-      class={`ticket-document-heading grid gap-2 border-b border-line-subtle ${props.compact ? "mb-2 pb-2.5" : "mb-3 pb-4"}`}
+      class={`ticket-document-heading grid gap-2 border-b border-line-subtle ${props.compact ? "mb-1 pb-2" : "mb-3 pb-4"}`}
     >
       <div class="ticket-status-row flex min-w-0 flex-col">
         <Show
           when={!props.compact}
           fallback={
             <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
-              <h1 class="m-0 min-w-0 flex-1 truncate font-sans text-md font-semibold text-ink">
-                {props.draft.fields().title.trim() || t("tickets.untitledTicket")}
-              </h1>
-              <div class="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden">
-                {relationPills()}
+              <div class="flex min-w-0 flex-1 items-center gap-2">
+                <h1 class="m-0 min-w-0 truncate font-sans text-md font-semibold text-ink">
+                  {props.draft.fields().title.trim() || t("tickets.untitledTicket")}
+                </h1>
+                <div class="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden">
+                  {relationPills()}
+                </div>
               </div>
+              <div class="flex flex-none items-center gap-2 empty:hidden">{receiptPills()}</div>
             </div>
           }
         >
@@ -267,8 +297,11 @@ export function TicketDocumentHeader(props: {
             onEnter={props.onFocusBody}
             onKeyDown={props.onEditorKeyDown}
           />
-          <div class="ticket-property-pills mt-2 flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden">
-            {relationPills()}
+          <div class="ticket-property-pills mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 empty:hidden">
+            <div class="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden">
+              {relationPills()}
+            </div>
+            <div class="flex flex-none items-center gap-2 empty:hidden">{receiptPills()}</div>
           </div>
         </Show>
         <Show when={props.recovery}>

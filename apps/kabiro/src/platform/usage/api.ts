@@ -6,6 +6,7 @@ export {
   prepareOpenCodeUsage,
   recordedModelUsage,
   recordRelayUsage,
+  recordUsageDuration,
 } from "./journal";
 export {
   admitComputeIn,
@@ -14,3 +15,4 @@ export {
   TokenQuotaError,
   policyIn,
 } from "./policy";
+export { loadTicketRunReceipt } from "./pricing";

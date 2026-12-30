@@ -1,4 +1,3 @@
-import { createSignal } from "solid-js";
 import { z } from "zod";
 import {
   type CandidateReviewResult,
@@ -6,12 +5,8 @@ import {
   reviewRegion,
   type VisualReview,
 } from "#domain/review";
-import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../shared/change-effect";
 
 type Scenario = VisualReview["scenarios"][number];
-const SPEEDS = [0.75, 1, 1.5, 2] as const;
-export type ReviewPlaybackSpeed = (typeof SPEEDS)[number];
 const readyInput = z.object({ documentId: z.uuid(), page: z.string().startsWith("/").max(4096) });
 const selectionInput = z.object({
   type: z.literal("kabiro-review-selection"),
@@ -23,128 +18,85 @@ const selectionInput = z.object({
   selector: z.string().max(1000).optional(),
 });
 
-export const reviewMediaURL = (changeID: string, mediaID: string) =>
-  `/api/changes/${changeID}/review/media/${mediaID}`;
+export const reviewMediaURL = (changeID: string, mediaID: string, thumb = false) =>
+  `/api/changes/${changeID}/review/media/${mediaID}${thumb ? "?thumb=1" : ""}`;
 
-export function createObjectURL(source: () => Blob | undefined): () => string {
-  const [url, setUrl] = createSignal("");
-  createChangeEffect(source, (blob) => {
-    if (!blob) return void setUrl("");
-    const created = URL.createObjectURL(blob);
-    setUrl(created);
-    return () => {
-      setUrl("");
-      URL.revokeObjectURL(created);
-    };
-  });
-  return url;
+export function resolveInitialScenarioId(scenarios: readonly Scenario[]): string {
+  const failed = scenarios.find((s) => s.status === "failed");
+  if (failed) return failed.id;
+  return scenarios[0]?.id ?? "";
 }
 
-export function resolveRecordingNotice(r: VisualReview["recording"] | undefined) {
-  if (!r || r.state === "complete") return undefined;
-  if (r.state === "recording" || r.state === "intended")
-    return t("workspace.recordingEmptyCapturing");
-  if (r.state === "unavailable") return t("workspace.recordingEmptyUnavailable");
-  return undefined;
+export function stepScenarioId(
+  scenarios: readonly Scenario[],
+  currentId: string,
+  delta: -1 | 1,
+): string {
+  if (!scenarios.length) return "";
+  const idx = scenarios.findIndex((s) => s.id === currentId);
+  const next = idx < 0 ? 0 : (idx + delta + scenarios.length) % scenarios.length;
+  return scenarios[next]?.id ?? "";
 }
 
-export function reviewTime(seconds: number, precise = false) {
-  const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
-  const v = Math.floor(safe);
-  const h = Math.floor(v / 3600);
-  const clock = `${h ? `${h}:` : ""}${String(Math.floor(v / 60) % 60).padStart(h ? 2 : 1, "0")}:${String(v % 60).padStart(2, "0")}`;
-  return precise ? `${clock}.${Math.floor(safe * 10) % 10}` : clock;
-}
+export type EvidenceStagePresentation =
+  "deck" | "stale-deck" | "live-progress" | "preview" | "collapsed";
 
-export const nextPlaybackSpeed = (current: ReviewPlaybackSpeed): ReviewPlaybackSpeed =>
-  SPEEDS[(SPEEDS.indexOf(current) + 1) % SPEEDS.length] ?? 1;
-export const timedScenarios = (scenarios: readonly Scenario[]) =>
-  scenarios
-    .filter((i) => i.observationKind !== "source" && i.hasRecordingPosition !== false)
-    .toSorted((a, b) => a.startedMs - b.startedMs);
-export const shouldPreservePausedScenario = (selected: Scenario | undefined, seconds: number) =>
-  Boolean(
-    selected &&
-      (selected.observationKind === "source" ||
-        selected.hasRecordingPosition === false ||
-        Math.abs(selected.startedMs - seconds * 1000) <= 50),
-  );
-
-export function resolveInitialPlayheadSeconds(scenarios: VisualReview["scenarios"]): number {
-  const timed = timedScenarios(scenarios);
-  const failed = timed.find((s) => s.status === "failed");
-  if (failed) return failed.startedMs / 1000;
-  return timed[0] && timed[0].startedMs > 1000 ? timed[0].startedMs / 1000 : 0;
-}
-
-type ReviewStagePresentation = "video" | "stale-video" | "live-progress" | "preview" | "collapsed";
-export function resolveReviewStagePresentation({
-  recording: r,
-  recordingCurrent,
+export function resolveEvidencePresentation({
+  evidenceCurrent,
+  capturing,
   scenarios,
   hasLivePreview,
 }: {
-  recording: VisualReview["recording"] | undefined;
-  recordingCurrent?: boolean | undefined;
-  scenarios: VisualReview["scenarios"];
+  evidenceCurrent?: boolean | undefined;
+  capturing?: boolean | undefined;
+  scenarios: readonly Scenario[];
   hasLivePreview: boolean;
-}): ReviewStagePresentation {
-  if (r?.state === "complete") {
-    if (recordingCurrent === false)
-      return scenarios.some((s) => s.status === null) ? "live-progress" : "stale-video";
-    return "video";
-  }
-  if (
-    r?.state === "intended" ||
-    r?.state === "recording" ||
-    scenarios.some((s) => s.status === null)
-  )
-    return "live-progress";
-  return (!r || r.state === "unavailable") && hasLivePreview ? "preview" : "collapsed";
+}): EvidenceStagePresentation {
+  if (capturing || scenarios.some((s) => s.status === null)) return "live-progress";
+  if (scenarios.length > 0) return evidenceCurrent === false ? "stale-deck" : "deck";
+  return hasLivePreview ? "preview" : "collapsed";
 }
+
 export const defaultReviewStageTab = (
-  presentation: ReviewStagePresentation,
+  presentation: EvidenceStagePresentation,
   hasLivePreview: boolean,
-): "recording" | "preview" =>
-  presentation === "preview" && hasLivePreview ? "preview" : "recording";
+): "evidence" | "preview" =>
+  presentation === "preview" && hasLivePreview ? "preview" : "evidence";
 
 export type PanelReviewCapture = {
   id: string;
-  frame?: Blob;
   documentId?: string;
   selector?: string;
   context:
-    | { source: "recording"; recordingId: string; timestampMs: number }
+    | { source: "evidence"; scenarioId: string; mediaId: string; phase: "before" | "after" }
     | { source: "preview"; attemptId: string };
   page: string;
   element?: string;
-  timestampMs?: number;
   region?: z.infer<typeof reviewRegion>;
 };
 
-export const buildFeedbackAnnotation = (
-  frozen: PanelReviewCapture,
-  media: { id: string; page?: string | undefined } | undefined,
-): Record<string, unknown> => ({
+export const buildFeedbackAnnotation = (frozen: PanelReviewCapture): Record<string, unknown> => ({
   source: frozen.context.source,
-  ...(media ? { mediaId: media.id } : {}),
-  page: media?.page ?? frozen.page,
-  ...(frozen.context.source === "preview"
+  page: frozen.page,
+  ...(frozen.context.source === "evidence"
     ? {
+        scenarioId: frozen.context.scenarioId,
+        mediaId: frozen.context.mediaId,
+        phase: frozen.context.phase,
+      }
+    : {
         attemptId: frozen.context.attemptId,
         ...(frozen.documentId ? { documentId: frozen.documentId } : {}),
         ...(frozen.selector ? { selector: frozen.selector } : {}),
-      }
-    : {}),
+      }),
   ...(frozen.region ? { region: frozen.region } : {}),
   ...(frozen.element ? { element: frozen.element } : {}),
-  ...(frozen.timestampMs !== undefined ? { timestampMs: frozen.timestampMs } : {}),
 });
 
-export const isFeedbackSeekable = (item: ReviewFeedback, view: VisualReview | undefined) =>
-  item.annotation?.source === "recording" &&
-  item.annotation.recordingId === view?.recording?.id &&
-  view?.recording?.state === "complete";
+export const isFeedbackJumpable = (item: ReviewFeedback, view: VisualReview | undefined) => {
+  const a = item.annotation;
+  return a?.source === "evidence" && Boolean(view?.scenarios.some((s) => s.id === a.scenarioId));
+};
 
 export function calculatePopoverPosition(
   outer: DOMRect | undefined,

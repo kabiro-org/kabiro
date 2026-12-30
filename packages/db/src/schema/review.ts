@@ -6,7 +6,6 @@ import {
   type PgTableExtraConfigValue,
   text,
   timestamp,
-  unique,
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
@@ -22,16 +21,13 @@ export const reviewMedia = kabiroSchema.table(
       .notNull()
       .references(() => ticket.id),
     reviewId: uuid("review_id"),
-    browserSessionId: uuid("browser_session_id"),
     createdBy: uuid("created_by").references(() => authUser.id),
-    kind: text("kind").$type<"recording" | "still">().notNull(),
+    kind: text("kind").$type<"still">().default("still").notNull(),
     commitSha: text("commit_sha").notNull(),
     workspaceId: uuid("workspace_id").references(() => workspace.id),
     sourceContext: jsonb("source_context"),
-    state: text("state").$type<"intended" | "recording" | "complete" | "unavailable">().notNull(),
+    state: text("state").$type<"complete">().default("complete").notNull(),
     byteLength: integer("byte_length"),
-    durationMs: integer("duration_ms"),
-    reason: text("reason"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .default(sql`clock_timestamp()`)
       .notNull(),
@@ -39,7 +35,6 @@ export const reviewMedia = kabiroSchema.table(
   (t): PgTableExtraConfigValue[] => [
     index("review_media_retention").on(t.ticketId, t.kind, t.state),
     index("review_media_sweep_idx").on(t.kind, t.state, t.createdAt),
-    unique("review_media_browser_session_id_kind_key").on(t.browserSessionId, t.kind),
   ],
 );
 

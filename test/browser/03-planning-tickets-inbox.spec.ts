@@ -246,10 +246,15 @@ test("Board Ticket creation, People assignment, and Personal Inbox navigation pe
 
     await selectProjectFromMenu(page, projectSlug);
     await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
-    await page
-      .locator(".ticket-card-body")
-      .filter({ hasText: "Coordinate Q4 billing rollout" })
-      .click();
+
+    // Clicking the card footer area (outside title text) opens the Ticket cleanly via stretched link.
+    const card = page.locator(".ticket-card").filter({ hasText: "Coordinate Q4 billing rollout" });
+    await expect(card).toBeVisible();
+    const cardBox = await card.boundingBox();
+    expect(cardBox).not.toBeNull();
+    if (cardBox) {
+      await page.mouse.click(cardBox.x + cardBox.width - 10, cardBox.y + cardBox.height - 6);
+    }
     await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
 
     // Assign responsible owner via the Ticket People menu.
@@ -268,6 +273,44 @@ test("Board Ticket creation, People assignment, and Personal Inbox navigation pe
         return row?.responsible_user_id;
       })
       .toBe(session.userID);
+
+    // Return to board and verify Archive / Trash views, flush 5th-column trash drop zone, and selected avatar contrast.
+    await page
+      .getByRole("navigation", { name: "Workspace dock", exact: true })
+      .getByRole("button", { name: "Home", exact: true })
+      .click();
+    await expect(card).toBeVisible();
+
+    // Dragging a ticket reveals the Trash drop zone flush inside the 5th column (aligned with lane-done).
+    await card.dispatchEvent("dragstart");
+    const trashDrop = page.locator(".lane-archive-column .board-trash-drop");
+    await expect(trashDrop).toBeVisible();
+    await expect
+      .poll(async () => {
+        const [doneBox, trashBox] = await Promise.all([
+          page.locator(".lane-archive-column .lane-done").boundingBox(),
+          trashDrop.boundingBox(),
+        ]);
+        if (!doneBox || !trashBox) return Number.POSITIVE_INFINITY;
+        return Math.max(Math.abs(doneBox.x - trashBox.x), Math.abs(doneBox.width - trashBox.width));
+      })
+      .toBeLessThanOrEqual(1);
+    await card.dispatchEvent("dragend");
+    await expect(trashDrop).toBeHidden();
+
+    // Archive and Trash view transitions render cleanly inside the board shell.
+    await page.locator(".board-archive-trigger").first().click();
+    await expect(page.locator(".board-history")).toBeVisible();
+    await page.locator(".home-history-bar .home-history-tab").nth(1).click();
+    await expect(page.locator(".trash-workspace")).toBeVisible();
+    await page.locator(".home-history-return").click();
+    await expect(card).toBeVisible();
+
+    // Selected User Icon keeps frosted glass backing + high-contrast inverse glyph.
+    const avatarTrigger = page.locator(".dock-avatar-trigger");
+    await avatarTrigger.click();
+    await expect(avatarTrigger).toHaveAttribute("data-active", "true");
+    await page.keyboard.press("Escape");
 
     // Verify an unknown /inbox route falls back cleanly inside the retained desktop shell.
     await page.goto("/inbox");

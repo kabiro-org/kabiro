@@ -156,6 +156,57 @@ export async function readWorkspaceGitStatus(
   return personalGitStatus.parse(JSON.parse(status.data ?? "null"));
 }
 
+export async function pushLocalChangeCommits(
+  transport: (
+    attemptID: string,
+    operation: Record<string, string> & {
+      operationId: string;
+      action: "git-push";
+      expectedSha: string;
+      commitSha: string;
+    },
+  ) => Promise<{ commitSHA?: string | undefined; remoteSHA?: string | undefined }>,
+  input: {
+    attemptID: string;
+    operationId: string;
+    expectedPushSha: string;
+    commitSha: string;
+    branch: string;
+    repositoryURL: string;
+    binding: unknown;
+    unconfirmedPushError?: string | undefined;
+  },
+): Promise<string> {
+  if (!COMMIT_SHA_RE.test(input.commitSha))
+    throw new Error("Local workspace HEAD is not a valid commit identity");
+  const grantID = crypto.randomUUID();
+  registerRuntimeGitGrant(grantID, {
+    kind: "ticket",
+    workspaceID: input.attemptID,
+    attemptID: input.attemptID,
+    repository: input.repositoryURL,
+    allowPush: true,
+  });
+  try {
+    const pushed = await transport(input.attemptID, {
+      operationId: input.operationId,
+      action: "git-push",
+      expectedSha: input.expectedPushSha,
+      commitSha: input.commitSha,
+      branch: input.branch,
+      repositoryURL: scopedGitProxyURL(grantID, input.binding),
+    });
+    if (pushed.remoteSHA !== input.commitSha)
+      throw new Error(
+        input.unconfirmedPushError ??
+          "Local commits could not be fast-forwarded onto the Ticket branch",
+      );
+    return input.commitSha;
+  } finally {
+    releaseRuntimeGitGrant(grantID);
+  }
+}
+
 export async function prepareAndPushChangeCommit(
   transport: (
     attemptID: string,

@@ -291,7 +291,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
       >
         <Show when={chatVisible()}>
           <section
-            class="stage-pane-chat glass-window relative col-start-1 row-start-1 m-0 flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-chrome [background-image:var(--glass-sheen)] [backdrop-filter:var(--backdrop-popover)] shadow-float"
+            class="stage-pane-chat glass-window relative col-start-1 row-start-1 m-0 flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-panel"
             data-slot="primary"
           >
             <PaneBoundary>

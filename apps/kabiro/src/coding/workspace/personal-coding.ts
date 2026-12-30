@@ -19,7 +19,12 @@ import {
   createWorkspaceDispatch,
   projectOpenCodeSession,
 } from "../../agents/agent/api";
-import type { AgentMessage } from "../../agents/agent/contracts";
+import {
+  type AgentMessage,
+  type AgentTodoItem,
+  sliceIncrementalMessages,
+} from "../../agents/agent/contracts";
+import { extractOpenCodeTodos } from "../../agents/agent/message-projection";
 import type { createModelsController } from "../../agents/models/api";
 import {
   createSkillController,
@@ -85,7 +90,10 @@ export const personalCodingRenameInput = z.strictObject({
   title: z.string().trim().min(1).max(120),
 });
 export const personalCodingDeleteInput = z.strictObject({ sessionId: z.uuid() });
-export const personalCodingViewInput = z.strictObject({ sessionId: z.uuid().optional() });
+export const personalCodingViewInput = z.strictObject({
+  sessionId: z.uuid().optional(),
+  afterMessageId: z.string().min(1).max(200).optional(),
+});
 export const personalCodingShipInput = z.strictObject({
   title: z.string().trim().min(1).max(180).optional(),
 });
@@ -137,11 +145,13 @@ const errMsg = (e: unknown, fallback: string) => (e instanceof Error ? e.message
 const allow = (action: string) => ({ action, resource: "*", effect: "allow" as const });
 const stripInjectedContext = (raw: string) => raw.replace(INJECTED_CONTEXT_RE, "").trim() || raw;
 type NativeSessionView = Awaited<ReturnType<ReturnType<typeof createOpenCodeSessions>["read"]>>;
+const nonEmptyTodos = (todos: AgentTodoItem[]) => (todos.length ? todos : undefined);
 function projectPersonalSession(snapshot: NativeSessionView | null | undefined) {
   if (!snapshot)
     return {
       state: "unavailable" as const,
       messages: [] as AgentMessage[],
+      todos: [] as AgentTodoItem[],
       checkpoint: null,
       contextTokens: null as number | null,
       pendingForm: null,
@@ -154,6 +164,7 @@ function projectPersonalSession(snapshot: NativeSessionView | null | undefined) 
   });
   return {
     ...projected,
+    todos: extractOpenCodeTodos(snapshot.page),
     state: snapshot.state,
     checkpoint: snapshot.page.data.find((m) => m.type === "user")?.id ?? null,
     pendingForm: projectPendingForm(snapshot.forms),
@@ -180,10 +191,17 @@ export const offlineWorkspaceState = (state: string | null) =>
       : ("stopped" as const);
 
 export const parseDirtyFiles = (
-  files: ReadonlyArray<{ path: string; status: string }>,
+  files: ReadonlyArray<{
+    path: string;
+    status: string;
+    additions?: number | undefined;
+    deletions?: number | undefined;
+  }>,
 ): PersonalCodingDirtyFile[] =>
-  files.slice(0, 80).map(({ path, status: s }) => ({
+  files.slice(0, 80).map(({ path, status: s, additions, deletions }) => ({
     path,
+    ...(additions !== undefined ? { additions } : {}),
+    ...(deletions !== undefined ? { deletions } : {}),
     status: s.includes("?")
       ? "untracked"
       : s.includes("A")
@@ -356,7 +374,16 @@ function composeCodingPromptText(input: z.output<typeof personalCodingPromptInpu
   const otherContext = (input.contextItems ?? []).filter((c) => c.kind !== "file");
   const sections: string[] = [];
   if (uniqueFiles.length)
-    sections.push(`Context files:\n${uniqueFiles.map((f) => `- @${f}`).join("\n")}`);
+    sections.push(
+      `Context files:\n${uniqueFiles
+        .map((f) => {
+          const lines = input.contextItems?.find((c) => c.kind === "file" && c.id === f)?.meta?.[
+            "lines"
+          ];
+          return `- @${f}${lines ? ` (lines ${lines})` : ""}`;
+        })
+        .join("\n")}`,
+    );
   if (otherContext.length)
     sections.push(
       `Referenced project context:\n${otherContext
@@ -622,6 +649,11 @@ export function createPersonalCoding(
   }
 
   const gitStatusCache = createLiveTTLCache<Awaited<ReturnType<typeof readGitStatus>>>();
+  const nativeListCache = createLiveTTLCache<Awaited<ReturnType<typeof nativeSessions.list>>>();
+  const modelMetaCache = createLiveTTLCache<{
+    availableModels: readonly string[];
+    personalModelId: string | null;
+  }>();
   const cachedGitStatus = (workspaceID: string, userID: string, watching: boolean) =>
     gitStatusCache.get(
       workspaceID,
@@ -629,42 +661,62 @@ export function createPersonalCoding(
       () => readGitStatus(git, workspaceID, userID),
       (res) => res === null,
     );
+  const cachedNativeList = (attemptID: string) =>
+    nativeListCache.get(attemptID, 5_000, () => nativeSessions.list(attemptID).catch(() => []));
+  const cachedModelMeta = (projectID: string, userID: string) =>
+    modelMetaCache.get(`${projectID}:${userID}`, 5_000, async () => {
+      const [catalogue, personalModel] = await Promise.all([
+        models.get(db),
+        models.resolveRole("build", db, { projectID, userID, personal: true }).catch(() => null),
+      ]);
+      return {
+        availableModels: catalogue.models,
+        personalModelId: personalModel?.modelId ?? null,
+      };
+    });
   const invalidateWorkspaceCaches = (workspaceID: string, includeGit = true) => {
     nativeSessions.invalidate(workspaceID);
+    nativeListCache.delete(workspaceID);
     if (includeGit) gitStatusCache.delete(workspaceID);
   };
 
-  async function buildView(t: Target, sessionId?: string): Promise<PersonalCodingView> {
-    const sessions = await loadSessions(t.workspaceID);
-    const active = pick(sessions, sessionId);
-    const client = isReady(t, true) ? clientFor(t.attemptID) : null;
-    const [snapshot, nativeActive, gitStatus, nativeList] = client
-      ? await Promise.all([
+  const readLiveWorkspaceData = (
+    t: Target,
+    active: Awaited<ReturnType<typeof loadSessions>>[number] | undefined,
+  ) =>
+    isReady(t, true)
+      ? Promise.all([
           active
             ? nativeSessions
                 .read(
-                  t.attemptID as string,
+                  t.attemptID,
                   active.opencodeSessionId,
                   active.admission ? inputID(active.admission) : undefined,
                 )
                 .catch(() => null)
             : null,
-          nativeSessions.active(t.attemptID as string).catch(() => null),
+          nativeSessions.active(t.attemptID).catch(() => null),
           cachedGitStatus(t.workspaceID, t.userID, Boolean(active?.admission)),
-          nativeSessions.list(t.attemptID as string).catch(() => []),
+          cachedNativeList(t.attemptID),
         ])
-      : [null, null, null, []];
+      : Promise.resolve([null, null, null, []] as const);
+
+  async function buildView(
+    t: Target,
+    sessionId?: string,
+    afterMessageId?: string,
+  ): Promise<PersonalCodingView> {
+    const sessions = await loadSessions(t.workspaceID);
+    const active = pick(sessions, sessionId);
+    const available = isReady(t, true);
+    const [[snapshot, nativeActive, gitStatus, nativeList], modelMeta] = await Promise.all([
+      readLiveWorkspaceData(t, active),
+      cachedModelMeta(t.projectID, t.userID),
+    ]);
     const nativeTitles = new Map(nativeList.map((s) => [s.id, s.title]));
     const live = projectPersonalSession(snapshot);
     const r = active?.admission?.codingReasoning ?? snapshot?.work.session.model?.variant;
-    const catalogue = await models.get(db);
-    const personalModel = await models
-      .resolveRole("build", db, {
-        projectID: t.projectID,
-        userID: t.userID,
-        personal: true,
-      })
-      .catch(() => null);
+    const sliced = sliceIncrementalMessages(live.messages, afterMessageId);
     return {
       workspaceID: t.workspaceID,
       sessionId: active?.id ?? null,
@@ -672,9 +724,9 @@ export function createPersonalCoding(
       modelId:
         active?.admission?.modelId ??
         snapshot?.work.session.model?.id ??
-        personalModel?.modelId ??
+        modelMeta.personalModelId ??
         null,
-      availableModels: catalogue.models,
+      availableModels: modelMeta.availableModels,
       sessions: sessions.map((s) => ({
         id: s.id,
         title: nativeTitles.get(s.opencodeSessionId) ?? (s.offlineTitle || "New session"),
@@ -682,10 +734,14 @@ export function createPersonalCoding(
         updatedAt: s.updatedAt.toISOString(),
       })),
       lastError: live.error,
-      available: Boolean(client),
-      workspaceState: client ? "ready" : offlineWorkspaceState(t.computeState),
-      state: client && !snapshot && !active?.admission ? "idle" : live.state,
-      messages: live.messages,
+      available,
+      workspaceState: available ? "ready" : offlineWorkspaceState(t.computeState),
+      state: available && !snapshot && !active?.admission ? "idle" : live.state,
+      messages: sliced.messages,
+      ...(sliced.incremental
+        ? { incremental: true as const, afterMessageId: sliced.afterMessageId }
+        : {}),
+      todos: nonEmptyTodos(live.todos),
       pendingForm: live.pendingForm,
       dirtyFiles: gitStatus ? parseDirtyFiles(gitStatus.files) : [],
       branch: gitStatus?.branch ?? null,
@@ -788,7 +844,7 @@ export function createPersonalCoding(
       if (ownsSessions) await nativeSessions.shutdown();
     },
     view: async (userID: string, wsID: string, options?: ViewInput) =>
-      buildView(await resolveWs(wsID, userID), options?.sessionId),
+      buildView(await resolveWs(wsID, userID), options?.sessionId, options?.afterMessageId),
     async prompt(userID: string, wsID: string, input: z.output<typeof personalCodingPromptInput>) {
       const t = await requireReady(
         wsID,

@@ -176,6 +176,13 @@ export function createRuntimeAccess(
     },
     revoke: (token: string) => void (drop(token) || onRevoke(token)),
     revokeOwner: (ownerToken: string) => revokeWhere((g) => g.ownerToken === ownerToken),
+    revokeWorkspaceSSH: (attemptID: string, allowedUserID?: string) =>
+      revokeWhere(
+        (g) =>
+          g.attemptID === attemptID &&
+          g.ownerToken === "ssh-gateway" &&
+          (!allowedUserID || g.userID !== allowedUserID),
+      ),
     revokeUser: (userID: string) => revokeWhere((g) => g.userID === userID),
     revokeMember: async (projectID: string, userID: string) =>
       revokeWhere((g) => g.projectID === projectID && g.userID === userID),

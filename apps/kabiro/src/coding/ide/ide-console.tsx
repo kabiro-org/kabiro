@@ -20,6 +20,7 @@ type TermHandle = {
   readonly clear: () => void;
   readonly reconnect: () => void;
   readonly focus: () => void;
+  readonly getContext: () => string;
 };
 
 const posixQuote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
@@ -146,6 +147,17 @@ function XTermPane(props: {
       clear: () => termRef?.clear(),
       reconnect: () => triggerConnect?.(),
       focus: () => termRef?.focus(),
+      getContext: () => {
+        const term = termRef;
+        if (!term) return "";
+        if (term.hasSelection()) return term.getSelection().trim().slice(-2_400);
+        const lines: string[] = [];
+        for (let i = term.buffer.active.length - 1; i >= 0 && lines.length < 40; i--) {
+          const line = term.buffer.active.getLine(i)?.translateToString(true).trim();
+          if (line) lines.push(line);
+        }
+        return lines.reverse().join("\n").slice(-2_400);
+      },
     });
 
     void (async () => {
@@ -552,6 +564,16 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
             </Button>
           </Show>
           <Show when={activeTab() === "terminal" && activeTermID()}>
+            <IDEIconBtn
+              icon="agent"
+              label={t("workspace.ideAgentAskTerminal")}
+              onClick={() => {
+                const context = termHandles.get(activeTermID())?.getContext();
+                if (context)
+                  ide.openAgentWithPrompt(`${t("workspace.ideAgentAskTerminal")}:\n\n${context}`);
+                else ide.showNotice("No terminal output yet. Run a command, then ask the Agent.");
+              }}
+            />
             <IDEIconBtn
               icon="clear-all"
               label={t("workspace.ideClearTerminal")}

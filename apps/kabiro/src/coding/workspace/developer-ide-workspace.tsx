@@ -9,6 +9,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import type { ContextItem } from "#domain/conversation";
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
@@ -32,6 +33,7 @@ import {
   computeGitGutterHunks,
   createWorkspaceIDEClient,
   fileReloadDisposition,
+  isCompanionRepoPath,
   normalizePath,
   type SourceChange,
   type SourceEntry,
@@ -74,7 +76,13 @@ export type IDECompanionBridge = {
   readonly workspaceFiles: () => readonly string[];
   readonly openFile: (path: string, line?: number, opts?: { openDiff?: boolean }) => void;
   readonly onAgentTurnComplete: () => void;
-  readonly draftRequest: () => { readonly seq: number; readonly text: string } | undefined;
+  readonly draftRequest: () =>
+    | {
+        readonly seq: number;
+        readonly text: string;
+        readonly contextItem?: ContextItem | undefined;
+      }
+    | undefined;
   readonly consumeDraftRequest: (seq: number) => void;
 };
 
@@ -1131,6 +1139,7 @@ function WorkspaceIDESession(
       tab.binary ||
       tab.loadState !== "ready" ||
       tab.diff?.readOnly ||
+      isCompanionRepoPath(path) ||
       !canWrite()
     )
       return true;
@@ -1349,9 +1358,15 @@ function WorkspaceIDESession(
     } else if (kind === "rename" && nextPath) renameOpenTabs(path, nextPath);
   }
 
-  const openAgentWithPrompt = (prompt?: string) => {
+  const openAgentWithPrompt = (prompt?: string, contextItem?: ContextItem) => {
     props.onFocusCompanion?.();
-    patchState({ agentDraftRequest: { seq: ++rt.seq, text: prompt ?? "" } });
+    patchState({
+      agentDraftRequest: {
+        seq: ++rt.seq,
+        text: prompt ?? "",
+        ...(contextItem ? { contextItem } : {}),
+      },
+    });
   };
   const beginDrag = (onMove: (ev: PointerEvent) => void) => {
     rt.dragCleanup?.();
@@ -1387,6 +1402,7 @@ function WorkspaceIDESession(
     ["mod+p", () => openQuickOpen("files"), ideReady],
     ["mod+shift+p", () => openQuickOpen("commands"), ideReady],
     ["mod+shift+o", () => openQuickOpen("symbols"), ideNonTerm],
+    ["mod+t", () => openQuickOpen("workspace-symbols"), ideNonTerm],
     [
       "mod+s",
       () => {
@@ -1437,7 +1453,12 @@ function WorkspaceIDESession(
       splitOpen: state.splitOpen,
       hasLocalIDE: Boolean(props.onOpenLocalIDE),
       patchPrefs,
-      formatDocument: () => void focusedHandle()?.format(),
+      formatDocument: () => {
+        const path = activePath();
+        if (!path || isCompanionRepoPath(path)) return;
+        void focusedHandle()?.format();
+      },
+      openWorkspaceSymbols: () => openQuickOpen("workspace-symbols"),
       cycleIndent,
       toggleSplit,
       toggleDiff: () => {
@@ -1526,13 +1547,15 @@ function WorkspaceIDESession(
     setSelectionText: (txt) => {
       rt.selection = txt;
     },
-    askCoding: (path, s, e, snippet) => {
-      const loc = s === e ? `${path}:${s}` : `${path}:${s}-${e}`;
-      openAgentWithPrompt(
-        snippet.trim()
-          ? `In \`${loc}\`:\n\`\`\`\n${snippet.trim()}\n\`\`\`\n`
-          : `Regarding \`${path}\`: `,
-      );
+    askCoding: (path, s, e, _snippet) => {
+      const lines = s === e ? `${s}` : `${s}-${e}`;
+      openAgentWithPrompt("", {
+        kind: "file",
+        id: path,
+        label: `${path.split("/").pop() ?? path}:${lines}`,
+        subtitle: path,
+        meta: { lines },
+      });
     },
     openQuickOpen,
     revealInExplorer: (path) => {
@@ -1785,6 +1808,7 @@ function WorkspaceIDESession(
                   )
                 : [];
             }}
+            loadWorkspaceSymbols={(query) => rt.lsp?.workspaceSymbols(query) ?? Promise.resolve([])}
             onSelectFile={(p, beside, line) =>
               void openFile(p, beside, line ? { line, column: 1 } : undefined)
             }
@@ -1792,6 +1816,9 @@ function WorkspaceIDESession(
               const tab = untrack(activeTab);
               if (tab?.kind === "file") void openFile(tab.path, undefined, { line, column });
             }}
+            onJumpWorkspaceSymbol={(path, line, column) =>
+              void openFile(path, undefined, { line, column })
+            }
             onClose={() => patchState({ quickOpenVisible: false })}
           />
         </div>

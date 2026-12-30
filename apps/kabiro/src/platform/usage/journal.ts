@@ -7,6 +7,7 @@ import { type UsageCounters, type UsagePurpose, unknownCounters } from "#domain/
 type UsageOperation = {
   id: string;
   projectID: string | null;
+  ticketID?: string | null | undefined;
   userID: string | null;
   purpose: UsagePurpose;
   provider: string;
@@ -51,6 +52,7 @@ async function upsertUsage(
     .values({
       id: op.id,
       projectId: op.projectID,
+      ticketId: op.ticketID ?? null,
       userId: op.userID,
       purpose: op.purpose,
       provider: op.provider,
@@ -310,6 +312,7 @@ export async function prepareOpenCodeUsage(
   input: {
     operationID: string;
     projectID: string;
+    ticketID?: string | null | undefined;
     userID: string | null;
     purpose?: "coding" | undefined;
     modelID: string;
@@ -328,9 +331,23 @@ export async function prepareOpenCodeUsage(
   await upsertUsage(db, {
     id: input.operationID,
     projectID: input.projectID,
+    ticketID: input.ticketID ?? null,
     userID: input.userID,
     purpose: input.purpose ?? "coding",
     provider,
     model: input.modelID,
   });
+}
+
+export async function recordUsageDuration(
+  { db }: Database,
+  operationID: string,
+  durationMs: number,
+) {
+  const clamped = Math.max(0, Math.min(86_400_000, Math.round(durationMs)));
+  if (!Number.isFinite(clamped) || clamped <= 0) return;
+  await db
+    .update(usageOperation)
+    .set({ durationMs: expression`GREATEST(${usageOperation.durationMs}, ${clamped})` })
+    .where(eq(usageOperation.id, operationID));
 }

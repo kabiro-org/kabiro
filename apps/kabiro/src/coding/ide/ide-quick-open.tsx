@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import {
   Command,
@@ -15,7 +15,7 @@ import { Icon, type IconName } from "../../app/ui/icon";
 import { createChangeEffect } from "../../shared/change-effect";
 import { baseName, fuzzyMatchFiles, parentDir } from "./ide-client";
 import { detectLanguage } from "./ide-languages";
-import type { IDESymbolItem } from "./ide-lsp";
+import type { IDESymbolItem, IDEWorkspaceSymbolItem } from "./ide-lsp";
 
 export type IDECommandAction = {
   readonly id: string;
@@ -25,7 +25,18 @@ export type IDECommandAction = {
   readonly icon?: IconName | undefined;
   readonly run: () => void;
 };
-export type QuickOpenMode = "files" | "symbols" | "commands";
+export type QuickOpenMode = "files" | "symbols" | "workspace-symbols" | "commands";
+
+const parseQuickOpenQuery = (query: string): { mode: QuickOpenMode; query: string } => {
+  const mode = query.startsWith(">")
+    ? "commands"
+    : query.startsWith("@")
+      ? "symbols"
+      : query.startsWith("#")
+        ? "workspace-symbols"
+        : "files";
+  return { mode, query: (mode === "files" ? query : query.slice(1)).trim() };
+};
 
 const parseFileQuery = (raw: string) => {
   const m = /^(.*):(\d+)$/.exec(raw.trim());
@@ -42,6 +53,8 @@ export function IDEQuickOpen(props: {
   truncated?: boolean | undefined;
   commands?: readonly IDECommandAction[] | undefined;
   loadSymbols?: (() => Promise<IDESymbolItem[]>) | undefined;
+  loadWorkspaceSymbols?: ((query: string) => Promise<IDEWorkspaceSymbolItem[]>) | undefined;
+  onJumpWorkspaceSymbol?: ((path: string, line: number, column: number) => void) | undefined;
   onSelectFile: (path: string, beside?: boolean, line?: number) => void;
   onJumpSymbol?: ((line: number, column: number) => void) | undefined;
   onClose: () => void;
@@ -49,6 +62,13 @@ export function IDEQuickOpen(props: {
   const [query, setQuery] = createSignal("");
   const [symbols, setSymbols] = createSignal<IDESymbolItem[]>([]);
   const [loadingSymbols, setLoadingSymbols] = createSignal(false);
+  const [workspaceSymbols, setWorkspaceSymbols] = createSignal<IDEWorkspaceSymbolItem[]>([]);
+  const [loadingWorkspaceSymbols, setLoadingWorkspaceSymbols] = createSignal(false);
+  let workspaceReqID = 0;
+  onCleanup(() => {
+    workspaceReqID++;
+    symbolReqID++;
+  });
   let [splitOnAction, symbolsLoaded, symbolReqID] = [false, false, 0];
 
   createChangeEffect(
@@ -58,12 +78,47 @@ export function IDEQuickOpen(props: {
       symbolsLoaded = false;
       setSymbols([]);
       setLoadingSymbols(false);
-      if (mode) setQuery(mode === "commands" ? ">" : mode === "symbols" ? "@" : "");
+      if (mode)
+        setQuery(
+          mode === "commands"
+            ? ">"
+            : mode === "symbols"
+              ? "@"
+              : mode === "workspace-symbols"
+                ? "#"
+                : "",
+        );
     },
   );
 
-  const mode = createMemo<QuickOpenMode>(() =>
-    query().startsWith(">") ? "commands" : query().startsWith("@") ? "symbols" : "files",
+  const mode = createMemo<QuickOpenMode>(() => parseQuickOpenQuery(query()).mode);
+
+  createChangeEffect(
+    () => ({ open: props.open, ...parseQuickOpenQuery(query()) }),
+    (current) => {
+      const id = ++workspaceReqID;
+      setWorkspaceSymbols([]);
+      setLoadingWorkspaceSymbols(false);
+      if (!current.open || current.mode !== "workspace-symbols" || !props.loadWorkspaceSymbols)
+        return;
+      setLoadingWorkspaceSymbols(true);
+      const isCurrent = () =>
+        id === workspaceReqID &&
+        props.open &&
+        mode() === "workspace-symbols" &&
+        parseQuickOpenQuery(query()).query === current.query;
+      const timer = setTimeout(() => {
+        void props
+          .loadWorkspaceSymbols?.(current.query)
+          .then((items) => isCurrent() && setWorkspaceSymbols(items.slice(0, 80)))
+          .catch(() => isCurrent() && setWorkspaceSymbols([]))
+          .finally(() => isCurrent() && setLoadingWorkspaceSymbols(false));
+      }, 160);
+      return () => {
+        clearTimeout(timer);
+        workspaceReqID++;
+      };
+    },
   );
 
   createChangeEffect(
@@ -121,6 +176,9 @@ export function IDEQuickOpen(props: {
   };
   const handleAction = (value: string) => {
     const beside = splitOnAction;
+    const workspaceSymbol = value.startsWith("wsym:")
+      ? workspaceSymbols()[Number.parseInt(value.slice(5), 10)]
+      : undefined;
     splitOnAction = false;
     close();
     if (value.startsWith("cmd:"))
@@ -128,6 +186,15 @@ export function IDEQuickOpen(props: {
     if (value.startsWith("sym:")) {
       const [, ln = "1", col = "1"] = value.split(":");
       return props.onJumpSymbol?.(Number.parseInt(ln, 10), Number.parseInt(col, 10));
+    }
+    if (value.startsWith("wsym:")) {
+      if (workspaceSymbol)
+        props.onJumpWorkspaceSymbol?.(
+          workspaceSymbol.path,
+          workspaceSymbol.line,
+          workspaceSymbol.column,
+        );
+      return;
     }
     props.onSelectFile(value, beside, parsedFile().line);
   };
@@ -157,7 +224,9 @@ export function IDEQuickOpen(props: {
                   ? "workspace.ideCommandPalettePlaceholder"
                   : mode() === "symbols"
                     ? "workspace.ideGoToSymbolPlaceholder"
-                    : "workspace.ideQuickOpenPlaceholder",
+                    : mode() === "workspace-symbols"
+                      ? "workspace.ideGoToWorkspaceSymbolPlaceholder"
+                      : "workspace.ideQuickOpenPlaceholder",
               )}
               aria-label="Quick open file"
               autocomplete="off"
@@ -182,9 +251,13 @@ export function IDEQuickOpen(props: {
               ? loadingSymbols()
                 ? "Loading symbols…"
                 : "No symbols found in active file."
-              : mode() === "commands"
-                ? "No matching commands."
-                : "No matching files."}
+              : mode() === "workspace-symbols"
+                ? loadingWorkspaceSymbols()
+                  ? "Loading symbols…"
+                  : "No workspace symbols found."
+                : mode() === "commands"
+                  ? "No matching commands."
+                  : "No matching files."}
           </CommandEmpty>
           <CommandList
             class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
@@ -243,6 +316,34 @@ export function IDEQuickOpen(props: {
                 )}
               </For>
             </Show>
+            <Show when={mode() === "workspace-symbols"}>
+              <For
+                each={workspaceSymbols().map((symbol, index) => ({ ...symbol, index }))}
+                keyed={(s) => `${s.path}:${s.line}:${s.column}:${s.name}`}
+              >
+                {(sym) => (
+                  <CommandItem
+                    value={`wsym:${sym().index}`}
+                    label={sym().name}
+                    class="min-h-8 gap-2 px-2.5 py-1.5 font-mono text-xs"
+                  >
+                    <span class="w-8 flex-none rounded-xs bg-accent/70 text-center text-[9.5px] font-semibold uppercase text-river-deep">
+                      {sym().kind}
+                    </span>
+                    <span class="min-w-0 truncate font-medium text-ink">{sym().name}</span>
+                    <Show when={sym().container}>
+                      {(c) => (
+                        <span class="min-w-0 truncate text-[11px] text-ink-faint">{c()}</span>
+                      )}
+                    </Show>
+                    <span class="ms-auto min-w-0 truncate text-[11px] text-ink-muted">
+                      {baseName(sym().path)}{" "}
+                      <span class="text-ink-faint">{parentDir(sym().path)}</span>
+                    </span>
+                  </CommandItem>
+                )}
+              </For>
+            </Show>
             <Show when={mode() === "commands"}>
               <For each={commandMatches()} keyed={(c) => c.id}>
                 {(cmd) => (
@@ -280,8 +381,8 @@ export function IDEQuickOpen(props: {
           </CommandList>
           <div class="flex items-center justify-between border-t border-line-subtle px-3.5 py-1.5 font-mono text-[10px] text-ink-faint">
             <span>
-              <span class="text-ink-muted">@</span> symbols ·{" "}
-              <span class="text-ink-muted">&gt;</span> commands ·{" "}
+              <span class="text-ink-muted">@</span> symbols · <span class="text-ink-muted">#</span>{" "}
+              workspace symbols · <span class="text-ink-muted">&gt;</span> commands ·{" "}
               <span class="text-ink-muted">:line</span> go to line
             </span>
             <Show when={props.truncated && mode() === "files"}>

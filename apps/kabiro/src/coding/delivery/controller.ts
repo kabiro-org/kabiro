@@ -1,11 +1,23 @@
-import { and, eq, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { notifyChangeById, notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { project, ticket as T, ticketConversation, verification as V, workspace } from "#db/schema";
+import {
+  project,
+  reviewFeedback as RF,
+  ticket as T,
+  ticketConversation,
+  verification as V,
+  workspace,
+} from "#db/schema";
 import { changeIdentity } from "#domain/digests";
 import type { CodingReasoning } from "#domain/models";
 import { isCompleteRequirement } from "#domain/requirement";
-import { candidateReviewResultInput } from "#domain/review";
+import {
+  assessBlastRadius,
+  candidateReviewResultInput,
+  evaluateCarriedApproval,
+  mergeBlastRadius,
+} from "#domain/review";
 import { ForgeConflictError, isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
@@ -15,15 +27,18 @@ import {
   projectAuthorityIn,
   projectDevelopmentAuthorityIn,
 } from "../../platform/access/authority";
+import { reportFailure } from "../../platform/server/failure-log";
+import { policyIn } from "../../platform/usage/policy";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
 import type { ChangeCodeDiff, DeliveryView, TicketDeliverySummary } from "./contracts";
 import {
-  deliverApprovedTicket,
+  advanceQueueHead,
+  dequeueDeliveryTicket,
+  enqueueApprovedTicket,
   ensurePullRequest,
   type RetryDeliveryStep,
-  recoverApprovedDelivery,
   retryDeliveryStep,
 } from "./promotion";
 import {
@@ -38,6 +53,7 @@ import {
   failureMessage,
   getDeliveryView,
   hasActiveAgentTurn,
+  isAutoQueueEligible,
   isReviewReady,
   listReconcilableChanges,
   loadDeliveryState,
@@ -49,6 +65,7 @@ import {
   patchTicket,
   prNum,
   promptAutomaticRepair,
+  queuedDeliveryWhere,
   type RuntimeController,
 } from "./state";
 import {
@@ -172,16 +189,32 @@ async function admitTicketImplementationIn(
     .where(and(eq(ticketConversation.ticketId, ticketID), ne(ticketConversation.mode, "build")));
 }
 
-function buildReviewRepairPrompt(commitSHA: string | null, result: unknown): string {
+function buildReviewRepairPrompt(
+  commitSHA: string | null,
+  result: unknown,
+  scenarios?: readonly Record<string, unknown>[] | undefined,
+): string {
   const findings = candidateReviewResultInput
     .parse(result)
     .findings.filter((f) => f.severity === "blocking");
+  const failedScenarios = (scenarios ?? []).filter((s) => s["status"] === "failed");
   return [
     `Independent review of commit ${commitSHA} found these reproducible defects within the approved scope:`,
     ...findings.map(
       (f, i) =>
         `${i + 1}. ${f.title}${f.path ? ` (${f.path}${f.line ? `:${f.line}` : ""})` : ""}\n${f.explanation}\nReproduction: ${f.reproduction}`,
     ),
+    ...(failedScenarios.length
+      ? [
+          "Failed Evidence Deck scenarios:\n" +
+            failedScenarios
+              .map(
+                (s) =>
+                  `- ${String(s["title"] ?? "Scenario")}\n  Expected: ${String(s["expected"] ?? "")}\n  Observed: ${typeof s["observed"] === "string" ? s["observed"] : "(none)"}`,
+              )
+              .join("\n"),
+        ]
+      : []),
     "Add or extend regression coverage for each fixed defect where the existing test toolchain supports it. Do not replace failing checks with skipped or weaker tests.",
     "Fix these defects in the retained checkout, preserve unrelated human edits and run the relevant checks. Do not weaken tests, expand scope for cosmetic preferences, commit or push. Kabiro will submit the corrected candidate for new exact Verification and independent review.",
   ].join("\n\n");
@@ -214,11 +247,12 @@ export function createDeliveryController(
   options?: {
     integration?: DeliveryIntegration;
     protectNewBranch?: (ticketID: string) => Promise<void>;
+    onDelivered?: (projectID: string, ticketID: string, userID: string) => Promise<void>;
   },
 ) {
   const db = database.db;
   const forge = forgeBinding.client;
-  const { integration, protectNewBranch } = options ?? {};
+  const { integration, protectNewBranch, onDelivered } = options ?? {};
   const mergeQueue = createKeyedQueue();
   let sweeping = false;
   let closing: Promise<void> | undefined;
@@ -228,6 +262,32 @@ export function createDeliveryController(
     watchDelayMs: 5_000,
     reconcile: reconcilePass,
   });
+
+  const deliveryDeps = { database, runtime, forge, agent, retireBranch, onDelivered };
+
+  async function advanceProjectQueue(projectID: string): Promise<{
+    progressed: boolean;
+    watchTicketID: string | null;
+  }> {
+    return mergeQueue.run(projectID, async () => {
+      let progressed = false;
+      for (let step = 0; step < 16; step++) {
+        const out = await advanceQueueHead(deliveryDeps, projectID, {
+          integration,
+          ensureChecks: (st, repo, pr, opts) => checks.ensure(st, repo, pr, opts),
+          cancelStaleChecks: (tid, repo, keep) => checks.cancel(tid, repo, keep),
+        });
+        if (out.result === "empty") return { progressed, watchTicketID: null };
+        if (out.result === "watch") {
+          if (out.headTicketID && !reconciler.isClosed())
+            reconciler.watch.schedule(out.headTicketID, 5_000);
+          return { progressed, watchTicketID: out.headTicketID };
+        }
+        progressed = true;
+      }
+      return { progressed, watchTicketID: null };
+    });
+  }
 
   async function commissionChange(ticketID: string, userID: string, impl: ImplementationAdmission) {
     if (!impl) throw new CommandError("invalid", "Use Implement with complete saved requirements.");
@@ -387,6 +447,44 @@ export function createDeliveryController(
       .slice(0, 8_192);
   }
 
+  async function settleCarriedApproval(
+    state: DeliveryState,
+    verificationState: string,
+    review: NonNullable<DeliveryState["latestReview"]>,
+  ) {
+    const carried = state.carriedApproval;
+    if (!carried) return;
+    const openRows = await db
+      .select({ id: RF.id })
+      .from(RF)
+      .where(and(eq(RF.ticketId, state.id), ne(RF.state, "resolved")));
+    const parsedResult = review.result ? candidateReviewResultInput.safeParse(review.result) : null;
+    const verdict = evaluateCarriedApproval({
+      carried,
+      currentCommitSha: state.commitSHA,
+      requirementApprovedAt: state.requirementApprovedAt?.toISOString() ?? null,
+      verificationState,
+      reviewState: review.state,
+      reviewResult: parsedResult?.success ? parsedResult.data : null,
+      openFeedbackIds: openRows.map((r) => r.id),
+    });
+    if (verdict.eligible) {
+      if (carried.feedbackIds.length > 0) {
+        await db
+          .update(RF)
+          .set({ state: "resolved" })
+          .where(and(eq(RF.ticketId, state.id), inArray(RF.id, carried.feedbackIds)));
+      }
+      await patchTicket(db, eq(T.id, state.id), { carriedApproval: null }, state.id);
+      await api
+        .approve(state.id, carried.approvedBy)
+        .catch(reportFailure("Carried approval auto-delivery"));
+      return;
+    }
+    if (state.commitSHA && state.commitSHA !== carried.fromCommitSha)
+      await patchTicket(db, eq(T.id, state.id), { carriedApproval: null }, state.id);
+  }
+
   async function ensureCandidateReview(state: DeliveryState): Promise<void> {
     const v = state.verification;
     if (v?.state !== "succeeded" || v.commitSHA !== state.commitSHA || state.codingAdmission)
@@ -399,14 +497,21 @@ export function createDeliveryController(
       review.state = "running";
       return;
     }
-    if (isReviewReady(review)) return;
+    if (isReviewReady(review)) {
+      await settleCarriedApproval(state, v.state, review);
+      return;
+    }
     if (review.state !== "changes-requested") return;
     const prompted = await promptAutomaticRepair(db, agent, {
       ticketID: state.id,
       verificationID: v.id,
       userID: state.userID,
       commandID: review.id,
-      promptText: buildReviewRepairPrompt(state.commitSHA, review.result),
+      promptText: buildReviewRepairPrompt(
+        state.commitSHA,
+        review.result,
+        v.reviewScenarios as readonly Record<string, unknown>[] | undefined,
+      ),
       column: "reviewRepairPromptedAt",
       limitError:
         "Automatic correction paused after three failed candidates. Review the findings and resume Build manually.",
@@ -420,11 +525,88 @@ export function createDeliveryController(
     if (!integration || !state.baseSHA) return { stop: false, state };
     const base = await forge.getDefaultBranch(repo);
     if (base.headSha === state.baseSHA) return { stop: false, state };
-    if (!(await integration.reconcile(state.id, base.headSha))) return { stop: true, state };
+    const res = await integration.reconcile(state.id, base.headSha);
+    if (res.outcome !== "integrated" && res.outcome !== "up-to-date") return { stop: true, state };
     const updated = await loadDeliveryState(db, state.id, forge);
     return updated?.baseSHA === base.headSha
       ? { stop: false, state: updated }
       : { stop: true, state };
+  }
+
+  async function stopInactiveDelivery(
+    initial: DeliveryState,
+    action: "cancel" | "noop",
+    repo: ReturnType<typeof forgeRepositoryFromURL>,
+  ) {
+    if (action === "cancel") {
+      await checks.cancel(initial.id, repo);
+      if (initial.verification)
+        Object.assign(initial.verification, { runnerID: null, actorState: "stopped" });
+    }
+    if (initial.mergeSha || initial.deliveredAt || initial.codingStoppedAt)
+      await checks.release(initial.id, repo);
+    return { progressed: action === "cancel", state: initial };
+  }
+
+  async function persistCommitBlastRadius(
+    state: DeliveryState,
+    repo: ReturnType<typeof forgeRepositoryFromURL>,
+    pr: NonNullable<DeliveryState["pullRequest"]>,
+  ): Promise<void> {
+    const v = state.verification;
+    if (
+      !v ||
+      v.changedFiles != null ||
+      pr.headSha !== state.commitSHA ||
+      typeof forge.listPullRequestFiles !== "function"
+    )
+      return;
+    const listed = await forge
+      .listPullRequestFiles(repo, pr.number, { includePatches: false })
+      .catch(() => null);
+    if (!listed) return;
+    const changedFiles = listed.files.map((f) => f.filename).slice(0, 100);
+    const deterministic = assessBlastRadius(listed.files, { truncated: listed.truncated });
+    const [updated] = await db
+      .update(V)
+      .set({ changedFiles, blastRadius: deterministic, updatedAt: query`now()` })
+      .where(and(eq(V.id, v.id), isNull(V.changedFiles)))
+      .returning({ id: V.id });
+    if (updated) await notifyIf(db, [updated], state.id);
+    v.changedFiles = changedFiles;
+    v.blastRadius = deterministic;
+    state.hasDeterministicBlastRadius = true;
+    state.blastRadius = mergeBlastRadius(deterministic, state.blastRadius);
+  }
+
+  async function maybeAutoQueue(state: DeliveryState): Promise<boolean> {
+    if (state.deliveryApproval || !state.commitSHA || !state.baseSHA) return false;
+    // Fail CLOSED if policy cannot be read: governance errors must never bypass human review.
+    let policyAllowsAutoQueue = false;
+    try {
+      const pol = await policyIn(db, state.projectID);
+      policyAllowsAutoQueue = pol.effective.autoQueueLowBlastRadius;
+    } catch {
+      return false;
+    }
+    const safetyLevel = state.latestReview?.result?.safetyProof?.level;
+    const unprovenSafety = safetyLevel !== undefined && safetyLevel < 4;
+    const eligible = isAutoQueueEligible({
+      verificationState: state.verification?.state,
+      reviewState: state.latestReview?.state,
+      blastRadius: unprovenSafety ? "medium" : state.blastRadius,
+      hasDeterministicBlastRadius: state.hasDeterministicBlastRadius,
+      openReviewThreads: state.openReviewThreads,
+      hasActiveTurn: state.hasActiveTurn,
+      alreadyQueued: Boolean(state.deliveryApproval),
+      humanReviewRequired: state.humanReviewRequired,
+      policyAllowsAutoQueue,
+    });
+    if (!eligible) return false;
+    const enqueued = await enqueueApprovedTicket(db, state, state.userID, { autoQueued: true });
+    if (enqueued)
+      void advanceProjectQueue(state.projectID).catch(reportFailure("Merge Queue advance"));
+    return enqueued;
   }
 
   async function runActiveReconcile(
@@ -432,16 +614,7 @@ export function createDeliveryController(
   ): Promise<{ progressed: boolean; state: DeliveryState }> {
     const action = nextDeliveryAction(initial);
     const repo = forgeRepositoryFromURL(initial.repositoryURL);
-    if (action !== "verify-and-review") {
-      if (action === "cancel") {
-        await checks.cancel(initial.id, repo);
-        if (initial.verification)
-          Object.assign(initial.verification, { runnerID: null, actorState: "stopped" });
-      }
-      if (initial.mergeSha || initial.deliveredAt || initial.codingStoppedAt)
-        await checks.release(initial.id, repo);
-      return { progressed: action === "cancel", state: initial };
-    }
+    if (action !== "verify-and-review") return stopInactiveDelivery(initial, action, repo);
     await checks.cancel(initial.id, repo, initial.commitSHA);
     const { stop, state } = await syncBase(initial, repo);
     if (stop) return { progressed: true, state };
@@ -449,11 +622,15 @@ export function createDeliveryController(
     const pull = await ensurePullRequest(db, forge, state);
     const ensured = await checks.ensure(state, pull.repository, pull.pullRequest);
     if (ensured) {
-      state.verification = ensured.row;
+      const priorScenarios = state.verification ? state.verification.reviewScenarios : [];
+      state.verification = { ...ensured.row, reviewScenarios: priorScenarios };
       if (ensured.promptedRepair) state.hasActiveTurn = true;
     }
-    if (pull.pullRequest.headSha === state.commitSHA && !pull.pullRequest.merged)
+    if (pull.pullRequest.headSha === state.commitSHA && !pull.pullRequest.merged) {
+      await persistCommitBlastRadius(state, pull.repository, pull.pullRequest);
       await ensureCandidateReview(state);
+      await maybeAutoQueue(state);
+    }
     return { progressed: true, state };
   }
 
@@ -466,10 +643,8 @@ export function createDeliveryController(
       if (!initial) return { progressed: false, followUp: "none" };
       latestState = initial;
       if (initial.deliveryApproval && !initial.mergeSha && initial.commitSHA) {
-        const progressed = await mergeQueue.run(initial.projectID, () =>
-          recoverApprovedDelivery({ database, runtime, forge, retireBranch }, initial),
-        );
-        return { progressed, followUp: progressed ? "none" : "watch" };
+        const { progressed, watchTicketID } = await advanceProjectQueue(initial.projectID);
+        return { progressed, followUp: watchTicketID === ticketID ? "watch" : "none" };
       }
       if (
         !initial.codingStoppedAt &&
@@ -570,7 +745,7 @@ export function createDeliveryController(
             eq(T.projectId, projectID),
             isNotNull(T.branchName),
             isNotNull(T.headSha),
-            activeDeliveryWhere(),
+            or(activeDeliveryWhere(), queuedDeliveryWhere()),
           ),
         );
       await runBounded(rows, 6, (r) => reconcile(r.id));
@@ -582,34 +757,30 @@ export function createDeliveryController(
       const { commitSHA, baseSHA, branchName } = state;
       if (!commitSHA || !baseSHA || !branchName)
         throw new CommandError("conflict", "Change has no delivered commit candidate");
-      await mergeQueue.run(state.projectID, async () => {
-        const repository = forgeRepositoryFromURL(state.repositoryURL);
-        const [fresh, base] = await Promise.all([
-          loadDeliveryState(db, ticketID, forge),
-          forge.getDefaultBranch(repository),
-        ]);
-        const pullRequest = fresh?.pullRequest;
-        if (
-          !pullRequest ||
-          pullRequest.headSha !== commitSHA ||
-          base.headSha !== baseSHA ||
-          !checkReadyForDelivery(fresh, { commitSHA, baseSHA })
-        ) {
-          if (integration) void reconcile(ticketID);
-          throw new CommandError("conflict", "Current commit is not eligible for delivery");
-        }
-        if (!fresh) throw new CommandError("not-found", "Change not found");
-        try {
-          await deliverApprovedTicket(
-            { database, runtime, forge, retireBranch },
-            fresh,
-            { repository, pullRequest, baseHeadSha: base.headSha },
-            userID,
-          );
-        } finally {
-          if (!reconciler.isClosed()) reconciler.watch.schedule(ticketID, 1_000);
-        }
-      });
+      const pullRequest = state.pullRequest;
+      if (
+        !pullRequest ||
+        pullRequest.headSha !== commitSHA ||
+        !checkReadyForDelivery(state, { commitSHA, baseSHA, requireCurrentBase: false })
+      ) {
+        if (integration) void reconcile(ticketID);
+        throw new CommandError("conflict", "Current commit is not eligible for delivery");
+      }
+      await enqueueApprovedTicket(db, state, userID);
+      // Kick off queue advancement off the HTTP request path so clicking Publish is instant.
+      void advanceProjectQueue(state.projectID).catch(reportFailure("Merge Queue advance"));
+      if (!reconciler.isClosed()) reconciler.watch.schedule(ticketID, 1_000);
+      return getDeliveryView(database, ticketID, forge);
+    },
+    async dequeue(ticketID: string, userID: string) {
+      const row = await loadTicketRow(db, ticketID);
+      if (!row) throw new CommandError("not-found", "Change not found");
+      await projectDevelopmentAuthorityIn(db, userID, row.projectID);
+      // Serialize dequeue inside the project's mergeQueue lock so it can never race an in-flight merge.
+      const projectID = await mergeQueue.run(row.projectID, () =>
+        dequeueDeliveryTicket(db, ticketID, userID),
+      );
+      void advanceProjectQueue(projectID).catch(reportFailure("Merge Queue advance"));
       return getDeliveryView(database, ticketID, forge);
     },
     async retryStep(ticketID: string, userID: string, step: RetryStepInput) {
@@ -643,7 +814,8 @@ export function createDeliveryController(
         true,
       ),
     async view(userID: string, ticketID: string): Promise<DeliveryView> {
-      const state = await requireState(ticketID);
+      const state = await loadDeliveryState(db, ticketID, forge, { includeOverlaps: true });
+      if (!state) throw new CommandError("not-found", "Change not found");
       await projectAccessIn(db, userID, state.projectID);
       return buildDeliveryView(state);
     },
@@ -672,6 +844,8 @@ export function createDeliveryController(
     },
     approveView: async (userID: string, ticketID: string): Promise<DeliveryView> =>
       requireView(await api.approve(ticketID, userID)),
+    dequeueView: async (userID: string, ticketID: string): Promise<DeliveryView> =>
+      requireView(await api.dequeue(ticketID, userID)),
     retryStepView: async (
       userID: string,
       ticketID: string,

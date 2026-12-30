@@ -75,7 +75,7 @@
     @apply glass-lift inline-flex items-center justify-center gap-1.5 border border-glass-border px-3 py-1.5 text-ink;
   }
   :is(.quiet-button, .danger-button) {
-    @apply [background-image:var(--glass-sheen)] shadow-control [backdrop-filter:var(--backdrop-control)];
+    @apply [background-image:var(--glass-sheen)] [box-shadow:var(--shadow-control),var(--glass-rim)];
   }
   .quiet-button {
     @apply bg-chrome hover:not-disabled:bg-chrome-hover;

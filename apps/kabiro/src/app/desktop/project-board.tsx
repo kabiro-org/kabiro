@@ -1,5 +1,5 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
-import { Show } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import type { BoardStage } from "#domain/interface";
 import { type Epic, ticketReference } from "../../planning/projects/contracts";
 import type { Ticket } from "../../planning/tickets/contracts";
@@ -8,7 +8,7 @@ import { TicketBoardContents } from "../../planning/tickets/ticket-board";
 import { rpc } from "../../platform/rpc/client";
 import { plainErrorFor, plainErrorMessage } from "../../shared/command-error";
 import { formatPlural, t } from "../i18n/client";
-import { createAsyncRead } from "../realtime/reads";
+import { createAsyncRead, runOptimistic } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { hasOpenDialog } from "../ui/client";
 import { definePanel } from "../ui/feedback";
@@ -82,6 +82,7 @@ function ProjectBoardEmpty() {
 
 export function ProjectBoard() {
   const s = useDesktopShell();
+  const [epicRunBusyID, setEpicRunBusyID] = createSignal<string | null>(null);
   const archiveTab = () => s.store.boardArchiveTab;
   const trashQuery = createAsyncRead({
     scope: () => {
@@ -104,7 +105,8 @@ export function ProjectBoard() {
       return (
         target === "implementation" &&
         s.permissions.canDevelopProject() &&
-        s.board.changeFor(tk.id)?.state !== "delivering"
+        s.board.changeFor(tk.id)?.state !== "delivering" &&
+        s.board.changeFor(tk.id)?.state !== "queued"
       );
     if (s.changes().some((c) => c.id === tk.id)) return false;
     if (target === "ideas") return from === "requirements" && tk.state === "ready";
@@ -134,19 +136,23 @@ export function ProjectBoard() {
     s.nav.selectTicket(tk.id);
   };
   const startSpecBuild = async (tk: Ticket) => {
-    if (!(await rpc.getTicketDetail(tk.id)).requirement) {
-      s.nav.selectTicket(tk.id);
-      return void s.setStore((st) => {
-        st.islandNotification = {
-          id: `spec-incomplete:${tk.id}:${Date.now()}`,
-          badge: ticketReference(tk.id),
-          title: t("tickets.incompleteRequirementsReason"),
-          tone: "info",
-        };
-      });
+    try {
+      await rpc.implementTicket({ id: tk.id });
+    } catch (err) {
+      const msg = plainErrorMessage(err instanceof Error ? err.message : String(err));
+      if (msg.includes("specification")) {
+        s.nav.selectTicket(tk.id);
+        return void s.setStore((st) => {
+          st.islandNotification = {
+            id: `spec-incomplete:${tk.id}:${Date.now()}`,
+            badge: ticketReference(tk.id),
+            title: t("tickets.incompleteRequirementsReason"),
+            tone: "info",
+          };
+        });
+      }
+      throw err;
     }
-    await rpc.implementTicket({ id: tk.id });
-    await withViewTransition(() => s.planning.boardQuery.reload());
   };
   const moveToStage = async (tk: Ticket, target: BoardStage) => {
     const projectId = s.selectedProjectID();
@@ -160,7 +166,6 @@ export function ProjectBoard() {
         ticketId: tk.id,
         state: target === "ideas" ? "inbox" : "ready",
       });
-      await withViewTransition(() => s.planning.boardQuery.reload());
     } catch (err) {
       notify.error(plainErrorMessage(err instanceof Error ? err.message : String(err)));
     }
@@ -180,8 +185,10 @@ export function ProjectBoard() {
     if (!canPublishTicket(tk)) return;
     void withViewTransition(() => s.commands.ticket.approveDelivery(tk.id));
   };
-  const canTrashTicket = (tk: Ticket): boolean =>
-    Boolean(!s.pending() && !tk.trashedAt && s.board.changeFor(tk.id)?.state !== "delivering");
+  const canTrashTicket = (tk: Ticket): boolean => {
+    const st = s.board.changeFor(tk.id)?.state;
+    return Boolean(!s.pending() && !tk.trashedAt && st !== "delivering" && st !== "queued");
+  };
   const trashTicketFromBoard = async (tk: Ticket) => {
     if (!canTrashTicket(tk)) return;
     try {
@@ -217,6 +224,32 @@ export function ProjectBoard() {
     return true;
   };
 
+  const toggleEpicRun = async (epic: Epic, action: "start" | "pause") => {
+    const projectId = s.selectedProjectID();
+    if (!projectId || epicRunBusyID() === epic.id) return;
+    setEpicRunBusyID(epic.id);
+    const nextRunState = action === "start" ? ("running" as const) : ("paused" as const);
+    const patchEpics = (
+      cur: NonNullable<ReturnType<typeof s.planning.boardQuery.data>>,
+      runState: typeof nextRunState,
+    ) => ({
+      ...cur,
+      epics: cur.epics.map((e) => (e.id === epic.id ? { ...e, runState } : e)),
+    });
+    try {
+      await runOptimistic(
+        s.planning.boardQuery,
+        (cur) => patchEpics(cur, nextRunState),
+        () => rpc.setEpicRun({ projectId, epicId: epic.id, action }),
+        (cur, res) => patchEpics(cur, res.runState === "running" ? "running" : "paused"),
+      );
+    } catch (err) {
+      notify.error(plainErrorMessage(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setEpicRunBusyID((prev) => (prev === epic.id ? null : prev));
+    }
+  };
+
   const boardHasMore = () =>
     archiveTab() === "completed"
       ? (s.planning.history()?.length ?? 0) > s.planning.historyLimit()
@@ -250,7 +283,7 @@ export function ProjectBoard() {
           <div class="home-history-bar-wrap mx-auto flex w-[min(1240px,100%)] flex-wrap items-center justify-between gap-2 px-6 pt-3 max-[760px]:px-3">
             <button
               type="button"
-              class="home-history-return glass-chrome inline-flex h-7 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 text-xs font-medium text-ink-muted shadow-control transition-[color,background-color] duration-[var(--duration-fast)] ease-standard hover:text-ink [&_svg]:size-3.5"
+              class="home-history-return glass-chrome inline-flex h-7 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 text-xs font-medium text-ink-muted shadow-control transition-[color,background-color,scale] duration-[var(--duration-fast)] ease-[var(--ease-spatial)] hover:text-ink active:scale-[var(--glass-press-scale)] [&_svg]:size-3.5"
               onClick={() =>
                 s.setStore((st) => {
                   st.boardArchiveTab = "closed";
@@ -268,14 +301,14 @@ export function ProjectBoard() {
                 type="button"
                 aria-current={archiveTab() === "completed" ? "page" : undefined}
                 data-active={archiveTab() === "completed" ? "true" : "false"}
-                class="inline-flex h-6 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-3"
+                class="home-history-tab inline-flex h-6 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-[background-color,color,box-shadow,scale] duration-[var(--duration-fast)] ease-[var(--ease-spatial)] hover:text-ink active:scale-[var(--glass-press-scale)] data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-3"
                 onClick={() =>
                   s.setStore((st) => {
                     st.boardArchiveTab = "completed";
                   })
                 }
               >
-                <Icon name="check" />
+                <Icon name="check" weight={archiveTab() === "completed" ? "duotone" : "regular"} />
                 <span>{t("tickets.boardArchive")}</span>
                 <span class="font-mono text-[11px] tabular-nums text-ink-muted">
                   {s.board.historyTickets().length}
@@ -285,14 +318,14 @@ export function ProjectBoard() {
                 type="button"
                 aria-current={archiveTab() === "trash" ? "page" : undefined}
                 data-active={archiveTab() === "trash" ? "true" : "false"}
-                class="inline-flex h-6 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-3"
+                class="home-history-tab inline-flex h-6 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-[background-color,color,box-shadow,scale] duration-[var(--duration-fast)] ease-[var(--ease-spatial)] hover:text-ink active:scale-[var(--glass-press-scale)] data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-3"
                 onClick={() =>
                   s.setStore((st) => {
                     st.boardArchiveTab = "trash";
                   })
                 }
               >
-                <Icon name="trash" />
+                <Icon name="trash" weight={archiveTab() === "trash" ? "duotone" : "regular"} />
                 <span>{t("common.trash")}</span>
               </button>
             </nav>
@@ -361,6 +394,9 @@ export function ProjectBoard() {
               epicID={s.planning.selectedEpicID()}
               onEpic={s.planning.setSelectedEpicID}
               onSaveEpic={saveEpic}
+              canRunEpic={s.permissions.canDevelopProject()}
+              epicRunPending={epicRunBusyID() !== null}
+              onToggleEpicRun={toggleEpicRun}
               ticketsIncomplete={
                 s.planning.boardQuery.loading() ||
                 (s.planning.tickets()?.length ?? 0) > s.planning.ticketLimit() ||

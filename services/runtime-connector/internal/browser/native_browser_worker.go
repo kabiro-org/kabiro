@@ -6,15 +6,12 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,13 +25,9 @@ import (
 const (
 	browserProxyAddr           = "127.0.0.1:3128"
 	agentBrowserBinary         = "/usr/local/bin/agent-browser"
-	browserRecordingFile       = "kabiro-review.webm"
-	browserRecordingLimit      = 96 << 20
-	recordingFPS               = 15
 	defaultViewportWidth       = 1280
 	defaultViewportHeight      = 720
 	nativeBrowserOperationPath = "/operation"
-	nativeBrowserRecordingPath = "/recording"
 	commonChromeFlags          = "--no-sandbox,--disable-dev-shm-usage,--disable-gpu,--window-size=1280,720,--renderer-process-limit=2,--disable-quic,--disable-background-networking,--disable-sync,--disable-extensions,--disable-default-apps,--disable-component-update,--disable-breakpad,--no-first-run,--no-default-browser-check,--mute-audio,--disk-cache-size=16777216,--media-cache-size=16777216,--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AudioServiceOutOfProcess"
 )
 
@@ -122,26 +115,22 @@ func RunNativeBrowserGateway(ctx context.Context) error {
 }
 
 type nativeBrowserWorker struct {
-	assignment                     protocol.Assignment
-	scope                          RuntimeRequest
-	token                          string
-	upstream                       *browserAppUpstream
-	ctx                            context.Context
-	cancel                         context.CancelFunc
-	mu                             sync.Mutex
-	input                          io.WriteCloser
-	responses                      chan browserMCPReply
-	process                        *exec.Cmd
-	wait                           chan struct{}
-	sequence                       int
-	pageOpened                     bool
-	app, pagePath                  string
-	viewportWidth, viewportHeight  int
-	closed                         atomic.Bool
-	recordingStarted, recordingEnd time.Time
-	recordingBytes                 atomic.Int64
-	recordingDir                   string
-	proxyStop                      func()
+	assignment    protocol.Assignment
+	scope         RuntimeRequest
+	token         string
+	upstream      *browserAppUpstream
+	ctx           context.Context
+	cancel        context.CancelFunc
+	mu            sync.Mutex
+	input         io.WriteCloser
+	responses     chan browserMCPReply
+	process       *exec.Cmd
+	wait          chan struct{}
+	sequence      int
+	pageOpened    bool
+	app, pagePath string
+	closed        atomic.Bool
+	proxyStop     func()
 }
 
 func newNativeBrowserWorker(ctx context.Context, assignment protocol.Assignment, scope RuntimeRequest) *nativeBrowserWorker {
@@ -168,10 +157,6 @@ func (w *nativeBrowserWorker) ServeHTTP(rw http.ResponseWriter, r *http.Request)
 		http.Error(rw, "native Browser scope is not admitted", http.StatusForbidden)
 		return
 	}
-	if r.Method == http.MethodGet && r.URL.Path == nativeBrowserRecordingPath {
-		w.serveRecording(rw, r)
-		return
-	}
 	if r.Method != http.MethodPost || r.URL.Path != nativeBrowserOperationPath {
 		http.Error(rw, "native Browser scope is not admitted", http.StatusForbidden)
 		return
@@ -183,21 +168,6 @@ func (w *nativeBrowserWorker) ServeHTTP(rw http.ResponseWriter, r *http.Request)
 	}
 	rw.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(rw).Encode(w.handle(r.Context(), op))
-}
-
-func (w *nativeBrowserWorker) recordingPath() string {
-	if w.recordingDir != "" {
-		return filepath.Join(w.recordingDir, browserRecordingFile)
-	}
-	return filepath.Join("/tmp", browserRecordingFile)
-}
-
-func (w *nativeBrowserWorker) activeRecordingPosMS() *int64 {
-	if w.recordingStarted.IsZero() || !w.recordingEnd.IsZero() {
-		return nil
-	}
-	ms := max(int64(0), time.Since(w.recordingStarted).Milliseconds())
-	return &ms
 }
 
 func (w *nativeBrowserWorker) abort() { w.cancel(); go func() { _ = w.close() }() }
@@ -230,8 +200,6 @@ func (w *nativeBrowserWorker) handle(ctx context.Context, msg protocol.Message) 
 		switch msg.Action {
 		case "browser-call":
 			resp.Data, err = w.call(scope)
-		case "browser-recording-start", "browser-recording-finish":
-			resp.Data, err = w.runRecordingOperation(msg.Action)
 		default:
 			err = errors.New("unsupported browser operation")
 		}
@@ -304,18 +272,6 @@ func (w *nativeBrowserWorker) start() error {
 	return nil
 }
 
-func (w *nativeBrowserWorker) captureElementRegion(ctx context.Context, selector string) *browserRegion {
-	raw, err := w.rpc(ctx, "tools/call", map[string]any{"name": "agent_browser_get_box", "arguments": map[string]any{"selector": selector}})
-	if err != nil {
-		return nil
-	}
-	vw, vh := w.viewportWidth, w.viewportHeight
-	if vw <= 0 || vh <= 0 {
-		vw, vh = defaultViewportWidth, defaultViewportHeight
-	}
-	return normalizeElementRegion(raw, vw, vh)
-}
-
 func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -344,11 +300,6 @@ func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	startPos := w.activeRecordingPosMS()
-	var region *browserRegion
-	if startPos != nil && dispatch.Selector != "" && scope.Call.Name == "browser_click" {
-		region = w.captureElementRegion(bounded, dispatch.Selector)
-	}
 	raw, err := w.rpc(bounded, "tools/call", map[string]any{"name": dispatch.Name, "arguments": dispatch.Arguments})
 	if err != nil {
 		w.abort()
@@ -370,96 +321,21 @@ func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 		encoded, err := json.Marshal(result)
 		return string(encoded), err
 	}
-	if startPos != nil && dispatch.Selector != "" && scope.Call.Name == "browser_fill" {
-		region = w.captureElementRegion(bounded, dispatch.Selector)
-	}
 	if scope.Call.Name == "browser_open" {
 		if !w.pageOpened {
 			_, _ = w.rpc(bounded, "tools/call", map[string]any{
 				"name":      "agent_browser_set_viewport",
 				"arguments": map[string]any{"width": defaultViewportWidth, "height": defaultViewportHeight},
 			})
-			w.viewportWidth, w.viewportHeight = defaultViewportWidth, defaultViewportHeight
 		}
 		w.pageOpened, w.app, w.pagePath = true, dispatch.App, dispatch.PagePath
-	}
-	if scope.Call.Name == "browser_resize" && dispatch.Width > 0 && dispatch.Height > 0 {
-		w.viewportWidth, w.viewportHeight = dispatch.Width, dispatch.Height
 	}
 	if page := browserObservedPage(raw, w.app); page != "" {
 		w.pagePath = page
 	}
-	result.Page, result.RecordingTimeMS, result.Region = w.pagePath, startPos, region
-	if result.RecordingTimeMS == nil {
-		result.RecordingTimeMS = w.activeRecordingPosMS()
-	}
+	result.Page = w.pagePath
 	encoded, err := json.Marshal(result)
 	return string(encoded), err
-}
-
-func (w *nativeBrowserWorker) runRecordingOperation(action string) (string, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed.Load() || w.ctx.Err() != nil || w.process == nil || !w.pageOpened {
-		return "", errors.New("recording browser is unavailable")
-	}
-	recPath := w.recordingPath()
-	callRecord := func(timeout time.Duration, name string, args map[string]any) error {
-		bounded, end := context.WithTimeout(w.ctx, timeout)
-		raw, err := w.rpc(bounded, "tools/call", map[string]any{"name": name, "arguments": args})
-		end()
-		var reply struct{ IsError bool }
-		if err != nil || (json.Unmarshal(raw, &reply) == nil && reply.IsError) {
-			return fmt.Errorf("%s failed", name)
-		}
-		return nil
-	}
-	switch action {
-	case "browser-recording-start":
-		if w.recordingStarted.IsZero() {
-			if err := callRecord(procutil.BrowserCallTimeout, "agent_browser_record_start", map[string]any{"path": recPath, "fps": recordingFPS, "cursor": true}); err != nil {
-				return "", err
-			}
-			w.recordingStarted = time.Now()
-		}
-		data, _ := json.Marshal(map[string]any{"startedAt": w.recordingStarted})
-		return string(data), nil
-	case "browser-recording-finish":
-		if w.recordingStarted.IsZero() {
-			return "", errors.New("recording was not started")
-		}
-		if w.recordingEnd.IsZero() {
-			if err := callRecord(procutil.BrowserOpenTimeout, "agent_browser_record_stop", map[string]any{}); err != nil {
-				return "", err
-			}
-			w.recordingEnd = time.Now()
-		}
-		info, err := os.Stat(recPath)
-		if err != nil || info.Size() <= 0 || info.Size() > browserRecordingLimit {
-			return "", errors.New("recording file exceeds its bound or is unavailable")
-		}
-		w.recordingBytes.Store(info.Size())
-		data, _ := json.Marshal(map[string]any{"bytes": info.Size(), "durationMs": max(int64(1), w.recordingEnd.Sub(w.recordingStarted).Milliseconds())})
-		return string(data), nil
-	}
-	return "", errors.New("unsupported recording action")
-}
-
-func (w *nativeBrowserWorker) serveRecording(resp http.ResponseWriter, _ *http.Request) {
-	size := w.recordingBytes.Load()
-	if w.closed.Load() || w.ctx.Err() != nil || size <= 0 {
-		http.Error(resp, "recording is unavailable", http.StatusNotFound)
-		return
-	}
-	file, err := os.Open(w.recordingPath())
-	if err != nil {
-		http.Error(resp, "recording is unavailable", http.StatusNotFound)
-		return
-	}
-	defer file.Close()
-	resp.Header().Set("Content-Type", "video/webm")
-	resp.Header().Set("Content-Length", strconv.FormatInt(size, 10))
-	_, _ = io.CopyN(resp, file, size)
 }
 
 func (w *nativeBrowserWorker) close() error {

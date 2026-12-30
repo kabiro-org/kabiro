@@ -1,7 +1,9 @@
-import { and, eq, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
-import { notifyChangeById } from "#db/invalidation";
+import { upsertInboxItemsIn } from "#db/inbox";
+import { notifyChangeById, notifyUserInboxInvalidation } from "#db/invalidation";
 import { ticket as T, verification as V, workspace } from "#db/schema";
+import { verificationRepairInstructions } from "#domain/agent-execution";
 import type { ForgeRepository } from "#forge/contracts";
 import { isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
@@ -14,12 +16,15 @@ import {
   activeDeliveryWhere,
   bounded,
   type Database,
+  type DeliveryIntegration,
   type DeliveryState,
   type ForgeClient,
   failureMessage,
+  loadDeliveryState,
   notifyTicketAndChange,
   patchTicket,
   preDeliveryWhere,
+  promptAutomaticRepair,
   type RuntimeController,
 } from "./state";
 import { stopVerificationResources, verificationWorkflowPath } from "./verification";
@@ -47,47 +52,28 @@ export async function ensurePullRequest(db: DbExecutor, forge: ForgeClient, stat
   return { repository, pullRequest };
 }
 
-type DeliveryDependencies = {
+export type DeliveryDependencies = {
   database: Database;
   runtime: Pick<RuntimeController, "ensureStaging" | "pause" | "stop">;
   forge: ForgeClient;
+  agent: Pick<AgentController, "prompt">;
   retireBranch: (id: string) => Promise<void>;
+  onDelivered?:
+    | ((projectID: string, ticketID: string, userID: string) => Promise<void>)
+    | undefined;
 };
 
-export async function deliverApprovedTicket(
-  deps: DeliveryDependencies,
+export async function enqueueApprovedTicket(
+  db: Database["db"],
   state: DeliveryState,
-  verified: {
-    repository: ForgeRepository;
-    pullRequest: NonNullable<Awaited<ReturnType<ForgeClient["getPullRequest"]>>>;
-    baseHeadSha: string;
-  },
   userID: string,
-) {
+  options?: { autoQueued?: boolean | undefined },
+): Promise<boolean> {
   const { commitSHA, baseSHA } = state;
   if (!commitSHA || !baseSHA)
     throw new CommandError("conflict", "Current commit is not eligible for delivery");
-  const db = deps.database.db;
-
-  await db.transaction(async (tx) => {
-    const [busy] = await tx
-      .select({ id: T.id })
-      .from(T)
-      .where(
-        and(
-          eq(T.projectId, state.projectID),
-          isNotNull(T.deliveryApproval),
-          isNull(T.mergeSha),
-          ne(T.id, state.id),
-        ),
-      )
-      .limit(1);
-    if (busy)
-      throw new CommandError(
-        "conflict",
-        "Another Change is currently delivering. Wait for its merge to finish before approving.",
-      );
-    const ok = await patchTicket(
+  const ok = await db.transaction(async (tx) => {
+    const patched = await patchTicket(
       tx,
       and(
         eq(T.id, state.id),
@@ -95,6 +81,9 @@ export async function deliverApprovedTicket(
         isNull(T.codingAdmission),
         eq(T.headSha, commitSHA),
         eq(T.baseSha, baseSHA),
+        // Enforce zero unresolved Artifact Feedback atomically at queue admission.
+        query`NOT EXISTS (SELECT 1 FROM kabiro.review_feedback rf WHERE rf.ticket_id=${T.id} AND rf.state<>'resolved')`,
+        ...(options?.autoQueued ? [eq(T.humanReviewRequired, false)] : []),
       ),
       {
         deliveryApproval: {
@@ -102,20 +91,125 @@ export async function deliverApprovedTicket(
           baseSha: baseSHA,
           approvedBy: userID,
           approvedAt: new Date().toISOString(),
+          ...(options?.autoQueued ? { autoQueued: true } : {}),
         },
+        deliveryQueuedAt: query`now()`,
+        // Explicit human approval satisfies the post-repair review requirement.
+        ...(!options?.autoQueued ? { humanReviewRequired: false } : {}),
         deliveryError: null,
         version: query`${T.version} + 1`,
       },
       state.id,
     );
-    if (!ok)
-      throw new CommandError(
-        "conflict",
-        "Wait for the current implementation to finish before delivery.",
-      );
+    if (!patched) return false;
+    await notifyTicketAndChange(tx, state.projectID, state.id);
+    return true;
   });
+  if (!ok && !options?.autoQueued)
+    throw new CommandError(
+      "conflict",
+      "Wait for the current implementation and open review threads before delivery.",
+    );
+  return ok;
+}
 
-  await completeApprovedDelivery(deps, state, verified, userID);
+export async function dequeueDeliveryTicket(
+  db: Database["db"],
+  ticketID: string,
+  userID: string,
+): Promise<string> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({
+        id: T.id,
+        projectID: T.projectId,
+        mergeSha: T.mergeSha,
+        deliveryApproval: T.deliveryApproval,
+      })
+      .from(T)
+      .where(eq(T.id, ticketID));
+    if (!row) throw new CommandError("not-found", "Change not found");
+    await projectDevelopmentAuthorityIn(tx, userID, row.projectID);
+    if (row.mergeSha) throw new CommandError("conflict", "Change has already been delivered");
+    if (!row.deliveryApproval) return row.projectID;
+    await patchTicket(
+      tx,
+      and(eq(T.id, ticketID), isNull(T.mergeSha)),
+      {
+        deliveryApproval: null,
+        deliveryQueuedAt: null,
+        version: query`${T.version} + 1`,
+      },
+      ticketID,
+    );
+    await notifyTicketAndChange(tx, row.projectID, ticketID);
+    return row.projectID;
+  });
+}
+
+async function loadProjectQueueHead(db: DbExecutor, projectID: string): Promise<string | null> {
+  const [head] = await db
+    .select({ id: T.id })
+    .from(T)
+    .where(
+      and(
+        eq(T.projectId, projectID),
+        isNotNull(T.deliveryApproval),
+        isNull(T.mergeSha),
+        isNull(T.trashedAt),
+        ne(T.state, "cancelled"),
+      ),
+    )
+    .orderBy(asc(T.deliveryQueuedAt), asc(T.createdAt), asc(T.id))
+    .limit(1);
+  return head?.id ?? null;
+}
+
+async function notifyQueueEviction(db: Database["db"], state: DeliveryState, reason: string) {
+  const recipientIDs = [
+    ...new Set([state.deliveryApproval?.approvedBy, state.userID].filter(Boolean)),
+  ] as string[];
+  if (!recipientIDs.length) return;
+  await db.transaction(async (tx) => {
+    await upsertInboxItemsIn(tx, {
+      userIds: recipientIDs,
+      itemKey: `merge-queue-evicted:${state.id}`,
+      kind: "review",
+      eventId: crypto.randomUUID(),
+      projectId: state.projectID,
+      ticketId: state.id,
+      title: "Removed from Merge Queue — review needed after repair",
+      preview: bounded(`${state.title}: ${reason}`, 240),
+      target: "review",
+      targetId: state.id,
+      needsAction: true,
+    });
+    for (const uid of recipientIDs) await notifyUserInboxInvalidation(tx, uid);
+  });
+}
+
+async function evictQueuedTicket(
+  db: Database["db"],
+  state: DeliveryState,
+  reason: string,
+  options?: { requireHumanReview?: boolean | undefined },
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await patchTicket(
+      tx,
+      and(eq(T.id, state.id), isNull(T.mergeSha)),
+      {
+        deliveryApproval: null,
+        deliveryQueuedAt: null,
+        deliveryError: bounded(reason, 2_000),
+        ...(options?.requireHumanReview ? { humanReviewRequired: true } : {}),
+        version: query`${T.version} + 1`,
+      },
+      state.id,
+    );
+    await notifyTicketAndChange(tx, state.projectID, state.id);
+  });
+  await notifyQueueEviction(db, state, reason).catch(reportFailure("Merge Queue eviction notice"));
 }
 
 async function completeApprovedDelivery(
@@ -158,7 +252,12 @@ async function completeApprovedDelivery(
     await patchTicket(
       db,
       and(eq(T.id, state.id), eq(query<string>`${T.deliveryApproval}->>'commitSha'`, commitSHA)),
-      { deliveryApproval: null, deliveryError: msg, version: query`${T.version} + 1` },
+      {
+        deliveryApproval: null,
+        deliveryQueuedAt: null,
+        deliveryError: msg,
+        version: query`${T.version} + 1`,
+      },
       state.id,
     );
     throw new CommandError("conflict", msg);
@@ -175,17 +274,20 @@ async function finishDeliveredTicket(
 ) {
   const db = deps.database.db;
   const repository = forgeRepositoryFromURL(state.repositoryURL);
-  await db.transaction(async (tx) => {
-    await tx
+  const finalized = await db.transaction(async (tx) => {
+    const patch = {
+      mergeSha: mergedHeadSha,
+      deliveryQueuedAt: null,
+      humanReviewRequired: false,
+      deliveryError: null,
+      deliveredAt: query`now()`,
+      state: "done" as const,
+      version: query`${T.version} + 1`,
+      updatedAt: query`now()`,
+    };
+    let [updated] = await tx
       .update(T)
-      .set({
-        mergeSha: mergedHeadSha,
-        deliveryError: null,
-        deliveredAt: query`now()`,
-        state: "done",
-        version: query`${T.version} + 1`,
-        updatedAt: query`now()`,
-      })
+      .set(patch)
       .where(
         and(
           eq(T.id, state.id),
@@ -194,9 +296,21 @@ async function finishDeliveredTicket(
           isNull(T.mergeSha),
           eq(T.headSha, state.commitSHA ?? ""),
         ),
-      );
+      )
+      .returning({ id: T.id });
+    if (!updated) {
+      // Forgejo already committed the merge on main; reconcile DB truth safely even if approval changed.
+      [updated] = await tx
+        .update(T)
+        .set(patch)
+        .where(and(eq(T.id, state.id), isNull(T.mergeSha), eq(T.headSha, state.commitSHA ?? "")))
+        .returning({ id: T.id });
+    }
+    if (!updated) return false;
     await notifyTicketAndChange(tx, state.projectID, state.id, true);
+    return true;
   });
+  if (!finalized) return;
 
   const verRows = await db
     .select({
@@ -227,44 +341,197 @@ async function finishDeliveredTicket(
             .catch(reportFailure("Delivery staging refresh")),
         ]
       : []),
+    ...(deps.onDelivered
+      ? [
+          deps
+            .onDelivered(state.projectID, state.id, userID)
+            .catch(reportFailure("Post-delivery wave progression")),
+        ]
+      : []),
   ]);
+}
+
+export type QueueStepResult = "empty" | "merged" | "evicted" | "watch";
+
+async function promptRepairAfterQueueEviction(
+  deps: DeliveryDependencies,
+  state: DeliveryState,
+  ver: Omit<NonNullable<DeliveryState["verification"]>, "reviewScenarios">,
+) {
+  if (ver.failure?.kind !== "check-failed") return;
+  try {
+    await promptAutomaticRepair(deps.database.db, deps.agent, {
+      ticketID: state.id,
+      verificationID: ver.id,
+      userID: state.userID,
+      commandID: ver.id,
+      promptText: verificationRepairInstructions({
+        verificationId: ver.id,
+        commit: ver.commitSHA,
+        runURL: ver.run?.url ?? "",
+        diagnosis: ver.failure,
+      }),
+      column: "repairPromptedAt",
+      limitError:
+        "Automatic repair paused after three failed Verifications. Review the failures and resume Build manually.",
+    });
+  } catch (cause) {
+    // Bounded repair limit exhaustion or prompt error must never stall subsequent queue entries.
+    reportFailure("Post-eviction check repair skipped", { changeId: state.id })(cause);
+  }
+}
+
+type QueueHelpers = {
+  integration?: DeliveryIntegration | undefined;
+  ensureChecks: (
+    state: DeliveryState,
+    repo: ForgeRepository,
+    pr: NonNullable<DeliveryState["pullRequest"]>,
+    options?: { promptRepair?: boolean | undefined },
+  ) => Promise<{
+    row: Omit<NonNullable<DeliveryState["verification"]>, "reviewScenarios">;
+    promptedRepair: boolean;
+  } | null>;
+  cancelStaleChecks: (
+    ticketID: string,
+    repo: ForgeRepository,
+    keepCommitSHA: string | null,
+  ) => Promise<void>;
+};
+
+async function integrateStaleQueueHead(
+  deps: DeliveryDependencies,
+  state: DeliveryState,
+  repository: ForgeRepository,
+  baseHeadSha: string,
+  helpers: QueueHelpers,
+): Promise<QueueStepResult> {
+  const db = deps.database.db;
+  if (!helpers.integration) {
+    await evictQueuedTicket(
+      db,
+      state,
+      "Default branch moved ahead and automatic integration is unavailable.",
+    );
+    return "evicted";
+  }
+  const res = await helpers.integration.reconcile(state.id, baseHeadSha, { allowQueued: true });
+  if (res.outcome === "conflict") {
+    await notifyQueueEviction(
+      db,
+      state,
+      "Merge conflict while advancing in Merge Queue. Automatic repair started.",
+    ).catch(reportFailure("Merge Queue conflict notice"));
+    return "evicted";
+  }
+  if (res.outcome === "failed") {
+    await evictQueuedTicket(db, state, res.message);
+    return "evicted";
+  }
+  if (res.outcome === "busy") return "watch";
+  const updated = await loadDeliveryState(db, state.id, deps.forge);
+  if (!updated?.commitSHA) return "watch";
+  await helpers.cancelStaleChecks(updated.id, repository, updated.commitSHA);
+  const pull = await ensurePullRequest(db, deps.forge, updated);
+  await helpers.ensureChecks(updated, pull.repository, pull.pullRequest, { promptRepair: false });
+  return "watch";
+}
+
+export async function advanceQueueHead(
+  deps: DeliveryDependencies,
+  projectID: string,
+  helpers: QueueHelpers,
+): Promise<{ result: QueueStepResult; headTicketID: string | null }> {
+  const db = deps.database.db;
+  const headID = await loadProjectQueueHead(db, projectID);
+  if (!headID) return { result: "empty", headTicketID: null };
+  const state = await loadDeliveryState(db, headID, deps.forge);
+  const approval = state?.deliveryApproval;
+  if (!state || !approval || !state.commitSHA || !state.baseSHA)
+    return { result: "empty", headTicketID: headID };
+
+  const repository = forgeRepositoryFromURL(state.repositoryURL);
+  const base = await deps.forge.getDefaultBranch(repository);
+
+  // Case 1: Already merged on default branch.
+  if (
+    (state.pullRequest?.merged && state.pullRequest.headSha === state.commitSHA) ||
+    base.headSha === state.commitSHA ||
+    (await deps.forge.containsCommit(repository, state.defaultBranch, state.commitSHA))
+  ) {
+    await finishDeliveredTicket(deps, state, state.commitSHA, approval.approvedBy);
+    return { result: "merged", headTicketID: headID };
+  }
+
+  // Guard: never merge a Change with unresolved Artifact Feedback.
+  if (state.openReviewThreads > 0) {
+    await evictQueuedTicket(db, state, "Resolve the open review Threads before Delivery.");
+    return { result: "evicted", headTicketID: headID };
+  }
+
+  // Case 2: Main moved ahead — automatically integrate onto current main (conflict-free preserves approval).
+  if (base.headSha !== state.baseSHA) {
+    const result = await integrateStaleQueueHead(deps, state, repository, base.headSha, helpers);
+    return { result, headTicketID: headID };
+  }
+
+  // Case 3: Head is on current main — ensure PR matches head commit.
+  const pull = await ensurePullRequest(db, deps.forge, state);
+  if (pull.pullRequest.headSha !== state.commitSHA)
+    return { result: "watch", headTicketID: headID };
+
+  // When already verified on this exact base at approval time (not re-integrated in queue), merge directly
+  // so BFF crash recovery never stalls if Forgejo Actions API is temporarily unavailable.
+  if (!approval.needsReverify) {
+    await completeApprovedDelivery(
+      deps,
+      state,
+      { repository, pullRequest: pull.pullRequest, baseHeadSha: base.headSha },
+      approval.approvedBy,
+    );
+    return { result: "merged", headTicketID: headID };
+  }
+
+  // Case 4: Re-integrated head in Merge Queue — require fresh CI-only Verification before merging.
+  const currentVer =
+    state.verification?.commitSHA === state.commitSHA && state.verification.state === "succeeded"
+      ? state.verification
+      : (
+          await helpers.ensureChecks(state, pull.repository, pull.pullRequest, {
+            promptRepair: false,
+          })
+        )?.row;
+
+  if (currentVer?.state === "succeeded" && currentVer.commitSHA === state.commitSHA) {
+    await completeApprovedDelivery(
+      deps,
+      state,
+      { repository, pullRequest: pull.pullRequest, baseHeadSha: base.headSha },
+      approval.approvedBy,
+    );
+    return { result: "merged", headTicketID: headID };
+  }
+
+  // Case 5: Post-integration Verification failed -> evict atomically FIRST so #2 advances, then bounded 1x repair.
+  if (currentVer?.state === "failed" || currentVer?.executionError) {
+    await evictQueuedTicket(
+      db,
+      state,
+      currentVer.executionError ??
+        currentVer.summary ??
+        "Verification failed after integrating current main in Merge Queue.",
+      { requireHumanReview: true },
+    );
+    await promptRepairAfterQueueEviction(deps, state, currentVer);
+    return { result: "evicted", headTicketID: headID };
+  }
+
+  return { result: "watch", headTicketID: headID };
 }
 
 export type RetryDeliveryStep =
   | { kind: "bootstrap"; verificationID: string }
   | { kind: "review"; previousReviewID: string; agent: AgentController };
-
-export async function recoverApprovedDelivery(deps: DeliveryDependencies, state: DeliveryState) {
-  const approval = state.deliveryApproval;
-  if (
-    !state.commitSHA ||
-    !approval ||
-    approval.commitSha !== state.commitSHA ||
-    approval.baseSha !== state.baseSHA
-  )
-    return false;
-  const repository = forgeRepositoryFromURL(state.repositoryURL);
-  const pull = state.pullRequest;
-  if (
-    (pull?.merged && pull.headSha === state.commitSHA) ||
-    (await deps.forge.containsCommit(repository, state.defaultBranch, state.commitSHA))
-  ) {
-    await finishDeliveredTicket(deps, state, state.commitSHA, approval.approvedBy);
-    return true;
-  }
-  if (pull?.headSha !== state.commitSHA) return false;
-  await completeApprovedDelivery(
-    deps,
-    state,
-    {
-      repository,
-      pullRequest: pull,
-      baseHeadSha: (await deps.forge.getDefaultBranch(repository)).headSha,
-    },
-    approval.approvedBy,
-  );
-  return true;
-}
 
 export async function retryDeliveryStep(
   database: Database,

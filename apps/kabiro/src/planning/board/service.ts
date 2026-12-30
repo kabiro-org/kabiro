@@ -52,6 +52,7 @@ const epicFields = cols(epic, [
   "parentId",
   "title",
   "description",
+  "runState",
   "createdBy",
   "createdAt",
   "updatedAt",
@@ -501,12 +502,16 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
         return withMs(updated);
       }),
 
-    addTicketDependency: (userID: string, args: z.input<typeof ticketDependencyInput>) =>
-      withProjectTx(userID, args.projectId, async (tx) => {
+    addTicketDependency: (
+      userID: string,
+      args: z.input<typeof ticketDependencyInput>,
+      tx?: DbExecutor,
+    ) => {
+      const run = async (dbTx: DbExecutor) => {
         const [owner, target, deps] = await Promise.all([
-          loadTicketMeta(tx, args.ticketId, args.projectId),
-          loadTicketMeta(tx, args.prerequisiteId, args.projectId),
-          tx
+          loadTicketMeta(dbTx, args.ticketId, args.projectId),
+          loadTicketMeta(dbTx, args.prerequisiteId, args.projectId),
+          dbTx
             .select({
               ticketId: ticketDependency.ticketId,
               prerequisiteId: ticketDependency.prerequisiteId,
@@ -515,24 +520,32 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
             .where(eq(ticketDependency.projectId, args.projectId)),
         ]);
         assertValidDependencyLink(owner, target, deps, args.ticketId, args.prerequisiteId);
-        const [inserted] = await tx
+        const [inserted] = await dbTx
           .insert(ticketDependency)
           .values({ ...args, createdBy: userID })
           .returning(dependencyFields);
         if (!inserted) throw new CommandError("conflict", "Dependency creation failed");
-        await notifyTicketIn(tx, args.projectId, args.ticketId);
+        await notifyTicketIn(dbTx, args.projectId, args.ticketId);
         return {
           dependency: { ...inserted, createdAt: inserted.createdAt.getTime() },
         };
-      }),
+      };
+      return tx
+        ? projectAuthorityIn(tx, userID, args.projectId).then(() => run(tx))
+        : withProjectTx(userID, args.projectId, run);
+    },
 
-    removeTicketDependency: (userID: string, args: z.input<typeof ticketDependencyInput>) =>
-      withProjectTx(userID, args.projectId, async (tx) => {
-        const owner = await loadTicketMeta(tx, args.ticketId, args.projectId);
+    removeTicketDependency: (
+      userID: string,
+      args: z.input<typeof ticketDependencyInput>,
+      tx?: DbExecutor,
+    ) => {
+      const run = async (dbTx: DbExecutor) => {
+        const owner = await loadTicketMeta(dbTx, args.ticketId, args.projectId);
         if (!owner) throw new CommandError("not-found", "Ticket not found");
         if (owner.trashedAt)
           throw new CommandError("conflict", "Restore the Ticket before editing");
-        const removed = await tx
+        const removed = await dbTx
           .delete(ticketDependency)
           .where(
             and(
@@ -544,12 +557,16 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
           .returning({ ticketId: ticketDependency.ticketId });
         if (removed.length !== 1)
           throw new CommandError("not-found", "Prerequisite Ticket not found");
-        await notifyTicketIn(tx, args.projectId, args.ticketId);
+        await notifyTicketIn(dbTx, args.projectId, args.ticketId);
         return {
           ticketId: args.ticketId,
           prerequisiteId: args.prerequisiteId,
         };
-      }),
+      };
+      return tx
+        ? projectAuthorityIn(tx, userID, args.projectId).then(() => run(tx))
+        : withProjectTx(userID, args.projectId, run);
+    },
 
     moveKnowledgePage: (userID: string, rawInput: z.input<typeof moveKnowledgePageInput>) =>
       database.db.transaction((tx) => moveKnowledgePage(tx, userID, rawInput)),

@@ -141,7 +141,7 @@ export function selectNewInboxNotifications<T extends InboxToastCandidate>(
 }
 
 export const COMPOSER_TEXTAREA_CLASS =
-  "w-full min-h-[1.5rem] max-h-[var(--agent-composer-max-height)] py-0.5 px-0 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden resize-none border-0 rounded-none outline-0 text-sm text-ink bg-transparent shadow-none font-sans leading-[var(--leading-body)] caret-focus placeholder:text-ink-faint placeholder:opacity-100 [&:placeholder-shown]:truncate [&:placeholder-shown]:whitespace-nowrap max-[760px]:min-h-11 max-[760px]:text-lg pointer-coarse:min-h-11 pointer-coarse:text-lg";
+  "block w-full min-h-6 max-h-[var(--agent-composer-max-height)] py-0 px-0 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden resize-none border-0 rounded-none outline-0 text-sm text-ink bg-transparent shadow-none font-sans leading-6 caret-focus placeholder:text-ink-faint placeholder:opacity-100 [&:placeholder-shown]:truncate [&:placeholder-shown]:whitespace-nowrap max-[760px]:min-h-11 max-[760px]:text-lg pointer-coarse:min-h-11 pointer-coarse:text-lg";
 export const COMPOSER_PRIMARY_BUTTON_CLASS =
   "agent-control primary primary-button glass-lift inline-flex items-center justify-center gap-1.5 min-w-[var(--control-height)] h-[var(--control-height)] px-2 rounded-pill text-ink-inverse text-xs disabled:opacity-40 [&>svg]:size-[var(--control-icon-size)] max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11";
 

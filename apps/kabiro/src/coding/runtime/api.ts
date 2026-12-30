@@ -3,6 +3,7 @@ export { createEnsureWorkspaceReady } from "./demand";
 export {
   NO_CHANGES_TO_COMMIT,
   prepareAndPushChangeCommit,
+  pushLocalChangeCommits,
   readWorkspaceGitStatus,
 } from "./git-http";
 export {

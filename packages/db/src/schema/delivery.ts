@@ -9,6 +9,7 @@ import {
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { BlastRadius } from "#domain/review";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { ticket } from "./tickets";
@@ -43,6 +44,8 @@ export const verification = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
+    changedFiles: jsonb("changed_files").$type<string[] | null>(),
+    blastRadius: text("blast_radius").$type<BlastRadius | null>(),
     repairPromptedAt: timestamp("repair_prompted_at", { withTimezone: true }),
     reviewRepairPromptedAt: timestamp("review_repair_prompted_at", { withTimezone: true }),
   },

@@ -53,6 +53,7 @@ export async function resolveAuthorizedWorkspaceIn(
     ticketID: workspace.ticketId,
     baseSha: ticket.baseSha,
     ticketTitle: ticket.title,
+    humanControl: ticket.humanControl,
     available: expression<boolean>`${workspace.kind} = 'personal' OR (${ticketChangeActiveSql})`,
     authorName: authUser.name,
     authorEmail: authUser.email,
@@ -70,11 +71,18 @@ export async function resolveAuthorizedWorkspaceIn(
 
   const row = assertWorkspaceAccess(raw, userID, true, options.notFoundMessage);
   const changeID = row.kind === "ticket" ? row.ticketID : null;
-  if (options.write && changeID && activeRuns.hasActiveChange(changeID))
-    throw new CommandError(
-      "conflict",
-      "Coding agent is working on this Ticket. Stop Coding before editing.",
-    );
+  if (options.write && changeID) {
+    if (activeRuns.hasActiveChange(changeID))
+      throw new CommandError(
+        "conflict",
+        "Coding agent is working on this Ticket. Take over or stop Coding before editing.",
+      );
+    if (row.humanControl && row.humanControl.userId !== userID)
+      throw new CommandError(
+        "conflict",
+        `${row.humanControl.userName} currently has control of this Ticket Workspace.`,
+      );
+  }
 
   const liveActor = row.actorUid !== null;
   return {

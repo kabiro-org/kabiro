@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { changeAgentPromptInput, changeAgentStartInput } from "#domain/agent-execution";
+import {
+  changeAgentHandBackInput,
+  changeAgentPromptInput,
+  changeAgentRewindInput,
+  changeAgentStartInput,
+  ticketWorkspaceSubmitInput,
+} from "#domain/agent-execution";
 import { conversationMessageInput, interviewAnswerCommandInput } from "#domain/conversation";
 import { knowledgeCreateInput, knowledgeEditInput } from "#domain/knowledge";
 import {
@@ -54,6 +60,7 @@ import {
   assignTicketEpicInput,
   createEpicInput,
   createTicketInput,
+  epicRunInput,
   moveKnowledgePageInput,
   moveTicketInput,
   planningBoardQueryInput,
@@ -99,12 +106,24 @@ const saveEnv = v(
 export const kabiroProcedures = {
   // Coding Agent
   getAgentView: p(
-    v(z.strictObject({ changeId: z.uuid(), history: z.boolean().default(true) })),
-    (k, a, d) => k.agent.get(a, d.changeId, d.history),
+    v(
+      z.strictObject({
+        changeId: z.uuid(),
+        history: z.boolean().default(true),
+        afterMessageId: z.string().min(1).max(200).optional(),
+      }),
+    ),
+    (k, a, d) => k.agent.get(a, d.changeId, d.history, d.afterMessageId),
   ),
   startCoding: byIdIn(changeAgentStartInput, (k, a, i, x) => k.agent.start(a, i, x)),
   stopCoding: byId((k, a, i) => k.agent.stop(a, i)),
   sendCodingPrompt: byIdIn(changeAgentPromptInput, (k, a, i, x) => k.agent.prompt(a, i, x)),
+  takeOverCoding: byId((k, a, i) => k.agent.takeOver(a, i)),
+  handBackCoding: byIdIn(changeAgentHandBackInput, (k, a, i, x) => k.agent.handBack(a, i, x)),
+  rewindCoding: byIdIn(changeAgentRewindInput, (k, a, i, x) => k.agent.rewind(a, i, x)),
+  submitTicketWorkspace: byIdIn(ticketWorkspaceSubmitInput, (k, a, i, x) =>
+    k.workspaces.submission.submitTicket(a, i, x),
+  ),
 
   // Conversations
   getConversation: p(
@@ -164,6 +183,7 @@ export const kabiroProcedures = {
   getDelivery: byId((k, a, i) => k.delivery.view(a, i)),
   getChangeDiff: byId((k, a, i) => k.delivery.diff(a, i)),
   approveDelivery: byId((k, a, i) => k.delivery.approveView(a, i)),
+  dequeueDelivery: byId((k, a, i) => k.delivery.dequeueView(a, i)),
   retryCandidateReview: byIdIn(candidateReviewRetryInput, (k, a, i, x) =>
     k.delivery.retryStepView(a, i, { kind: "review", previousReviewID: x.reviewId }),
   ),
@@ -308,6 +328,7 @@ export const kabiroProcedures = {
   ),
   createPlanningEpic: p(v(createEpicInput), (k, a, d) => k.planning.createEpic(a, d)),
   updatePlanningEpic: p(v(updateEpicInput), (k, a, d) => k.planning.updateEpic(a, d)),
+  setEpicRun: p(v(epicRunInput), (k, a, d) => k.epicRun.setEpicRun(a, d)),
   addPlanningTicketDependency: p(v(ticketDependencyInput), (k, a, d) =>
     k.planning.addTicketDependency(a, d),
   ),

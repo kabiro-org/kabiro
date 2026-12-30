@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { ForgeHttpError } from "#forge/forge";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
+import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
 import {
   createAttemptOpenCodeClient,
   createOpenCodeClient,
@@ -13,6 +14,9 @@ import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
+import { createWorkspaceSubmission } from "../../apps/kabiro/src/coding/workspace/submission";
+import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
+import { workspaceWriteAuthorityIn } from "../../apps/kabiro/src/platform/access/workspace";
 import { fixture } from "../fixtures/change-agent-turns";
 import { mockForge, seedUser, sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
@@ -703,4 +707,360 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
       },
     );
   }, 45_000);
+
+  test(
+    "live steering injects notes mid-run with spec guardrail, retains pending admission, and settles to one agent commit",
+    () =>
+      withOwnedResource(fixture, async (owned) => {
+        const ctl = owned.controller();
+        const steerPayloads: Array<Record<string, unknown>> = [];
+        let failNextSteer = false;
+        const origReq = owned.hub.request.bind(owned.hub);
+        owned.hub.request = async (attempt, channel, req, path) => {
+          const urlPath = new URL(req.url).pathname;
+          if (urlPath.endsWith("/prompt")) {
+            const clone = req.clone();
+            const body = (await clone.json()) as Record<string, unknown>;
+            if (body["delivery"] === "steer") {
+              if (failNextSteer) {
+                failNextSteer = false;
+                return new Response("Transient OpenCode error", { status: 502 });
+              }
+              steerPayloads.push(body);
+              return Response.json({
+                data: {
+                  id: body["id"],
+                  sessionID: owned.sessionID,
+                  type: "user",
+                  time: { created: 2 },
+                  delivery: "steer",
+                  payload: { text: body["text"], metadata: body["metadata"] },
+                },
+              });
+            }
+          }
+          return origReq(attempt, channel, req, path);
+        };
+        try {
+          const baseCmd = uid();
+          await ctl.prompt(owned.changeID, "Implement feature", owned.userID, baseCmd);
+          await owned.requested;
+          owned.acceptResponse();
+          owned.release();
+          await eventually(
+            () => ctl.get(owned.changeID),
+            (v) => v.state === "working",
+            "Build turn did not reach working state",
+          );
+
+          // Confirmed mid-run steering note is sent with delivery=steer, resume=false, spec guardrail, and retained in admittedMessages.
+          const steerCmd1 = uid();
+          const steered1 = await ctl.prompt(
+            owned.changeID,
+            "Use runBounded for concurrency",
+            owned.userID,
+            steerCmd1,
+          );
+          expect(steered1.state).toBe("working");
+          expect(
+            steered1.admittedMessages?.some((m) => m.text === "Use runBounded for concurrency"),
+          ).toBe(true);
+          expect(steerPayloads).toHaveLength(1);
+          expect(steerPayloads[0]).toMatchObject({
+            delivery: "steer",
+            resume: false,
+            metadata: {
+              kabiroUserText: "Use runBounded for concurrency",
+              kabiroSteeringNote: true,
+            },
+          });
+          expect(String(steerPayloads[0]?.["text"])).toContain(
+            "Do NOT silently alter, relax, or expand the approved Ticket specification",
+          );
+
+          // Second steering note also queues into the same active run; transient 502 fails loudly so UI retains draft.
+          failNextSteer = true;
+          await expect(
+            ctl.prompt(owned.changeID, "Keep helper small", owned.userID, uid()),
+          ).rejects.toThrow();
+          await ctl.prompt(owned.changeID, "Keep helper small", owned.userID, uid());
+          expect(steerPayloads).toHaveLength(2);
+
+          // Completing the turn produces a single consolidated agent commit.
+          owned.finish("Implemented with runBounded.");
+          await eventually(
+            () => ctl.get(owned.changeID),
+            (v) => v.state === "committed",
+            "Steered run did not commit cleanly",
+          );
+          expect(owned.commitCalls).toEqual(["git-prepare-commit", "git-push"]);
+        } finally {
+          owned.hub.request = origReq;
+        }
+      }),
+    30_000,
+  );
+
+  test.each(["dirty", "ssh-commits", "mixed"] as const)(
+    "handover (%s) enforces control lease, revokes SSH streams, preserves human Git authorship, and supports Submit & Verify",
+    (mode) =>
+      withOwnedResource(fixture, async (owned) => {
+        const sql = owned.database.client;
+        const otherDev = await seedUser(sql, { name: "Other Dev" });
+        await sql`INSERT INTO kabiro.project_membership(project_id, user_id, role, manage_project, updated_by)
+          VALUES (${owned.projectID}, ${otherDev}, 'developer', false, ${owned.userID})`;
+        const revokedTokens: string[] = [];
+        const runtimeAccess = createRuntimeAccess(owned.database, (match) => {
+          if (typeof match === "string") revokedTokens.push(match);
+        });
+        const ownerToken = await runtimeAccess.issue({
+          attemptID: owned.attemptID,
+          channel: "ide",
+          userID: owned.userID,
+          sshKeyID: uid(),
+          ownerToken: "ssh-gateway",
+          expires: Date.now() + 60_000,
+          mode: "top-level",
+        });
+        const otherToken = await runtimeAccess.issue({
+          attemptID: owned.attemptID,
+          channel: "ide",
+          userID: otherDev,
+          sshKeyID: uid(),
+          ownerToken: "ssh-gateway",
+          expires: Date.now() + 60_000,
+          mode: "top-level",
+        });
+        const ctl = createAgentController(
+          owned.database,
+          owned.hub,
+          {
+            startPersisted: async () => null,
+            get: async (id) =>
+              owned.hub.connected(id)
+                ? {
+                    id,
+                    workspaceId: id,
+                    projectId: owned.projectID,
+                    changeId: owned.changeID,
+                    workspaceKind: "ticket",
+                    runtimeKind: "ticket",
+                    revision: sha("a"),
+                    state: "ready",
+                    connected: true,
+                    createdAt: new Date(0).toISOString(),
+                    updatedAt: new Date(0).toISOString(),
+                  }
+                : null,
+          },
+          undefined,
+          {
+            onControlChanged: (wsID, allowed) =>
+              runtimeAccess.revokeWorkspaceSSH(wsID, allowed ?? undefined),
+          },
+        );
+        const [base, sshSha, humanSha, agentSha] = [sha("a"), sha("b"), sha("c"), sha("d")];
+        const recordedOps: Array<Record<string, unknown>> = [];
+        let gitState: { head: string; files: Array<{ path: string; status: string }> } = {
+          head: base,
+          files: [],
+        };
+        const origParentOp = owned.hub.parentOperation.bind(owned.hub);
+        owned.hub.parentOperation = async (attempt, op) => {
+          if (op.action === "workspace-git") {
+            const req = JSON.parse(String(op["data"] ?? "{}")) as { branch?: string };
+            return {
+              data: JSON.stringify({
+                head: gitState.head,
+                branch: req.branch ?? "main",
+                files: gitState.files,
+              }),
+            };
+          }
+          if (op.action === "git-prepare-commit") {
+            recordedOps.push({ ...op });
+            const next = op["authorName"] === "Kabiro" ? agentSha : humanSha;
+            gitState = { head: next, files: [] };
+            return { commitSHA: next };
+          }
+          if (op.action === "git-push") {
+            recordedOps.push({ ...op });
+            return {
+              remoteSHA: typeof op["commitSha"] === "string" ? op["commitSha"] : gitState.head,
+            };
+          }
+          return origParentOp(attempt, op);
+        };
+        try {
+          // 1. Take over pauses active work cleanly (no codingStoppedAt) and revokes only non-owner SSH streams.
+          const taken = await ctl.takeOver(owned.changeID, owned.userID);
+          expect(taken.humanControl?.userId).toBe(owned.userID);
+          expect(taken.state).not.toBe("stopped");
+          expect(runtimeAccess.has(ownerToken)).toBe(true);
+          expect(runtimeAccess.has(otherToken)).toBe(false);
+          expect(revokedTokens).toContain(otherToken);
+
+          // 2. Another developer cannot steal the lease, write the workspace, or hand back.
+          await expect(ctl.takeOver(owned.changeID, otherDev)).rejects.toMatchObject({
+            code: "conflict",
+          });
+          await expect(
+            workspaceWriteAuthorityIn(owned.database.db, owned.attemptID, otherDev),
+          ).rejects.toMatchObject({ code: "conflict" });
+          await expect(ctl.handBack(owned.changeID, otherDev)).rejects.toMatchObject({
+            code: "conflict",
+          });
+
+          // 3. Disconnected compute during handback retains humanControl instead of skipping commit boundary.
+          const origConnected = owned.hub.connected;
+          owned.hub.connected = () => false;
+          try {
+            await expect(ctl.handBack(owned.changeID, owned.userID)).rejects.toMatchObject({
+              code: "unavailable",
+            });
+            expect((await ctl.get(owned.changeID)).humanControl?.userId).toBe(owned.userID);
+          } finally {
+            owned.hub.connected = origConnected;
+          }
+
+          // 4. Simulate human edits according to scenario.
+          if (mode === "dirty")
+            gitState = { head: base, files: [{ path: "src/arch.ts", status: " M" }] };
+          else if (mode === "ssh-commits") gitState = { head: sshSha, files: [] };
+          else gitState = { head: sshSha, files: [{ path: "src/arch.ts", status: " M" }] };
+
+          if (mode === "ssh-commits") {
+            // Prove direct Submit & Verify pushes clean local SSH commits without starting inference.
+            let committed = 0;
+            const submission = createWorkspaceSubmission(
+              owned.database,
+              owned.hub,
+              mockForge({ getBranch: async () => ({ name: "branch", headSha: base }) }),
+              { username: "kabiro", password: "token" },
+              { protect: async () => {} },
+            );
+            submission.onCommitted(() => committed++);
+            try {
+              const res = await submission.submitTicket(owned.userID, owned.changeID);
+              expect(res.commitSHA).toBe(sshSha);
+              expect(committed).toBe(1);
+              expect(recordedOps.map((o) => o["action"])).toEqual(["git-push"]);
+              expect(recordedOps[0]?.["expectedSha"]).toBe(base);
+              expect(recordedOps[0]?.["commitSha"]).toBe(sshSha);
+              expect((await ctl.get(owned.changeID)).humanControl).toBeUndefined();
+              expect(owned.requests()).toBe(0);
+            } finally {
+              await submission.close();
+            }
+          } else {
+            // Hand back commits dirty edits under human author (not Kabiro), revokes owner SSH stream, and resumes agent.
+            await ctl.handBack(owned.changeID, owned.userID, {
+              text: "Update tests for new interface",
+              commitMessage: "Refactor interface",
+            });
+            expect(runtimeAccess.has(ownerToken)).toBe(false);
+            expect(recordedOps[0]).toMatchObject({
+              action: "git-prepare-commit",
+              commitMessage: "Refactor interface",
+              expectedSha: mode === "mixed" ? sshSha : base,
+            });
+            expect(recordedOps[0]?.["authorName"]).not.toBe("Kabiro");
+            expect(recordedOps[1]).toMatchObject({
+              action: "git-push",
+              expectedSha: base,
+              commitSha: humanSha,
+            });
+            await owned.requested;
+            expect(owned.payloads.at(-1)?.text).toContain(humanSha.slice(0, 12));
+            owned.acceptResponse();
+            owned.finish("Tests updated.");
+            owned.release();
+            await eventually(
+              () => ctl.get(owned.changeID),
+              (v) => v.state === "committed" && v.commitSHA === agentSha,
+              "Agent turn after handback did not commit cleanly",
+            );
+            expect(recordedOps.at(-2)).toMatchObject({
+              action: "git-prepare-commit",
+              authorName: "Kabiro",
+              expectedSha: humanSha,
+            });
+          }
+        } finally {
+          owned.hub.parentOperation = origParentOp;
+          await ctl.shutdown();
+        }
+      }),
+    30_000,
+  );
+
+  test(
+    "linear checkpoint rewind reverts OpenCode session and creates a non-force-pushed restore commit",
+    () =>
+      withOwnedResource(fixture, async (owned) => {
+        const ctl = owned.controller();
+        const [base, pushed, restored] = [sha("a"), sha("b"), sha("c")];
+        await owned.database
+          .client`UPDATE kabiro.ticket SET head_sha=${pushed} WHERE id=${owned.changeID}`;
+        const reverted: string[] = [];
+        const gitOps: Array<Record<string, unknown>> = [];
+        let committed = 0;
+        ctl.onCandidateCommitted(() => committed++);
+        const origReq = owned.hub.request.bind(owned.hub);
+        const origOp = owned.hub.parentOperation.bind(owned.hub);
+        owned.hub.request = async (attempt, channel, req, path) => {
+          const urlPath = new URL(req.url).pathname;
+          if (urlPath.endsWith("/revert/stage")) {
+            const msgID = ((await req.json()) as { messageID?: string }).messageID;
+            reverted.push(`stage:${msgID}`);
+            return Response.json({ data: { messageID: msgID } });
+          }
+          if (urlPath.endsWith("/revert/commit")) {
+            reverted.push("commit");
+            return new Response(null, { status: 204 });
+          }
+          return origReq(attempt, channel, req, path);
+        };
+        owned.hub.parentOperation = async (attempt, op) => {
+          if (op.action === "workspace-git") {
+            const req = JSON.parse(String(op["data"] ?? "{}")) as { branch?: string };
+            return {
+              data: JSON.stringify({
+                head: pushed,
+                branch: req.branch ?? "main",
+                files: [{ path: "src/app.ts", status: " M" }],
+              }),
+            };
+          }
+          if (op.action === "git-prepare-commit") {
+            gitOps.push({ ...op });
+            return { commitSHA: restored };
+          }
+          if (op.action === "git-push") {
+            gitOps.push({ ...op });
+            return { remoteSHA: restored };
+          }
+          return origOp(attempt, op);
+        };
+        try {
+          const view = await ctl.rewind(owned.changeID, owned.userID, { messageId: "msg_turn_1" });
+          expect(reverted).toEqual(["stage:msg_turn_1", "commit"]);
+          expect(gitOps).toMatchObject([
+            {
+              action: "git-prepare-commit",
+              expectedSha: pushed,
+              commitMessage: "Rewind to checkpoint",
+            },
+            { action: "git-push", expectedSha: pushed, commitSha: restored },
+          ]);
+          expect(view.commitSHA).toBe(restored);
+          expect(committed).toBe(1);
+          expect(base).not.toBe(restored);
+        } finally {
+          owned.hub.request = origReq;
+          owned.hub.parentOperation = origOp;
+        }
+      }),
+    30_000,
+  );
 });

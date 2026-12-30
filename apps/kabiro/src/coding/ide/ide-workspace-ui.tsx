@@ -131,6 +131,7 @@ export function buildIDECommands(opts: {
   hasLocalIDE: boolean;
   patchPrefs: (patch: Partial<IDEPrefs>) => void;
   formatDocument: () => void;
+  openWorkspaceSymbols: () => void;
   cycleIndent: () => void;
   toggleSplit: () => void;
   toggleDiff: () => void;
@@ -143,6 +144,13 @@ export function buildIDECommands(opts: {
   const { prefs, patchPrefs } = opts;
   const rows: Array<readonly [string, string, string, IconName, () => void]> = [
     ["format", "Editor", t("workspace.ideFormatDocument"), "code", opts.formatDocument],
+    [
+      "workspace-symbols",
+      "Navigation",
+      t("workspace.ideGoToWorkspaceSymbolPlaceholder"),
+      "search",
+      opts.openWorkspaceSymbols,
+    ],
     [
       "toggle-format-on-save",
       "Editor",

@@ -17,6 +17,7 @@ import {
   CompanionComposer,
   CompanionSwitcherTrigger,
   CompanionThreadSwitcher,
+  TicketHandoverBar,
   ticketTitleFor,
   useCompanionBannerActivity,
   useCompanionSurface,
@@ -471,6 +472,15 @@ export function AssistantPanel(p: {
         s.board.blockersFor(s.assistantTicketID() ?? "").length > 0,
     };
   };
+  const takeOverInADE = async (changeID: string) => {
+    const ok = await s.commands.coding.takeOverAgent(changeID);
+    if (!ok) return;
+    const target = s.agentState
+      .ideTargets()
+      .find((entry) => entry.kind === "change" && entry.changeId === changeID);
+    if (target) await s.commands.runtime.openIDETarget(target, { activate: true });
+    else void s.nav.openPane("ide");
+  };
 
   return (
     <section
@@ -507,8 +517,11 @@ export function AssistantPanel(p: {
             activeFile={s.ideBridge()?.activeFile()}
             workspaceFiles={s.ideBridge()?.workspaceFiles()}
             extraMentionItems={surface.mentionItems()}
-            draftRequest={s.ideBridge()?.draftRequest()}
-            onConsumeDraftRequest={(seq) => s.ideBridge()?.consumeDraftRequest(seq)}
+            draftRequest={s.codingDraftRequest() ?? s.ideBridge()?.draftRequest()}
+            onConsumeDraftRequest={(seq) => {
+              if (s.codingDraftRequest()?.seq === seq) s.consumeCodingDraft(seq);
+              else s.ideBridge()?.consumeDraftRequest(seq);
+            }}
             onOpenFile={
               s.ideBridge()
                 ? (path, line, opts) => s.ideBridge()?.openFile(path, line, opts)
@@ -525,6 +538,26 @@ export function AssistantPanel(p: {
             onMultiSelectionChange={surface.setMultiFor}
           />
         </div>
+        <Show when={isBuild() && s.permissions.canDevelopProject() && buildThreadID()}>
+          {(id) => (
+            <TicketHandoverBar
+              agent={s.agentState.agent()}
+              currentUserID={s.bootstrap.session.user.id}
+              busy={s.pending()}
+              onTakeOver={() => void takeOverInADE(id())}
+              onHandBack={() =>
+                void s.commands.coding
+                  .handBackAgent(id())
+                  .then((ok) => ok && s.ideBridge()?.onAgentTurnComplete())
+              }
+              onSubmitAndVerify={() =>
+                void s.commands.coding
+                  .submitTicketWorkspace(id())
+                  .then((ok) => ok && s.ideBridge()?.onAgentTurnComplete())
+              }
+            />
+          )}
+        </Show>
         <Show
           when={showForm()}
           fallback={

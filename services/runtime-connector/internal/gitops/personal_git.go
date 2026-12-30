@@ -39,9 +39,11 @@ type personalGitRequest struct {
 }
 
 type PersonalGitFile struct {
-	Path    string `json:"path"`
-	Status  string `json:"status"`
-	OldPath string `json:"oldPath,omitempty"`
+	Path      string `json:"path"`
+	Status    string `json:"status"`
+	OldPath   string `json:"oldPath,omitempty"`
+	Additions int    `json:"additions,omitempty"`
+	Deletions int    `json:"deletions,omitempty"`
 }
 
 type PersonalGitCommit struct {
@@ -145,7 +147,46 @@ func ReadPorcelainStatus(ctx context.Context, workspace string) (PorcelainStatus
 	if status.Head != "" && !protocol.ValidCommitSHA(status.Head) {
 		return status, errors.New(failMsg)
 	}
+	if len(status.Files) > 0 {
+		args := [][]string{{"diff", "--numstat", "-z", "HEAD"}}
+		if status.Head == "" {
+			args = [][]string{{"diff", "--numstat", "-z", "--cached"}, {"diff", "--numstat", "-z"}}
+		}
+		for _, argv := range args {
+			if raw, err := Run(ctx, opts, argv...); err == nil {
+				mergePersonalGitNumstat(status.Files, raw)
+			}
+		}
+	}
 	return status, nil
+}
+
+func mergePersonalGitNumstat(files []PersonalGitFile, raw string) {
+	byPath := make(map[string]int, len(files))
+	for i, file := range files {
+		byPath[file.Path] = i
+	}
+	entries := strings.Split(raw, "\x00")
+	for i := 0; i < len(entries); i++ {
+		parts := strings.SplitN(entries[i], "\t", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		path := parts[2]
+		if path == "" { // Renames carry separate old and new NUL-delimited paths.
+			if i+2 >= len(entries) {
+				break
+			}
+			path = entries[i+2]
+			i += 2
+		}
+		additions, addErr := strconv.Atoi(parts[0])
+		deletions, delErr := strconv.Atoi(parts[1])
+		if index, ok := byPath[path]; ok && addErr == nil && delErr == nil && additions >= 0 && deletions >= 0 {
+			files[index].Additions += additions
+			files[index].Deletions += deletions
+		}
+	}
 }
 
 func runPersonalGit(ctx context.Context, workspace string, args ...string) (string, error) {

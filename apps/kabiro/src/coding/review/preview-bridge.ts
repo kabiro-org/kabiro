@@ -143,6 +143,30 @@ function installPreviewBridge(kabiroOrigin: string) {
     if (phase === "waiting") send({ type: "kabiro-review-ready", page: location.pathname });
   }
 
+  function handleAutofill(d: Record<string, unknown>) {
+    const username = typeof d["username"] === "string" ? d["username"] : "";
+    const password = typeof d["password"] === "string" ? d["password"] : "";
+    const setVal = (el: HTMLInputElement | null, val: string) => {
+      if (!el || !val) return;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      if (setter) setter.call(el, val);
+      else el.value = val;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    const inputs = [...document.querySelectorAll<HTMLInputElement>("input:not([type=hidden])")];
+    const passInput = inputs.find((i) => i.type === "password") ?? null;
+    const userInput =
+      inputs.find(
+        (i) =>
+          i.type === "email" ||
+          i.autocomplete === "username" ||
+          /email|user|login/i.test(`${i.name} ${i.id} ${i.placeholder}`),
+      ) ?? null;
+    setVal(userInput, username);
+    setVal(passInput, password);
+  }
+
   window.addEventListener("message", (event) => {
     const d =
       event.source === parent && event.origin === kabiroOrigin
@@ -153,6 +177,7 @@ function installPreviewBridge(kabiroOrigin: string) {
       reportUse();
       reportLoc();
     } else if (event.isTrusted && d["type"] === "kabiro-preview-navigate") handleNav(d);
+    else if (event.isTrusted && d["type"] === "kabiro-preview-autofill") handleAutofill(d);
     else if (d["type"] === "kabiro-review-select" && typeof d["token"] === "string")
       handleSelect(d);
   });

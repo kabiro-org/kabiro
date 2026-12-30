@@ -55,5 +55,53 @@ Agentic Development Environment — the Workspace surface combining the Companio
 _Avoid_: Developer IDE, Code Tab
 
 **Artifact Feedback**:
-Human review feedback anchored directly to a code diff line, visual preview region, or recording timestamp, distinct from Companion Threads.
+Human review feedback anchored directly to a code diff line, visual preview region, or evidence screenshot region, distinct from Companion Threads.
 _Avoid_: Review Chat
+
+**Steering Note**:
+A mid-run guidance message injected into an active Thread without aborting execution, refining implementation details without silently altering approved requirements.
+_Avoid_: Nudge, Interruption, Mid-run Override
+
+**Checkpoint**:
+A turn boundary in a Thread and its matching Workspace state that a developer can rewind to linearly within the same Ticket and branch.
+_Avoid_: Ticket Fork, Branch Fork, Savepoint
+
+**Handover**:
+The transfer of Workspace write control between an autonomous Ticket agent and a human developer in the ADE or via Remote-SSH, preserving separate Git commit attribution on return.
+_Avoid_: Manual Mode, Takeover Lock, Lockout
+
+### Review & Delivery
+
+**Evidence Deck**:
+The screenshot-first review surface presenting a Ticket Change's verification scenarios, expected versus observed outcomes, thumbnail filmstrip, and live preview toggle.
+_Avoid_: QA Video Player, Recording Stage, Test Gallery
+
+**Safety Proof**:
+The single core invariant that makes a Ticket Change safe to ship, paired with an honest proof level from 1 (claimed) to 5 (reproduced in the live app) and concrete `file:line` risks.
+_Avoid_: Blast Radius Score, Risk Rating, File Count
+
+**Run Receipt**:
+The quiet single-line summary of estimated model cost and elapsed execution duration for a Ticket Change.
+_Avoid_: Usage Dashboard, Cost Widget, Telemetry Bar
+
+**Carried Approval**:
+Human delivery approval attached to minor review feedback that automatically ships the fixed commit when checks pass and safety invariants remain intact.
+_Avoid_: Auto-Merge Nit, Sticky Approval
+
+### Parallel Delivery & Execution
+
+**Merge Queue**:
+A project's serial FIFO queue of approved Changes awaiting automatic integration onto the default branch, re-verification, and fast-forward merge.
+_Avoid_: Delivery Train, Promotion Queue
+
+**Wave**:
+A set of Tickets within an Epic whose prerequisites are all delivered and that are eligible for parallel implementation.
+_Avoid_: Sprint Batch, Execution Tier, Phase
+
+**Epic Run**:
+An explicitly authorized, wave-by-wave execution of an Epic following its Ticket dependency graph.
+_Avoid_: Auto-Sprint, Swarm, Batch Job
+
+**Scope Overlap**:
+An observed intersection of changed files or blast radius between parallel, unmerged Changes within the same project.
+_Avoid_: File Lock, Conflict Alert, Collision

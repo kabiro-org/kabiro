@@ -1,5 +1,5 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
-import { pendingReviewThreads } from "#domain/review";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { isSafetyProofUnproven, pendingReviewThreads } from "#domain/review";
 import { LazyRuntimePreviewPane as RuntimePreviewPane } from "../../app/desktop/desktop-runtime-panes";
 import {
   selectOpenTicketPills,
@@ -12,7 +12,11 @@ import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { SaveFeedback } from "../../app/ui/feedback";
 import { Icon, type IconName } from "../../app/ui/icon";
-import { HEADER_SWITCHER_TRIGGER_CLASS, HEADER_TRIGGER_CHEVRON_CLASS } from "../../app/ui/menu";
+import {
+  HEADER_SWITCHER_TRIGGER_CLASS,
+  HEADER_TRIGGER_CHEVRON_CLASS,
+  SplitButton,
+} from "../../app/ui/menu";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { useAttachmentPending } from "../../app/ui/workspace-actions";
 import {
@@ -203,7 +207,7 @@ function TicketDocument(props: { current: TicketDetail }) {
     Boolean(change() && (previewTarget() || (canDevelop() && change()?.state === "active")));
 
   const reviewReadOnly = () =>
-    ["delivering", "delivered", "cancelled"].includes(change()?.state ?? "");
+    ["queued", "delivering", "delivered", "cancelled"].includes(change()?.state ?? "");
   const reviewEligible = createMemo(() =>
     Boolean(
       userID() &&
@@ -228,6 +232,8 @@ function TicketDocument(props: { current: TicketDetail }) {
   const reviewActions = createMemo<ReviewActions | undefined>(() => {
     if (!reviewEligible()) return undefined;
     const pending = pendingReviewThreads(review.feedback());
+    const humanRequired = s.delivery()?.reviewDelivery === "human-required";
+    const canCarryApproval = Boolean(canDevelop() && !humanRequired);
     return {
       revision:
         review.readOnly() || !pending.length
@@ -240,7 +246,14 @@ function TicketDocument(props: { current: TicketDetail }) {
                   ? t("tickets.actionTipRevisionBusy")
                   : undefined,
               sending: review.sendingRevision(),
-              request: () => void review.sendRevision(pending),
+              canCarryApproval,
+              carryDisabledReason: humanRequired
+                ? t("tickets.carryApprovalBlockedHumanRequired")
+                : !canDevelop()
+                  ? t("tickets.reviewReadyForDeveloper")
+                  : undefined,
+              request: (carryApproval?: boolean) =>
+                void review.sendRevision(pending, Boolean(carryApproval)),
             },
       reload: () => void review.forceReload(),
     };
@@ -352,12 +365,37 @@ function TicketDocument(props: { current: TicketDetail }) {
       savedDocument: draft.sync.saved(),
     });
 
-  const runAction = (id: TicketActionId) => {
+  const [deliverArmed, setDeliverArmed] = scopedSignal<boolean>(
+    () => `${tk().id}:${change()?.id ?? ""}:${change()?.headSha ?? ""}`,
+    () => false,
+  );
+  const needsDeliveryGuard = createMemo(() => {
+    const d = s.delivery();
+    return Boolean(
+      d && (d.reviewDelivery === "human-required" || isSafetyProofUnproven(d.reviewSafetyProof)),
+    );
+  });
+
+  const triggerDeliver = () => {
     const ch = change();
+    if (!ch) return;
+    if (needsDeliveryGuard() && !deliverArmed()) {
+      setDeliverArmed(true);
+      return;
+    }
+    setDeliverArmed(false);
+    void ticketCmd.approveDelivery(ch.id);
+  };
+
+  const runAction = (id: TicketActionId) => {
     const actions: Record<TicketActionId, () => void> = {
       restore: () => void ticketCmd.ticketTrashCommand(tk().id, "restore"),
-      revision: () => reviewActions()?.revision?.request(),
-      deliver: () => ch && void ticketCmd.approveDelivery(ch.id),
+      revision: () => reviewActions()?.revision?.request(false),
+      deliver: triggerDeliver,
+      dequeue: () => {
+        const ch = change();
+        if (ch) void ticketCmd.dequeueDelivery(ch.id);
+      },
       implement: () => void ticketCmd.implementTicket(),
       "follow-up": () => void ticketCmd.createFollowUp(),
       interview: () => void conversation.beginRequirementsInterview(),
@@ -366,6 +404,47 @@ function TicketDocument(props: { current: TicketDetail }) {
     };
     actions[id]();
   };
+
+  const isShortcutBlocked = (target: EventTarget | null) => {
+    const el = target as HTMLElement | null;
+    return Boolean(
+      el &&
+        (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) ||
+          el.isContentEditable ||
+          el.closest("[role='dialog'], [role='menu']")),
+    );
+  };
+
+  const handleReviewShortcut = (e: KeyboardEvent) => {
+    const primary = headerActions().chromePrimaryAction;
+    if (e.key === "Escape" && deliverArmed()) {
+      e.preventDefault();
+      setDeliverArmed(false);
+    } else if ((e.key === "a" || e.key === "A") && primary?.id === "deliver" && !primary.disabled) {
+      e.preventDefault();
+      triggerDeliver();
+    } else if ((e.key === "r" || e.key === "R") && !uploading()) {
+      if (primary?.id === "revision" && !primary.disabled) {
+        e.preventDefault();
+        reviewActions()?.revision?.request(false);
+      } else if (activeTab() === "review") {
+        e.preventDefault();
+        documentElement
+          ?.querySelector<HTMLTextAreaElement>(".review-general-composer textarea")
+          ?.focus();
+      }
+    }
+  };
+
+  onSettled(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!active() || e.metaKey || e.ctrlKey || e.altKey || isShortcutBlocked(e.target)) return;
+      if (activeTab() !== "review" && activeTab() !== "code") return;
+      handleReviewShortcut(e);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
 
   const runRecovery = (kind: NonNullable<TicketRecoveryAction["actionKind"]>) => {
     const cid = change()?.id;
@@ -442,12 +521,96 @@ function TicketDocument(props: { current: TicketDetail }) {
     headerActions().waitingForDeveloperPublish
       ? t("tickets.reviewReadyForDeveloper")
       : planningStatus().clarificationStatus;
+  const renderPrimaryChromeAction = (
+    action: () => NonNullable<ReturnType<typeof headerActions>["chromePrimaryAction"]>,
+  ) => {
+    const isReviewTab = () => activeTab() === "review" || activeTab() === "code";
+    const rev = () => reviewActions()?.revision;
+    const isGuardedDeliver = () => action().id === "deliver" && needsDeliveryGuard();
+    const deliverLabel = () =>
+      !isGuardedDeliver()
+        ? action().label
+        : deliverArmed()
+          ? t("tickets.actionConfirmDeliver")
+          : t("tickets.actionReviewAndDeliver");
+    const buttonVariant = () =>
+      isGuardedDeliver()
+        ? ("quiet" as const)
+        : action().primary
+          ? ("primary" as const)
+          : action().danger
+            ? ("danger" as const)
+            : ("quiet" as const);
+    return (
+      <Show
+        when={action().id === "revision" && Boolean(rev())}
+        fallback={
+          <Button
+            variant={buttonVariant()}
+            size="xs"
+            class={[
+              "ticket-header-action h-7 min-h-7 px-2.5 text-xs whitespace-nowrap",
+              isGuardedDeliver() &&
+                "border border-warning/60 bg-warning-soft text-warning hover:bg-warning-soft",
+            ]}
+            data-primary={action().primary ? "true" : undefined}
+            data-danger={action().danger ? "true" : undefined}
+            disabled={action().disabled || uploading()}
+            title={uploading() ? t("tickets.waitFilePreparation") : action().title}
+            aria-describedby={action().describedBy}
+            onClick={() => runAction(action().id)}
+          >
+            <Show when={isGuardedDeliver()}>
+              <span class="size-1.5 rounded-full bg-warning" aria-hidden="true" />
+            </Show>
+            <span>{deliverLabel()}</span>
+            <Show when={isReviewTab() && action().id === "deliver"}>
+              <kbd class="rounded-[3px] border border-current/35 px-1 font-mono text-[10px] leading-none opacity-75">
+                A
+              </kbd>
+            </Show>
+          </Button>
+        }
+      >
+        <SplitButton
+          variant="primary"
+          size="xs"
+          class="ticket-header-action h-7"
+          label={action().label}
+          shortcut={isReviewTab() ? "R" : undefined}
+          disabled={action().disabled || uploading()}
+          title={uploading() ? t("tickets.waitFilePreparation") : action().title}
+          describedBy={action().describedBy}
+          menuLabel={t("tickets.revisionOptionsAria")}
+          onClick={() => rev()?.request(false)}
+          options={[
+            {
+              id: "request-changes",
+              label: t("tickets.revisionOptionStandard"),
+              description: t("tickets.revisionOptionStandardDesc"),
+              shortcut: "R",
+              onSelect: () => rev()?.request(false),
+            },
+            {
+              id: "fix-auto-deliver",
+              label: t("tickets.revisionOptionCarry"),
+              description: t("tickets.revisionOptionCarryDesc"),
+              disabled: !rev()?.canCarryApproval,
+              title: rev()?.carryDisabledReason,
+              onSelect: () => rev()?.request(true),
+            },
+          ]}
+        />
+      </Show>
+    );
+  };
+
   const hasPeople = () => Boolean(tk().projectId && !tk().trashedAt);
   const widthClass = () =>
     activeTab() === "code"
       ? " has-review w-[min(82rem,100%)]"
       : activeTab() === "review"
-        ? " has-review w-[min(68rem,100%)]"
+        ? " has-review w-[min(58rem,100%)]"
         : " w-[min(var(--document-width),100%)]";
 
   return (
@@ -564,21 +727,7 @@ function TicketDocument(props: { current: TicketDetail }) {
               )}
             </Show>
             <Show when={headerActions().chromePrimaryAction}>
-              {(action) => (
-                <Button
-                  variant={action().primary ? "primary" : action().danger ? "danger" : "quiet"}
-                  size="xs"
-                  class="ticket-header-action h-7 min-h-7 px-2.5 text-xs whitespace-nowrap"
-                  data-primary={action().primary ? "true" : undefined}
-                  data-danger={action().danger ? "true" : undefined}
-                  disabled={action().disabled || uploading()}
-                  title={uploading() ? t("tickets.waitFilePreparation") : action().title}
-                  aria-describedby={action().describedBy}
-                  onClick={() => runAction(action().id)}
-                >
-                  {action().label}
-                </Button>
-              )}
+              {(action) => renderPrimaryChromeAction(action)}
             </Show>
           </div>
         }
@@ -616,6 +765,8 @@ function TicketDocument(props: { current: TicketDetail }) {
                 recovery={recovery()}
                 reviewActions={reviewActions()}
                 openReviewThreads={openReviewThreads()}
+                runReceipt={s.delivery()?.runReceipt}
+                carriedApprovalActive={Boolean(s.delivery()?.carriedApproval)}
                 compact={activeTab() !== "spec"}
                 onEditTitle={(value) => draft.editField("title", value)}
                 onFocusBody={() =>
@@ -667,14 +818,13 @@ function TicketDocument(props: { current: TicketDetail }) {
                     hidden={activeTab() !== "review"}
                   >
                     <h2 class="sr-only">{t("tickets.implReviewHeading")}</h2>
-                    <Show when={!showCodeTab()}>
-                      <CodeChecksPanel
-                        variant="inline"
-                        delivery={s.delivery()}
-                        criteria={reviewCriteria()}
-                        canDevelop={canDevelop()}
-                      />
-                    </Show>
+                    <CodeChecksPanel
+                      variant="inline"
+                      delivery={s.delivery()}
+                      criteria={reviewCriteria()}
+                      canDevelop={canDevelop()}
+                      onOpenSpec={() => setSelectedTab("spec")}
+                    />
                     <ReviewPanel
                       review={review}
                       feedbackID={s.inbox.feedbackID()}
@@ -721,6 +871,7 @@ function TicketDocument(props: { current: TicketDetail }) {
                         changeID={ch().id}
                         headSha={ch().headSha}
                         readOnly={reviewReadOnly()}
+                        active={active() && activeTab() === "code"}
                         delivery={s.delivery()}
                         criteria={reviewCriteria()}
                         findings={s.delivery()?.reviewFindings}

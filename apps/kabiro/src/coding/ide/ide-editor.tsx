@@ -19,6 +19,7 @@ import {
   baseName,
   downloadWorkspaceFile,
   type GitGutterHunks,
+  isCompanionRepoPath,
   normalizePath,
   parentDir,
   type WorkspaceIDEClient,
@@ -255,6 +256,7 @@ function MonacoEditorSurface(props: {
       wordWrap: ide.prefs.wordWrap,
       inlineDiff: props.inlineDiff,
       canWrite: ide.canWrite(),
+      fileReadOnly: Boolean(props.tab && isCompanionRepoPath(props.tab.path)),
       diffReadOnly: Boolean(props.tab?.diff?.readOnly),
       codeReady: editorReady(),
       diffReady: diffReady(),
@@ -269,12 +271,12 @@ function MonacoEditorSurface(props: {
         ...shared,
         tabSize: o.tabSize,
         insertSpaces: o.insertSpaces,
-        readOnly: !o.canWrite,
+        readOnly: !o.canWrite || o.fileReadOnly,
       });
       editor?.getModel()?.updateOptions({ tabSize: o.tabSize, insertSpaces: o.insertSpaces });
       if (diffEditor) {
         diffEditor.updateOptions({
-          readOnly: !o.canWrite || o.diffReadOnly,
+          readOnly: !o.canWrite || o.fileReadOnly || o.diffReadOnly,
           renderSideBySide: !o.inlineDiff,
         });
         diffEditor.getOriginalEditor().updateOptions(shared);
@@ -322,7 +324,7 @@ function MonacoEditorSurface(props: {
       const ed = m.editor.create(codeHost, {
         ...BASE_OPTS,
         theme: monacoThemeName(ide.theme()),
-        readOnly: !ide.canWrite(),
+        readOnly: !ide.canWrite() || Boolean(props.tab && isCompanionRepoPath(props.tab.path)),
         wordWrap: ide.prefs.wordWrap ? "on" : "off",
         fontSize: ide.prefs.fontSize,
         lineHeight: Math.round(ide.prefs.fontSize * 1.54),
@@ -358,7 +360,10 @@ function MonacoEditorSurface(props: {
       const diff = m.editor.createDiffEditor(diffHost, {
         ...BASE_OPTS,
         theme: monacoThemeName(ide.theme()),
-        readOnly: !ide.canWrite(),
+        readOnly:
+          !ide.canWrite() ||
+          Boolean(props.tab && isCompanionRepoPath(props.tab.path)) ||
+          Boolean(props.tab?.diff?.readOnly),
         renderSideBySide: !props.inlineDiff,
         wordWrap: ide.prefs.wordWrap ? "on" : "off",
       });

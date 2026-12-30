@@ -1,6 +1,10 @@
 import { createMemo, createSignal, createStore, untrack } from "solid-js";
 import type { ContextItem } from "#domain/conversation";
-import type { AgentMessage } from "../../agents/agent/contracts";
+import {
+  type AgentMessage,
+  mergeIncrementalMessages,
+  settledMessageCursor,
+} from "../../agents/agent/contracts";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { readSessionText, writeSessionText } from "../../planning/local-draft";
 import { rpc } from "../../platform/rpc/client";
@@ -120,6 +124,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
   const busyAction = (): BusyAction =>
     BUSY_ACTIONS.find((k) => cmd.pending(`${scopeKey()}:${k}`)) ?? "idle";
 
+  let lastView: PersonalCodingView | undefined;
   const viewQuery = createAsyncRead<
     PersonalCodingView,
     { workspaceID: string; sessionID: string | undefined }
@@ -137,11 +142,38 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
         ? { projectId: pid, scope: "personal-coding" as const, resourceId: workspaceID }
         : null;
     },
-    fetch: ({ workspaceID, sessionID: sessionId }, signal) => {
-      return rpc.getPersonalCodingView(
-        { workspaceId: workspaceID, options: sessionId ? { sessionId } : {} },
+    fetch: async ({ workspaceID, sessionID: sessionId }, signal) => {
+      const prev = lastView;
+      const sameTarget =
+        prev &&
+        prev.workspaceID === workspaceID &&
+        (sessionId === undefined || prev.sessionId === sessionId);
+      const afterMessageId = sameTarget ? settledMessageCursor(prev.messages) : undefined;
+      const next = await rpc.getPersonalCodingView(
+        {
+          workspaceId: workspaceID,
+          options: {
+            ...(sessionId ? { sessionId } : {}),
+            ...(afterMessageId ? { afterMessageId } : {}),
+          },
+        },
         signal,
       );
+      const merged = next.incremental
+        ? {
+            ...next,
+            incremental: undefined,
+            afterMessageId: undefined,
+            messages: mergeIncrementalMessages(
+              sameTarget ? prev.messages : undefined,
+              next.messages,
+              next.afterMessageId,
+              next.incremental,
+            ),
+          }
+        : next;
+      lastView = merged;
+      return merged;
     },
     fallbackError: "",
     formatError: (cause) =>
@@ -178,6 +210,17 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
   const modelId = () => modelSelections()[modelSelectionKey()] ?? view()?.modelId ?? undefined;
   const setModelId = (id: string) =>
     setModelSelections((current) => ({ ...current, [modelSelectionKey()]: id }));
+  const pinnedKey = () => `${wsID() ?? "none"}:${selectedSessionID() ?? "default"}`;
+  const [pinnedBySession, setPinnedBySession] = createSignal<Record<string, ContextItem[]>>({});
+  const pinnedContext = (): ContextItem[] => pinnedBySession()[pinnedKey()] ?? [];
+  const setPinnedContext = (next: ContextItem[] | ((prev: ContextItem[]) => ContextItem[])) => {
+    const key = pinnedKey();
+    setPinnedBySession((current) => {
+      const prev = current[key] ?? [];
+      const updated = typeof next === "function" ? next(prev) : next;
+      return { ...current, [key]: updated };
+    });
+  };
   const error = () => cmd.error() || viewQuery.error();
   const sessionOpts = () => {
     const id = selectedSessionID() ?? view()?.sessionId;
@@ -185,6 +228,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
   };
   const applyView = (next: PersonalCodingView, selection: "retain" | "replace" = "retain") => {
     if (selection === "replace") setSelectedSessionID(next.sessionId ?? undefined);
+    lastView = next;
     viewQuery.mutate(next);
   };
   async function exec(
@@ -295,6 +339,8 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
     availableModels: () => view()?.availableModels ?? [],
     draft,
     setDraft,
+    pinnedContext,
+    setPinnedContext,
     busyAction,
     selectSession(sessionId: string) {
       setSelectedSessionID(sessionId);

@@ -1,6 +1,14 @@
 import { timingSafeEqual } from "node:crypto";
 import type { TurnObservation } from "#domain/conversation";
 import type { CodingReasoning, ModelConnectionReference, PlanningReasoning } from "#domain/models";
+import { createKeyedQueue } from "../shared/singleflight";
+
+type PendingSteer = {
+  id: string;
+  commandId: string;
+  text: string;
+  at: number;
+};
 
 export type ActiveRun = {
   id: string;
@@ -22,6 +30,7 @@ export type ActiveRun = {
   sessionId?: string | undefined;
   promptId?: string | undefined;
   promptText?: string | undefined;
+  pendingSteers?: PendingSteer[] | undefined;
   reviewId?: string | undefined;
   verificationId?: string | undefined;
   commitSha?: string | undefined;
@@ -30,6 +39,8 @@ export type ActiveRun = {
   done?: Promise<void> | undefined;
   startedAt: number;
 };
+
+export const ticketOperationQueue = createKeyedQueue();
 
 export function timingSafeEqualString(candidate: string | null, expected: string): boolean {
   if (candidate === null) return false;

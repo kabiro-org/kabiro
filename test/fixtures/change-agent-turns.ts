@@ -111,6 +111,7 @@ export async function fixture(
     new Set<string>(),
   ];
   let installedSkills: string[] = [];
+  let workspaceHead = baseSHA;
   const [nativeInstructions, nativeSessions] = [new Map<string, unknown>(), new Set([sessionID])];
   const hub = new RuntimeHub(async () => {});
   const json = (data: unknown) => Response.json({ data });
@@ -272,11 +273,16 @@ export async function fixture(
       installedSkills = [...new Set(manifest.files.map((f) => f.path.split("/")[0] ?? ""))];
       return { commitSHA: "", remoteSHA: "" };
     }
-    if (action === "workspace-git")
-      return { data: JSON.stringify({ head: "d".repeat(40), branch: "main", files: [] }) };
+    if (action === "workspace-git") {
+      const req = JSON.parse(String(operation["data"] ?? "{}")) as { branch?: string };
+      return {
+        data: JSON.stringify({ head: workspaceHead, branch: req.branch ?? "main", files: [] }),
+      };
+    }
     expect(activeRuns.get(operationID)).toBeDefined();
     commitCalls.push(action);
-    return { commitSHA: "d".repeat(40), remoteSHA: "d".repeat(40) };
+    workspaceHead = "d".repeat(40);
+    return { commitSHA: workspaceHead, remoteSHA: workspaceHead };
   };
   const controllers = new Set<ReturnType<typeof createAgentController>>();
   const shutdown = async () => {

@@ -29,7 +29,13 @@ import type { BuildIntent, Database, PreparedRun } from "./controller";
 
 export type BuildRunInput =
   | { kind: "change-start"; codingReasoning?: CodingReasoning; text?: string; personal?: boolean }
-  | { kind: "change-prompt"; commandId: string; text: string; personal?: boolean }
+  | {
+      kind: "change-prompt";
+      commandId: string;
+      text: string;
+      personal?: boolean;
+      humanContext?: string;
+    }
   | { kind: "change-repair"; commandId?: string; text: string; personal?: boolean };
 
 export type BuildRunOptions = {
@@ -74,12 +80,22 @@ async function makePreparedRun(
       codingAdmission: codingAdmissionInput.parse(run),
       opencodeSessionId: run.sessionId,
       codingStoppedAt: null,
+      humanControl: null,
       deliveryError: null,
     })
-    .where(and(eq(ticket.id, run.ticketId), isNull(ticket.codingAdmission)))
+    .where(
+      and(
+        eq(ticket.id, run.ticketId),
+        isNull(ticket.codingAdmission),
+        or(
+          isNull(ticket.humanControl),
+          eq(query<string>`${ticket.humanControl}->>'userId'`, run.userId),
+        ),
+      ),
+    )
     .returning({ id: ticket.id });
   if (!admitted.length)
-    throw new CommandError("conflict", "A Coding request already owns this Ticket.");
+    throw new CommandError("conflict", "A Coding request or another developer owns this Ticket.");
   return {
     run: {
       ...run,
@@ -263,9 +279,11 @@ export async function prepareBuildRunIn(
     ),
   ];
   const isBootstrap = isStart || !existingSession;
+  const humanContext = input.kind === "change-prompt" ? input.humanContext : undefined;
   const text = (
     isBootstrap || input.kind === "change-repair"
       ? [
+          humanContext,
           userPrompt,
           PRESERVE_NOTICE,
           ...(isStart ? [] : ["Approved specification:", specification]),
@@ -273,7 +291,7 @@ export async function prepareBuildRunIn(
           buildBrowserInstructions(runID),
           buildGoalInstructions(spec.acceptanceCriteria.length),
         ]
-      : [userPrompt, PRESERVE_NOTICE, knowledge, buildBrowserInstructions(runID)]
+      : [humanContext, userPrompt, PRESERVE_NOTICE, knowledge, buildBrowserInstructions(runID)]
   )
     .filter(Boolean)
     .join("\n\n");
@@ -320,6 +338,81 @@ export const prepareBuildRun = (
   database.db.transaction((tx) =>
     prepareBuildRunIn(database, tx, ticketID, userID, input, options),
   );
+
+function formatVerificationJobs(
+  jobs:
+    | readonly { name: string; status: string; steps?: readonly { name: string }[] }[]
+    | undefined,
+): string | undefined {
+  if (!jobs?.length) return undefined;
+  return jobs
+    .map(
+      (j) =>
+        `- ${j.name} (${j.status})${j.steps?.length ? `: ${j.steps.map((s) => s.name).join(", ")}` : ""}`,
+    )
+    .join("\n");
+}
+
+function extractFailedScenarios(raw: unknown) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (s) => s && typeof s === "object" && (s as Record<string, unknown>)["status"] === "failed",
+    )
+    .map((s) => {
+      const r = s as Record<string, unknown>;
+      return {
+        title: String(r["title"] ?? ""),
+        expected: String(r["expected"] ?? ""),
+        observed: typeof r["observed"] === "string" ? r["observed"] : null,
+      };
+    });
+}
+
+function buildReviewPromptText(input: {
+  commitSHA: string;
+  baseSHA: string;
+  verificationID: string;
+  specification: string;
+  verificationJobs?: string | undefined;
+  changedFiles?: string | undefined;
+  prev?:
+    | {
+        reviewId: string | null;
+        commitSha: string;
+        reviewResult: unknown;
+        reviewScenarios: unknown;
+      }
+    | undefined;
+  runID: string;
+}): string {
+  const parsedPrev = input.prev?.reviewResult
+    ? candidateReviewResultInput.safeParse(input.prev.reviewResult)
+    : null;
+  const failedScenarios = extractFailedScenarios(input.prev?.reviewScenarios);
+  return [
+    candidateReviewInstructions({
+      commitSHA: input.commitSHA,
+      baseSHA: input.baseSHA,
+      verificationID: input.verificationID,
+      specification: input.specification,
+      ...(input.verificationJobs ? { verificationJobs: input.verificationJobs } : {}),
+    }),
+    "Inspect the verified clean workspace checkout directly using OpenCode's native read-only file and search tools (read, glob, grep, list). Use review_scenario, review_scenario_result, review_probe (when available), and review_report for Evidence Deck cards, safetyProof, and your final verdict.",
+    ...(input.changedFiles ? [input.changedFiles] : []),
+    ...(input.prev?.reviewId && parsedPrev?.success
+      ? [
+          correctionReviewInstructions({
+            reviewId: input.prev.reviewId,
+            commit: input.prev.commitSha,
+            report: parsedPrev.data,
+            ...(failedScenarios.length ? { failedScenarios } : {}),
+          }),
+        ]
+      : []),
+    buildBrowserInstructions(input.runID),
+  ].join("\n\n");
+}
 
 export function prepareReviewRun(
   database: Database,
@@ -398,6 +491,7 @@ export function prepareReviewRun(
           reviewId: verification.reviewId,
           commitSha: verification.commitSha,
           reviewResult: verification.reviewResult,
+          reviewScenarios: verification.reviewScenarios,
         })
         .from(verification)
         .where(
@@ -413,29 +507,16 @@ export function prepareReviewRun(
     ]);
 
     const runID = crypto.randomUUID();
-    const parsedPrev = prev?.reviewResult
-      ? candidateReviewResultInput.safeParse(prev.reviewResult)
-      : null;
-    const text = [
-      candidateReviewInstructions({
-        commitSHA: row.commitSHA,
-        baseSHA: row.baseSHA,
-        verificationID: row.verificationID,
-        specification: row.specification,
-      }),
-      "Inspect the verified clean workspace checkout directly using OpenCode's native read-only file and search tools (read, glob, grep, list). Use review_scenario, review_scenario_result, and review_report for QA chapters and your final verdict.",
-      ...(changedFiles ? [changedFiles] : []),
-      ...(prev?.reviewId && parsedPrev?.success
-        ? [
-            correctionReviewInstructions({
-              reviewId: prev.reviewId,
-              commit: prev.commitSha,
-              report: parsedPrev.data,
-            }),
-          ]
-        : []),
-      buildBrowserInstructions(runID),
-    ].join("\n\n");
+    const text = buildReviewPromptText({
+      commitSHA: row.commitSHA,
+      baseSHA: row.baseSHA,
+      verificationID: row.verificationID,
+      specification: row.specification,
+      verificationJobs: formatVerificationJobs(checks.diagnosis?.receipt?.jobs),
+      changedFiles,
+      prev,
+      runID,
+    });
 
     return makePreparedRun(
       tx,

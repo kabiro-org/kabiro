@@ -439,13 +439,27 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
   const [dismissedPassiveKeys, setDismissedPassiveKeys] = resetOnProject<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [codingDraftRequest, setCodingDraftRequest] = resetOnProject<
+    | {
+        readonly seq: number;
+        readonly text: string;
+        readonly contextItem?: ContextItem | undefined;
+      }
+    | undefined
+  >(() => undefined);
   const [ideBridge, setIdeBridge] = createSignal<
     | {
         readonly activeFile: () => string | undefined;
         readonly workspaceFiles: () => readonly string[];
         readonly openFile: (path: string, line?: number, opts?: { openDiff?: boolean }) => void;
         readonly onAgentTurnComplete: () => void;
-        readonly draftRequest: () => { readonly seq: number; readonly text: string } | undefined;
+        readonly draftRequest: () =>
+          | {
+              readonly seq: number;
+              readonly text: string;
+              readonly contextItem?: ContextItem | undefined;
+            }
+          | undefined;
         readonly consumeDraftRequest: (seq: number) => void;
       }
     | undefined
@@ -574,6 +588,15 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     },
     ideBridge,
     setIdeBridge,
+    codingDraftRequest,
+    requestCodingDraft: (text: string, contextItem?: ContextItem) =>
+      setCodingDraftRequest({
+        seq: ++nextComposerSeq,
+        text,
+        ...(contextItem ? { contextItem } : {}),
+      }),
+    consumeCodingDraft: (seq: number) =>
+      setCodingDraftRequest((cur) => (cur?.seq === seq ? undefined : cur)),
     projectSetup: initialSession.systemManager ? createProjectSetup() : undefined,
     personalSandbox: {
       enabled: () => props.personalSandboxEnabled !== false,

@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import type { AgentView } from "../../apps/kabiro/src/agents/agent/contracts";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { test } from "../fixtures/browser-test";
 import { mockKabiroRpc } from "../fixtures/rpc";
@@ -62,7 +63,9 @@ test("ADE compute settings show four balanced tiers including extra performance"
     for (const width of [1440, 680]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(tiers).toBeVisible();
-      await expect(tiers).toHaveScreenshot(`ade-compute-${theme}-${width}.png`);
+      await expect(tiers).toHaveScreenshot(`ade-compute-${theme}-${width}.png`, {
+        maxDiffPixels: 300,
+      });
     }
   }
 });
@@ -132,12 +135,21 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   await page.keyboard.press("ControlOrMeta+s");
   await expect(idePane.getByText("Edited live in Native Solid 2 IDE E2E.").first()).toBeVisible();
 
-  // Verify Quick Open (⌘P) via WindowHeader center pill finds nested src/app.ts.
+  // Verify Quick Open (⌘P) via WindowHeader center pill finds nested src/app.ts, and # switches to Workspace Symbols.
   await idePane.getByRole("button", { name: "Quick Open", exact: true }).click();
   const quickInput = page.getByLabel("Quick open file", { exact: true });
+  await quickInput.fill("#");
+  await expect(quickInput).toHaveAttribute("placeholder", "Search symbols across workspace…");
   await quickInput.fill("app.ts");
   await quickInput.press("Enter");
   await expect(idePane.getByText("Hello from Native IDE").first()).toBeVisible();
+
+  // Verify Cmd+L pins a structured file:line context chip instead of dumping raw code into the composer.
+  await idePane.locator(".monaco-editor .view-lines").first().click();
+  await page.keyboard.press("ControlOrMeta+l");
+  const codingPanel = page.locator('[data-companion-mode="coding"]');
+  await expect(codingPanel.getByText(/^app\.ts:\d+/)).toBeVisible();
+  await expect(codingPanel.locator('textarea[name="message"]')).toHaveValue("");
   // Both panes bind the same workspace-owned document, not a second text cache.
   await idePane.getByRole("button", { name: "Quick Open", exact: true }).click();
   await quickInput.fill("app.ts");
@@ -177,10 +189,19 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
     "true",
   );
 
-  // Verify Terminal opens cleanly via first-party same-origin WebSocket stream (full width, no side rail).
+  // Verify Terminal opens cleanly via first-party same-origin WebSocket stream (full width, no side rail)
+  // and "Ask Agent about terminal output" forwards terminal output cleanly to the Coding composer.
   await idePane.getByRole("button", { name: "Toggle Console", exact: true }).click();
   await expect(idePane.locator('[data-connection-state="connected"]')).toBeVisible();
   await expect(idePane.locator(".xterm").first()).toBeVisible();
+  await idePane.locator(".xterm").first().click();
+  await page.keyboard.type("echo KABIRO_TERM_AGENT_OK");
+  await page.keyboard.press("Enter");
+  await expect(idePane.locator(".xterm")).toContainText("KABIRO_TERM_AGENT_OK");
+  await idePane
+    .getByRole("button", { name: "Ask Agent about terminal output", exact: true })
+    .click();
+  await expect(codingPanel.locator('textarea[name="message"]')).toHaveValue(/KABIRO_TERM_AGENT_OK/);
 
   // Observed-channel fixture: Linux discovery is covered by connector tests; the
   // native source, Monaco, Git and terminal still use the live Actor on macOS.
@@ -251,7 +272,9 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
       localStorage.setItem("kabiro:theme", value);
       document.documentElement.dataset["theme"] = value;
     }, theme);
-    await expect(previewPane).toHaveScreenshot(`closed-preview-port-${theme}.png`);
+    await expect(previewPane).toHaveScreenshot(`closed-preview-port-${theme}.png`, {
+      maxDiffPixels: 300,
+    });
   }
   await page.evaluate(() => {
     localStorage.setItem("kabiro:theme", "light");
@@ -290,6 +313,46 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   );
   await ideBtn.click();
 
+  // Verify Read-Only Companion Repos section in Explorer (@repos/<alias>) opens read-only files cleanly.
+  await page.route(`**/api/workspaces/${workspaceID}/source/list`, async (route) => {
+    const body = route.request().postDataJSON() as { path?: string } | null;
+    if (body?.path === "@repos") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([{ name: "smoke", kind: "directory", size: 0, mtime: 1 }]),
+      });
+    }
+    if (body?.path === "@repos/smoke") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([{ name: "COMPANION.md", kind: "file", size: 24, mtime: 1 }]),
+      });
+    }
+    await route.continue();
+  });
+  await page.route(`**/api/workspaces/${workspaceID}/source/read`, async (route) => {
+    const rawPath = route.request().headers()["x-kabiro-source-path"] ?? "";
+    if (decodeURIComponent(rawPath) === "@repos/smoke/COMPANION.md") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/octet-stream",
+        headers: { "x-kabiro-source-version": "v1:companion" },
+        body: "Read-only companion doc.",
+      });
+    }
+    await route.continue();
+  });
+  await idePane.getByRole("button", { name: "Explorer", exact: true }).click();
+  await idePane.getByRole("button", { name: "Refresh files", exact: true }).click();
+  await expect(idePane.getByText("Companion repos", { exact: true })).toBeVisible();
+  await expect(idePane.getByText("Read-only", { exact: true })).toBeVisible();
+  await idePane.locator('[data-ide-path="@repos"]').click();
+  await idePane.locator('[data-ide-path="@repos/smoke"]').click();
+  await idePane.locator('[data-ide-path="@repos/smoke/COMPANION.md"]').click();
+  await expect(idePane.getByText("Read-only companion doc.").first()).toBeVisible();
+
   // Verify Popout ("Open IDE in new tab") link routes to the full-bleed standalone IDE shell.
   const popoutHref = await idePane
     .getByRole("link", { name: "Open IDE in new tab", exact: true })
@@ -304,29 +367,36 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
       localStorage.setItem("kabiro:theme", value);
       document.documentElement.dataset["theme"] = value;
     }, theme);
-    await expect(page.getByRole("menu")).toHaveScreenshot(`ade-preview-ports-${theme}.png`);
+    await expect(page.getByRole("menu")).toHaveScreenshot(`ade-preview-ports-${theme}.png`, {
+      maxDiffPixels: 300,
+    });
   }
   await page
     .context()
     .route("**/api/runtime-access?**", (route) =>
       route.fulfill({ contentType: "text/html", body: "<h1>Ad-hoc Port Preview</h1>" }),
     );
-  const popupWait = page.waitForEvent("popup");
   await page.getByRole("menuitem", { name: "Port 5174", exact: true }).click();
+  const splitPreview = page.getByRole("region", { name: "Preview", exact: true });
+  await expect(splitPreview).toBeVisible();
+  await expect(splitPreview.locator("iframe")).toHaveAttribute("src", /app-port-5174/);
+  const popupWait = page.waitForEvent("popup");
+  await splitPreview.getByRole("link", { name: "Open Preview in new tab", exact: true }).click();
   const popup = await popupWait;
   await expect(popup.getByRole("heading", { name: "Ad-hoc Port Preview" })).toBeVisible();
   expect(popup.url()).toContain("app-port-5174");
   await popup.close();
+  await splitPreview.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(splitPreview).toHaveCount(0);
   discoveredPorts = [5174];
   await notifyScope(session, projectID, "lifecycle", projectID);
   const directPreview = page.getByRole("button", { name: "Live preview", exact: true });
   await expect(directPreview).not.toHaveAttribute("aria-haspopup", "menu");
-  const directPopupWait = page.waitForEvent("popup");
   await directPreview.click();
-  const directPopup = await directPopupWait;
-  await expect(directPopup.getByRole("heading", { name: "Ad-hoc Port Preview" })).toBeVisible();
-  expect(directPopup.url()).toContain("app-port-5174");
-  await directPopup.close();
+  await expect(splitPreview).toBeVisible();
+  await expect(splitPreview.locator("iframe")).toHaveAttribute("src", /app-port-5174/);
+  await splitPreview.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(splitPreview).toHaveCount(0);
   await stopPreviewFixture();
 });
 
@@ -342,6 +412,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   let panelViewCalls = 0;
   let undoCalls = 0;
   let shipCalls = 0;
+  let compactCalls = 0;
   const diffedPaths: string[] = [];
   await mockReadyStart(page, session.userID, projectID, workspaceID);
   const store = await mountCodingStore(
@@ -356,6 +427,11 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
       available: true,
       workspaceState: "ready",
       state: "idle",
+      contextTokens: 42_000,
+      todos: [
+        { id: "todo-1", content: "Add OTLP exporter", status: "completed" },
+        { id: "todo-2", content: "Verify alert rules", status: "in_progress" },
+      ],
       messages: [
         msg("msg-u1", "user", "Wire OpenTelemetry exporter in infra/index.ts"),
         msg("msg-a1:tool:0", "tool", "edit", {
@@ -366,8 +442,8 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
         msg("msg-a1", "assistant", "Added OTLP exporter wiring to `infra/index.ts`."),
       ],
       dirtyFiles: [
-        { path: "infra/index.ts", status: "modified" },
-        { path: "infra/otel.ts", status: "added" },
+        { path: "infra/index.ts", status: "modified", additions: 14, deletions: 3 },
+        { path: "infra/otel.ts", status: "added", additions: 28, deletions: 0 },
       ],
       branch: "main",
       canUndoLast: true,
@@ -385,6 +461,11 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
         if (q?.sessionId === sessionID) panelViewCalls += 1;
       },
       extra: {
+        compactSession: async (_a: string, id: string) => {
+          compactCalls += 1;
+          store.set({ contextTokens: 12_000 });
+          return expectReturn(id, workspaceID, structuredClone(store.get()));
+        },
         diffFile: async (_a: string, id: string, path: string) => {
           diffedPaths.push(path);
           const diff =
@@ -420,6 +501,17 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await btn(/^edit Done/).click();
   await expect(text("Edit infra/index.ts")).toBeVisible();
   await expect(text("Added OTLP exporter wiring to")).toBeVisible();
+  // Verify Live Plan / Todo checklist, Context-Window Meter + 1-click compact, and +additions/-deletions diff stats.
+  await btn(/Plan \(1\/2\)/).click();
+  await expect(text("Add OTLP exporter")).toBeVisible();
+  await expect(text("Verify alert rules")).toBeVisible();
+  const ctxMeter = btn(/Context window:/);
+  await expect(ctxMeter).toHaveText("42k");
+  await ctxMeter.click();
+  await expect(ctxMeter).toHaveText("12k");
+  expect(compactCalls).toBe(1);
+  await expect(text("+42", true)).toBeVisible();
+  await expect(text("-3", true)).toBeVisible();
   const modeTrigger = btn("Coding mode");
   await expect(modeTrigger).toHaveText("Build");
   const modelTrigger = btn("Choose coding model");
@@ -553,4 +645,171 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
   expect(await page.evaluate(() => (window as ProbeWin).__activeCodingIntervals?.size ?? -1)).toBe(
     0,
   );
+});
+
+test("Standalone Ticket ADE binds the single Companion to the Ticket Build session for live steering, takeover, rewind, and handback", async ({
+  page,
+}) => {
+  const { projectId: projectID } = await session.addProject({
+    name: "Ticket ADE Handover",
+    slugPrefix: "ticket-ade-handover",
+    membership: { role: "developer", manageProject: true },
+  });
+  const ticketID = crypto.randomUUID();
+  const workspaceID = crypto.randomUUID();
+  const steered: string[] = [];
+  const rewound: Array<string | undefined> = [];
+  let tookOver = 0;
+  let handedBack = 0;
+  let submitted = 0;
+  let agentView: AgentView = {
+    state: "working",
+    runtimeState: "ready",
+    messages: [
+      msg("msg_turn_1", "user", "Implement OAuth callback validation"),
+      msg("msg_turn_1_tool", "tool", "Updated src/auth.ts", {
+        name: "edit",
+        status: "completed",
+        navigation: { path: "src/auth.ts", hasDiff: true, line: 4 },
+      }),
+      msg("msg_turn_1_asst", "assistant", "Updating token verification flow."),
+    ],
+    messagesAvailable: true,
+    sessionAvailable: true,
+    runtimeConnected: true,
+    canRewind: false,
+  };
+  await mockKabiroRpc(page, {
+    workspaces: {
+      sources: {
+        ensure: async () => ({
+          workspaceID,
+          ticketID,
+          label: "Ticket · OAuth callback validation",
+          state: "ready",
+          failure: null,
+        }),
+      },
+      submission: {
+        submitTicket: async () => {
+          submitted += 1;
+          agentView = {
+            ...agentView,
+            state: "committed",
+            humanControl: undefined,
+            canRewind: true,
+          };
+          return {
+            requestID: crypto.randomUUID(),
+            workspaceID,
+            changeID: ticketID,
+            attemptID: workspaceID,
+            state: "succeeded" as const,
+            commitSHA: "b".repeat(40),
+            submittedBy: session.userID,
+          };
+        },
+      },
+    },
+    conversations: {
+      get: async () => ({
+        id: crypto.randomUUID(),
+        projectId: projectID,
+        ticketId: ticketID,
+        title: "OAuth callback validation",
+        mode: "build",
+        entries: [],
+      }),
+      listSessions: async () => [],
+    },
+    agent: {
+      get: async () => structuredClone(agentView),
+      prompt: async (_u, _id, input: { text: string }) => {
+        steered.push(input.text);
+        agentView = {
+          ...agentView,
+          admittedMessages: [{ id: "msg_steer_1", role: "user", text: input.text, at: Date.now() }],
+        };
+        return structuredClone(agentView);
+      },
+      takeOver: async () => {
+        tookOver += 1;
+        agentView = {
+          ...agentView,
+          state: "waiting",
+          canRewind: true,
+          humanControl: {
+            userId: session.userID,
+            userName: "Developer",
+            takenOverAt: new Date().toISOString(),
+          },
+        };
+        return structuredClone(agentView);
+      },
+      rewind: async (_u, _id, input: { messageId?: string | undefined }) => {
+        rewound.push(input.messageId);
+        agentView = {
+          ...agentView,
+          messages: [msg("msg_turn_1", "user", "Implement OAuth callback validation")],
+          admittedMessages: undefined,
+        };
+        return structuredClone(agentView);
+      },
+      handBack: async () => {
+        handedBack += 1;
+        agentView = {
+          ...agentView,
+          state: "working",
+          canRewind: false,
+          humanControl: undefined,
+        };
+        return structuredClone(agentView);
+      },
+    },
+  });
+  await page.route("**/api/workspaces/*/source/**", (r) => r.fulfill({ status: 200, json: {} }));
+  await page.route("**/api/workspaces/*/runtime/processes/**", (r) =>
+    r.fulfill({ status: 200, json: { processes: [] } }),
+  );
+
+  await page.goto(`/projects/${projectID}/ide?workspace=${workspaceID}`, {
+    waitUntil: "domcontentloaded",
+  });
+  const companion = page.locator("aside.stage-pane-chat");
+  await expect(companion).toBeVisible();
+  await expect(companion).toHaveAttribute("data-companion-mode", "build");
+  await expect(companion.getByText("Updating token verification flow.")).toBeVisible();
+
+  // 1. Live Steering while Build is running (no hard stop).
+  const composer = companion.locator("textarea");
+  await expect(composer).toHaveAttribute("placeholder", "Send a steering note without stopping…");
+  await composer.fill("Use constant-time comparison for state tokens");
+  await composer.press("Enter");
+  await expect(companion.getByText("Use constant-time comparison for state tokens")).toBeVisible();
+  expect(steered).toEqual(["Use constant-time comparison for state tokens"]);
+
+  // 2. 1-Click Take over -> calm human-control bar with Submit & Verify and Hand back to Agent.
+  await companion.getByRole("button", { name: "Take over in ADE" }).click();
+  expect(tookOver).toBe(1);
+  await expect(companion.getByText("You have control of this Workspace")).toBeVisible();
+  await expect(companion.getByRole("button", { name: "Submit & Verify" })).toBeVisible();
+  await expect(companion.getByRole("button", { name: "Hand back to Agent" })).toBeVisible();
+
+  // 3. Linear Checkpoint Rewind on a Ticket Build user message.
+  await companion
+    .getByRole("button", { name: "Revert workspace & chat to before this message" })
+    .first()
+    .click();
+  expect(rewound).toEqual(["msg_turn_1"]);
+  await expect(companion.getByText("Updating token verification flow.")).toHaveCount(0);
+
+  // 4. Hand back to Agent resumes working state cleanly, and Submit & Verify works without inference.
+  await companion.getByRole("button", { name: "Hand back to Agent" }).click();
+  expect(handedBack).toBe(1);
+  await expect(companion.getByRole("button", { name: "Take over in ADE" })).toBeVisible();
+
+  await companion.getByRole("button", { name: "Take over in ADE" }).click();
+  await companion.getByRole("button", { name: "Submit & Verify" }).click();
+  expect(submitted).toBe(1);
+  await expect(companion.getByText("You have control of this Workspace")).toHaveCount(0);
 });

@@ -1,8 +1,7 @@
-import { and, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { notifyChangeById } from "#db/invalidation";
-import { reviewMedia, workspace, workspaceCodingSession } from "#db/schema";
+import { workspace, workspaceCodingSession } from "#db/schema";
 import {
   type BuildBrowserCall,
   type BuildBrowserResult,
@@ -10,14 +9,12 @@ import {
   buildBrowserResultInput,
 } from "#domain/agent-execution";
 import { deterministicUuid } from "#domain/digests";
-import { type ReviewCue, reviewCueSchema, reviewRegion } from "#domain/review";
 import {
   RuntimeParentOperationError,
   runtimeBuildBrowserToken,
   substrateKabiroURL,
 } from "#domain/runtime";
 import { createBoundedSet } from "../../coding/delivery/state";
-import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/media";
 import type { createSubstrateBrowsers } from "../../coding/runtime/api";
 import { SubstrateRPCError } from "../../coding/runtime/substrate-control";
 import { parseSpecSystemContract } from "../../coding/runtime/substrate-template";
@@ -32,10 +29,7 @@ type BrowserNativeClient = Pick<
   "connectorURL" | "prepare" | "operation" | "close"
 > &
   Partial<
-    Pick<
-      ReturnType<typeof createSubstrateBrowsers>,
-      "openRecordingStream" | "inspect" | "httpObservations" | "recover"
-    >
+    Pick<ReturnType<typeof createSubstrateBrowsers>, "inspect" | "httpObservations" | "recover">
   >;
 type BrowserSession = {
   id: string;
@@ -47,26 +41,15 @@ type BrowserSession = {
   state: "active" | "closed";
   app?: string;
   pagePath?: string;
-  cues: ReviewCue[];
 };
 
-const LIVE_REC: Array<"intended" | "recording"> = ["intended", "recording"];
 const REOPENABLE =
   /^browser (?:session|execution authority ended|control connection ended|tool exceeded)/;
-const REC_UNAVAILABLE =
-  "QA recording unavailable. App observations and review results are separate.";
 const sessionIdForTurn = (turnID: string) => deterministicUuid(`kabiro-browser-v1:${turnID}`);
-const manifestSchema = z.object({
-  bytes: z.number().int().positive().max(maximumRecordingBytes),
-  durationMs: z.number().int().nonnegative(),
-  note: z.literal("Unchanged frames shortened.").optional(),
-});
 const workerResultSchema = z.strictObject({
   isError: z.boolean().optional(),
   content: buildBrowserResultInput.shape.content,
   page: z.string().min(1).max(2_048).optional(),
-  recordingTimeMs: z.number().int().nonnegative().optional(),
-  region: reviewRegion.optional(),
   structuredContent: buildBrowserResultInput.shape.structuredContent,
 });
 
@@ -98,29 +81,7 @@ const makeSession = (
   agentSessionID,
   ownerID: turnID,
   state,
-  cues: [],
 });
-
-const CUE_KINDS: Partial<Record<BuildBrowserCall["name"], ReviewCue["kind"]>> = {
-  browser_click: "click",
-  browser_fill: "fill",
-  browser_open: "navigate",
-};
-
-function recordFocusCue(
-  session: BrowserSession,
-  callName: BuildBrowserCall["name"],
-  result: z.output<typeof workerResultSchema>,
-) {
-  const kind = CUE_KINDS[callName];
-  if (!kind || result.recordingTimeMs === undefined || session.cues.length >= 256) return;
-  const parsed = reviewCueSchema.safeParse({
-    tMs: result.recordingTimeMs,
-    kind,
-    ...(kind !== "navigate" && result.region ? { region: result.region } : {}),
-  });
-  if (parsed.success) session.cues.push(parsed.data);
-}
 
 const parseWorkerOutput = (data: string | undefined) => {
   const parsed = data ? workerResultSchema.safeParse(JSON.parse(data)) : null;
@@ -160,7 +121,6 @@ export function createBuildBrowserController(
   database: ReturnType<typeof createDatabase>,
   secret: string,
   native: BrowserNativeClient,
-  media = createReviewMedia(database),
 ) {
   const sessions = new Map<string, BrowserSession>();
   const closing = new Map<string, Promise<void>>();
@@ -211,7 +171,7 @@ export function createBuildBrowserController(
 
   const runNativeOp = (
     s: BrowserSession,
-    action: "browser-call" | "browser-recording-start" | "browser-recording-finish",
+    action: "browser-call",
     call?: BuildBrowserCall,
     signal?: AbortSignal,
   ) =>
@@ -232,123 +192,15 @@ export function createBuildBrowserController(
       signal,
     );
 
-  async function interruptRecordings(filter: ReturnType<typeof eq>, reason: string) {
-    const rows = await database.db
-      .update(reviewMedia)
-      .set({ state: "unavailable", reason })
-      .where(and(filter, inArray(reviewMedia.state, LIVE_REC)))
-      .returning({ ticketId: reviewMedia.ticketId })
-      .catch(() => []);
-    for (const id of new Set(rows.map((r) => r.ticketId)))
-      await notifyChangeById(database.db, id).catch(() => {});
-  }
-
-  async function beginRecording(session: BrowserSession) {
-    let id: string | undefined;
-    try {
-      const run = activeRuns.get(session.turnID);
-      if (run?.kind !== "review" || !run.reviewId || !run.ticketId || !run.commitSha) return;
-      const [intent] = await database.db
-        .insert(reviewMedia)
-        .values({
-          id: session.id,
-          ticketId: run.ticketId,
-          reviewId: run.reviewId,
-          browserSessionId: session.id,
-          kind: "recording",
-          commitSha: run.commitSha,
-          workspaceId: session.attemptID,
-          state: "intended",
-        })
-        .onConflictDoNothing()
-        .returning({
-          id: reviewMedia.id,
-          state: reviewMedia.state,
-          ticketId: reviewMedia.ticketId,
-        });
-      if (intent?.state !== "intended") return;
-      id = intent.id;
-      await notifyChangeById(database.db, intent.ticketId);
-      const output = await runNativeOp(session, "browser-recording-start");
-      const { startedAt } = z
-        .object({ startedAt: z.iso.datetime() })
-        .parse(JSON.parse(output.data ?? ""));
-      const [rec] = await database.db
-        .update(reviewMedia)
-        .set({ state: "recording", createdAt: query`${startedAt}::timestamptz` })
-        .where(and(eq(reviewMedia.id, id), eq(reviewMedia.state, "intended")))
-        .returning({ ticketId: reviewMedia.ticketId });
-      if (rec) await notifyChangeById(database.db, rec.ticketId);
-    } catch (cause) {
-      reportFailure("browser.recording-start")(cause);
-      if (id) await interruptRecordings(eq(reviewMedia.id, id), REC_UNAVAILABLE);
-    }
-  }
-
-  async function finishRecording(session: BrowserSession, signal?: AbortSignal) {
-    const [rec] = await database.db
-      .select({ id: reviewMedia.id })
-      .from(reviewMedia)
-      .where(
-        and(
-          eq(reviewMedia.browserSessionId, session.id),
-          eq(reviewMedia.kind, "recording"),
-          eq(reviewMedia.state, "recording"),
-        ),
-      );
-    if (!rec) return;
-    let staged = false;
-    try {
-      const finishSignal = signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
-        : AbortSignal.timeout(45_000);
-      const output = await runNativeOp(
-        session,
-        "browser-recording-finish",
-        undefined,
-        finishSignal,
-      );
-      const manifest = manifestSchema.parse(JSON.parse(output.data ?? ""));
-      if (!native.openRecordingStream || !media.stageStream)
-        throw new Error("Native Browser recording stream is unavailable");
-      const opened = await native.openRecordingStream(session, manifest.bytes, finishSignal);
-      const proof = await media.stageStream(rec.id, opened.body, manifest.bytes, finishSignal);
-      staged = true;
-      signal?.throwIfAborted();
-      const cues = session.cues.length
-        ? session.cues
-            .map((cue) => ({
-              ...cue,
-              tMs: Math.max(
-                0,
-                manifest.durationMs > 0 ? Math.min(cue.tMs, manifest.durationMs) : cue.tMs,
-              ),
-            }))
-            .sort((a, b) => a.tMs - b.tMs)
-        : undefined;
-      await database.db.transaction((tx) =>
-        media.complete(proof, manifest.durationMs, tx, manifest.note, cues),
-      );
-    } catch (cause) {
-      reportFailure("browser.recording-finish")(cause);
-      if (staged) await media.removeObject?.(rec.id).catch(() => {});
-      await interruptRecordings(eq(reviewMedia.id, rec.id), REC_UNAVAILABLE);
-    }
-  }
-
   const cleanupWatch = createWorkWatch<string>((id) => void closeSession(id).catch(() => {}));
 
-  function closeSession(
-    id: string,
-    reason = "Recording interrupted. App observations and QA results are retained separately.",
-  ) {
+  function closeSession(id: string) {
     const pending = closing.get(id);
     if (pending) return pending;
     closed.add(id);
     const active = sessions.get(id);
     if (active) active.state = "closed";
     const work = (async () => {
-      await interruptRecordings(eq(reviewMedia.browserSessionId, id), reason);
       if (!active) return;
       await native.close(active).then(
         () => {
@@ -401,13 +253,7 @@ export function createBuildBrowserController(
     const baseContext = inspectPromise ? await inspectPromise : result.structuredContent;
     if (!baseContext)
       throw new CommandError("conflict", "Browser returned an invalid observation schema");
-    recordFocusCue(session, call.name, result);
-    const finalResult = buildBrowserResult(session, result.content, baseContext, {
-      ...(result.recordingTimeMs !== undefined && { recordingTimeMs: result.recordingTimeMs }),
-      ...(result.region && { region: result.region }),
-    });
-    if (call.name === "browser_open") await beginRecording(session);
-    return finalResult;
+    return buildBrowserResult(session, result.content, baseContext);
   }
 
   return {
@@ -530,15 +376,7 @@ export function createBuildBrowserController(
         );
       }
     },
-    async finishTurnRecording(turnID: string, signal?: AbortSignal) {
-      const active = sessions.get(sessionIdForTurn(turnID));
-      if (active?.state === "active") await finishRecording(active, signal).catch(() => {});
-    },
-    closeTurn: (turnID: string) =>
-      closeSession(
-        sessionIdForTurn(turnID),
-        "Recording interrupted. No App actions were repeated.",
-      ),
+    closeTurn: (turnID: string) => closeSession(sessionIdForTurn(turnID)),
     closeChange: (changeID: string) => closeMatching((s) => s.changeID === changeID),
     async recover(attemptID?: string) {
       await closeMatching((s) =>

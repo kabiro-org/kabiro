@@ -35,21 +35,16 @@ function parseResponse<T>(schema: SafeParser<T>, status: number, value: unknown)
   return parsed.data;
 }
 
-type JSONProtocolPath =
-  "/api/auth/sign-out" | "/api/auth/sign-in/sso" | `/api/changes/${string}/review/stills`;
+type JSONProtocolPath = "/api/auth/sign-out" | "/api/auth/sign-in/sso";
 
-// Better Auth owns its session protocol; still images use multipart bytes.
+// Better Auth owns its session protocol.
 // Product reads and commands must use typed RPC procedures instead.
 export async function protocolRequest<T>(
   schema: SafeParser<T>,
   path: JSONProtocolPath,
   options?: RequestInit,
 ): Promise<T> {
-  if (
-    path !== "/api/auth/sign-out" &&
-    path !== "/api/auth/sign-in/sso" &&
-    !/^\/api\/changes\/[0-9a-f-]{36}\/review\/stills$/.test(path)
-  )
+  if (path !== "/api/auth/sign-out" && path !== "/api/auth/sign-in/sso")
     throw new Error("Unclassified browser HTTP operation. Use a typed RPC procedure.");
   const response = await fetch(path, options);
   const value = await response.json().catch(() => undefined);

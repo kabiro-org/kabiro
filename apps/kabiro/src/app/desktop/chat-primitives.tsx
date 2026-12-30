@@ -27,7 +27,7 @@ export const changeStatusLabel = (
   t(
     c.deliveryState === "verifying"
       ? "desktop.verifyingBranch"
-      : c.state === "delivering"
+      : c.state === "delivering" || c.state === "queued"
         ? "desktop.deliveringChanges"
         : "desktop.codingAgentWorking",
   );
@@ -40,6 +40,7 @@ export const ChatWorkingBubble = (p: {
   <div
     class={`agent-message assistant is-working-bubble mt-2.5 first:mt-0 flex min-h-8 w-fit max-w-[92%] shrink-0 flex-col self-start border-glass-border-strong px-3.5 py-2 text-sm select-none animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none ${BUBBLE_CARD_SURFACE}`}
     role="status"
+    data-ai-working="true"
     aria-label={p.ariaLabel}
     aria-busy="true"
   >

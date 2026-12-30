@@ -133,6 +133,39 @@
     background-color: transparent;
   }
 }
+@keyframes board-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+@keyframes board-bar-in {
+  from {
+    opacity: 0;
+    translate: 0 -6px;
+  }
+}
+@keyframes board-drop-in {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+    scale: 0.97;
+  }
+}
+@keyframes board-tab-icon-pop {
+  0% {
+    scale: 0.82;
+    rotate: -8deg;
+  }
+  65% {
+    scale: 1.12;
+    rotate: 4deg;
+  }
+  100% {
+    scale: 1;
+    rotate: 0deg;
+  }
+}
 
 .text-shimmer {
   display: inline-block;
@@ -206,6 +239,18 @@
   }
   .workspace-window {
     @apply glass-window relative m-0 flex size-full min-h-0 min-w-0 flex-col overflow-hidden animate-[window-in_var(--duration-normal)_var(--ease-enter)];
+  }
+  .board-enter {
+    animation: board-in var(--duration-normal) var(--ease-enter);
+  }
+  .board-history {
+    animation: window-in var(--duration-normal) var(--ease-enter);
+  }
+  .home-history-bar-wrap {
+    animation: board-bar-in var(--duration-normal) var(--ease-enter);
+  }
+  .home-history-tab[data-active="true"] svg {
+    animation: board-tab-icon-pop var(--duration-normal) var(--ease-spatial);
   }
   /* Kabiro desktop & painting backdrop */
   .kabiro-desktop {
@@ -346,13 +391,8 @@ main.loading[data-background] {
   }
   &::before {
     z-index: -2;
-    inset: -2%;
     background: var(--desktop-art) var(--desktop-art-position) / cover no-repeat;
-    filter: var(--desktop-art-filter);
   }
-}
-.kabiro-desktop::before {
-  transform: scale(1.015);
 }
 :is(.kabiro-desktop, .loading)::after {
   z-index: -1;

@@ -1,4 +1,4 @@
-import type { AgentMessage } from "../../agents/agent/contracts";
+import type { AgentMessage, AgentTodoItem } from "../../agents/agent/contracts";
 
 export type PersonalCodingSessionSummary = {
   id: string;
@@ -10,6 +10,8 @@ export type PersonalCodingSessionSummary = {
 export type PersonalCodingDirtyFile = {
   path: string;
   status: string;
+  additions?: number;
+  deletions?: number;
 };
 
 type PersonalCodingFormOption = {
@@ -49,6 +51,9 @@ export type PersonalCodingView = {
   state: "idle" | "working" | "failed" | "unavailable";
   lastError: string | null;
   messages: AgentMessage[];
+  todos?: AgentTodoItem[] | undefined;
+  incremental?: boolean | undefined;
+  afterMessageId?: string | undefined;
   pendingForm: PersonalCodingPendingForm | null;
   dirtyFiles: PersonalCodingDirtyFile[];
   branch: string | null;

@@ -65,6 +65,7 @@ import { createPlanningService } from "../../planning/board/service";
 import { createInboxService } from "../../planning/inbox/service";
 import { createKnowledgeController } from "../../planning/knowledge/controller";
 import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
+import { createEpicRunController } from "../../planning/tickets/epic-run";
 import { createTicketService } from "../../planning/tickets/service";
 import { createTicketTrashController } from "../../planning/tickets/trash";
 import { CommandError } from "../../shared/command-error";
@@ -99,6 +100,7 @@ async function createKabiroCore() {
   let buildBrowserController: ReturnType<typeof createBuildBrowserController> | undefined;
   let agentController: ReturnType<typeof createAgentController> | undefined;
   let deliveryController: ReturnType<typeof createDeliveryController> | undefined;
+  let epicRunController: ReturnType<typeof createEpicRunController> | undefined;
 
   const runtimeHub = new RuntimeHub(async (attemptID, phase, error) => {
     if (!runtimeController)
@@ -269,6 +271,8 @@ async function createKabiroCore() {
       controller: models,
       sessions: openCodeSessions,
       forge: forgeClient,
+      onControlChanged: (workspaceID, allowedUserID) =>
+        runtimeAccess.revokeWorkspaceSSH(workspaceID, allowedUserID ?? undefined),
     },
   );
   deliveryController = createDeliveryController(
@@ -285,6 +289,8 @@ async function createKabiroCore() {
         runtimeController,
       ),
       protectNewBranch: (id) => protectChange(id, [owner], "Forge protection is not configured"),
+      onDelivered: (pid, tid, uid) =>
+        epicRunController?.onTicketDelivered(pid, tid, uid) ?? Promise.resolve(),
     },
   );
   const reconcileDelivery = (id: string) => void deliveryController.reconcile(id).catch(() => {});
@@ -353,7 +359,6 @@ async function createKabiroCore() {
     delivery: deliveryController,
     agent: agentController,
   });
-
   const projectSetup = createProjectSetupController({
     database,
     forge: forgeClient,
@@ -369,6 +374,12 @@ async function createKabiroCore() {
     ensurePreview: (pid, uid) => runtimeController.ensureStaging(pid, uid),
     startSetupTicket: (uid, tid) => ticketService.implement(uid, tid),
   });
+  epicRunController = createEpicRunController({
+    database,
+    // Background Epic Run waves never inherit personal model/skill configuration.
+    implementTicket: (uid, tid) => ticketService.implement(uid, tid, { personal: false }),
+  });
+  await epicRunController.recover();
   const planningService = createPlanningService(database);
   const previews = createProjectAppPreviews(
     database,
@@ -394,6 +405,7 @@ async function createKabiroCore() {
     }),
     inbox: createInboxService(database),
     planning: planningService,
+    epicRun: epicRunController,
     releases: releaseController,
     delivery: deliveryController,
     runtime: runtimeController,
@@ -457,6 +469,7 @@ async function createKabiroCore() {
     attachments: attachmentStore,
     workspaces: {
       sources: workspaceSources,
+      submission: workspaceSubmission,
       personalCoding: createPersonalCoding(
         database,
         runtimeHub,
@@ -491,7 +504,23 @@ async function createKabiroCore() {
     substrateBrowsers,
     buildBrowserEndpoint: createBuildBrowserEndpoint(
       buildBrowserController,
-      createCandidateReviewController(database),
+      createCandidateReviewController(database, {
+        media: reviewMedia,
+        runProbe: async ({ attemptID, commitSha, command }) => {
+          const op = await runtimeHub.parentOperation(attemptID, {
+            operationId: crypto.randomUUID(),
+            action: "review-probe",
+            data: JSON.stringify({ command, commitSha }),
+          });
+          const parsed = op.data
+            ? (JSON.parse(op.data) as { exitCode?: unknown; output?: unknown })
+            : {};
+          return {
+            exitCode: typeof parsed.exitCode === "number" ? parsed.exitCode : 1,
+            output: typeof parsed.output === "string" ? parsed.output : "",
+          };
+        },
+      }),
       createAttachmentTools(database, attachmentStore),
       createVerificationTools(database, forgeClient),
       { database },

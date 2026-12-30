@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -25,6 +26,40 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
+
+func TestCompanionSourceServiceRevocation(t *testing.T) {
+	parent := t.TempDir()
+	checkout := filepath.Join(parent, "project")
+	testutil.Must(t, os.Mkdir(checkout, 0755))
+	testutil.Must(t, os.MkdirAll(filepath.Join(parent, "repos", "lib"), 0755))
+	testutil.Must(t, os.WriteFile(filepath.Join(parent, "repos", "lib", "file.txt"), []byte("marker"), 0644))
+	src, err := workspacefiles.Open(checkout)
+	testutil.Must(t, err)
+	defer src.Close()
+	svc, err := workspacefiles.NewService(src, "w")
+	testutil.Must(t, err)
+	handler := companionSourceHandler(src, svc, "w")
+	for _, revoked := range []bool{false, true} {
+		if revoked {
+			svc.Revoke()
+		}
+		for _, op := range []string{"files", "search"} {
+			t.Run(fmt.Sprintf("%s/revoked=%v", op, revoked), func(t *testing.T) {
+				body := `{"path":"@repos/lib"}`
+				if op == "search" {
+					body = `{"path":"@repos/lib","search":{"query":"marker"}}`
+				}
+				r := httptest.NewRecorder()
+				handler.ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/v1/workspaces/w/"+op, strings.NewReader(body)))
+				want := http.StatusOK
+				if revoked {
+					want = http.StatusForbidden
+				}
+				testutil.Check(t, r.Code == want && r.Header().Get("Cache-Control") == "no-store", r.Code, r.Body.String())
+			})
+		}
+	}
+}
 
 func TestDynamicAppChannels(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +257,7 @@ func TestActorServerHTTPChannelsSourceSSEOperationsAndTerminal(t *testing.T) {
 	a.Channels = []protocol.Channel{
 		{Name: "app", Kind: "app", Target: appSrv.URL},
 	}
-	a.SetNativeSource(svc)
+	a.SetNativeSource(companionSourceHandler(src, svc, wsID))
 
 	const tok = "actor-secret-token"
 	handler, cleanup := NewActorHandler(ctx, a, tok)
@@ -276,6 +311,18 @@ func TestActorServerHTTPChannelsSourceSSEOperationsAndTerminal(t *testing.T) {
 	sBody, _ := io.ReadAll(sResp.Body)
 	sResp.Body.Close()
 	testutil.Check(t, sResp.StatusCode == 200 && string(sBody) == "hello-actor", string(sBody))
+	for _, op := range []string{"write", "mkdir", "rename", "delete"} {
+		t.Run("companion-403-"+op, func(t *testing.T) {
+			r := authReq("POST", "/source/v1/workspaces/"+wsID+"/"+op, strings.NewReader(`{"path":"@repos/lib/file","destination":"target"}`))
+			r.Header.Set("x-kabiro-source-raw", "1")
+			r.Header.Set("x-kabiro-source-path", "@repos/lib/file")
+			resp, err := http.DefaultClient.Do(r)
+			testutil.Must(t, err)
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			testutil.Check(t, resp.StatusCode == http.StatusForbidden && strings.Contains(string(body), workspacefiles.ErrReadOnly.Error()), resp.StatusCode, string(body))
+		})
+	}
 
 	// 5. SSE /events emits hello + status.
 	evResp, err := http.DefaultClient.Do(authReq("GET", "/events", nil))
@@ -438,4 +485,69 @@ func TestLazyChannelProcessOwnership(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReviewProbeIsolatedDetachedCheckout(t *testing.T) {
+	dir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-q")
+	runGit("config", "user.email", "test@kabiro.local")
+	runGit("config", "user.name", "Kabiro Test")
+	testutil.Must(t, os.WriteFile(filepath.Join(dir, "proof.txt"), []byte("safe-invariant\n"), 0o600))
+	runGit("add", "proof.txt")
+	runGit("commit", "-q", "-m", "initial")
+	// Untracked pre-baked dependency directory (ignored by git, available to review_probe via symlink).
+	testutil.Must(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("node_modules/\n"), 0o600))
+	runGit("add", ".gitignore")
+	runGit("commit", "-q", "-m", "ignore node_modules")
+	head := runGit("rev-parse", "HEAD")
+	testutil.Must(t, os.MkdirAll(filepath.Join(dir, "node_modules", "demo"), 0o755))
+	testutil.Must(t, os.WriteFile(filepath.Join(dir, "node_modules", "demo", "ver.txt"), []byte("dep-ok"), 0o600))
+
+	assign := protocol.Assignment{WorkspaceFolder: dir, RuntimeAttemptID: "attempt-1"}
+	invoke := func(command, sha string) protocol.Message {
+		payload, _ := json.Marshal(map[string]string{"command": command, "commitSha": sha})
+		return handleSourceOperation(t.Context(), assign, protocol.Message{
+			OperationID: "probe-1",
+			Action:      "review-probe",
+			Data:        string(payload),
+		})
+	}
+
+	// 1. Clean checkout runs in isolated detached worktree with pre-baked node_modules; probe writes cannot dirty workspace.
+	okResp := invoke("cat proof.txt && cat node_modules/demo/ver.txt && echo scratch > probe-dirty.txt", head)
+	testutil.Check(t, okResp.Error == "", "clean probe succeeded: "+okResp.Error)
+	var okOut struct {
+		ExitCode int    `json:"exitCode"`
+		Output   string `json:"output"`
+	}
+	testutil.Must(t, json.Unmarshal([]byte(okResp.Data), &okOut))
+	testutil.Check(t, okOut.ExitCode == 0 && strings.Contains(okOut.Output, "safe-invariant") && strings.Contains(okOut.Output, "dep-ok"), "unexpected probe output")
+	_, statErr := os.Stat(filepath.Join(dir, "probe-dirty.txt"))
+	testutil.Check(t, os.IsNotExist(statErr), "probe must not mutate workspace checkout")
+
+	// 2. Non-zero exit codes return cleanly as evidence instead of transport errors.
+	failResp := invoke("echo boom && exit 7", head)
+	testutil.Check(t, failResp.Error == "", "non-zero exit returned structured result")
+	var failOut struct {
+		ExitCode int    `json:"exitCode"`
+		Output   string `json:"output"`
+	}
+	testutil.Must(t, json.Unmarshal([]byte(failResp.Data), &failOut))
+	testutil.Check(t, failOut.ExitCode == 7 && strings.Contains(failOut.Output, "boom"), "unexpected failure probe output")
+
+	// 3. Mismatched commit SHA and dirty workspace are rejected.
+	badSha := invoke("echo nope", strings.Repeat("0", 40))
+	testutil.Check(t, badSha.Error != "", "mismatched commitSha rejected")
+	testutil.Must(t, os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("x"), 0o600))
+	dirty := invoke("echo nope", head)
+	testutil.Check(t, dirty.Error != "", "dirty workspace rejected")
 }

@@ -400,6 +400,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
       });
     },
     approveDelivery: (id: string) => void runDelivery(id, () => rpc.approveDelivery(id), true),
+    dequeueDelivery: (id: string) => void runDelivery(id, () => rpc.dequeueDelivery(id), true),
     retryReview: async (id: string) => {
       const reviewId = deliveryFor(id)?.reviewId;
       if (reviewId)

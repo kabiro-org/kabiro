@@ -380,11 +380,12 @@ export function createKabiroTools(input: KabiroToolsInput): Record<
     createTicket: act(
       "createTicket",
       "create-ticket",
-      "Create a planning Ticket in this Project only when the human explicitly asks to create it. Default to Requirements, Ideas only when requested.",
+      "Create a planning Ticket in this Project only when the human explicitly asks to create it. Default to Requirements, Ideas only when requested. Optionally assign to an Epic immediately.",
       keyed({
         title: titleSchema,
         description: descSchema.default(""),
         stage: stageSchema.default("requirements"),
+        epicId: uid.nullable().optional(),
       }),
       async (a, db) => {
         const o = await createPlanningTicketIn(db, userId, {
@@ -394,9 +395,20 @@ export function createKabiroTools(input: KabiroToolsInput): Record<
           description: a.description,
           state: stageState(a.stage),
         });
+        if (a.epicId) {
+          await planning.assignTicketEpic(
+            userId,
+            { projectId: pid, ticketId: o.id, epicId: a.epicId },
+            db,
+          );
+        }
         input.created?.(o.id);
         const label = a.stage === "ideas" ? "Ideas" : "Requirements";
-        return ticketOut(o, o, `Created **${esc(a.title)}** in ${label}.`);
+        return ticketOut(
+          o,
+          { ...o, ...(a.epicId ? { epicId: a.epicId } : {}) },
+          `Created **${esc(a.title)}** in ${label}.`,
+        );
       },
       "Ticket creation requires",
     ),
@@ -507,6 +519,52 @@ export function createKabiroTools(input: KabiroToolsInput): Record<
         return ticketOut(t, { ticketId: t.id, title: t.title, epicId: a.epicId, epicTitle }, body);
       },
       "Epic assignment requires",
+    ),
+    addTicketDependency: act(
+      "addTicketDependency",
+      "add-ticket-dependency",
+      "Link a prerequisite Ticket so dependent work runs in a later Wave after the prerequisite is delivered. Use when decomposing Epics into ordered Waves or preventing overlapping file edits.",
+      keyed({ ticketId: uid, prerequisiteId: uid }),
+      async (a, tx) => {
+        const [t, pre] = await Promise.all([
+          loadObserved(tx, a.ticketId),
+          loadObserved(tx, a.prerequisiteId, "Prerequisite Ticket not found in this Project."),
+        ]);
+        const res = await planning.addTicketDependency(
+          userId,
+          { projectId: pid, ticketId: t.id, prerequisiteId: pre.id },
+          tx,
+        );
+        return ticketOut(
+          t,
+          { ticketId: t.id, prerequisiteId: pre.id, dependency: res.dependency },
+          `Linked **${esc(t.title)}** to wait for **${esc(pre.title)}**.`,
+        );
+      },
+      "Linking Ticket dependencies requires",
+    ),
+    removeTicketDependency: act(
+      "removeTicketDependency",
+      "remove-ticket-dependency",
+      "Remove a prerequisite dependency link between two Tickets in this Project.",
+      keyed({ ticketId: uid, prerequisiteId: uid }),
+      async (a, tx) => {
+        const [t, pre] = await Promise.all([
+          loadObserved(tx, a.ticketId),
+          loadObserved(tx, a.prerequisiteId, "Prerequisite Ticket not found in this Project."),
+        ]);
+        await planning.removeTicketDependency(
+          userId,
+          { projectId: pid, ticketId: t.id, prerequisiteId: pre.id },
+          tx,
+        );
+        return ticketOut(
+          t,
+          { ticketId: t.id, prerequisiteId: pre.id },
+          `Removed prerequisite **${esc(pre.title)}** from **${esc(t.title)}**.`,
+        );
+      },
+      "Removing Ticket dependencies requires",
     ),
     updateTicket: act(
       "updateTicket",

@@ -76,7 +76,7 @@ const DOCK_ITEM_CLASS = (compact: boolean) =>
     compact ? "size-7" : "size-8"
   } min-h-0 flex-none place-items-center rounded-pill p-0 text-ink-muted hover:not-disabled:not-data-[active=true]:text-ink focus-visible:outline-offset-0 disabled:opacity-38 data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-[15px] [&_svg]:flex-none`;
 const DOCK_RAIL_GLASS_CIRCLE =
-  "relative border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)] transition-[background-color,border-color,color,scale,box-shadow] duration-150 ease-standard hover:not-disabled:bg-chrome-hover active:not-disabled:scale-[var(--glass-press-scale)]";
+  "glass-chrome relative transition-[background-color,border-color,color,scale,box-shadow] duration-150 ease-standard hover:not-disabled:bg-chrome-hover active:not-disabled:scale-[var(--glass-press-scale)]";
 const SECTION_LABEL_CLASS = "p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase";
 const KBD_CLASS =
   "dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted";
@@ -120,10 +120,10 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
       <Popover open={pop.open()} onOpenChange={pop.onOpenChange}>
         <PopoverTrigger
           class={[
-            "dock-project-trigger group inline-grid min-h-0 min-w-0 flex-none place-items-center rounded-full p-0 text-xs font-semibold text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent-strong data-[active=true]:text-river-deep",
+            "dock-project-trigger group inline-grid min-h-0 min-w-0 flex-none place-items-center rounded-full p-0 text-xs font-semibold text-ink data-[active=true]:border-line-accent data-[active=true]:text-river-deep",
             p.horizontal
-              ? "relative size-8 border border-line-default bg-segment-active shadow-xs transition-[background-color,border-color,color,scale] duration-150 ease-standard hover:not-disabled:border-line-accent hover:not-disabled:bg-accent hover:not-disabled:text-river-deep active:not-disabled:scale-[var(--glass-press-scale)]"
-              : `${DOCK_RAIL_GLASS_CIRCLE} size-9`,
+              ? "relative size-8 border border-line-default bg-segment-active shadow-xs transition-[background-color,border-color,color,scale] duration-150 ease-standard hover:not-disabled:border-line-accent hover:not-disabled:bg-accent hover:not-disabled:text-river-deep active:not-disabled:scale-[var(--glass-press-scale)] data-[active=true]:bg-accent-strong"
+              : `${DOCK_RAIL_GLASS_CIRCLE} size-9 data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control),var(--glass-rim),var(--shadow-selection-ring)]`,
           ]}
           aria-label={t("desktop.openProjectMenu", {
             project: s.board.selectedProject()?.name ?? t("common.desktopEmptyChooseProject"),
@@ -139,13 +139,13 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
           <span class="dock-project-name font-mono text-[11px] font-bold tracking-tight text-current">
             {userInitials(s.board.selectedProject()?.name ?? "K")}
           </span>
-          {otherWaiting() > 0 && (
-            <span
-              class="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-warning ring-2 ring-window"
-              aria-hidden="true"
-            />
-          )}
         </PopoverTrigger>
+        {otherWaiting() > 0 && (
+          <span
+            class="pointer-events-none absolute -top-0.5 -right-0.5 z-20 size-2 rounded-full bg-warning ring-2 ring-window"
+            aria-hidden="true"
+          />
+        )}
         <PopoverContent
           class="floating-menu dock-project-menu grid max-h-[calc(100dvh-72px)] w-[min(22rem,calc(100vw-24px))] gap-2"
           id="project-popover"
@@ -279,22 +279,25 @@ function DockProfileMenu(p: {
   const activeBg = () =>
     desktopBackgrounds.find((i) => i.key === s.windowState.desktopBackgroundKey()) ??
     desktopBackgrounds[0];
+  const profileActive = () => pop.open() || s.windowState.desktopSpace() === "settings";
 
   return (
     <div class="dock-profile-control relative inline-flex items-center">
       <Popover open={pop.open()} onOpenChange={pop.onOpenChange}>
         <PopoverTrigger
           class={[
-            "dock-avatar-trigger inline-flex min-h-0 min-w-0 flex-none items-center justify-center rounded-full p-0 text-sm font-medium text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent",
-            p.horizontal ? `${DOCK_FLAT_BTN} size-8` : `${DOCK_RAIL_GLASS_CIRCLE} size-9`,
+            "dock-avatar-trigger group inline-flex min-h-0 min-w-0 flex-none items-center justify-center rounded-full p-0 text-sm font-medium text-ink data-[active=true]:border-line-accent",
+            p.horizontal
+              ? `${DOCK_FLAT_BTN} size-8 data-[active=true]:bg-segment-active data-[active=true]:shadow-segment-active`
+              : `${DOCK_RAIL_GLASS_CIRCLE} size-9 data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control),var(--glass-rim),var(--shadow-selection-ring)]`,
           ]}
           aria-label={t("desktop.accountMenuFor", { name: currentUser().name })}
-          data-active={pop.open() || s.windowState.desktopSpace() === "settings" ? "true" : "false"}
+          data-active={profileActive() ? "true" : "false"}
           data-tip={currentUser().name}
           data-tip-side={p.side}
         >
           <span
-            class="dock-avatar-circle inline-grid size-[26px] place-items-center overflow-hidden rounded-full bg-accent-strong text-river-deep [&_svg]:size-3.5 max-[640px]:size-6"
+            class="dock-avatar-circle inline-grid size-[26px] place-items-center overflow-hidden rounded-full bg-accent-strong text-river-deep transition-[background-color,color] duration-[var(--duration-fast)] ease-standard group-data-[active=true]:bg-river-deep group-data-[active=true]:text-ink-inverse [&_svg]:size-3.5 max-[640px]:size-6"
             aria-hidden="true"
           >
             {!avatarFailed() && rawAvatarSrc() ? (
@@ -306,7 +309,7 @@ function DockProfileMenu(p: {
                 onError={() => setAvatarFailed(true)}
               />
             ) : (
-              <Icon name="user" />
+              <Icon name="user" weight={profileActive() ? "duotone" : "regular"} />
             )}
           </span>
         </PopoverTrigger>
@@ -716,7 +719,7 @@ export function TopDock(p: {
             class={
               h()
                 ? "top-dock-nav-track flex flex-row items-center gap-0.5 overflow-x-auto rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-                : "top-dock-pill relative flex max-h-full w-[44px] flex-col items-center gap-0.5 overflow-y-auto rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-popover)] [scrollbar-width:none] max-[640px]:h-9 max-[640px]:w-auto max-[640px]:flex-row max-[640px]:overflow-x-auto max-[640px]:overflow-y-hidden [&::-webkit-scrollbar]:hidden"
+                : "top-dock-pill glass-chrome relative flex max-h-full w-[44px] flex-col items-center gap-0.5 overflow-y-auto rounded-pill p-1 [scrollbar-width:none] max-[640px]:h-9 max-[640px]:w-auto max-[640px]:flex-row max-[640px]:overflow-x-auto max-[640px]:overflow-y-hidden [&::-webkit-scrollbar]:hidden"
             }
           >
             <For

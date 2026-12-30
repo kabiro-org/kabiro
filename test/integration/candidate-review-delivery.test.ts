@@ -19,6 +19,8 @@ import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/promoti
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import { RuntimeHub, RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
+import { createEpicRunController } from "../../apps/kabiro/src/planning/tickets/epic-run";
+import { createTicketService } from "../../apps/kabiro/src/planning/tickets/service";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/rpc/server";
 import {
   applyEnv,
@@ -177,47 +179,15 @@ function createBuildBrowserFixture(
   database: Awaited<ReturnType<typeof candidateReviewFixture>>["database"],
   hub: RuntimeHub,
   secret: string,
-  media?: Parameters<typeof createBuildBrowserController>[3],
 ) {
-  return createBuildBrowserController(
-    database,
-    secret,
-    {
-      connectorURL: "https://kabiro.test/internal/runtime-ready",
-      prepare: async (_scope, signal) => void signal?.throwIfAborted(),
-      operation: (scope, operation) => hub.parentOperation(scope.attemptID, operation),
-      openRecordingStream: async (scope, maxBytes) => {
-        const raw = Buffer.from(
-          String(
-            (
-              await hub.parentOperation(scope.attemptID, {
-                operationId: uid(),
-                action: "browser-recording-download",
-                data: JSON.stringify({ maxBytes }),
-              })
-            )["data"] ?? "",
-          ),
-          "base64",
-        );
-        const bytes = new Uint8Array(new ArrayBuffer(raw.byteLength));
-        bytes.set(raw);
-        return {
-          body: new ReadableStream<Uint8Array<ArrayBuffer>>({
-            start(c) {
-              c.enqueue(bytes);
-              c.close();
-            },
-          }),
-          contentLength: bytes.byteLength,
-        };
-      },
-      close: async () => {},
-    },
-    media,
-  );
+  return createBuildBrowserController(database, secret, {
+    connectorURL: "https://kabiro.test/internal/runtime-ready",
+    prepare: async (_scope, signal) => void signal?.throwIfAborted(),
+    operation: (scope, operation) => hub.parentOperation(scope.attemptID, operation),
+    close: async () => {},
+  });
 }
 
-const webmHeader = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
 const sampleJpeg = () => {
   const b = new Uint8Array(32);
   b.set([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 1, 0, 1]);
@@ -241,6 +211,17 @@ const reviewResult = (
     ],
     findings,
     ui: "not-applicable",
+    ...(verdict === "passed"
+      ? {
+          safetyProof: {
+            fact: "Scoped change verified by CI tests.",
+            level: 4,
+            proof: "CI verification job passed on this commit.",
+            risks: [],
+            cleared: [],
+          },
+        }
+      : {}),
   });
 
 async function completeReview(
@@ -575,7 +556,10 @@ describe("Candidate review, visual review, integration, delivery & verification 
             },
             { startPersisted: async () => null },
           );
-          expect(await integration.reconcile(f.changeID, main)).toBe(true);
+          expect(await integration.reconcile(f.changeID, main)).toEqual({
+            outcome: "integrated",
+            headSha: integrated,
+          });
           expect(actions).toEqual(["git-prepare-integration", "git-push"]);
           await expect(
             prepareReviewRun(
@@ -604,7 +588,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
               { prompt: async (_c, t) => void conflictPrompts.push(t) },
               { startPersisted: async () => null },
             ).reconcile(f.changeID, sha("9")),
-          ).toBe(false);
+          ).toEqual({ outcome: "conflict" });
           expect(conflictPrompts[0]).toContain("Git reported conflicts");
           await sql`UPDATE kabiro.ticket SET delivery_error=NULL WHERE id=${f.changeID}`;
 
@@ -760,38 +744,31 @@ describe("Candidate review, visual review, integration, delivery & verification 
         ).rejects.toThrow();
         expect(await vTools.tools(turn.id)).toEqual([]);
 
-        const [browserSessionID, recID, orphanID] = [uid(), uid(), uid()];
-        await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,duration_ms,created_at) VALUES(${uid()},${f.changeID},${f.reviewID},'recording',${f.commit},'complete',1000,now() - interval '1 hour')`;
-        for (const mid of [recID, orphanID])
-          await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,browser_session_id,kind,commit_sha,state) VALUES(${mid},${f.changeID},${f.reviewID},${mid === recID ? browserSessionID : null},'recording',${f.commit},'intended')`;
-        const proof = await media.stage(recID, webmHeader);
-        await f.database.db.transaction((tx) =>
-          media.complete(proof, 8000, tx, "Unchanged frames shortened."),
-        );
+        const [browserSessionID, orphanID, jpeg] = [uid(), uid(), sampleJpeg()];
+        const savedStill = await media.saveScenarioStill({
+          ticketID: f.changeID,
+          reviewID: f.reviewID,
+          commitSha: f.commit,
+          workspaceID: f.attemptID,
+          scenarioId: "empty-form",
+          phase: "after",
+          page: "/checkout",
+          mediaType: "image/jpeg",
+          data: jpeg,
+        });
         expect([
-          (await media.read(f.changeID, f.userID, recID, null)).status,
-          (await media.read(f.changeID, f.userID, recID, "bytes=0-3")).status,
-          (await media.read(f.changeID, f.userID, recID, "bytes=999-1000")).status,
+          (await media.read(f.changeID, f.userID, savedStill.id, null)).status,
+          (await media.read(f.changeID, f.userID, savedStill.id, "bytes=0-3")).status,
+          (await media.read(f.changeID, f.userID, savedStill.id, "bytes=999-1000")).status,
         ]).toEqual([200, 206, 416]);
-        const [stillID, jpeg] = [uid(), sampleJpeg()];
-        await Promise.all(
-          [0, 1].map(() =>
-            media.still(
-              f.changeID,
-              f.userID,
-              { source: "recording", recordingId: recID, timestampMs: 1000 },
-              jpeg,
-              stillID,
-            ),
-          ),
-        );
-        await media.stage(orphanID, new Uint8Array([1, 2, 3]));
+        await sql`INSERT INTO kabiro.review_media(id,ticket_id,kind,commit_sha,state,created_at) VALUES(${orphanID},${f.changeID},'still',${f.commit},'complete',now() - interval '2 days')`;
         expect([
           await media.sweep(),
           (await media.read(f.changeID, f.userID, orphanID, null)).status,
         ]).toEqual([true, 404]);
 
-        await reviewCtl.call(turn.id, {
+        const reviewWithMedia = createCandidateReviewController(f.database, { media });
+        await reviewWithMedia.call(turn.id, {
           name: "review_scenario",
           arguments: {
             id: "empty-form",
@@ -802,52 +779,51 @@ describe("Candidate review, visual review, integration, delivery & verification 
             expected: "Inline validation",
           },
         });
-        await reviewCtl.observeBrowser(
-          turn.id,
-          { name: "browser_click", arguments: { uid: "@e1" } },
-          {
-            content: [{ type: "text", text: "ok" }],
-            structuredContent: {
-              sessionId: browserSessionID,
-              turnId: turn.id,
-              runtimeAttemptId: f.attemptID,
-              app: "app",
-              headCommit: f.commit,
-              workingTreeModified: false,
-              observedAt: new Date().toISOString(),
-              recordingTimeMs: 1200,
+        const imgB64 = Buffer.from(jpeg).toString("base64");
+        for (const pagePath of ["/checkout", "/checkout"]) {
+          await reviewWithMedia.observeBrowser(
+            turn.id,
+            { name: "browser_screenshot", arguments: {} },
+            {
+              content: [{ type: "image", mimeType: "image/jpeg", data: imgB64 }],
+              structuredContent: {
+                sessionId: browserSessionID,
+                turnId: turn.id,
+                runtimeAttemptId: f.attemptID,
+                app: "app",
+                page: pagePath,
+                headCommit: f.commit,
+                workingTreeModified: false,
+                observedAt: new Date().toISOString(),
+              },
             },
-          },
-        );
-        await reviewCtl.call(turn.id, {
+          );
+        }
+        await reviewWithMedia.call(turn.id, {
           name: "review_scenario_result",
           arguments: { id: "empty-form", status: "passed", observed: "Validation error." },
         });
-        expect((await visual.get(f.changeID, f.userID)).scenarios[0]).toMatchObject({
+        const sc0 = (await visual.get(f.changeID, f.userID)).scenarios[0];
+        expect(sc0).toMatchObject({
           id: "empty-form",
           status: "passed",
-          startedMs: 1200,
-          endedMs: 8000,
+          expected: "Inline validation",
+          observed: "Validation error.",
         });
+        expect(
+          Boolean(
+            sc0?.beforeMediaId && sc0?.afterMediaId && sc0.beforeMediaId !== sc0.afterMediaId,
+          ),
+        ).toBe(true);
 
         const recActions: string[] = [];
-        const clickRegion = { x: 0.42, y: 0.55, width: 0.14, height: 0.06 };
-        const fillRegion = { x: 0.25, y: 0.3, width: 0.32, height: 0.05 };
         f.hub.parentOperation = async (_a, op) => {
           recActions.push(op.action);
           const scope = JSON.parse(String(op["data"]));
           if (op.action === "browser-call") {
-            const callName = scope.call?.name as string | undefined;
             return {
               data: JSON.stringify({
                 content: [{ type: "text", text: "App" }],
-                ...(callName === "browser_click"
-                  ? { recordingTimeMs: 420, region: clickRegion, page: "/submitted" }
-                  : callName === "browser_fill"
-                    ? { recordingTimeMs: 850, region: fillRegion }
-                    : callName === "browser_open" && scope.call?.arguments?.path === "/checkout"
-                      ? { recordingTimeMs: 1200, page: "/checkout" }
-                      : {}),
                 structuredContent: {
                   sessionId: scope.sessionId,
                   turnId: scope.turnId,
@@ -860,17 +836,9 @@ describe("Candidate review, visual review, integration, delivery & verification 
               }),
             };
           }
-          if (op.action === "browser-recording-start")
-            return {
-              data: JSON.stringify({ startedAt: new Date(Date.now() + 1_000).toISOString() }),
-            };
-          if (op.action === "browser-recording-finish")
-            return { data: JSON.stringify({ bytes: webmHeader.length, durationMs: 1500 }) };
-          if (op.action === "browser-recording-download")
-            return { data: webmHeader.toString("base64") };
           return {};
         };
-        const browser = createBuildBrowserFixture(f.database, f.hub, "owned-secret", media);
+        const browser = createBuildBrowserFixture(f.database, f.hub, "owned-secret");
         const grant = await browser.prepare(turn.id);
         const auth = fixtureValue(
           await browser.authorizeRuntime(grant.attemptID, turn.id, `Bearer ${grant.runtimeBearer}`),
@@ -878,19 +846,8 @@ describe("Candidate review, visual review, integration, delivery & verification 
         );
         await browser.call(auth.session, { name: "browser_open", arguments: { app: "app" } });
         await browser.call(auth.session, { name: "browser_click", arguments: { uid: "@e2" } });
-        await browser.call(auth.session, {
-          name: "browser_fill",
-          arguments: { uid: "@e3", value: "demo" },
-        });
-        await browser.call(auth.session, {
-          name: "browser_open",
-          arguments: { app: "app", path: "/checkout" },
-        });
-        await browser.finishTurnRecording(turn.id);
         await browser.closeTurn(turn.id);
-        expect(recActions).toEqual(
-          expect.arrayContaining(["browser-recording-start", "browser-recording-finish"]),
-        );
+        expect(recActions).toEqual(["browser-call", "browser-call"]);
 
         // 3. Repair turn binds verification_read strictly to exact failed job + bootstrap/promotion retries.
         await sql`UPDATE kabiro.verification SET review_state='incomplete', updated_at=now() WHERE review_id=${f.reviewID}`;
@@ -999,6 +956,258 @@ describe("Candidate review, visual review, integration, delivery & verification 
         } finally {
           await nativeJobs.close();
         }
+      }),
+    60_000,
+  );
+
+  test(
+    "Merge Queue serializes FIFO delivery with zero PR-file fan-out on reads, safe dequeue, and CI-only re-verify",
+    () =>
+      withOwnedResource(candidateReviewFixture, async (f) => {
+        const sql = f.database.client;
+        const baseSha = sha("a");
+        const commitA = f.commit;
+        const commitB = sha("3");
+        const integratedB = sha("4");
+        const ticketB = uid();
+        const verB = uid();
+
+        // Persist immutable per-commit manifest on Ticket A (no Forgejo PR-file calls on read).
+        await sql`
+          UPDATE kabiro.verification
+          SET action_run_id=NULL, review_id=${f.reviewID}, review_state='passed',
+              review_result=${JSON.stringify(reviewResult("passed"))}::text::jsonb,
+              changed_files=${JSON.stringify(["src/shared.ts", "src/a.ts"])}::text::jsonb,
+              blast_radius='low'
+          WHERE id=${f.verificationID}`;
+        await sql`UPDATE kabiro.ticket SET pr_number=1 WHERE id=${f.changeID}`;
+
+        // Seed Ticket B with overlapping file scope in the same project.
+        await sql`
+          INSERT INTO kabiro.ticket (id, project_id, title, description, current_content, state, requirement_approved_at, branch_name, base_sha, head_sha, pr_number, created_by)
+          VALUES (${ticketB}, ${f.projectID}, 'Second queued change', 'Touches shared file.', ${
+            (await sql`SELECT current_content FROM kabiro.ticket WHERE id=${f.changeID}`)[0]?.[
+              "current_content"
+            ]
+          }, 'in-progress', now(), 'kabiro/change-second', ${baseSha}, ${commitB}, 2, ${f.userID})`;
+        await seedVerification(sql, ticketB, commitB, f.userID, { id: verB, completed: true });
+        await sql`
+          UPDATE kabiro.verification
+          SET action_run_id=NULL, review_id=${uid()}, review_state='passed',
+              review_result=${JSON.stringify(reviewResult("passed"))}::text::jsonb,
+              changed_files=${JSON.stringify(["src/shared.ts", "src/b.ts"])}::text::jsonb,
+              blast_radius='low'
+          WHERE id=${verB}`;
+
+        let listPrFileCalls = 0;
+        let currentMain = baseSha;
+        let headB = commitB;
+        const holdMergeA = Promise.withResolvers<void>();
+        const mergedCommits: string[] = [];
+        const forge = mockForge({
+          getDefaultBranch: async () => ({ name: "main", headSha: currentMain }),
+          getPullRequest: async (_r: unknown, _b: string, headBranch: string) => ({
+            number: headBranch === "kabiro/change-second" ? 2 : 1,
+            headSha: headBranch === "kabiro/change-second" ? headB : commitA,
+            url: `https://forge.invalid/pulls/${headBranch === "kabiro/change-second" ? 2 : 1}`,
+            merged: mergedCommits.includes(headBranch === "kabiro/change-second" ? headB : commitA),
+          }),
+          listPullRequestFiles: async () => {
+            listPrFileCalls++;
+            return { files: [], truncated: false };
+          },
+          listActionRuns: async (_r: unknown, shaFilter?: string) => [
+            {
+              id: shaFilter === integratedB ? 202 : 101,
+              commitSha: shaFilter ?? commitA,
+              workflowID: "kabiro-verification.yml",
+              event: "pull_request",
+              status: "success",
+              url: "https://forge.invalid/runs/ok",
+            },
+          ],
+          readVerificationEvidence: async (_r: unknown, run: { id: number }, shaArg: string) => ({
+            receipt: {
+              commit: shaArg,
+              runId: run.id,
+              workflow: "kabiro-verification.yml",
+              status: "success" as const,
+              complete: true,
+              jobs: [],
+              changes: null,
+            },
+            diagnosis: null,
+          }),
+          mergeFastForward: async (_r: unknown, _pr: number, expectedHeadSha: string) => {
+            if (expectedHeadSha === commitA) await holdMergeA.promise;
+            mergedCommits.push(expectedHeadSha);
+            currentMain = expectedHeadSha;
+            return { name: "main", headSha: expectedHeadSha };
+          },
+        });
+
+        let integrations = 0;
+        const ctl = createDeliveryController(
+          f.database,
+          {
+            startVerification: async () => null,
+            pause: async () => null,
+            stop: async () => null,
+          },
+          {
+            prompt: async () => {},
+            review: async () => {
+              throw new Error("Clean queue integration must not re-run AI review");
+            },
+          },
+          async () => {},
+          { owner: "owned", client: forge },
+          {
+            integration: {
+              reconcile: async (tid, nextBase, opts) => {
+                expect(opts?.allowQueued).toBe(true);
+                integrations++;
+                headB = integratedB;
+                await sql`
+                  UPDATE kabiro.ticket
+                  SET head_sha=${integratedB}, base_sha=${nextBase},
+                      delivery_approval = jsonb_set(jsonb_set(jsonb_set(delivery_approval, '{commitSha}', to_jsonb(${integratedB}::text)), '{baseSha}', to_jsonb(${nextBase}::text)), '{needsReverify}', 'true'::jsonb)
+                  WHERE id=${tid}`;
+                await seedVerification(sql, tid, integratedB, f.userID, { completed: true });
+                await sql`UPDATE kabiro.verification SET action_run_id=NULL WHERE ticket_id=${tid} AND commit_sha=${integratedB}`;
+                return { outcome: "integrated" as const, headSha: integratedB };
+              },
+            },
+          },
+        );
+        try {
+          // 1. Project lifecycle read must make ZERO Forgejo listPullRequestFiles calls and detect Scope Overlap from DB.
+          const beforeSummaries = await ctl.listLifecycle(f.projectID);
+          expect(listPrFileCalls).toBe(0);
+          expect(beforeSummaries.find((s) => s.id === f.changeID)?.scopeOverlaps).toEqual([
+            { ticketId: ticketB, title: "Second queued change", sharedFiles: ["src/shared.ts"] },
+          ]);
+
+          // 2. Both Changes can be queued concurrently while A is mid-merge (old single-slot blocker is gone),
+          //    and dequeue is serialized safely behind the active merge lock.
+          await ctl.approve(f.changeID, f.userID);
+          await ctl.approve(ticketB, f.userID);
+          const queuedSummaries = await ctl.listLifecycle(f.projectID);
+          expect(queuedSummaries.find((s) => s.id === ticketB)?.queuePosition).toBe(2);
+          holdMergeA.resolve();
+          await ctl.reconcile(f.changeID);
+          await ctl.reconcile(ticketB);
+          expect(mergedCommits).toEqual([commitA, integratedB]);
+          expect(integrations).toBe(1);
+          expect(listPrFileCalls).toBe(0);
+        } finally {
+          holdMergeA.resolve();
+          await ctl.close();
+        }
+      }),
+    60_000,
+  );
+
+  test(
+    "Epic Run refills concurrency slots, advances dependency Waves, settles idle, and unauthorized implement never mutates",
+    () =>
+      withOwnedResource(candidateReviewFixture, async (f) => {
+        const sql = f.database.client;
+        const outsider = uid();
+        await sql`
+          INSERT INTO auth."user" (id, name, email, email_verified, created_at, updated_at)
+          VALUES (${outsider}, 'Outsider', ${`outsider-${outsider.slice(0, 8)}@kabiro.test`}, true, now(), now())`;
+
+        const epicID = uid();
+        const [t1, t2, t3] = [uid(), uid(), uid()];
+        await sql`
+          INSERT INTO kabiro.epic (id, project_id, title, description, created_by)
+          VALUES (${epicID}, ${f.projectID}, 'Parallel Sprint', '3 tickets across 2 waves', ${f.userID})`;
+        for (const [id, title] of [
+          [t1, "Wave 1 foundation"],
+          [t2, "Wave 1 independent"],
+          [t3, "Wave 2 consumer"],
+        ] as const) {
+          await sql`
+            INSERT INTO kabiro.ticket (id, project_id, epic_id, title, description, state, created_by)
+            VALUES (${id}, ${f.projectID}, ${epicID}, ${title}, 'Implement this ticket cleanly with full automated test coverage and crisp error handling across all edge cases.', 'inbox', ${f.userID})`;
+        }
+        await sql`
+          INSERT INTO kabiro.ticket_dependency (project_id, ticket_id, prerequisite_id, created_by)
+          VALUES (${f.projectID}, ${t3}, ${t1}, ${f.userID})`;
+
+        // 1. Unauthorized implement() MUST fail (anti-enumeration not-found) and leave current_content, state, and version untouched!
+        const ticketSvc = createTicketService({
+          database: f.database,
+          delivery: { start: async () => null },
+          agent: {
+            admitStartIn: async () => ({
+              turnId: "t",
+              turn: { id: "t" },
+              replayed: false,
+              commit: () => {},
+              rollback: async () => {},
+            }),
+          },
+        });
+        await expect(ticketSvc.implement(outsider, t1)).rejects.toMatchObject({
+          code: "not-found",
+        });
+        const [untouched] = await sql`
+          SELECT current_content, state, version FROM kabiro.ticket WHERE id=${t1}`;
+        expect(untouched).toEqual({ current_content: null, state: "inbox", version: "1" });
+
+        // 2. Cap project parallelBuilds = 1 and close f.changeID so capacity starts at 0.
+        await sql`UPDATE kabiro.ticket SET merge_sha=${f.commit}, delivered_at=now(), state='done' WHERE id=${f.changeID}`;
+        await sql`
+          UPDATE kabiro.project
+          SET execution_policy = ${JSON.stringify({
+            version: 1,
+            policy: {
+              sandboxes: null,
+              monthlyTokens: null,
+              computeTier: "small",
+              parallelBuilds: 1,
+              autoQueueLowBlastRadius: true,
+              egressHosts: [],
+            },
+            updatedBy: f.userID,
+            updatedAt: new Date().toISOString(),
+          })}::text::jsonb
+          WHERE id=${f.projectID}`;
+
+        const started: string[] = [];
+        const epicRun = createEpicRunController({
+          database: f.database,
+          implementTicket: async (_uid, tid) => {
+            started.push(tid);
+            await sql`UPDATE kabiro.ticket SET branch_name=${`kabiro/change-${tid.slice(0, 8)}`}, state='in-progress' WHERE id=${tid}`;
+          },
+        });
+
+        await epicRun.setEpicRun(f.userID, {
+          projectId: f.projectID,
+          epicId: epicID,
+          action: "start",
+        });
+        await Bun.sleep(80);
+        expect(started).toEqual([t1]);
+
+        // Deliver t1 -> frees capacity -> t2 (independent Wave 1) starts even with no dep edge on t1!
+        await sql`UPDATE kabiro.ticket SET merge_sha=${sha("b")}, delivered_at=now(), state='done' WHERE id=${t1}`;
+        await epicRun.onTicketDelivered(f.projectID, t1, f.userID);
+        expect(started).toEqual([t1, t2]);
+
+        // Deliver t2 -> frees capacity -> t3 (Wave 2, unblocked since t1 is done) starts!
+        await sql`UPDATE kabiro.ticket SET merge_sha=${sha("c")}, delivered_at=now(), state='done' WHERE id=${t2}`;
+        await epicRun.onTicketDelivered(f.projectID, t2, f.userID);
+        expect(started).toEqual([t1, t2, t3]);
+
+        // Deliver final leaf t3 -> Epic Run automatically settles back to idle!
+        await sql`UPDATE kabiro.ticket SET merge_sha=${sha("d")}, delivered_at=now(), state='done' WHERE id=${t3}`;
+        await epicRun.onTicketDelivered(f.projectID, t3, f.userID);
+        const [epicRow] = await sql`SELECT run_state FROM kabiro.epic WHERE id=${epicID}`;
+        expect(epicRow?.["run_state"]).toBe("idle");
       }),
     60_000,
   );

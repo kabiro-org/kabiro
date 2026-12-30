@@ -21,7 +21,12 @@ import { requirementContentInput } from "#domain/requirement";
 import type { ProjectReadinessView } from "#domain/project";
 import { asRecord } from "#domain/schema-primitives";
 import { AgentBlockers } from "../../agents/agent/configuration";
-import type { AgentMessage } from "../../agents/agent/contracts";
+import {
+  type AgentMessage,
+  type AgentView,
+  mergeIncrementalMessages,
+  settledMessageCursor,
+} from "../../agents/agent/contracts";
 import {
   ChangeAgentActivityGroup,
   ChangeAgentMessage,
@@ -34,13 +39,16 @@ import { formatRequirementMarkdown } from "../../planning/tickets/ticket-workspa
 import { stageEnvironmentSecretPrefill } from "../../coding/environments/settings-state";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
+import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { createAsyncRead } from "../realtime/reads";
+import { Button } from "../ui/button";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
 import { notify } from "../ui/toast";
 import { interviewReplyLabel, projectConversationTimeline } from "./assistant-presentation";
+import { buildAgentActivityStopped, buildAgentHint } from "./kabiro-agent-state";
 import { ChatScrollViewport, ChatWorkingBubble, setTextareaValue } from "./chat-primitives";
 import {
   buildComposerContextEntries,
@@ -512,6 +520,12 @@ export function useCompanionSurface(options: {
       customText: rawText,
     });
   };
+  const canSteerBuild = () => {
+    const view = s.agentState.agent();
+    return Boolean(
+      view.state === "working" && view.runtimeConnected && view.turn?.purpose !== "review",
+    );
+  };
   const submitBuild = (rawText: string, isStartBuild: boolean) => {
     if (
       !s.permissions.canDevelopProject() ||
@@ -524,7 +538,7 @@ export function useCompanionSurface(options: {
       return void s.commands.coding.startAgent(rawText || undefined);
     }
     if (!rawText) return;
-    if (s.presentation.agentTurnBusy(s.presentation.threadChange()?.id)) {
+    if (s.presentation.agentTurnBusy(s.presentation.threadChange()?.id) && !canSteerBuild()) {
       if (
         s.composerQueue.enqueue(queueScope(), {
           text: rawText,
@@ -536,14 +550,15 @@ export function useCompanionSurface(options: {
       return;
     }
     const draftScope = companionDraftScope(s);
-    void s.commands.coding.sendBuildText(
-      conversationCommandTarget(s, s.assistantTicketID()),
-      rawText,
-      () => {
-        if (companionDraftScope(s) === draftScope) clearInput(rawText);
-      },
-      { draftScope },
-    );
+    clearInput(rawText);
+    void s.commands.coding
+      .sendBuildText(conversationCommandTarget(s, s.assistantTicketID()), rawText, undefined, {
+        draftScope,
+        preserveComposer: true,
+      })
+      .then((ok) => {
+        if (!ok && companionDraftScope(s) === draftScope && !draft().trim()) setDraft(rawText);
+      });
   };
   const submitIsland = (rawText: string, targetTicket: string | undefined) => {
     const prevDraftScope = companionDraftScope(s);
@@ -576,6 +591,15 @@ export function useCompanionSurface(options: {
       prevDraftScope,
     });
   };
+
+  const buildPlaceholder = () =>
+    t(
+      canSteerBuild()
+        ? "desktop.placeholderBuildSteer"
+        : s.agentState.agent().state === "failed"
+          ? "desktop.placeholderBuildFailed"
+          : "desktop.placeholderBuildDefault",
+    );
 
   return {
     textareaEl,
@@ -625,19 +649,19 @@ export function useCompanionSurface(options: {
       contextItems?: readonly ContextChipEntry[] | undefined;
     }): string {
       if (opts.isStartBuild) return t("desktop.placeholderBuildStartGuidance");
-      if (opts.isBuild)
-        return t(
-          s.agentState.agent().state === "failed"
-            ? "desktop.placeholderBuildFailed"
-            : "desktop.placeholderBuildDefault",
-        );
+      if (opts.isBuild) return buildPlaceholder();
       if (opts.replyQuestion)
         return opts.replyQuestion.type === "free-text"
           ? opts.replyQuestion.placeholder || t("desktop.writeYourAnswerPlaceholder")
           : t("desktop.customAnswerPlaceholder");
       const ctxPlaceholder = contextPlaceholder(surface, opts.contextItems?.[0]);
       if (ctxPlaceholder) return ctxPlaceholder;
-      if (opts.activeTicketID) return t("desktop.placeholderClarifyTicket");
+      if (opts.activeTicketID)
+        return t(
+          s.presentation.selectedChange()?.id === opts.activeTicketID
+            ? "desktop.placeholderReviewChange"
+            : "desktop.placeholderClarifyTicket",
+        );
       if (surface !== "island") return t("desktop.placeholderPlanProject");
       const name = s.board.selectedProject()?.name;
       return name
@@ -818,12 +842,19 @@ export function CompanionComposer(
 ) {
   const s = useDesktopShell();
   const scope = () => p.controller.queueScope();
+  const canSteer = () => {
+    if (!p.isBuild) return false;
+    const view = s.agentState.agent();
+    return Boolean(
+      view.state === "working" && view.runtimeConnected && view.turn?.purpose !== "review",
+    );
+  };
   return (
     <KabiroComposer
       {...omit(p, "controller", "isBuild")}
       draft={p.controller.draft()}
       onDraftChange={p.controller.setDraft}
-      busyMode="queue"
+      busyMode={canSteer() ? "steer" : "queue"}
       queue={{
         items: s.composerQueue.items(scope()),
         editingId: s.composerQueue.editingId(scope()),
@@ -946,26 +977,31 @@ export function ConversationTranscript(p: {
   messages?: AgentMessage[] | undefined;
   state: ReturnType<typeof createConversationState>;
   stopped?: boolean | undefined;
+  working?: boolean | undefined;
   onNavigate?: ((message: AgentMessage, kind: "file" | "diff") => void) | undefined;
+  onRewind?: ((messageId: string) => void) | undefined;
   onCitation: NonNullable<Parameters<typeof KabiroActionGroup>[0]["onCitation"]>;
   renderEntry: (entry: Accessor<ConversationEntry>, grouped: Accessor<boolean>) => JSX.Element;
   onRetry: (text: string) => void;
 }) {
   const rows = createMemo(() => projectConversationTranscript(p.entries, p.messages));
+  const lastStreamingId = createMemo(() => {
+    if (!p.working || p.stopped) return undefined;
+    const last = rows().at(-1);
+    return last?.kind === "change-agent" && last.message.role === "assistant" ? last.id : undefined;
+  });
   return (
     <>
       <For each={rows()} keyed={(row) => row.id}>
         {(row) => (
           <Switch>
-            <Match when={row().kind === "action-group" ? row() : undefined}>
-              {(group) => (
-                <KabiroActionGroup
-                  entries={
-                    (group() as Extract<ReturnType<typeof row>, { kind: "action-group" }>).entries
-                  }
-                  onCitation={p.onCitation}
-                />
-              )}
+            <Match when={row().kind === "action-group"}>
+              <KabiroActionGroup
+                entries={
+                  (row() as Extract<ReturnType<typeof row>, { kind: "action-group" }>).entries
+                }
+                onCitation={p.onCitation}
+              />
             </Match>
             <Match when={row().kind === "activity-group"}>
               <ChangeAgentActivityGroup
@@ -982,7 +1018,9 @@ export function ConversationTranscript(p: {
                   (row() as Extract<ReturnType<typeof row>, { kind: "change-agent" }>).message
                 }
                 stopped={Boolean(p.stopped)}
+                streaming={row().id === lastStreamingId()}
                 onNavigate={p.onNavigate}
+                onRewind={p.onRewind}
               />
             </Match>
             <Match when={row().kind === "conversation"}>
@@ -1057,6 +1095,98 @@ export function ConversationTranscript(p: {
   );
 }
 
+export function TicketHandoverBar(p: {
+  agent: AgentView;
+  currentUserID?: string | undefined;
+  busy?: boolean | undefined;
+  onTakeOver: () => void;
+  onHandBack: () => void;
+  onSubmitAndVerify: () => void;
+}) {
+  const mode = () => {
+    const view = p.agent;
+    if (view.humanControl) {
+      const owned = !p.currentUserID || view.humanControl.userId === p.currentUserID;
+      return {
+        kind: "human" as const,
+        owned,
+        label: owned
+          ? t("desktop.inYourControl")
+          : t("desktop.inHumanControl", { name: view.humanControl.userName }),
+      };
+    }
+    if (["starting", "working"].includes(view.state) && view.turn?.purpose !== "review")
+      return { kind: "running" as const };
+    return undefined;
+  };
+  return (
+    <Show when={mode()}>
+      {(state) => (
+        <div
+          data-kabiro-handover={state().kind}
+          class="mx-2 mb-1.5 flex flex-col gap-1.5 rounded-md border border-line-subtle bg-subpane px-2.5 py-2 text-xs text-ink-muted"
+        >
+          <Show
+            when={state().kind === "human"}
+            fallback={
+              <div class="flex items-center justify-between gap-2">
+                <span class="flex min-w-0 items-center gap-1.5 truncate">
+                  <span class="size-1.5 flex-none rounded-full bg-river-deep" aria-hidden="true" />
+                  <span class="truncate">{buildAgentHint(p.agent)}</span>
+                </span>
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  class="h-6 flex-none px-2 text-xs text-ink"
+                  disabled={Boolean(p.busy)}
+                  onClick={() => p.onTakeOver()}
+                >
+                  <Icon name="ide" />
+                  <span>{t("desktop.takeOverInAde")}</span>
+                </Button>
+              </div>
+            }
+          >
+            <span class="flex min-w-0 items-center gap-1.5 font-medium text-ink">
+              <span
+                class="size-1.5 flex-none rounded-full bg-[var(--color-success)]"
+                aria-hidden="true"
+              />
+              <span class="truncate">
+                {(state() as Extract<ReturnType<typeof state>, { kind: "human" }>).label}
+              </span>
+            </span>
+            <Show when={(state() as Extract<ReturnType<typeof state>, { kind: "human" }>).owned}>
+              <div class="flex flex-wrap items-center justify-end gap-1.5">
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  class="h-6 px-2.5 text-xs text-ink"
+                  disabled={Boolean(p.busy)}
+                  onClick={() => p.onSubmitAndVerify()}
+                >
+                  <Icon name="check" />
+                  <span>{t("desktop.submitAndVerify")}</span>
+                </Button>
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  class="h-6 px-2.5 text-xs text-ink"
+                  disabled={Boolean(p.busy)}
+                  onClick={() => p.onHandBack()}
+                >
+                  <Icon name="play" />
+                  <span>{t("desktop.handBackToAgent")}</span>
+                </Button>
+              </div>
+            </Show>
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+}
+
 export function StandaloneConversationPane(p: {
   projectID: string;
   target: StandaloneConversationTarget;
@@ -1065,6 +1195,8 @@ export function StandaloneConversationPane(p: {
   onTitleChange?: ((title: string | undefined) => void) | undefined;
   onOpenTicket: (ticketID: string) => void;
   onOpenProject: () => void;
+  onOpenFile?: ((path: string, line?: number, opts?: { openDiff?: boolean }) => void) | undefined;
+  onAgentTurnComplete?: (() => void) | undefined;
 }) {
   const conv = createStandaloneConversation({
     projectID: () => p.projectID,
@@ -1076,22 +1208,192 @@ export function StandaloneConversationPane(p: {
     onSessionsChanged: () => p.onSessionsChanged(),
   });
   const [draft, setDraft] = useDraftText(conv.scopeKey);
+  const [agentError, setAgentError] = createSignal("");
+  const [agentActionBusy, setAgentActionBusy] = createSignal(false);
+  const ticketID = () => (p.target.kind === "ticket" ? p.target.ticketID : undefined);
+  let lastAgentScope: string | undefined;
+  let lastAgentView: AgentView | undefined;
+  const agentQuery = createAsyncRead<AgentView, string>({
+    scope: ticketID,
+    noAbortOnInvalidate: true,
+    readSource: (id) => ({ projectId: p.projectID, scope: "agent" as const, resourceId: id }),
+    fetch: async (id, signal) => {
+      const prev = lastAgentScope === id ? lastAgentView : undefined;
+      const afterMessageId = prev ? settledMessageCursor(prev.messages) : undefined;
+      const next = await rpc.getAgentView(
+        { changeId: id, history: true, ...(afterMessageId ? { afterMessageId } : {}) },
+        signal,
+      );
+      const merged = next.incremental
+        ? {
+            ...next,
+            incremental: undefined,
+            afterMessageId: undefined,
+            messages: mergeIncrementalMessages(
+              prev?.messages,
+              next.messages,
+              next.afterMessageId,
+              next.incremental,
+            ),
+          }
+        : next;
+      lastAgentScope = id;
+      lastAgentView = merged;
+      return merged;
+    },
+    fallbackError: "",
+  });
   const entries = () => (conv.creatingNew() ? [] : (conv.convQuery.data()?.entries ?? []));
   const answers = createMemo(() => indexInterviewAnswers(entries()));
   const activeQuestion = createMemo(() => unansweredClarification(entries()));
+  const isBuild = () => {
+    if (!ticketID()) return false;
+    const view = agentQuery.data();
+    return Boolean(
+      conv.convQuery.data()?.mode === "build" ||
+        view?.sessionAvailable ||
+        view?.humanControl ||
+        (view?.messages.length ?? 0) > 0,
+    );
+  };
+  const agentView = () => agentQuery.data();
+  const buildBusy = () =>
+    Boolean(isBuild() && ["starting", "working"].includes(agentView()?.state ?? ""));
+  const canSteer = () =>
+    Boolean(
+      isBuild() &&
+        agentView()?.state === "working" &&
+        agentView()?.runtimeConnected &&
+        agentView()?.turn?.purpose !== "review",
+    );
 
   createChangeEffect(
     () => (conv.creatingNew() ? undefined : conv.convQuery.data()?.title?.trim()),
     (title) => p.onTitleChange?.(title),
   );
+  createChangeEffect(
+    () => buildBusy(),
+    (working, prev) => {
+      if (prev && !working) p.onAgentTurnComplete?.();
+    },
+    { defer: true },
+  );
+
+  const runBuildAction = async (
+    work: () => Promise<AgentView | undefined>,
+    options?: {
+      refreshIDE?: boolean;
+      optimistic?: (cur: AgentView) => AgentView;
+      lockComposer?: boolean;
+    },
+  ) => {
+    setAgentError("");
+    const applyAgent = (next: AgentView) => {
+      lastAgentScope = ticketID();
+      lastAgentView = next;
+      agentQuery.mutate(next);
+    };
+    const prev = untrack(() => agentQuery.data());
+    if (prev && options?.optimistic) applyAgent(options.optimistic(prev));
+    if (options?.lockComposer !== false) setAgentActionBusy(true);
+    try {
+      const next = await work();
+      if (next)
+        applyAgent(
+          next.incremental
+            ? {
+                ...next,
+                incremental: undefined,
+                afterMessageId: undefined,
+                messages: mergeIncrementalMessages(
+                  prev?.messages,
+                  next.messages,
+                  next.afterMessageId,
+                  next.incremental,
+                ),
+              }
+            : next,
+        );
+      else await agentQuery.reload();
+      if (options?.refreshIDE) p.onAgentTurnComplete?.();
+      return true;
+    } catch (cause) {
+      if (prev && options?.optimistic) applyAgent(prev);
+      setAgentError(
+        cause instanceof Error ? plainErrorMessage(cause.message) : "Action could not complete.",
+      );
+      return false;
+    } finally {
+      if (options?.lockComposer !== false) setAgentActionBusy(false);
+    }
+  };
+
+  const sendText = (rawText: string) => {
+    const id = ticketID();
+    if (!isBuild() || !id) return void conv.send(rawText);
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+    const commandId = crypto.randomUUID();
+    const optimisticID = `msg_kabiro_${commandId.replaceAll("-", "")}`;
+    if (draft().trim() === trimmed) setDraft("");
+    void runBuildAction(() => rpc.sendCodingPrompt({ id, input: { commandId, text: trimmed } }), {
+      lockComposer: false,
+      optimistic: (cur) => ({
+        ...cur,
+        state: "working",
+        admittedMessages: [
+          ...(cur.admittedMessages ?? []),
+          { id: optimisticID, commandId, role: "user" as const, text: trimmed, at: Date.now() },
+        ],
+      }),
+    }).then((ok) => {
+      if (!ok && !draft().trim()) setDraft(trimmed);
+    });
+  };
+
+  const buildMessages = () => {
+    const view = agentView();
+    return isBuild() && view ? [...view.messages, ...(view.admittedMessages ?? [])] : [];
+  };
+
+  const navigateActivity = (message: AgentMessage, kind: "file" | "diff") => {
+    const nav = message.activity?.navigation;
+    if (nav?.path)
+      p.onOpenFile?.(nav.path, nav.line, kind === "diff" ? { openDiff: true } : undefined);
+  };
 
   return (
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
       <ChatScrollViewport resetKey={conv.scopeKey()} ariaLive="polite">
         <ConversationTranscript
           entries={entries()}
+          messages={buildMessages()}
           state={conv.convState}
-          onRetry={(text) => void conv.send(text)}
+          stopped={agentView() ? buildAgentActivityStopped(agentView() as AgentView) : false}
+          working={buildBusy()}
+          onNavigate={p.onOpenFile ? navigateActivity : undefined}
+          onRewind={
+            isBuild() && ticketID() && agentView()?.canRewind
+              ? (messageId) =>
+                  void runBuildAction(
+                    () => rpc.rewindCoding({ id: ticketID() as string, input: { messageId } }),
+                    {
+                      refreshIDE: true,
+                      optimistic: (cur) => {
+                        const cut = cur.messages.findIndex((m) => m.id === messageId);
+                        return cut >= 0
+                          ? {
+                              ...cur,
+                              messages: cur.messages.slice(0, cut),
+                              admittedMessages: undefined,
+                            }
+                          : cur;
+                      },
+                    },
+                  )
+              : undefined
+          }
+          onRetry={(text) => sendText(text)}
           onCitation={(c) => {
             if (c.source === "ticket") p.onOpenTicket(c.id);
           }}
@@ -1122,20 +1424,91 @@ export function StandaloneConversationPane(p: {
             />
           )}
         />
-        <Show when={conv.busy() && !conv.convState.provisional()}>
+        <Show when={conv.busy() && !conv.convState.provisional() && !isBuild()}>
           <ChatWorkingBubble label={t("desktop.progressPreparing")} />
         </Show>
       </ChatScrollViewport>
+      <Show when={isBuild() && ticketID() ? agentView() : undefined}>
+        {(view) => (
+          <TicketHandoverBar
+            agent={view()}
+            busy={agentActionBusy()}
+            onTakeOver={() =>
+              void runBuildAction(() => rpc.takeOverCoding(ticketID() as string), {
+                optimistic: (cur) => ({
+                  ...cur,
+                  state: cur.commitSHA ? "committed" : "waiting",
+                  canRewind: cur.messages.some((m) => m.role === "user"),
+                  humanControl: {
+                    userId: "",
+                    userName: "You",
+                    takenOverAt: new Date().toISOString(),
+                  },
+                }),
+              })
+            }
+            onHandBack={() =>
+              void runBuildAction(
+                () => rpc.handBackCoding({ id: ticketID() as string, input: {} }),
+                {
+                  refreshIDE: true,
+                  optimistic: (cur) => ({
+                    ...cur,
+                    state: "working",
+                    canRewind: false,
+                    humanControl: undefined,
+                  }),
+                },
+              )
+            }
+            onSubmitAndVerify={() =>
+              void runBuildAction(
+                async () => {
+                  const res = await rpc.submitTicketWorkspace({
+                    id: ticketID() as string,
+                    input: {},
+                  });
+                  const cur = untrack(() => agentQuery.data());
+                  return cur
+                    ? {
+                        ...cur,
+                        state: "committed",
+                        commitSHA: res.commitSHA,
+                        humanControl: undefined,
+                      }
+                    : rpc.getAgentView({ changeId: ticketID() as string, history: true });
+                },
+                {
+                  refreshIDE: true,
+                  optimistic: (cur) => ({ ...cur, state: "committed", humanControl: undefined }),
+                },
+              )
+            }
+          />
+        )}
+      </Show>
       <KabiroComposer
         surface="sidebar"
         ariaLabel={t("desktop.askOrchestratorAria")}
-        placeholder={t("desktop.askOrchestratorPlaceholder")}
+        placeholder={t(
+          canSteer()
+            ? "desktop.placeholderBuildSteer"
+            : isBuild()
+              ? "desktop.placeholderBuildDefault"
+              : "desktop.askOrchestratorPlaceholder",
+        )}
         draft={draft()}
         onDraftChange={setDraft}
-        busy={conv.busy()}
-        error={conv.error() || undefined}
-        onStop={conv.stop}
-        onSubmit={conv.send}
+        busy={isBuild() ? buildBusy() : conv.busy()}
+        busyMode={canSteer() ? "steer" : "queue"}
+        disabled={agentActionBusy()}
+        error={agentError() || conv.error() || undefined}
+        onStop={() => {
+          const id = ticketID();
+          if (isBuild() && id) void runBuildAction(() => rpc.stopCoding(id));
+          else conv.stop();
+        }}
+        onSubmit={sendText}
       />
     </div>
   );

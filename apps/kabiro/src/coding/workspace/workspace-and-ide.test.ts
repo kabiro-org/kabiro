@@ -15,11 +15,17 @@ import {
   fileReloadDisposition,
   fuzzyMatchFiles,
   joinPath,
+  isCompanionRepoPath,
   normalizePath,
   parentDir,
 } from "../ide/ide-client";
 import { detectLanguage, imageMimeType, isMarkdownPath, isSvgPath } from "../ide/ide-languages";
-import { createIDELspManager, toWorkspaceURI } from "../ide/ide-lsp";
+import {
+  createIDELspManager,
+  mapCompItems,
+  mapWorkspaceSymbols,
+  toWorkspaceURI,
+} from "../ide/ide-lsp";
 import {
   monacoThemeName,
   parseAnsiOutput,
@@ -35,6 +41,126 @@ import {
 } from "../runtime/runtime-workspace-state";
 
 describe("IDE tab document lifetime", () => {
+  test.each([
+    ["@repos", true],
+    ["@repos/lib/src/file.ts", true],
+    ["@repos/lib/../file", true],
+    ["@repos-other/file", false],
+    ["src/@repos/file", false],
+    ["src/file.ts", false],
+    ["", false],
+  ])("companion path boundary %s", (path, expected) =>
+    expect(isCompanionRepoPath(path as string)).toBe(expected),
+  );
+
+  test.each([undefined, 1, 2])("completion insert format %s", (format) => {
+    const m = {
+      languages: { CompletionItemInsertTextRule: { InsertAsSnippet: 4 } },
+    } as unknown as Pick<typeof MonacoNS, "languages">;
+    const result = mapCompItems(
+      m,
+      [
+        {
+          label: "fn",
+          insertText: `fn(\${1:value})$0`,
+          ...(format === undefined ? {} : { insertTextFormat: format }),
+        },
+      ],
+      { startLineNumber: 1, endLineNumber: 1, startColumn: 1, endColumn: 1 },
+    );
+    expect(result.suggestions[0]?.insertText).toBe(`fn(\${1:value})$0`);
+    expect(result.suggestions[0]?.insertTextRules).toBe(format === 2 ? 4 : undefined);
+  });
+
+  test.each([
+    ["kabiro-workspace://w/src/lib.ts", "src/lib.ts"],
+    ["kabiro-workspace://other/src/lib.ts", undefined],
+    ["file:///src/lib.ts", undefined],
+    ["kabiro-workspace://w/%2E%2E/secret", undefined],
+    ["kabiro-workspace://w/.git/config", undefined],
+    ["kabiro-workspace://w/src/%ZZ", undefined],
+  ])("workspace symbols accept only safe workspace locations %s", (uri, expected) => {
+    const symbol = {
+      name: "build",
+      kind: 12,
+      location: {
+        uri,
+        range: { start: { line: 2, character: 3 }, end: { line: 2, character: 4 } },
+      },
+    };
+    const mapped = mapWorkspaceSymbols("w", [symbol, symbol]);
+    expect(mapped[0]?.path).toBe(expected);
+    expect(mapped.length).toBe(expected ? 1 : 0);
+    if (expected) expect([mapped[0]?.line, mapped[0]?.column]).toEqual([3, 4]);
+  });
+
+  test.each([
+    ["# build ", "workspace-symbols", "build"],
+    ["#", "workspace-symbols", ""],
+    ["@build", "symbols", "build"],
+    ["> build", "commands", "build"],
+    ["lib.ts", "files", "lib.ts"],
+  ])("quick open query %s", async (raw, mode, query) => {
+    const source = await Bun.file(`${import.meta.dir}/../ide/ide-quick-open.tsx`).text();
+    const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
+      source.slice(
+        source.indexOf("const parseQuickOpenQuery"),
+        source.indexOf("const parseFileQuery"),
+      ),
+    );
+    const parse = new Function(`${code}; return parseQuickOpenQuery;`)();
+    expect(parse(raw)).toEqual({ mode, query });
+  });
+
+  test.each(["write", "mkdir", "rename", "delete", "rename-destination"])(
+    "source controller rejects companion %s before forwarding",
+    async (operation) => {
+      const source = await Bun.file(`${import.meta.dir}/source-controller.ts`).text();
+      const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
+        source.slice(
+          source.indexOf("const companionSourcePath"),
+          source.indexOf("export function createWorkspaceSourceController"),
+        ),
+      );
+      const build = new Function(
+        "SOURCE_MUTATIONS",
+        "boundedSourceBody",
+        "readBoundedRequestBody",
+        `${code}; return buildAdmittedSourceRequest;`,
+      )(
+        new Set(["write", "mkdir", "rename", "delete"]),
+        async () =>
+          new TextEncoder().encode(
+            JSON.stringify(
+              operation === "rename-destination"
+                ? { path: "main.ts", destination: "@repos/lib/main.ts" }
+                : { path: "@repos/lib/main.ts" },
+            ),
+          ),
+        () => {
+          throw new Error("read-only writes must not consume the body");
+        },
+      );
+      const response = await build(
+        new Request("http://kabiro/source", {
+          method: "POST",
+          headers: { "x-kabiro-source-path": encodeURIComponent("@repos/lib/main.ts") },
+        }),
+        operation === "rename-destination" ? "rename" : operation,
+        new AbortController().signal,
+      );
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: "companion repository is read-only" });
+    },
+  );
+
+  test.each([0, 79, 100])("workspace symbols cap %s results", (count) => {
+    const raw = Array.from({ length: count }, (_, index) => ({
+      name: `symbol${index}`,
+      location: { uri: toWorkspaceURI("w", `file${index}.ts`) },
+    }));
+    expect(mapWorkspaceSymbols("w", raw)).toHaveLength(Math.min(count, 80));
+  });
   test.each([
     ["a.vue", "vue"],
     ["a.svelte", "svelte"],
@@ -177,6 +303,7 @@ describe("IDE tab document lifetime", () => {
         const prefs = { formatOnSave: false };
         const paneHandles = {};
         const canWrite = () => true;
+        const isCompanionRepoPath = (p) => p === '@repos' || p.startsWith('@repos/');
         const clearTimer = () => {};
         const normalizePath = (p) => p;
         const makeFileTab = (path) => ({ id: path, path, kind: 'file', loadState: 'loading', dirty: false });

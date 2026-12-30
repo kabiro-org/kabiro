@@ -180,3 +180,51 @@ export function parseInitialRequirementMarkdown(markdown: string) {
     return undefined;
   }
 }
+
+const VAGUE_SPEC_RE =
+  /\b(?:tbd|todo|to be decided|some point|maybe|somehow|figure out|make (?:this|it) better|clean up later|improve stuff)\b/i;
+
+/**
+ * Unified Spec Readiness: turns a clear Ticket title + description into a concise,
+ * verifiable Requirement without forcing an unnecessary interview round.
+ * Returns undefined when the description is sparse or ambiguous.
+ */
+export function synthesizeRequirementFromTicket(
+  title: string,
+  description: string,
+): { requirement: RequirementContent; canonicalContent: string } | undefined {
+  const cleanTitle = title.trim();
+  const cleanDesc = description.trim();
+  if (!cleanTitle || !cleanDesc) return undefined;
+  const fromMarkdown = parseInitialRequirementMarkdown(cleanDesc);
+  if (fromMarkdown) return fromMarkdown;
+  const bullets = cleanDesc
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => LIST_START.test(l))
+    .map(cleanItem)
+    .filter((item) => item.length >= 8);
+  const uniqueBullets = [...new Set(bullets)].slice(0, 6);
+  const words = cleanDesc.split(/\s+/).filter(Boolean);
+  if (uniqueBullets.length < 2 && (cleanDesc.length < 60 || words.length < 10)) return undefined;
+  if (uniqueBullets.length < 2 && VAGUE_SPEC_RE.test(cleanDesc)) return undefined;
+  const criteria = uniqueBullets.length
+    ? uniqueBullets
+    : [
+        `Implement "${cleanTitle}" matching the specified behavior in the Ticket description.`,
+        "Automated checks pass with coverage for the new or changed behavior.",
+      ];
+  const candidate: RequirementContent = {
+    summary: cleanDesc.slice(0, 10_000),
+    acceptanceCriteria: criteria.map((c) => c.slice(0, 2_000)),
+    nonGoals: [],
+  };
+  const parsed = requirementContentInput.safeParse(candidate);
+  if (!parsed.success) return undefined;
+  try {
+    return { requirement: parsed.data, canonicalContent: canonicalRequirementContent(parsed.data) };
+  } catch {
+    return undefined;
+  }
+}

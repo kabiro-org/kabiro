@@ -54,13 +54,24 @@ const toFileContextItem = (path: string): ContextItem => ({
   subtitle: path,
 });
 
+const formatContextTokens = (tokens: number) =>
+  tokens < 1000 ? "<1k" : `${Number((tokens / 1000).toFixed(1))}k`;
+const contextTokenTint = (tokens: number) =>
+  tokens >= 120_000 ? "text-warning" : "text-ink-muted";
+
 export function CodingThreadView(props: {
   coding: ReturnType<typeof createPersonalCodingController>;
   projectID: string | undefined;
   activeFile?: string | undefined;
   workspaceFiles?: readonly string[] | undefined;
   extraMentionItems?: readonly ContextItem[] | undefined;
-  draftRequest?: { readonly seq: number; readonly text: string } | undefined;
+  draftRequest?:
+    | {
+        readonly seq: number;
+        readonly text: string;
+        readonly contextItem?: ContextItem | undefined;
+      }
+    | undefined;
   onConsumeDraftRequest?: ((seq: number) => void) | undefined;
   onOpenFile?: ((path: string, line?: number, opts?: { openDiff?: boolean }) => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
@@ -71,10 +82,8 @@ export function CodingThreadView(props: {
     props.activeFile;
     return undefined;
   });
-  const [pinnedContext, setPinnedContext] = createSignal<ContextItem[]>(() => {
-    props.coding.sessionKey();
-    return [];
-  });
+  const pinnedContext = props.coding.pinnedContext;
+  const setPinnedContext = props.coding.setPinnedContext;
   const [pastedImages, setPastedImages] = createSignal<PastedComposerImage[]>(() => {
     props.coding.sessionKey();
     return [];
@@ -85,6 +94,12 @@ export function CodingThreadView(props: {
     ([req, el]) => {
       if (!req || !el?.isConnected) return;
       props.onConsumeDraftRequest?.(req.seq);
+      if (req.contextItem) {
+        const item = req.contextItem;
+        setPinnedContext((prev) =>
+          [...prev.filter((p) => contextItemKey(p) !== contextItemKey(item)), item].slice(-6),
+        );
+      }
       if (req.text) {
         props.coding.setDraft(req.text);
         setTextareaValue(el, req.text, { moveCaretToEnd: true });
@@ -105,8 +120,8 @@ export function CodingThreadView(props: {
   const composerContextEntries = createMemo<ContextChipEntry[]>(() => {
     const passive = passiveFileItem();
     return normalizeContextEntries([
-      ...(passive ? [{ item: passive, passive: true }] : []),
       ...pinnedContext().map((item) => ({ item, passive: false })),
+      ...(passive ? [{ item: passive, passive: true }] : []),
     ]);
   });
 
@@ -347,6 +362,55 @@ export function CodingThreadView(props: {
         </Show>
       </ChatScrollViewport>
 
+      <Show when={(view()?.todos?.length ?? 0) > 0}>
+        <Collapsible class="flex-none border-y border-line-subtle text-xs">
+          <CollapsibleTrigger class="flex h-7 min-h-0 w-full items-center gap-1.5 border-0 bg-transparent px-3 text-left text-ink-muted hover:bg-row-hover hover:text-ink [&_svg]:size-3">
+            <Icon name="check" />
+            <span class="tabular-nums">
+              {t("workspace.ideAgentPlanProgress", {
+                done: view()?.todos?.filter((todo) => todo.status === "completed").length ?? 0,
+                total: view()?.todos?.length ?? 0,
+              })}
+            </span>
+          </CollapsibleTrigger>
+          <CollapsiblePanel>
+            <ul class="m-0 grid max-h-40 list-none gap-1 overflow-y-auto px-3 pt-1 pb-2">
+              <For each={view()?.todos ?? []} keyed={(todo) => todo.id}>
+                {(todo) => (
+                  <li class="flex items-start gap-2" title={todo().status}>
+                    <Show
+                      when={todo().status === "completed" || todo().status === "cancelled"}
+                      fallback={
+                        <span
+                          class={`mt-1 size-1.5 flex-none rounded-full ${todo().status === "in_progress" ? "bg-warning" : "bg-ink-faint"}`}
+                          aria-hidden="true"
+                        />
+                      }
+                    >
+                      <span
+                        class={`flex-none [&_svg]:size-3 ${todo().status === "completed" ? "text-success" : "text-ink-faint"}`}
+                        aria-hidden="true"
+                      >
+                        <Icon name={todo().status === "completed" ? "check" : "close"} />
+                      </span>
+                    </Show>
+                    <span
+                      class={
+                        todo().status === "cancelled"
+                          ? "text-ink-faint line-through"
+                          : "text-ink-muted"
+                      }
+                    >
+                      {todo().content}
+                    </span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </CollapsiblePanel>
+        </Collapsible>
+      </Show>
+
       <KabiroComposer
         surface="sidebar"
         ariaLabel={t("desktop.messageConversationAria")}
@@ -432,6 +496,22 @@ export function CodingThreadView(props: {
         }
         modeControls={
           <div class="flex items-center gap-0.5">
+            <Show when={(view()?.contextTokens ?? 0) > 0}>
+              <button
+                type="button"
+                class={`h-7 min-h-0 cursor-pointer rounded-xs border border-line-subtle bg-transparent px-2 text-xs tabular-nums hover:bg-row-hover disabled:cursor-default disabled:opacity-45 ${contextTokenTint(view()?.contextTokens ?? 0)}`}
+                data-tip={t("workspace.ideAgentContextTokensTip", {
+                  count: (view()?.contextTokens ?? 0).toLocaleString(),
+                })}
+                aria-label={t("workspace.ideAgentContextTokensTip", {
+                  count: (view()?.contextTokens ?? 0).toLocaleString(),
+                })}
+                disabled={props.coding.isWorking() || !props.coding.isAvailable()}
+                onClick={() => void props.coding.compactSession()}
+              >
+                {formatContextTokens(view()?.contextTokens ?? 0)}
+              </button>
+            </Show>
             <Show when={props.coding.availableModels().length > 1}>
               <Menu>
                 <MenuTrigger
