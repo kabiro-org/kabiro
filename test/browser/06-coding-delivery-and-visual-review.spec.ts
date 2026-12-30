@@ -212,21 +212,21 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
           },
         ],
         safetyProof: {
-          fact: "chargeCardOnce dedupes on idempotency key before invoking payment gateway.",
+          fact: "Duplicate checkout requests never charge a customer twice.",
           level: 4,
           proof:
-            "CI job verify executed src/checkout.test.ts confirming replay returns receipt #42.",
+            "Verified by replaying a checkout request twice in the test suite and confirming only one payment was processed.",
           risks: [
             {
-              title: "Unbounded header length",
+              title: "Very long request keys could use extra memory",
               path: "src/checkout.ts",
               line: 11,
               likelihood: "low",
               impact: "medium",
-              detail: "Long keys are stored verbatim in memory map.",
+              detail: "Keys are stored as-is in memory; capping their length is a nice follow-up.",
             },
           ],
-          cleared: ["Checked auth middleware on POST /checkout"],
+          cleared: ["Login and checkout permissions are unchanged"],
         },
       })}::text::jsonb,
       ${JSON.stringify([
@@ -396,9 +396,9 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
   // Verify Code diff is NOT fetched eagerly while reviewing the Evidence Deck.
   expect(diffRequests).toBe(0);
 
-  // 1. Minimalist Run Receipt & Safety Proof visible right away.
+  // 1. Minimalist Run Receipt & plain-language Safety verdict visible right away.
   await expect(page.locator(".ticket-run-receipt")).toContainText("~$0.23 · 3m 12s");
-  await expect(page.getByRole("button", { name: /Safety L4/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Safe to merge · 1 note" })).toBeVisible();
 
   // 2. Evidence Deck: clean Outcome Screenshot + Show before toggle + Gallery arrows + 1-line outcome for passed.
   const reviewPanel = page.getByRole("region", { name: "Visual review" });
@@ -416,10 +416,21 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
   await expect(reviewPanel.getByRole("button", { name: "Show after", exact: true })).toBeVisible();
   await reviewPanel.getByRole("button", { name: "Show after", exact: true }).click();
 
-  // Open Safety Proof popover without shifting the screenshot vertically.
-  await page.getByRole("button", { name: /Safety L4/ }).click();
-  await expect(page.getByText("Unbounded header length")).toBeVisible();
-  await expect(page.getByText("Checked auth middleware on POST /checkout")).toBeVisible();
+  // Open each UI-SDK Popover (Checks, Criteria, Safety) without shifting the screenshot vertically.
+  await page.getByRole("button", { name: /1 check passed/ }).click();
+  await expect(page.getByText("verify")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: /1\/1 criteria verified/ }).click();
+  await expect(page.getByText("Spec →")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Safe to merge · 1 note" }).click();
+  await expect(
+    page.getByText("Duplicate checkout requests never charge a customer twice."),
+  ).toBeVisible();
+  await expect(page.getByText("Very long request keys could use extra memory")).toBeVisible();
+  await expect(page.getByText("Login and checkout permissions are unchanged")).toBeVisible();
   await page.keyboard.press("Escape");
 
   // Step via Gallery Next arrow to scenario 2 (single outcome screenshot — no Show before button).
@@ -490,7 +501,9 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
   await expect(checksDrawer).toBeVisible();
   await expect(checksDrawer.getByText("CI checks passed.", { exact: true })).toBeVisible();
   await checksDrawer.getByRole("button", { name: "Safety", exact: true }).click();
-  await expect(checksDrawer.getByText("Unbounded header length")).toBeVisible();
+  await expect(
+    checksDrawer.getByText("Very long request keys could use extra memory"),
+  ).toBeVisible();
   await codePanel.getByRole("button", { name: "1/1 criteria verified" }).click();
   await expect(
     checksDrawer.getByText("Duplicate checkout requests return the original receipt."),

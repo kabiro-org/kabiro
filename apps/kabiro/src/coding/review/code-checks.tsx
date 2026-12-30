@@ -90,52 +90,117 @@ function ciBadge(d: DeliveryView | undefined): { label: string; tone: keyof type
     : { label: t("workspace.guideBadgeInProgress"), tone: "neutral" };
 }
 
-const LIKELIHOOD_KEY = {
-  low: "workspace.safetyProofLikelihoodLow",
-  medium: "workspace.safetyProofLikelihoodMedium",
-  high: "workspace.safetyProofLikelihoodHigh",
-} as const;
-const IMPACT_KEY = {
-  low: "workspace.safetyProofImpactLow",
-  medium: "workspace.safetyProofImpactMedium",
-  high: "workspace.safetyProofImpactHigh",
+type SafetyMergeVerdict = "safe" | "caution" | "unverified";
+type RiskLevel = "low" | "medium" | "high";
+
+function safetyMergeVerdict(proof: ReviewSafetyProof): SafetyMergeVerdict {
+  if (isSafetyProofUnproven(proof)) return "unverified";
+  if (proof.risks.some((r) => r.impact === "high" || r.likelihood === "high")) return "caution";
+  return "safe";
+}
+
+function safetyStripLabel(proof: ReviewSafetyProof): string {
+  const verdict = safetyMergeVerdict(proof);
+  if (verdict === "unverified") return t("workspace.safetyMergeNeedsCheck");
+  if (verdict === "caution") return t("workspace.safetyMergeCaution");
+  if (proof.risks.length > 0) {
+    return formatPlural(proof.risks.length, {
+      one: "workspace.safetyMergeSafeWithNotesOne",
+      other: "workspace.safetyMergeSafeWithNotesOther",
+    });
+  }
+  return t("workspace.safetyMergeSafe");
+}
+
+function riskSeverity(risk: ReviewSafetyProof["risks"][number]): RiskLevel {
+  if (risk.impact === "high" || risk.likelihood === "high") return "high";
+  if (risk.impact === "medium" || risk.likelihood === "medium") return "medium";
+  return "low";
+}
+
+const RISK_LABEL = {
+  low: "workspace.safetyRiskLow",
+  medium: "workspace.safetyRiskMedium",
+  high: "workspace.safetyRiskHigh",
 } as const;
 
 function SafetyProofBody(props: { proof: ReviewSafetyProof; canDevelop?: boolean | undefined }) {
-  const unproven = () => isSafetyProofUnproven(props.proof);
+  const verdict = () => safetyMergeVerdict(props.proof);
   const hasRisks = () => props.proof.risks.length > 0;
   return (
-    <div
-      class={[
-        "grid gap-5 text-xs",
-        hasRisks() ? "sm:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]" : "grid-cols-1",
-      ]}
-    >
-      <div class="grid content-start gap-2.5">
-        <div class="grid gap-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <span
-              class={`rounded-pill px-2 py-0.5 font-mono text-[10.5px] font-semibold ${unproven() ? "bg-warning-soft text-warning" : "bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-success"}`}
-            >
-              {unproven()
-                ? t("workspace.safetyProofLevelUnprovenOf", { level: props.proof.level })
-                : t("workspace.safetyProofLevelOf", { level: props.proof.level })}
-            </span>
-          </div>
-          <strong class="text-[13px] font-semibold leading-snug text-ink">
-            {props.proof.fact}
-          </strong>
-          <p class="m-0 leading-relaxed text-ink-muted">{props.proof.proof}</p>
-        </div>
-        <Show when={props.proof.cleared.length > 0}>
-          <ul
-            class="m-0 flex list-none flex-wrap items-center gap-1.5 p-0 pt-0.5"
-            aria-label={t("workspace.safetyProofClearedHeading")}
+    <div class="grid gap-3.5 text-xs">
+      <div class="grid gap-1.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <span
+            class={`inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-[11px] font-medium ${verdict() === "safe" ? "bg-[color-mix(in_srgb,var(--color-success)_13%,transparent)] text-success" : "bg-warning-soft text-warning"}`}
           >
+            <Show when={verdict() === "safe"}>
+              <span aria-hidden="true">✓</span>
+            </Show>
+            {verdict() === "safe"
+              ? t("workspace.safetyMergeSafe")
+              : verdict() === "caution"
+                ? t("workspace.safetyMergeCaution")
+                : t("workspace.safetyMergeNeedsCheck")}
+          </span>
+        </div>
+        <strong class="text-[13px] font-semibold leading-snug text-ink">{props.proof.fact}</strong>
+        <p class="m-0 leading-relaxed text-ink-muted">{props.proof.proof}</p>
+        <Show when={verdict() === "unverified"}>
+          <p class="m-0 leading-relaxed text-warning">{t("workspace.safetyMergeUnverifiedNote")}</p>
+        </Show>
+      </div>
+
+      <Show when={hasRisks()}>
+        <div class="grid gap-1.5 border-t border-line-subtle pt-3">
+          <span class="text-[11px] font-medium text-ink-muted">
+            {verdict() === "safe"
+              ? t("workspace.safetyNotesHeading")
+              : t("workspace.safetyWatchHeading")}
+          </span>
+          <ul class={LIST}>
+            <For each={props.proof.risks} keyed={(r) => `${r.path}:${r.line ?? ""}:${r.title}`}>
+              {(risk) => {
+                const level = () => riskSeverity(risk());
+                return (
+                  <li class="grid gap-1 py-2 first:pt-0 last:pb-0">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <strong class="font-medium text-ink">{risk().title}</strong>
+                      <span
+                        class={`rounded-pill px-2 py-0.5 text-[10.5px] font-medium ${level() === "high" ? "bg-danger-surface text-danger" : level() === "medium" ? "bg-warning-soft text-warning" : "bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] text-ink-muted"}`}
+                      >
+                        {t(RISK_LABEL[level()])}
+                      </span>
+                    </div>
+                    <p class="m-0 leading-relaxed text-ink-soft">{risk().detail}</p>
+                    <Show when={risk().check}>
+                      {(chk) => (
+                        <p class="m-0 text-[11px] text-ink-muted">
+                          <span class="font-medium text-ink-soft">
+                            {t("workspace.guideCheckLabel")}
+                          </span>{" "}
+                          {chk()}
+                        </p>
+                      )}
+                    </Show>
+                  </li>
+                );
+              }}
+            </For>
+          </ul>
+        </div>
+      </Show>
+
+      <Show when={props.proof.cleared.length > 0}>
+        <div class="grid gap-1.5 border-t border-line-subtle pt-3">
+          <span class="text-[11px] font-medium text-ink-muted">
+            {t("workspace.safetyCheckedHeading")}
+          </span>
+          <ul class="m-0 grid list-none gap-1 p-0">
             <For each={props.proof.cleared} keyed={(c) => c}>
               {(item) => (
-                <li class="inline-flex items-center gap-1 rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_4.5%,transparent)] px-2 py-0.5 text-[11px] text-ink-muted">
-                  <span class="font-mono text-success" aria-hidden="true">
+                <li class="flex items-start gap-1.5 text-ink-soft">
+                  <span class="mt-0.5 font-mono text-[11px] text-success" aria-hidden="true">
                     ✓
                   </span>
                   <span>{item()}</span>
@@ -143,43 +208,30 @@ function SafetyProofBody(props: { proof: ReviewSafetyProof; canDevelop?: boolean
               )}
             </For>
           </ul>
-        </Show>
-      </div>
-      <Show when={hasRisks()}>
-        <div class="grid content-start gap-1.5 sm:border-s sm:border-line-subtle sm:ps-5">
-          <span class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] text-ink-faint">
-            {t("workspace.safetyProofRisksHeading")}
-          </span>
-          <ul class={LIST}>
-            <For each={props.proof.risks} keyed={(r) => `${r.path}:${r.line ?? ""}:${r.title}`}>
-              {(risk) => (
-                <li class="grid gap-1 py-2 first:pt-0">
-                  <div class="flex flex-wrap items-baseline justify-between gap-2">
-                    <strong class="font-medium text-ink">{risk().title}</strong>
-                    <Show when={props.canDevelop !== false}>
-                      <span class="font-mono text-[11px] text-ink-faint">
-                        {risk().path}
-                        {risk().line ? `:${risk().line}` : ""}
-                      </span>
-                    </Show>
-                  </div>
-                  <p class="m-0 leading-relaxed text-ink-soft">{risk().detail}</p>
-                  <div class="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-ink-muted">
-                    <span class="rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-2 py-0.5">
-                      {t(LIKELIHOOD_KEY[risk().likelihood])} · {t(IMPACT_KEY[risk().impact])}
-                    </span>
-                    <Show when={risk().check}>
-                      {(chk) => (
-                        <span class="text-ink-faint">
-                          {t("workspace.guideCheckLabel")} {chk()}
-                        </span>
-                      )}
-                    </Show>
-                  </div>
-                </li>
-              )}
-            </For>
-          </ul>
+        </div>
+      </Show>
+
+      <Show when={props.canDevelop !== false}>
+        <div class="border-t border-line-subtle pt-2">
+          <Collapsible>
+            <CollapsibleTrigger class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-faint hover:text-ink-muted">
+              {t("workspace.safetyTechnicalDetails")}
+            </CollapsibleTrigger>
+            <CollapsiblePanel class="mt-1.5 grid gap-1 font-mono text-[11px] text-ink-muted">
+              <span>{t("workspace.safetyProofDepth", { level: props.proof.level })}</span>
+              <For
+                each={props.proof.risks}
+                keyed={(r) => `tech:${r.path}:${r.line ?? ""}:${r.title}`}
+              >
+                {(risk) => (
+                  <span>
+                    {risk().path}
+                    {risk().line ? `:${risk().line}` : ""}
+                  </span>
+                )}
+              </For>
+            </CollapsiblePanel>
+          </Collapsible>
         </div>
       </Show>
     </div>
@@ -245,13 +297,7 @@ function ChecksBody(props: {
           </div>
         }
       >
-        <div class="grid gap-3">
-          {props.canDevelop !== false && (
-            <ExtLink
-              href={forgejoSsoURL(props.delivery?.actionRunUrl)}
-              label={t("common.viewCiLogs")}
-            />
-          )}
+        <div class="grid gap-2.5">
           {(props.delivery?.verificationJobs?.length ?? 0) > 0 && (
             <ul class={LIST}>
               <For each={props.delivery?.verificationJobs ?? []} keyed={(j) => j.id}>
@@ -337,6 +383,20 @@ function ChecksBody(props: {
               </For>
             </ul>
           )}
+          <Show when={props.canDevelop !== false && forgejoSsoURL(props.delivery?.actionRunUrl)}>
+            {(href) => (
+              <div class="flex justify-end border-t border-line-subtle pt-2">
+                <a
+                  class="text-xs font-medium text-ink-muted no-underline hover:text-ink"
+                  href={href()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {t("common.viewCiLogs")} ↗
+                </a>
+              </div>
+            )}
+          </Show>
         </div>
       </Show>
     </Show>
@@ -416,26 +476,21 @@ export function CodeChecksStrip(props: {
                 )}
                 <Show when={props.delivery.reviewSafetyProof}>
                   {(proof) => {
-                    const unproven = () => isSafetyProofUnproven(proof());
+                    const verdict = () => safetyMergeVerdict(proof());
                     return (
                       <button
                         type="button"
-                        class={`${BTN} max-w-[26rem] ${unproven() ? "text-warning" : "text-ink-muted hover:text-ink"}`}
+                        class={`${BTN} ${verdict() === "safe" ? "text-ink-muted hover:text-ink" : "text-warning"}`}
                         aria-expanded={props.activeDrawer === "safety" ? "true" : "false"}
                         onClick={() => props.onToggleDrawer?.("safety")}
                       >
-                        <Show when={unproven()}>
+                        <Show when={verdict() !== "safe"}>
                           <span
                             class="size-1.5 flex-none rounded-full bg-warning"
                             aria-hidden="true"
                           />
                         </Show>
-                        <span class="flex-none font-mono text-[11px]">
-                          {unproven()
-                            ? t("workspace.safetyProofLevelUnproven", { level: proof().level })
-                            : t("workspace.safetyProofLevelBadge", { level: proof().level })}
-                        </span>
-                        <span class="min-w-0 truncate">{proof().fact}</span>
+                        <span>{safetyStripLabel(proof())}</span>
                       </button>
                     );
                   }}
@@ -513,7 +568,7 @@ function InlineChecksPopoverStrip(props: {
             <PopoverContent
               side="bottom"
               align="start"
-              class="w-[min(34rem,calc(100vw-24px))] overflow-y-auto p-3.5 shadow-float"
+              class="w-[min(30rem,calc(100vw-24px))] rounded-menu p-3.5 text-ink"
             >
               <ChecksBody
                 tab="ci"
@@ -541,7 +596,7 @@ function InlineChecksPopoverStrip(props: {
               <PopoverContent
                 side="bottom"
                 align="start"
-                class="w-[min(34rem,calc(100vw-24px))] overflow-y-auto p-3.5 shadow-float"
+                class="w-[min(30rem,calc(100vw-24px))] rounded-menu p-3.5 text-ink"
               >
                 <ChecksBody
                   tab="criteria"
@@ -559,7 +614,7 @@ function InlineChecksPopoverStrip(props: {
 
           <Show when={props.delivery.reviewSafetyProof}>
             {(proof) => {
-              const unproven = () => isSafetyProofUnproven(proof());
+              const verdict = () => safetyMergeVerdict(proof());
               return (
                 <Popover
                   open={openTab() === "safety"}
@@ -568,22 +623,17 @@ function InlineChecksPopoverStrip(props: {
                   }
                 >
                   <PopoverTrigger
-                    class={`${BTN} max-w-[26rem] ${unproven() ? "text-warning" : "text-ink-muted hover:text-ink"}`}
+                    class={`${BTN} ${verdict() === "safe" ? "text-ink-muted hover:text-ink" : "text-warning"}`}
                   >
-                    <Show when={unproven()}>
+                    <Show when={verdict() !== "safe"}>
                       <span class="size-1.5 flex-none rounded-full bg-warning" aria-hidden="true" />
                     </Show>
-                    <span class="flex-none font-mono text-[11px]">
-                      {unproven()
-                        ? t("workspace.safetyProofLevelUnproven", { level: proof().level })
-                        : t("workspace.safetyProofLevelBadge", { level: proof().level })}
-                    </span>
-                    <span class="min-w-0 truncate">{proof().fact}</span>
+                    <span>{safetyStripLabel(proof())}</span>
                   </PopoverTrigger>
                   <PopoverContent
                     side="bottom"
                     align="start"
-                    class="w-[min(42rem,calc(100vw-24px))] overflow-y-auto p-4 shadow-float"
+                    class="w-[min(30rem,calc(100vw-24px))] rounded-menu p-3.5 text-ink"
                   >
                     <ChecksBody
                       tab="safety"

@@ -1,8 +1,10 @@
+import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
+import { bindSurfaceLayer } from "../../app/ui/popover";
 import { createChangeEffect } from "../../shared/change-effect";
 import { ReviewComposer } from "./feedback-item";
 import {
@@ -115,6 +117,31 @@ export function EvidenceScenarioFilmstrip(props: {
         </For>
       </div>
     </Show>
+  );
+}
+
+function FloatingPinSurface(props: {
+  position: { x: number; y: number };
+  onDismiss: () => void;
+  children: JSX.Element;
+}) {
+  let host: HTMLDivElement | undefined;
+  onSettled(() => {
+    if (!host) return;
+    return bindSurfaceLayer(host, {
+      onDismiss: props.onDismiss,
+      closeOnFocusOut: false,
+      autoFocus: false,
+    });
+  });
+  return (
+    <div
+      ref={host}
+      class="review-composer-placement is-floating absolute z-30 w-[23rem] max-w-[calc(100%-var(--space-6))] max-[780px]:static max-[780px]:w-full"
+      style={{ left: `${props.position.x}px`, top: `${props.position.y}px` }}
+    >
+      {props.children}
+    </div>
   );
 }
 
@@ -483,9 +510,13 @@ export function EvidenceDeckStage(props: {
         }
       >
         {(st) => (
-          <div
-            class="review-composer-placement is-floating absolute z-30 w-[23rem] max-w-[calc(100%-var(--space-6))] max-[780px]:static max-[780px]:w-full"
-            style={{ left: `${st().position.x}px`, top: `${st().position.y}px` }}
+          <FloatingPinSurface
+            position={st().position}
+            onDismiss={() => {
+              if (props.busy) return;
+              setPinBody("");
+              setPin({ kind: "idle" });
+            }}
           >
             <ReviewComposer
               popover
@@ -508,7 +539,7 @@ export function EvidenceDeckStage(props: {
                 setPin({ kind: "idle" });
               }}
             />
-          </div>
+          </FloatingPinSurface>
         )}
       </Show>
     </div>

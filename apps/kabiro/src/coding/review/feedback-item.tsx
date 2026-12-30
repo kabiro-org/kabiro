@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, Show, useContext } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
-import { formatDateTime, t } from "../../app/i18n/client";
+import { formatDateTime, formatRelativeTime, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { MentionContext } from "../../app/ui/client";
@@ -141,9 +141,8 @@ export function useReviewFeedback(options: {
 }
 
 const TEXT_ACT =
-  "inline-flex items-center gap-1 p-0 border-0 bg-transparent text-ink-muted cursor-pointer hover:text-ink";
-const fmtTime = (value: string) =>
-  formatDateTime(value, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  "inline-flex items-center gap-1 p-0 border-0 bg-transparent text-ink-faint cursor-pointer hover:text-ink";
+const authorInitial = (name: string) => name.trim().slice(0, 1).toLocaleUpperCase() || "?";
 const Markdown = (p: { body: string }) => {
   const html = createMemo(() => markdownHTML(p.body));
   return (
@@ -208,7 +207,7 @@ export function ReviewComposer(props: {
 
   return (
     <form
-      class={`review-composer flex flex-col gap-2 rounded-md border px-3 py-2.5 ${props.popover ? "glass-popover border-glass-border-strong bg-popover shadow-float" : "border-line-default bg-input focus-within:border-line-accent"}`}
+      class={`review-composer flex flex-col gap-2 px-3 py-2.5 ${props.popover ? "glass-popover rounded-menu" : "rounded-md border border-line-default bg-input focus-within:border-line-accent"}`}
       aria-label={t("workspace.reviewComposerAria")}
       onSubmit={(e) => props.onSubmit(e)}
       onKeyDown={(e) => {
@@ -312,131 +311,92 @@ export function FeedbackItem(props: {
   return (
     <article
       id={`review-feedback-${props.item.id}`}
-      class="review-feedback py-2.5 first:pt-0"
+      class="review-feedback border-b border-line-subtle/60 py-3 first:pt-1 last:border-b-0"
       tabindex="-1"
       aria-label={t("workspace.feedbackAriaThreadBy", { author: props.item.author })}
     >
-      <div class="rounded-md border border-line-subtle bg-chrome/70 px-3.5 py-2.5">
-        <header class="flex flex-wrap items-baseline gap-2">
-          <strong class="text-sm font-medium text-ink">{props.item.author}</strong>
-          <time class="text-xs tabular-nums text-ink-muted" datetime={props.item.createdAt}>
-            {fmtTime(props.item.createdAt)}
-          </time>
+      <header class="flex flex-wrap items-center gap-2">
+        <span
+          class="grid size-5 flex-none place-items-center rounded-pill bg-accent text-[10px] font-semibold text-ink"
+          aria-hidden="true"
+        >
+          {authorInitial(props.item.author)}
+        </span>
+        <strong class="text-xs font-medium text-ink">{props.item.author}</strong>
+        <time
+          class="text-[11px] tabular-nums text-ink-faint"
+          datetime={props.item.createdAt}
+          title={formatDateTime(props.item.createdAt)}
+        >
+          {formatRelativeTime(props.item.createdAt)}
+        </time>
+        <Show when={ann()}>
+          {(a) => (
+            <Show
+              when={a().source === "code" ? a() : undefined}
+              fallback={
+                <>
+                  <Show when={props.canJump && a().source === "evidence"}>
+                    <button
+                      type="button"
+                      class="inline-flex min-h-5 cursor-pointer items-center rounded-xs border-0 bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-1.5 font-mono text-[10.5px] text-ink-muted hover:text-ink"
+                      onClick={() => props.onJump()}
+                    >
+                      {(a() as Extract<ReviewAnnotation, { source: "evidence" }>).scenarioId}
+                    </button>
+                  </Show>
+                  <Show
+                    when={
+                      a().source === "evidence"
+                        ? (a() as Extract<ReviewAnnotation, { source: "evidence" }>).mediaId
+                        : undefined
+                    }
+                  >
+                    {(mediaID) => (
+                      <button
+                        type="button"
+                        class={TEXT_ACT}
+                        aria-label={t("workspace.feedbackViewSavedFrameAria")}
+                        onClick={() => setFrameOpen((v) => !v)}
+                      >
+                        <img
+                          class="h-4.5 w-6 rounded-[3px] bg-subpane object-cover"
+                          src={props.mediaURL(mediaID())}
+                          alt=""
+                          loading="lazy"
+                        />
+                      </button>
+                    )}
+                  </Show>
+                  <Show when={a().source === "preview"}>
+                    <span class="text-[11px] text-ink-faint">
+                      {(a() as Extract<ReviewAnnotation, { source: "preview" }>).element ??
+                        t("workspace.feedbackLivePreview")}
+                    </span>
+                  </Show>
+                </>
+              }
+            >
+              {(codeAnn) => {
+                const c = () => codeAnn() as Extract<ReviewAnnotation, { source: "code" }>;
+                return (
+                  <span class="rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-1.5 py-0.5 font-mono text-[10.5px] text-ink-muted">
+                    {c().path}
+                    {c().line ? `:L${c().line}` : ""}
+                  </span>
+                );
+              }}
+            </Show>
+          )}
+        </Show>
+        <div class="ms-auto flex items-center gap-2.5 text-[11px]">
           {props.item.state === "resolved" && (
-            <span class="ms-auto rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2 py-0.5 text-[11px] text-ink-muted">
+            <span class="rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-2 py-0.5 text-ink-muted">
               {t("common.resolved")}
             </span>
           )}
-        </header>
-        <div class="mt-1.5 grid gap-1.5">
-          <Show when={ann()}>
-            {(a) => (
-              <Show
-                when={a().source === "code" ? a() : undefined}
-                fallback={
-                  <>
-                    <div class="flex flex-wrap items-center gap-2 text-xs text-river-deep">
-                      <Show when={props.canJump && a().source === "evidence"}>
-                        <button
-                          type="button"
-                          class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 font-mono text-[11px] text-ink"
-                          onClick={() => props.onJump()}
-                        >
-                          {(a() as Extract<ReviewAnnotation, { source: "evidence" }>).scenarioId}
-                        </button>
-                      </Show>
-                      <Show
-                        when={
-                          a().source === "evidence"
-                            ? (a() as Extract<ReviewAnnotation, { source: "evidence" }>).mediaId
-                            : undefined
-                        }
-                      >
-                        {(mediaID) => (
-                          <button
-                            type="button"
-                            class={TEXT_ACT}
-                            aria-label={t("workspace.feedbackViewSavedFrameAria")}
-                            onClick={() => setFrameOpen((v) => !v)}
-                          >
-                            <img
-                              class="h-6 w-8 rounded-xs bg-subpane object-cover"
-                              src={props.mediaURL(mediaID())}
-                              alt=""
-                              loading="lazy"
-                            />
-                          </button>
-                        )}
-                      </Show>
-                      <Show when={a().source === "preview"}>
-                        <span class="text-ink-muted">
-                          {(a() as Extract<ReviewAnnotation, { source: "preview" }>).element ??
-                            t("workspace.feedbackLivePreview")}
-                        </span>
-                      </Show>
-                    </div>
-                    <Show
-                      when={
-                        frameOpen() && a().source === "evidence"
-                          ? (a() as Extract<ReviewAnnotation, { source: "evidence" }>).mediaId
-                          : undefined
-                      }
-                    >
-                      {(mediaID) => (
-                        <div class="relative max-w-sm overflow-hidden rounded-xs border border-line-subtle">
-                          <img
-                            class="block h-auto w-full"
-                            src={props.mediaURL(mediaID())}
-                            alt={t("workspace.reviewFrameAltOriginal")}
-                            draggable={false}
-                          />
-                          <Show
-                            when={
-                              a().source !== "code"
-                                ? (a() as Exclude<ReviewAnnotation, { source: "code" }>).region
-                                : undefined
-                            }
-                          >
-                            {(region) => {
-                              const isPoint = () => region().width < 0.01 && region().height < 0.01;
-                              return (
-                                <span
-                                  class={`pointer-events-none absolute border-2 border-river-deep ${isPoint() ? "size-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-river-deep" : "bg-river-soft"}`}
-                                  style={{
-                                    left: `${region().x * 100}%`,
-                                    top: `${region().y * 100}%`,
-                                    ...(isPoint()
-                                      ? {}
-                                      : {
-                                          width: `${region().width * 100}%`,
-                                          height: `${region().height * 100}%`,
-                                        }),
-                                  }}
-                                />
-                              );
-                            }}
-                          </Show>
-                        </div>
-                      )}
-                    </Show>
-                  </>
-                }
-              >
-                {(codeAnn) => {
-                  const c = () => codeAnn() as Extract<ReviewAnnotation, { source: "code" }>;
-                  return (
-                    <span class="w-fit rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
-                      {c().path}
-                      {c().line ? `:L${c().line}` : ""}
-                    </span>
-                  );
-                }}
-              </Show>
-            )}
-          </Show>
-          <Show when={rootMessage()}>{(root) => <Markdown body={root().body} />}</Show>
           {!props.readOnly && (
-            <div class="flex flex-wrap gap-3 pt-0.5 text-xs">
+            <>
               <button
                 type="button"
                 class={TEXT_ACT}
@@ -462,59 +422,97 @@ export function FeedbackItem(props: {
                   )}
                 </button>
               )}
-            </div>
+            </>
           )}
         </div>
+      </header>
+
+      <div class="mt-1 grid gap-2 ps-7">
+        <Show
+          when={
+            frameOpen() && ann()?.source === "evidence"
+              ? (ann() as Extract<ReviewAnnotation, { source: "evidence" }>).mediaId
+              : undefined
+          }
+        >
+          {(mediaID) => (
+            <div class="relative max-w-sm overflow-hidden rounded-xs border border-line-subtle">
+              <img
+                class="block h-auto w-full"
+                src={props.mediaURL(mediaID())}
+                alt={t("workspace.reviewFrameAltOriginal")}
+                draggable={false}
+              />
+              <Show
+                when={
+                  ann() && ann()?.source !== "code"
+                    ? (ann() as Exclude<ReviewAnnotation, { source: "code" }>).region
+                    : undefined
+                }
+              >
+                {(region) => {
+                  const isPoint = () => region().width < 0.01 && region().height < 0.01;
+                  return (
+                    <span
+                      class={`pointer-events-none absolute border-2 border-river-deep ${isPoint() ? "size-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-river-deep" : "bg-river-soft"}`}
+                      style={{
+                        left: `${region().x * 100}%`,
+                        top: `${region().y * 100}%`,
+                        ...(isPoint()
+                          ? {}
+                          : {
+                              width: `${region().width * 100}%`,
+                              height: `${region().height * 100}%`,
+                            }),
+                      }}
+                    />
+                  );
+                }}
+              </Show>
+            </div>
+          )}
+        </Show>
+        <Show when={rootMessage()}>
+          {(root) => (
+            <div class="text-sm leading-relaxed text-ink">
+              <Markdown body={root().body} />
+            </div>
+          )}
+        </Show>
       </div>
 
       <Show when={replyMessages().length > 0}>
-        <div class="flex flex-col ps-4">
+        <div class="ms-2.5 mt-2.5 grid gap-2.5 border-s border-line-subtle ps-4">
           <For each={replyMessages()} keyed={(m) => m.id}>
-            {(m, i) => {
-              const isLast = () => i() === replyMessages().length - 1;
-              return (
-                <div class="relative flex items-start">
-                  <Show when={!isLast()}>
-                    <span
-                      aria-hidden="true"
-                      class="pointer-events-none absolute top-0 bottom-0 left-[7px] w-[1.5px] bg-line-default"
-                    />
-                  </Show>
-                  <svg
-                    class="flex-none text-line-default"
-                    width="22"
-                    height="26"
-                    viewBox="0 0 22 26"
-                    fill="none"
+            {(m) => (
+              <div class="grid gap-0.5">
+                <div class="flex items-center gap-1.5 text-xs">
+                  <span
+                    class="grid size-4 flex-none place-items-center rounded-pill bg-subpane text-[9px] font-semibold text-ink-muted"
                     aria-hidden="true"
                   >
-                    <path
-                      d="M 7.75 0 V 13 Q 7.75 21 15.75 21 H 22"
-                      stroke="currentColor"
-                      stroke-width="1.5"
-                      stroke-linecap="round"
-                    />
-                  </svg>
-                  <div class="mt-1.5 min-w-0 flex-1 rounded-md border border-line-subtle/75 bg-subpane/70 px-3 py-2">
-                    <div class="flex items-baseline gap-1.5 text-xs">
-                      <strong class="font-medium text-ink">{m().author}</strong>
-                      <time class="tabular-nums text-ink-muted" datetime={m().createdAt}>
-                        {fmtTime(m().createdAt)}
-                      </time>
-                    </div>
-                    <div class="mt-0.5 text-sm">
-                      <Markdown body={m().body} />
-                    </div>
-                  </div>
+                    {authorInitial(m().author)}
+                  </span>
+                  <strong class="font-medium text-ink">{m().author}</strong>
+                  <time
+                    class="text-[11px] tabular-nums text-ink-faint"
+                    datetime={m().createdAt}
+                    title={formatDateTime(m().createdAt)}
+                  >
+                    {formatRelativeTime(m().createdAt)}
+                  </time>
                 </div>
-              );
-            }}
+                <div class="ps-5.5 text-sm leading-relaxed text-ink">
+                  <Markdown body={m().body} />
+                </div>
+              </div>
+            )}
           </For>
         </div>
       </Show>
 
       {!props.readOnly && replying() && (
-        <div class="mt-2 ps-9">
+        <div class="mt-2.5 ps-7">
           <ReviewComposer
             attachmentScopeKey={`feedback:${props.item.id}:reply`}
             body={props.reply}
