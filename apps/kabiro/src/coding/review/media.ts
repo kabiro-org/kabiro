@@ -279,10 +279,8 @@ export function createReviewMedia(
                   .returning({ ticketId: RM.ticketId });
                 if (!deleted) return;
                 const objId = z.uuid().parse(row.id).toLowerCase();
-                await Promise.allSettled([
-                  objects.remove(`${prefix}${objId}`),
-                  objects.remove(`${prefix}${objId}-thumb`),
-                ]);
+                await objects.remove(`${prefix}${objId}`);
+                await objects.remove(`${prefix}${objId}-thumb`).catch(() => {});
                 affected.add(deleted.ticketId);
               })
               .catch(() => {});

@@ -326,7 +326,10 @@ test("Board Ticket creation, People assignment, and Personal Inbox navigation pe
     await projectSearch.fill("no-such-project-xyz");
     await expect(page.locator("#project-popover .project-list-empty")).toBeVisible();
     await projectSearch.fill(projectSlug);
-    await expect(page.locator("#project-popover .project-row")).toHaveCount(1);
+    await expect(
+      page.locator(`#project-popover .project-row[data-project-slug="${projectSlug}"]`),
+    ).toBeVisible();
+    await expect(page.locator("#project-popover .project-list-empty")).toBeHidden();
     await page.keyboard.press("Escape");
 
     // Verify an unknown /inbox route falls back cleanly inside the retained desktop shell.

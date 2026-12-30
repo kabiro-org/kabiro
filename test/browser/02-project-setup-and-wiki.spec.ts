@@ -278,7 +278,7 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
 
       // 2. Imported project surfaces Factory Readiness cleanly inside the floating Island (never a board banner).
       forceEmpty = false;
-      await page.unroute("**/_rpc/*");
+      await page.unrouteAll({ behavior: "ignoreErrors" });
       await mockKabiroRpc(page, {
         setup: {
           controller: {
@@ -306,7 +306,14 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
           } as never,
         },
       });
-      await page.goto("/");
+      const projectsRes = await page.request.post("/_rpc/getPlanningProjects", { data: {} });
+      const projectsJson = (await projectsRes.json()) as {
+        result?: { projects?: Array<{ id: string; slug: string }> };
+      };
+      const targetProjectId =
+        projectsJson.result?.projects?.find((p) => p.slug === "kabiro-starter")?.id ??
+        projectsJson.result?.projects?.[0]?.id;
+      await page.goto(targetProjectId ? `/projects/${targetProjectId}` : "/");
       const island = page.locator(".kabiro-island-live-activity");
       await expect(island).toBeVisible();
       await expect(island.getByText("Connect an AI model key before setup can run.")).toBeVisible();

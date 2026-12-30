@@ -76,7 +76,10 @@ export async function selectProjectFromMenu(page: Page, text: string) {
   await openProjectMenu(page);
   const popover = page.locator("#project-popover");
   await popover.getByRole("searchbox").fill(text);
-  await popover.locator(".project-row").first().click();
+  const escaped = text.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+  const bySlug = popover.locator(`.project-row[data-project-slug="${escaped}"]`);
+  const byName = popover.locator(".project-row").filter({ hasText: text });
+  await bySlug.or(byName).first().click();
 }
 
 /** Assert the page has no horizontal overflow beyond `maxWidth` (or `innerWidth + tolerance`). */

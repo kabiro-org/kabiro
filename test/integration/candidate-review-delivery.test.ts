@@ -106,11 +106,11 @@ test.each(["clean", "race", "remove-fails"] as const)(
       const sql = f.database.client;
       const referenced = Array.from({ length: 64 }, () => uid());
       for (const id of referenced) {
-        await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,created_at) VALUES(${id},${f.changeID},${f.reviewID},'recording',${f.commit},'unavailable',now() - interval '3 days')`;
+        await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,created_at) VALUES(${id},${f.changeID},NULL,'still',${f.commit},'complete',now() - interval '3 days')`;
         await sql`INSERT INTO kabiro.review_feedback(id,ticket_id,author_id,commit_sha,media_id) VALUES(${uid()},${f.changeID},${f.userID},${f.commit},${id})`;
       }
       const id = uid();
-      await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,created_at) VALUES(${id},${f.changeID},${f.reviewID},'recording',${f.commit},'unavailable',now() - interval '2 days')`;
+      await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,created_at) VALUES(${id},${f.changeID},NULL,'still',${f.commit},'complete',now() - interval '2 days')`;
       let attempted = false;
       const wrapTx = <T extends object>(executor: T): T =>
         new Proxy(executor, {
@@ -150,6 +150,7 @@ test.each(["clean", "race", "remove-fails"] as const)(
         {
           ...memoryPrivateObjects(),
           remove: async (key) => {
+            if (key.endsWith("-thumb")) return;
             if (failOnce) {
               failOnce = false;
               throw new Error("S3 temporary error");
@@ -734,6 +735,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
         expect((await reviewCtl.tools(turn.id)).map((t) => t.name)).toEqual([
           "review_scenario",
           "review_scenario_result",
+          "review_probe",
           "review_report",
         ]);
         await expect(

@@ -232,6 +232,7 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
                       : "project-row project-choice flex w-full items-center justify-between gap-2 rounded-menu-item bg-transparent px-2.5 py-1.5 text-left text-ink hover:bg-accent"
                   }
                   data-popover-option
+                  data-project-slug={project().slug}
                   aria-current={s.selectedProjectID() === project().id ? "true" : undefined}
                   onClick={() => {
                     s.windowState.closeMenus();

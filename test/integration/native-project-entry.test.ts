@@ -51,6 +51,8 @@ test.each(["recover", "recover-workspace", "close"])(
         });
         const sessionId = uid();
         const name = `browser-${sessionId.replaceAll("-", "")}`;
+        await f.database
+          .client`UPDATE kabiro.workspace SET actor_uid = ${uid()} WHERE id = ${f.workspaceID}`;
         await control.ensureAtespace(f.atespace, "owned");
         for (const actorName of [name, "workspace-actor"]) {
           const ref = { atespace: f.atespace, name: actorName };

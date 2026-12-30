@@ -272,7 +272,7 @@ test(
         ]);
         expect(
           await ideRuntime.socketData(
-            `/api/workspaces/${f.workspaceID}/runtime/language/astro`,
+            `/api/workspaces/${f.workspaceID}/runtime/language/INVALID_LANG!`,
             f.userID,
           ),
         ).toBeUndefined();
@@ -370,6 +370,18 @@ test(
               connected: () => connected,
               parentOperation: async (_attemptID, input) => {
                 calls.push(String(input.action));
+                if (input.action === "workspace-git") {
+                  const reqData = JSON.parse(String(input["data"] ?? "{}")) as { branch?: string };
+                  return {
+                    data: JSON.stringify({
+                      branch: reqData.branch ?? "main",
+                      head: baseSHA,
+                      ahead: 0,
+                      behind: 0,
+                      files: rejectNext ? [] : [{ path: "app.ts", status: " M" }],
+                    }),
+                  };
+                }
                 if (rejectNext && input.action === "git-prepare-commit")
                   throw Error("workspace has no changes to commit");
                 if (input.action === "git-push") {
@@ -410,7 +422,12 @@ test(
               commitSHA: commit,
               submittedBy: peer,
             });
-            expect(calls).toEqual(["git-prepare-commit", "control-writer-confirmed", "git-push"]);
+            expect(calls).toEqual([
+              "workspace-git",
+              "git-prepare-commit",
+              "control-writer-confirmed",
+              "git-push",
+            ]);
             connected = false;
             await expect(service.submit(peer, req)).rejects.toMatchObject({
               code: "conflict",

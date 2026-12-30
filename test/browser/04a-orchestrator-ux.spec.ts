@@ -205,7 +205,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await desc.click();
   await page.keyboard.type("Select this text for toolbar");
   await selectDraftEditorRange(page, 0, 6);
-  const toolbar = page.locator(".ticket-draft-workspace .selection-toolbar");
+  const toolbar = page.getByRole("toolbar", { name: "Text formatting" });
   await expect(toolbar).toBeVisible();
   for (const label of "Text,Heading 1,Heading 2,Heading 3,Bold,Italic,Strikethrough,Code,Link".split(
     ",",
