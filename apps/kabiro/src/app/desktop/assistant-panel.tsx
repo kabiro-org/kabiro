@@ -576,6 +576,9 @@ export function AssistantPanel(p: {
             busy={turnBusy()}
             isBuild={isBuild()}
             contextItems={contextEntries()}
+            restoreContext={
+              isBuild() ? undefined : surface.dismissedPassiveContext(s.assistantTicketID())
+            }
             peopleMentions={Boolean(s.assistantTicketID())}
             attachments={composerAttachments()}
             slashActions={isBuild() ? [] : buildOrchestratorSlashActions(s, { dock: true })}

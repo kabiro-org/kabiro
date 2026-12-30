@@ -37,9 +37,11 @@ const SYSTEM_TABS = new Set(["topology", "releases", "signals"] as const);
 type SystemTabParam = "topology" | "releases" | "signals";
 
 export type BesidePane = "board" | "ide" | "preview";
+export type BesideSide = "left" | "right";
 export type ActiveStagePane = "ide" | "preview";
 export type RootSearchParams = {
   beside?: BesidePane | undefined;
+  besideSide?: BesideSide | undefined;
   pane?: ActiveStagePane | undefined;
   draft?: string | undefined;
 };
@@ -47,11 +49,14 @@ const BESIDE_PANES = new Set<BesidePane>(["board", "ide", "preview"]);
 
 const parseBesideValue = (raw: unknown): BesidePane | undefined =>
   typeof raw === "string" && BESIDE_PANES.has(raw as BesidePane) ? (raw as BesidePane) : undefined;
+const parseBesideSide = (raw: unknown): BesideSide | undefined =>
+  raw === "left" ? "left" : undefined;
 
 export const rootSearchSchema = {
   parse(input: unknown): RootSearchParams {
     const obj = input && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
     const beside = parseBesideValue(obj?.["beside"]);
+    const besideSide = beside ? parseBesideSide(obj?.["besideSide"]) : undefined;
     const rawPane = obj?.["pane"];
     const pane: ActiveStagePane | undefined =
       rawPane === "ide" || rawPane === "preview" ? rawPane : undefined;
@@ -60,6 +65,7 @@ export const rootSearchSchema = {
       typeof rawDraft === "string" && rawDraft.startsWith("ticket-draft:") ? rawDraft : undefined;
     return {
       ...(beside ? { beside } : {}),
+      ...(besideSide ? { besideSide } : {}),
       ...(pane ? { pane } : {}),
       ...(draft ? { draft } : {}),
     };

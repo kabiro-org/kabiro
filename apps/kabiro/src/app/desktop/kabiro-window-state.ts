@@ -294,7 +294,7 @@ export function createKabiroNavigation(deps: {
           ...prev,
           pane,
           draft: undefined,
-          ...(prev.beside === pane ? { beside: undefined } : {}),
+          ...(prev.beside === pane ? { beside: undefined, besideSide: undefined } : {}),
         }),
       }),
     );

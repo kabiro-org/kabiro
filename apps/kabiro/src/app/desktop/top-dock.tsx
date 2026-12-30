@@ -601,7 +601,12 @@ function DockOpenTicketsPopover(p: { side: "bottom" | "right"; compact: boolean 
                       onDragStart={(e) => {
                         if (isDraft() || s.windowState.narrowViewport()) return;
                         setOpen(false);
-                        writeDockSplitPayload(e, { kind: "ticket", ticketID: pill().ticketID });
+                        const payload: DockSplitPayload = {
+                          kind: "ticket",
+                          ticketID: pill().ticketID,
+                        };
+                        s.setDockSplitDrag(payload);
+                        writeDockSplitPayload(e, payload);
                       }}
                       onClick={(e) => openPill(pill().ticketID, e.altKey)}
                     >
@@ -665,6 +670,7 @@ export function TopDock(p: {
       search: (prev) => ({
         ...prev,
         beside: next,
+        ...(next ? {} : { besideSide: undefined }),
       }),
     });
   };
@@ -762,6 +768,7 @@ export function TopDock(p: {
                     onDragStart={(e: DragEvent) => {
                       const payload = splitPayloadFor();
                       if (!payload || !draggableSplit()) return;
+                      s.setDockSplitDrag(payload);
                       writeDockSplitPayload(e, payload);
                     }}
                     onClick={(e: MouseEvent) => {
