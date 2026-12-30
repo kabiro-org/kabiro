@@ -196,7 +196,10 @@ function tapRelayUsage(
     },
     async cancel(reason) {
       await settle(false);
-      await reader.cancel(reason).catch(reportFailure("Relay upstream cancellation failed"));
+      await reader.cancel(reason).catch((cause) => {
+        if (cause instanceof Error && cause.name === "AbortError") return;
+        reportFailure("Relay upstream cancellation failed")(cause);
+      });
     },
   });
 }
