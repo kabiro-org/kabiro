@@ -5,6 +5,8 @@ import {
   assignTicketEpicInput,
   createEpicInput,
   createTicketInput,
+  type EpicRunState,
+  epicRunInput,
   moveTicketInput,
   projectBackgroundInput,
   type TicketState,
@@ -16,6 +18,7 @@ export {
   assignTicketEpicInput,
   createEpicInput,
   createTicketInput,
+  epicRunInput,
   moveKnowledgePageInput,
   moveTicketInput,
   projectBackgroundInput,
@@ -52,6 +55,7 @@ export interface PlanningEpic {
   parentId: string | null;
   title: string;
   description: string;
+  runState: EpicRunState;
   createdBy: string;
   createdAt: number;
   updatedAt: number;

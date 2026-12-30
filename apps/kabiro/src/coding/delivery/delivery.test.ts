@@ -1,12 +1,19 @@
 import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import { createForgejoClient } from "#forge/forge";
+import {
+  assessBlastRadius,
+  detectScopeOverlaps,
+  mergeBlastRadius,
+  readReportedBlastRadius,
+} from "#domain/review";
 import type { VerificationJobView } from "./contracts";
 import { createDeliveryController } from "./controller";
 import type { DeliveryState } from "./state";
 import {
   checkReadyForDelivery,
   extractVerificationJobs,
+  isAutoQueueEligible,
   observeCandidateChecks,
   prNum,
   projectDeliveryStatus,
@@ -57,6 +64,14 @@ test.each([
   [
     { commitSHA: "candidate", deliveryApproval: { commitSha: "candidate", baseSha: "main" } },
     "delivering",
+  ],
+  [
+    {
+      commitSHA: "candidate",
+      deliveryApproval: { commitSha: "candidate", baseSha: "main" },
+      queuePosition: 2,
+    },
+    "queued",
   ],
   [
     {
@@ -367,4 +382,125 @@ test.each<{
   },
 ])("extractVerificationJobs: $name", ({ diagnosis, expected }) => {
   expect(extractVerificationJobs(diagnosis)).toEqual(expected);
+});
+
+test.each([
+  [[{ filename: "apps/kabiro/src/ui/button.tsx", additions: 12, deletions: 4 }], "low"],
+  [[{ filename: "packages/db/migrations/0002_queue.sql", additions: 20, deletions: 0 }], "high"],
+  [
+    [{ filename: ".forgejo/workflows/kabiro-verification.yml", additions: 5, deletions: 2 }],
+    "high",
+  ],
+  [
+    [{ filename: "apps/kabiro/src/platform/access/authority.ts", additions: 8, deletions: 3 }],
+    "high",
+  ],
+  [[{ filename: "package.json", additions: 1, deletions: 1 }], "high"],
+  [
+    [{ filename: "apps/kabiro/src/coding/delivery/contracts.ts", additions: 15, deletions: 2 }],
+    "medium",
+  ],
+  [[{ filename: "apps/kabiro/src/ui/page.tsx", additions: 320, deletions: 100 }], "medium"],
+  [
+    [
+      { filename: "apps/kabiro/src/coding/delivery/state.ts", additions: 5, deletions: 2 },
+      { filename: "apps/kabiro/src/planning/board/service.ts", additions: 5, deletions: 2 },
+      { filename: "apps/kabiro/src/agents/orchestrator/tools.ts", additions: 5, deletions: 2 },
+      { filename: "apps/kabiro/src/integrations/monitoring/otel.ts", additions: 5, deletions: 2 },
+    ],
+    "medium",
+  ],
+] as const)("assessBlastRadius deterministically classifies %j as %s", (files, expected) => {
+  expect(assessBlastRadius(files)).toBe(expected);
+});
+
+test("assessBlastRadius elevates truncated PR diffs to at least medium", () => {
+  expect(
+    assessBlastRadius([{ filename: "apps/kabiro/src/ui/button.tsx", additions: 2, deletions: 1 }], {
+      truncated: true,
+    }),
+  ).toBe("medium");
+});
+
+test("mergeBlastRadius elevates risk monotonically and bridges legacy delivery flags", () => {
+  expect([
+    mergeBlastRadius("low", "high"),
+    mergeBlastRadius("high", "low"),
+    mergeBlastRadius("medium", undefined),
+    readReportedBlastRadius({ delivery: "human-required" }),
+    readReportedBlastRadius({ delivery: "ordinary" }),
+    readReportedBlastRadius({ blastRadius: "medium", delivery: "human-required" }),
+  ]).toEqual(["high", "high", "medium", "high", "low", "medium"]);
+});
+
+test("detectScopeOverlaps reports shared files between active parallel Changes", () => {
+  const overlaps = detectScopeOverlaps([
+    {
+      id: "t1",
+      title: "Queue engine",
+      files: ["src/delivery/promotion.ts", "src/delivery/state.ts"],
+    },
+    {
+      id: "t2",
+      title: "Wave trigger",
+      files: ["src/delivery/promotion.ts", "src/planning/waves.ts"],
+    },
+    { id: "t3", title: "Icon polish", files: ["src/ui/icon.tsx"] },
+  ]);
+  expect(overlaps.get("t1")).toEqual([
+    { ticketId: "t2", title: "Wave trigger", sharedFiles: ["src/delivery/promotion.ts"] },
+  ]);
+  expect(overlaps.get("t2")).toEqual([
+    { ticketId: "t1", title: "Queue engine", sharedFiles: ["src/delivery/promotion.ts"] },
+  ]);
+  expect(overlaps.get("t3")).toBeUndefined();
+});
+
+test.each([
+  [{}, true],
+  [{ blastRadius: "medium" as const }, false],
+  [{ blastRadius: "high" as const }, false],
+  [{ hasDeterministicBlastRadius: false }, false],
+  [{ humanReviewRequired: true }, false],
+  [{ policyAllowsAutoQueue: false }, false],
+  [{ openReviewThreads: 1 }, false],
+  [{ reviewState: "changes-requested" }, false],
+  [{ verificationState: "running" }, false],
+  [{ alreadyQueued: true }, false],
+] as const)("consolidated Delivery Gate auto-queue eligibility %j => %s", (overrides, expected) => {
+  expect(
+    isAutoQueueEligible({
+      verificationState: "succeeded",
+      reviewState: "passed",
+      blastRadius: "low",
+      hasDeterministicBlastRadius: true,
+      openReviewThreads: 0,
+      hasActiveTurn: false,
+      alreadyQueued: false,
+      humanReviewRequired: false,
+      policyAllowsAutoQueue: true,
+      ...overrides,
+    }),
+  ).toBe(expected);
+});
+
+test("checkReadyForDelivery allows stale base when queueing into the Merge Queue", () => {
+  const state = {
+    commitSHA: "candidate",
+    baseSHA: "old-main",
+    verification: { commitSHA: "candidate", state: "succeeded" },
+    latestReview: { state: "passed", hasBlockingFindings: false },
+    openReviewThreads: 0,
+    ticketState: "in-progress",
+    deliveryError: null,
+    codingStoppedAt: null,
+  } as unknown as DeliveryState;
+  expect(checkReadyForDelivery(state, { commitSHA: "candidate", baseSHA: "new-main" })).toBe(false);
+  expect(
+    checkReadyForDelivery(state, {
+      commitSHA: "candidate",
+      baseSHA: "new-main",
+      requireCurrentBase: false,
+    }),
+  ).toBe(true);
 });

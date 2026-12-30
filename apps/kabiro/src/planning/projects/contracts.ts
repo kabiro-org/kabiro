@@ -6,7 +6,10 @@ import {
 } from "#domain/requirement";
 import type { PlanningEpic } from "../board/contracts";
 
-export type Epic = Pick<PlanningEpic, "id" | "projectId" | "parentId" | "title" | "description">;
+export type Epic = Pick<
+  PlanningEpic,
+  "id" | "projectId" | "parentId" | "title" | "description" | "runState"
+>;
 
 export type ProjectSummary = {
   id: string;

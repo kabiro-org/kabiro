@@ -1,7 +1,9 @@
 import type {
+  BlastRadius,
   CandidateReviewResult,
   CarriedApprovalRecord,
   ReviewSafetyProof,
+  ScopeOverlapPeer,
 } from "#domain/review";
 import type { RunReceipt } from "#domain/usage";
 
@@ -38,6 +40,10 @@ export type DeliveryView = {
   approvedAt?: string | undefined;
   carriedApproval?: CarriedApprovalRecord | null | undefined;
   runReceipt?: RunReceipt | null | undefined;
+  queuePosition?: number | undefined;
+  autoQueued?: boolean | undefined;
+  blastRadius?: BlastRadius | undefined;
+  scopeOverlaps?: ScopeOverlapPeer[] | undefined;
 };
 
 export type TicketDeliverySummary = {
@@ -52,16 +58,19 @@ export type TicketDeliverySummary = {
     | "verifying"
     | "reviewing"
     | "ready"
+    | "queued"
     | "delivering"
     | "delivered"
     | "stopped"
     | "failed"
     | undefined;
+  queuePosition?: number | undefined;
   failure?: string | undefined;
   runtimeState?: string | undefined;
   verificationState?: string | undefined;
   reviewState?: string | undefined;
-  reviewDelivery?: "ordinary" | "human-required" | "unverified" | undefined;
+  blastRadius?: BlastRadius | undefined;
+  scopeOverlaps?: ScopeOverlapPeer[] | undefined;
   openReviewThreads?: number | undefined;
   evidenceMediaId?: string | undefined;
   buildTurnState?: "running" | undefined;

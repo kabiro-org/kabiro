@@ -27,7 +27,7 @@ export const changeStatusLabel = (
   t(
     c.deliveryState === "verifying"
       ? "desktop.verifyingBranch"
-      : c.state === "delivering"
+      : c.state === "delivering" || c.state === "queued"
         ? "desktop.deliveringChanges"
         : "desktop.codingAgentWorking",
   );

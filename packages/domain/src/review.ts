@@ -50,10 +50,169 @@ const reviewSafetyProofSchema = z.strictObject({
 });
 export type ReviewSafetyProof = z.infer<typeof reviewSafetyProofSchema>;
 
+const blastRadiusSchema = z.enum(["low", "medium", "high"]);
+export type BlastRadius = z.infer<typeof blastRadiusSchema>;
+
+const BLAST_RADIUS_RANK: Record<BlastRadius, number> = { low: 0, medium: 1, high: 2 };
+
+const HIGH_BLAST_PATH_PATTERNS = [
+  /(?:^|\/)(?:migrations?|drizzle)\//i,
+  /\.sql$/i,
+  /(?:^|\/)\.(?:forgejo|github)\/workflows\//i,
+  /(?:^|\/)\.kabiro\/system\.json$/i,
+  /(?:^|\/)(?:dockerfile|docker-compose|helmfile|chart\.ya?ml|values\.ya?ml)/i,
+  /(?:^|\/)(?:deploy|helm|k8s|terraform|infra)\//i,
+  /\.tf$/i,
+  /(?:^|\/)(?:auth|rbac|access|permissions?|secrets?|openbao|crypto|signing)(?:\/|[.-])/i,
+  /(?:^|\/)(?:package\.json|bun\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|go\.mod|go\.sum|cargo\.toml|cargo\.lock|pyproject\.toml|poetry\.lock|requirements\.txt)$/i,
+];
+
+const MEDIUM_BLAST_PATH_PATTERNS = [
+  /(?:^|\/)schema(?:\/|\.)/i,
+  /(?:^|\/)(?:contracts|procedures|routes)\.ts$/i,
+];
+
+export type BlastRadiusFileInput = {
+  readonly filename: string;
+  readonly previousFilename?: string | undefined;
+  readonly additions?: number | undefined;
+  readonly deletions?: number | undefined;
+};
+
+function moduleKeyFor(normalizedPath: string): string {
+  const parts = normalizedPath.split("/").filter(Boolean);
+  if (parts.length <= 1) return parts[0] ?? normalizedPath;
+  if ((parts[0] === "apps" || parts[0] === "packages") && parts[2] === "src" && parts.length >= 5)
+    return `${parts[0]}/${parts[1]}/${parts[3]}/${parts[4]}`;
+  if ((parts[0] === "apps" || parts[0] === "packages") && parts[2] === "src" && parts.length >= 4)
+    return `${parts[0]}/${parts[1]}/${parts[3]}`;
+  return parts.length >= 3 ? `${parts[0]}/${parts[1]}/${parts[2]}` : `${parts[0]}/${parts[1]}`;
+}
+
+/**
+ * Deterministically computes a Change's Blast Radius from its actual changed files.
+ * Never returns "unverified" when file paths are known; reviewer hints can only elevate risk.
+ */
+export function assessBlastRadius(
+  files: readonly BlastRadiusFileInput[],
+  options?: { readonly truncated?: boolean | undefined },
+): BlastRadius {
+  if (!files.length) return options?.truncated ? "medium" : "low";
+  let lines = 0;
+  const modules = new Set<string>();
+  let elevated: BlastRadius = options?.truncated ? "medium" : "low";
+  for (const file of files) {
+    const candidates = [file.filename, ...(file.previousFilename ? [file.previousFilename] : [])];
+    for (const raw of candidates) {
+      const normalized = raw.replaceAll("\\", "/").replace(/^\/+/, "");
+      if (HIGH_BLAST_PATH_PATTERNS.some((re) => re.test(normalized))) return "high";
+      if (MEDIUM_BLAST_PATH_PATTERNS.some((re) => re.test(normalized))) elevated = "medium";
+      modules.add(moduleKeyFor(normalized));
+    }
+    lines += Math.max(0, file.additions ?? 0) + Math.max(0, file.deletions ?? 0);
+  }
+  if (elevated === "medium" || files.length > 10 || lines > 400 || modules.size > 3)
+    return "medium";
+  return "low";
+}
+
+export function mergeBlastRadius(
+  deterministic: BlastRadius,
+  reported?: BlastRadius | null | undefined,
+): BlastRadius {
+  if (!reported) return deterministic;
+  return BLAST_RADIUS_RANK[reported] > BLAST_RADIUS_RANK[deterministic] ? reported : deterministic;
+}
+
+/** Backwards-compatible reader for historical review results that still carry `delivery`. */
+export function readReportedBlastRadius(result: {
+  blastRadius?: BlastRadius | null | undefined;
+  delivery?: "ordinary" | "human-required" | "unverified" | null | undefined;
+}): BlastRadius | undefined {
+  if (result.blastRadius) return result.blastRadius;
+  if (result.delivery === "human-required") return "high";
+  if (result.delivery === "unverified") return "medium";
+  if (result.delivery === "ordinary") return "low";
+  return undefined;
+}
+
+export type ScopeOverlapPeer = {
+  readonly ticketId: string;
+  readonly title: string;
+  readonly sharedFiles: readonly string[];
+};
+
+function indexChangesByFile(
+  changes: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly files: readonly string[];
+  }[],
+) {
+  const byFile = new Map<string, Array<{ id: string; title: string }>>();
+  for (const ch of changes) {
+    for (const file of new Set(ch.files.map((f) => f.replaceAll("\\", "/").replace(/^\/+/, "")))) {
+      if (!file) continue;
+      const list = byFile.get(file);
+      if (list) list.push({ id: ch.id, title: ch.title });
+      else byFile.set(file, [{ id: ch.id, title: ch.title }]);
+    }
+  }
+  return byFile;
+}
+
+function recordFilePairings(
+  pairs: Map<string, Map<string, { title: string; files: Set<string> }>>,
+  file: string,
+  owners: readonly { id: string; title: string }[],
+) {
+  for (const a of owners) {
+    const mapA = pairs.get(a.id) ?? new Map<string, { title: string; files: Set<string> }>();
+    pairs.set(a.id, mapA);
+    for (const b of owners) {
+      if (a.id === b.id) continue;
+      const peer = mapA.get(b.id) ?? { title: b.title, files: new Set<string>() };
+      peer.files.add(file);
+      mapA.set(b.id, peer);
+    }
+  }
+}
+
+export function detectScopeOverlaps(
+  changes: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly files: readonly string[];
+  }[],
+): Map<string, ScopeOverlapPeer[]> {
+  const pairs = new Map<string, Map<string, { title: string; files: Set<string> }>>();
+  for (const [file, owners] of indexChangesByFile(changes)) {
+    if (owners.length >= 2) recordFilePairings(pairs, file, owners);
+  }
+  const out = new Map<string, ScopeOverlapPeer[]>();
+  for (const [id, peers] of pairs) {
+    out.set(
+      id,
+      [...peers.entries()]
+        .map(([ticketId, info]) => ({
+          ticketId,
+          title: info.title,
+          sharedFiles: [...info.files].sort().slice(0, 4),
+        }))
+        .sort(
+          (a, b) => b.sharedFiles.length - a.sharedFiles.length || a.title.localeCompare(b.title),
+        )
+        .slice(0, 3),
+    );
+  }
+  return out;
+}
+
 export const candidateReviewResultInput = z
   .strictObject({
     verdict: z.enum(["passed", "changes-requested", "incomplete"]),
     delivery: z.enum(["ordinary", "human-required", "unverified"]).optional(),
+    blastRadius: blastRadiusSchema.optional(),
     summary: evidence,
     criteria: z
       .array(z.strictObject({ criterion: posInt, status: criterionStatus, evidence }))
@@ -153,7 +312,7 @@ export const candidateReviewInstructions = (input: {
     "For user-facing changes, exercise the running app across the happy path plus relevant error, boundary, and keyboard states, capturing a browser_screenshot at the end of each app scenario (and before an interaction when visible state transitions meaningfully). Only resize the viewport when responsive or narrow-screen behavior is part of the spec (and restore 1280×720 afterwards). Use browser_http_observations for cookie or CORS checks. Wrap key journeys (typically 3–5 for ordinary tickets, scaling up to cover all acceptance criteria for larger changes) with review_scenario and review_scenario_result using short, outcome-focused titles (e.g. 'Empty form shows validation error')—they become the Evidence Deck cards.",
     "Produce an honest Blast-Radius safetyProof in review_report: identify the single core safety fact the change depends on, assign its honest proof level 1–5 (1 = claimed, 2 = cited file:line, 3 = failure path traced, 4 = executed via a passed CI test or kabiro_browser_review_probe, 5 = reproduced in the running app), show the proof, list only real confirmed risks with exact file:line plus likelihood/impact, and list cleared areas separately. Never round up a proof level—if you cannot reach level 4, stop honestly at level 2 or 3.",
     "Be thorough and pragmatic. Report real bugs or spec violations with exact file/line or reproduction steps and expected vs. observed behavior, grouping duplicate symptoms under their root cause. Do not block on speculation, style nits, or pre-existing issues—and do not mark a criterion unverified just because a specialized browser API (like PerformanceObserver) isn't exposed when the rendered UI, interactions, and source code clearly confirm it.",
-    "Call kabiro_browser_review_report (under 16 KiB) covering every acceptance criterion by its 1-based number. Use verdict passed when every criterion is verified with no blocking findings, changes-requested when at least one reproducible blocker exists, or incomplete only when required verification genuinely could not run. Set delivery to human-required for migrations, dependency/CI/infrastructure changes, auth/permissions, weakened checks, or architectural shifts; unverified if unsure; ordinary for scoped app code and tests.",
+    "Call kabiro_browser_review_report (under 16 KiB) covering every acceptance criterion by its 1-based number. Use verdict passed when every criterion is verified with no blocking findings, changes-requested when at least one reproducible blocker exists, or incomplete only when required verification genuinely could not run. Set blastRadius to high for migrations, dependency/CI/infrastructure changes, auth/permissions, weakened checks, or architectural shifts; medium for broad cross-module or contract/schema changes; low for scoped app code and tests.",
     "Finish with a short, natural plain-text summary written for a teammate (no JSON, no repeated spec or diff). Never mention internal UUIDs, full 40-character commit SHAs, or internal jargon like 'Protected Verification', 'admitted tools', or 'immutable workflow'—just say 'CI checks passed' and summarize what you verified.",
     "Approved specification:",
     input.specification,

@@ -65,7 +65,24 @@ test("execution policy precedence, egress hostname filtering, and timezone valid
   expect([
     U.executionPolicyCommand.safeParse({ policy: defPol(), timezone: "UTC" }).success,
     U.executionPolicyCommand.safeParse({ policy: defPol(), timezone: "Mars/Olympus" }).success,
-  ]).toEqual([true, false]);
+    U.defaultExecutionPolicy().parallelBuilds,
+    U.defaultExecutionPolicy().autoQueueLowBlastRadius,
+    U.effectiveExecutionPolicy(
+      defPol({ parallelBuilds: 4, autoQueueLowBlastRadius: false }),
+      defPol({ parallelBuilds: 2, autoQueueLowBlastRadius: true }),
+    ),
+    U.tighterExecutionPolicy(
+      defPol({ autoQueueLowBlastRadius: false }),
+      defPol({ autoQueueLowBlastRadius: true }),
+    ),
+  ]).toEqual([
+    true,
+    false,
+    3,
+    true,
+    defPol({ parallelBuilds: 2, autoQueueLowBlastRadius: false }),
+    false,
+  ]);
 });
 
 test.each([

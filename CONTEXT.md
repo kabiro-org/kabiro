@@ -75,3 +75,21 @@ _Avoid_: Usage Dashboard, Cost Widget, Telemetry Bar
 **Carried Approval**:
 Human delivery approval attached to minor review feedback that automatically ships the fixed commit when checks pass and safety invariants remain intact.
 _Avoid_: Auto-Merge Nit, Sticky Approval
+
+### Parallel Delivery & Execution
+
+**Merge Queue**:
+A project's serial FIFO queue of approved Changes awaiting automatic integration onto the default branch, re-verification, and fast-forward merge.
+_Avoid_: Delivery Train, Promotion Queue
+
+**Wave**:
+A set of Tickets within an Epic whose prerequisites are all delivered and that are eligible for parallel implementation.
+_Avoid_: Sprint Batch, Execution Tier, Phase
+
+**Epic Run**:
+An explicitly authorized, wave-by-wave execution of an Epic following its Ticket dependency graph.
+_Avoid_: Auto-Sprint, Swarm, Batch Job
+
+**Scope Overlap**:
+An observed intersection of changed files or blast radius between parallel, unmerged Changes within the same project.
+_Avoid_: File Lock, Conflict Alert, Collision

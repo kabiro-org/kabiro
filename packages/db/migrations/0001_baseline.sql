@@ -112,6 +112,9 @@ CREATE TABLE "kabiro"."epic" (
 	"title" text NOT NULL,
 	"description" text DEFAULT '' NOT NULL,
 	"created_by" uuid NOT NULL,
+	"run_state" text DEFAULT 'idle' NOT NULL,
+	"run_started_by" uuid,
+	"run_updated_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "epic_not_own_parent" CHECK ("parent_id" IS DISTINCT FROM "id")
@@ -357,6 +360,8 @@ CREATE TABLE "kabiro"."ticket" (
 	"coding_admission" jsonb,
 	"delivery_approval" jsonb,
 	"carried_approval" jsonb,
+	"delivery_queued_at" timestamp with time zone,
+	"human_review_required" boolean DEFAULT false NOT NULL,
 	"coding_stopped_at" timestamp with time zone,
 	"delivery_error" text,
 	"delivered_at" timestamp with time zone
@@ -428,6 +433,8 @@ CREATE TABLE "kabiro"."verification" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"completed_at" timestamp with time zone,
+	"changed_files" jsonb,
+	"blast_radius" text,
 	"repair_prompted_at" timestamp with time zone,
 	"review_repair_prompted_at" timestamp with time zone,
 	CONSTRAINT "verification_ticket_commit_sha_key" UNIQUE("ticket_id","commit_sha")
@@ -495,6 +502,7 @@ CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" ("project_id","epic_id");
 CREATE INDEX "ticket_source_ticket_idx" ON "kabiro"."ticket" ("source_ticket_id") WHERE "source_ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" ("project_id","updated_at","id");
 CREATE UNIQUE INDEX "ticket_project_branch_uidx" ON "kabiro"."ticket" ("project_id","branch_name") WHERE "branch_name" IS NOT NULL;
+CREATE INDEX "ticket_merge_queue_idx" ON "kabiro"."ticket" ("project_id","delivery_queued_at","id") WHERE "delivery_queued_at" IS NOT NULL AND "merge_sha" IS NULL;
 CREATE INDEX "ticket_research_idx" ON "kabiro"."ticket" USING gin (research_vector(title, description || ' ' || coalesce(current_content, '')) tsvector_ops);
 CREATE INDEX "ticket_conversation_project_user_idx" ON "kabiro"."ticket_conversation" ("project_id","created_by","updated_at") WHERE "ticket_id" IS NULL;
 CREATE UNIQUE INDEX "ticket_conversation_ticket_uidx" ON "kabiro"."ticket_conversation" ("ticket_id") WHERE "ticket_id" IS NOT NULL;
@@ -517,6 +525,7 @@ ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_con
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_in_reply_to_entry_id_fkey" FOREIGN KEY ("in_reply_to_entry_id") REFERENCES "kabiro"."conversation_entry"("id") ON DELETE SET NULL;
 ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_run_started_by_user_id_fkey" FOREIGN KEY ("run_started_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "kabiro"."epic"("id");
 ALTER TABLE "kabiro"."inbox_item" ADD CONSTRAINT "inbox_item_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."inbox_item" ADD CONSTRAINT "inbox_item_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;

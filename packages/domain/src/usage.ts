@@ -202,6 +202,8 @@ const executionPolicy = z.strictObject({
   sandboxes: nonNegInt.max(256).nullable().default(null),
   monthlyTokens: z.number().int().min(1).max(100_000_000_000).nullable().default(null),
   computeTier: computeTier.default("small"),
+  parallelBuilds: z.number().int().min(1).max(16).default(3),
+  autoQueueLowBlastRadius: z.boolean().default(true),
   egressHosts: z
     .array(
       z
@@ -252,6 +254,11 @@ export function effectiveExecutionPolicy(
     sandboxes: a === null ? b : b === null ? a : Math.min(a, b),
     monthlyTokens: ka === null ? pa : pa === null ? ka : Math.min(ka, pa),
     computeTier: project?.computeTier ?? kabiro.computeTier,
+    parallelBuilds: project
+      ? Math.min(kabiro.parallelBuilds, project.parallelBuilds)
+      : kabiro.parallelBuilds,
+    autoQueueLowBlastRadius:
+      kabiro.autoQueueLowBlastRadius && (project?.autoQueueLowBlastRadius ?? true),
     egressHosts: [...new Set([...kabiro.egressHosts, ...(project?.egressHosts ?? [])])],
     ...(kabiro.modelPriceOverrides ? { modelPriceOverrides: kabiro.modelPriceOverrides } : {}),
   };
@@ -263,7 +270,9 @@ export const tighterExecutionPolicy = (kabiro: ExecutionPolicy, project: Executi
     project.sandboxes <= kabiro.sandboxes) &&
   (project.monthlyTokens === null ||
     kabiro.monthlyTokens === null ||
-    project.monthlyTokens <= kabiro.monthlyTokens);
+    project.monthlyTokens <= kabiro.monthlyTokens) &&
+  project.parallelBuilds <= kabiro.parallelBuilds &&
+  (!project.autoQueueLowBlastRadius || kabiro.autoQueueLowBlastRadius);
 
 type TokenTotals = {
   input: string;

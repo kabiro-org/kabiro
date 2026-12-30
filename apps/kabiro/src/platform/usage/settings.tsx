@@ -140,12 +140,17 @@ export function UsageSettings(props: {
   });
 
   const view = usage.data;
+  const PARALLEL_BUILD_PRESETS = [1, 2, 3, 4, 6, 8] as const;
+
   const baselineFor = (v: UsageSettingsView | undefined) => {
     const p = v ? (scope() ? v.project : v.kabiro) : null;
     return {
       computeTier: (p?.computeTier ?? v?.kabiro.computeTier ?? "small") as ComputeTier,
       sandboxes: (p?.sandboxes ?? null) as number | null,
       monthlyTokens: p?.monthlyTokens ?? null,
+      parallelBuilds: p?.parallelBuilds ?? v?.kabiro.parallelBuilds ?? 3,
+      autoQueueLowBlastRadius:
+        p?.autoQueueLowBlastRadius ?? v?.kabiro.autoQueueLowBlastRadius ?? true,
       egressHosts: [...(p?.egressHosts ?? [])],
       timezone: v?.timezone ?? "UTC",
     };
@@ -155,6 +160,8 @@ export function UsageSettings(props: {
       d.computeTier,
       d.sandboxes,
       d.monthlyTokens,
+      d.parallelBuilds,
+      d.autoQueueLowBlastRadius,
       d.egressHosts,
       scope() ? "" : d.timezone,
     ]);
@@ -218,6 +225,8 @@ export function UsageSettings(props: {
               computeTier: form.draft.computeTier,
               sandboxes: form.draft.sandboxes,
               monthlyTokens: form.draft.monthlyTokens,
+              parallelBuilds: form.draft.parallelBuilds,
+              autoQueueLowBlastRadius: form.draft.autoQueueLowBlastRadius,
               egressHosts: snapshot(form.draft.egressHosts),
             },
             ...(!target ? { timezone: form.draft.timezone } : {}),
@@ -446,6 +455,68 @@ export function UsageSettings(props: {
                               : `${Number(preset()) / 1_000_000}M`}
                         </button>
                       )}
+                    </For>
+                  </div>
+                </div>
+                <div class="grid gap-2">
+                  <span class="text-xs font-medium text-ink">
+                    {t("settingsCore.usageFieldParallelBuilds")}
+                  </span>
+                  <p class="m-0 text-xs text-ink-muted">
+                    {t("settingsCore.usageParallelBuildsDescription")}
+                  </p>
+                  <div class="flex flex-wrap gap-1.5">
+                    <For each={PARALLEL_BUILD_PRESETS} keyed={(preset) => String(preset)}>
+                      {(preset) => {
+                        const exceedsGlobal = () =>
+                          Boolean(scope() && preset() > current().kabiro.parallelBuilds);
+                        return (
+                          <button
+                            type="button"
+                            class={`inline-flex h-8 px-3 min-h-0 items-center rounded-pill border text-xs font-medium tabular-nums transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${form.draft.parallelBuilds === preset() ? "border-line-accent bg-accent text-river-deep" : "border-line-subtle bg-transparent text-ink-muted hover:text-ink hover:border-line-strong"}`}
+                            aria-pressed={form.draft.parallelBuilds === preset() ? "true" : "false"}
+                            disabled={disabled() || exceedsGlobal()}
+                            onClick={() => form.patch({ parallelBuilds: preset() })}
+                          >
+                            {String(preset())}
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </div>
+                <div class="grid gap-2">
+                  <span class="text-xs font-medium text-ink">
+                    {t("settingsCore.usageFieldAutoQueue")}
+                  </span>
+                  <p class="m-0 text-xs text-ink-muted">
+                    {scope() && !current().kabiro.autoQueueLowBlastRadius
+                      ? t("settingsCore.usageAutoQueueLockedByAdmin")
+                      : t("settingsCore.usageAutoQueueDescription")}
+                  </p>
+                  <div class="flex flex-wrap gap-1.5">
+                    <For each={[true, false] as const} keyed={(val) => String(val)}>
+                      {(val) => {
+                        const lockedByAdmin = () =>
+                          Boolean(scope() && val() && !current().kabiro.autoQueueLowBlastRadius);
+                        return (
+                          <button
+                            type="button"
+                            class={`inline-flex h-8 px-3 min-h-0 items-center rounded-pill border text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${form.draft.autoQueueLowBlastRadius === val() ? "border-line-accent bg-accent text-river-deep" : "border-line-subtle bg-transparent text-ink-muted hover:text-ink hover:border-line-strong"}`}
+                            aria-pressed={
+                              form.draft.autoQueueLowBlastRadius === val() ? "true" : "false"
+                            }
+                            disabled={disabled() || lockedByAdmin()}
+                            onClick={() => form.patch({ autoQueueLowBlastRadius: val() })}
+                          >
+                            {t(
+                              val()
+                                ? "settingsCore.usageAutoQueueOn"
+                                : "settingsCore.usageAutoQueueOff",
+                            )}
+                          </button>
+                        );
+                      }}
                     </For>
                   </div>
                 </div>

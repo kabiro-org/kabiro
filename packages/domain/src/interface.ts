@@ -64,6 +64,7 @@ export type TicketBoardStatusCode =
   | "delivered"
   | "cancelled"
   | "completed"
+  | "queued"
   | "delivering"
   | "review-needs-attention"
   | "independent-review"
@@ -80,6 +81,7 @@ export type TicketBoardStatusCode =
   | "idea";
 
 const REVIEW_CODES = new Set<TicketBoardStatusCode>([
+  "queued",
   "delivering",
   "review-needs-attention",
   "independent-review",
@@ -113,6 +115,7 @@ export function ticketBoardStatusCode(i: TicketBoardInput): TicketBoardStatusCod
   if (
     i.changeState === "delivered" ||
     i.changeState === "cancelled" ||
+    i.changeState === "queued" ||
     i.changeState === "delivering"
   )
     return i.changeState;

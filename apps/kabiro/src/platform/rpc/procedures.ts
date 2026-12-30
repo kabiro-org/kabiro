@@ -52,6 +52,7 @@ import {
   assignTicketEpicInput,
   createEpicInput,
   createTicketInput,
+  epicRunInput,
   moveKnowledgePageInput,
   moveTicketInput,
   planningBoardQueryInput,
@@ -162,6 +163,7 @@ export const kabiroProcedures = {
   getDelivery: byId((k, a, i) => k.delivery.view(a, i)),
   getChangeDiff: byId((k, a, i) => k.delivery.diff(a, i)),
   approveDelivery: byId((k, a, i) => k.delivery.approveView(a, i)),
+  dequeueDelivery: byId((k, a, i) => k.delivery.dequeueView(a, i)),
   retryCandidateReview: byIdIn(candidateReviewRetryInput, (k, a, i, x) =>
     k.delivery.retryStepView(a, i, { kind: "review", previousReviewID: x.reviewId }),
   ),
@@ -306,6 +308,7 @@ export const kabiroProcedures = {
   ),
   createPlanningEpic: p(v(createEpicInput), (k, a, d) => k.planning.createEpic(a, d)),
   updatePlanningEpic: p(v(updateEpicInput), (k, a, d) => k.planning.updateEpic(a, d)),
+  setEpicRun: p(v(epicRunInput), (k, a, d) => k.epicRun.setEpicRun(a, d)),
   addPlanningTicketDependency: p(v(ticketDependencyInput), (k, a, d) =>
     k.planning.addTicketDependency(a, d),
   ),

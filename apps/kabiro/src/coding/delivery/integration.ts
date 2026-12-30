@@ -9,9 +9,24 @@ import {
   type RuntimeHub,
   RuntimeParentOperationError,
 } from "../runtime/api";
-import { type AgentController, activeDeliveryWhere, type Database, notifyIf } from "./state";
+import {
+  type AgentController,
+  activeDeliveryWhere,
+  type Database,
+  notifyIf,
+  queuedDeliveryWhere,
+} from "./state";
 
 const CONFLICT_REASON = "integration has conflicts";
+const QUEUE_CONFLICT_REASON =
+  "Merge conflict while advancing in Merge Queue. Automatic repair started; review required before re-queueing.";
+
+export type IntegrationResult =
+  | { outcome: "up-to-date" }
+  | { outcome: "integrated"; headSha: string }
+  | { outcome: "conflict" }
+  | { outcome: "busy" }
+  | { outcome: "failed"; message: string };
 
 export function createChangeIntegration(
   database: Database,
@@ -21,28 +36,47 @@ export function createChangeIntegration(
 ) {
   const db = database.db;
 
-  const patchActive = (ticketID: string, headSHA: string, set: Partial<typeof T.$inferInsert>) =>
+  const patchTarget = (
+    ticketID: string,
+    headSHA: string,
+    allowQueued: boolean,
+    set: Partial<typeof T.$inferInsert>,
+  ) =>
     db.transaction(async (tx) => {
       if (activeRuns.hasActiveChange(ticketID)) return false;
-      const [row] = await tx
-        .select({ id: T.id })
-        .from(T)
-        .where(and(eq(T.id, ticketID), activeDeliveryWhere(), isNull(T.codingAdmission)));
-      if (!row) return false;
+      // Put queue/active & approval predicates directly on the UPDATE so concurrent dequeue can never be resurrected.
       const rows = await tx
         .update(T)
         .set({ ...set, updatedAt: expression`now()` })
-        .where(and(eq(T.id, ticketID), eq(T.headSha, headSHA)))
+        .where(
+          and(
+            eq(T.id, ticketID),
+            eq(T.headSha, headSHA),
+            isNull(T.codingAdmission),
+            allowQueued
+              ? and(
+                  queuedDeliveryWhere(),
+                  eq(expression<string>`${T.deliveryApproval}->>'commitSha'`, headSHA),
+                )
+              : activeDeliveryWhere(),
+          ),
+        )
         .returning({ id: T.id });
       return Boolean(await notifyIf(tx, rows, ticketID));
     });
 
-  async function ensureWorkspace(ticketID: string, userID: string, headSHA: string) {
+  async function ensureWorkspace(
+    ticketID: string,
+    userID: string,
+    headSHA: string,
+    allowQueued: boolean,
+  ) {
     try {
       await runtime.startPersisted(ticketID, userID);
     } catch (cause) {
       if (cause instanceof CommandError && cause.code === "forbidden")
-        await patchActive(ticketID, headSHA, {
+        await patchTarget(ticketID, headSHA, allowQueued, {
+          ...(allowQueued ? { deliveryApproval: null, deliveryQueuedAt: null } : {}),
           deliveryError:
             `Integration did not start. Open the Workspace or start Coding again to continue. ${plainErrorMessage(cause.message)}`.slice(
               0,
@@ -61,18 +95,37 @@ export function createChangeIntegration(
 
   async function recordFailure(
     cause: unknown,
-    ctx: { ticketID: string; headSHA: string; base: string; userID: string; operationId: string },
-  ) {
+    ctx: {
+      ticketID: string;
+      headSHA: string;
+      base: string;
+      userID: string;
+      operationId: string;
+      allowQueued: boolean;
+    },
+  ): Promise<IntegrationResult> {
     const isConflict =
       cause instanceof RuntimeParentOperationError && cause.message === CONFLICT_REASON;
     const msg = (
       isConflict
-        ? CONFLICT_REASON
+        ? ctx.allowQueued
+          ? QUEUE_CONFLICT_REASON
+          : CONFLICT_REASON
         : cause instanceof Error
           ? cause.message
           : "Integration outcome unknown"
     ).slice(0, 2000);
-    if ((await patchActive(ctx.ticketID, ctx.headSHA, { deliveryError: msg })) && isConflict)
+    const patched = await patchTarget(ctx.ticketID, ctx.headSHA, ctx.allowQueued, {
+      deliveryError: msg,
+      ...(ctx.allowQueued
+        ? {
+            deliveryApproval: null,
+            deliveryQueuedAt: null,
+            ...(isConflict ? { humanReviewRequired: true } : {}),
+          }
+        : {}),
+    });
+    if (patched && isConflict)
       await agent
         .prompt(
           ctx.ticketID,
@@ -84,11 +137,17 @@ export function createChangeIntegration(
         .catch(
           reportFailure("Integration conflict repair prompt failed", { changeId: ctx.ticketID }),
         );
+    return isConflict ? { outcome: "conflict" } : { outcome: "failed", message: msg };
   }
 
   return {
-    async reconcile(ticketID: string, base: string) {
-      if (activeRuns.hasActiveChange(ticketID)) return false;
+    async reconcile(
+      ticketID: string,
+      base: string,
+      options?: { allowQueued?: boolean | undefined },
+    ): Promise<IntegrationResult> {
+      const allowQueued = options?.allowQueued ?? false;
+      if (activeRuns.hasActiveChange(ticketID)) return { outcome: "busy" };
       const [row] = await db
         .select({
           userID: T.createdBy,
@@ -96,6 +155,7 @@ export function createChangeIntegration(
           baseSHA: T.baseSha,
           headSHA: T.headSha,
           failure: T.deliveryError,
+          deliveryApproval: T.deliveryApproval,
           repository: project.repositoryUrl,
         })
         .from(T)
@@ -103,17 +163,18 @@ export function createChangeIntegration(
         .where(
           and(
             eq(T.id, ticketID),
-            activeDeliveryWhere(),
+            allowQueued ? queuedDeliveryWhere() : activeDeliveryWhere(),
             isNull(T.codingAdmission),
             isNotNull(T.headSha),
             isNotNull(T.branchName),
           ),
         );
       const headSHA = row?.headSHA;
-      if (!headSHA || !row.branch) return false;
-      if (row.baseSHA === base || row.failure === CONFLICT_REASON) return row.baseSHA === base;
-      const ready = await ensureWorkspace(ticketID, row.userID, headSHA);
-      if (!ready) return false;
+      if (!headSHA || !row.branch) return { outcome: "busy" };
+      if (row.baseSHA === base) return { outcome: "up-to-date" };
+      if (!allowQueued && row.failure === CONFLICT_REASON) return { outcome: "conflict" };
+      const ready = await ensureWorkspace(ticketID, row.userID, headSHA, allowQueued);
+      if (!ready) return { outcome: "failed", message: "Workspace could not be started" };
       const operationId = deterministicUuid(`kabiro:integration:${ticketID}:${headSHA}:${base}`);
       try {
         const integratedSHA = await prepareAndPushChangeCommit(
@@ -134,15 +195,32 @@ export function createChangeIntegration(
             unconfirmedPushError: "Integrated remote commit was not confirmed.",
           },
         );
-        return await patchActive(ticketID, headSHA, {
+        const updatedApproval =
+          allowQueued && row.deliveryApproval
+            ? {
+                ...row.deliveryApproval,
+                commitSha: integratedSHA,
+                baseSha: base,
+                needsReverify: true,
+              }
+            : undefined;
+        const ok = await patchTarget(ticketID, headSHA, allowQueued, {
           headSha: integratedSHA,
           baseSha: base,
+          ...(updatedApproval ? { deliveryApproval: updatedApproval } : {}),
           deliveryError: null,
           version: expression`${T.version} + 1` as unknown as number,
         });
+        return ok ? { outcome: "integrated", headSha: integratedSHA } : { outcome: "busy" };
       } catch (cause) {
-        await recordFailure(cause, { ticketID, headSHA, base, userID: row.userID, operationId });
-        return false;
+        return recordFailure(cause, {
+          ticketID,
+          headSHA,
+          base,
+          userID: row.userID,
+          operationId,
+          allowQueued,
+        });
       }
     },
   };

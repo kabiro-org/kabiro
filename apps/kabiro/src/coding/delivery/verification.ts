@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql as query, type SQL } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { ticket as T, verification as V, workspace } from "#db/schema";
+import type { BlastRadius } from "#domain/review";
 import { verificationRepairInstructions } from "#domain/agent-execution";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
@@ -18,6 +19,7 @@ import {
   observeCandidateChecks,
   patchVerification,
   promptAutomaticRepair,
+  queuedDeliveryWhere,
   type RuntimeController,
   verificationColumns,
 } from "./state";
@@ -173,6 +175,8 @@ type VerificationRow = {
   reviewId: string | null;
   reviewState: "pending" | "running" | "passed" | "changes-requested" | "incomplete" | null;
   reviewResult: unknown;
+  changedFiles: string[] | null;
+  blastRadius: BlastRadius | null;
 };
 
 export const stopVerificationResources = (
@@ -265,6 +269,8 @@ export function createDeliveryVerification(
       .leftJoin(workspace, eq(workspace.id, V.id))
       .where(where);
 
+  const verifiableWhere = () => or(activeDeliveryWhere(), queuedDeliveryWhere());
+
   const isActive = async (id: string, ticketID: string, requireIdle = false) => {
     if (requireIdle && activeRuns.hasActiveChange(ticketID)) return false;
     const [row] = await db
@@ -276,7 +282,7 @@ export function createDeliveryVerification(
           eq(V.id, id),
           isNull(V.cancelledAt),
           eq(V.commitSha, T.headSha),
-          activeDeliveryWhere(),
+          verifiableWhere(),
           requireIdle ? isNull(T.codingAdmission) : undefined,
         ),
       )
@@ -297,7 +303,7 @@ export function createDeliveryVerification(
     const [active] = await db
       .select({ id: T.id })
       .from(T)
-      .where(and(eq(T.id, c.id), activeDeliveryWhere()));
+      .where(and(eq(T.id, c.id), verifiableWhere()));
     if (!active) return undefined;
     const inserted = await db
       .insert(V)
@@ -363,11 +369,12 @@ export function createDeliveryVerification(
     repo: ForgeRepository,
     v: VerificationRow,
     checks: Awaited<ReturnType<typeof observeCandidateChecks>>,
+    promptRepair = true,
   ) {
     void cleanup(repo, v);
     const diag = checks.failure;
     const promptedRepair =
-      diag?.kind === "check-failed" && (await isActive(v.id, c.id, true))
+      promptRepair && diag?.kind === "check-failed" && (await isActive(v.id, c.id, true))
         ? await promptAutomaticRepair(db, agent, {
             ticketID: c.id,
             verificationID: v.id,
@@ -402,7 +409,9 @@ export function createDeliveryVerification(
       c: VerificationCandidate,
       repo: ForgeRepository,
       pr: { number: number; baseSha?: string | undefined; headSha: string; merged: boolean },
+      options?: { promptRepair?: boolean | undefined },
     ) {
+      const promptRepair = options?.promptRepair ?? true;
       if (!c.commitSHA || pr.headSha !== c.commitSHA || pr.merged) return null;
       const v = await ensureRecord(c, c.commitSHA, repo);
       if (!v) return null;
@@ -418,12 +427,12 @@ export function createDeliveryVerification(
         v.actionRunID = run.id;
       }
       if (checks.state === "succeeded" || checks.state === "failed" || v.executionError) {
-        return settleCandidate(c, repo, v, checks);
+        return settleCandidate(c, repo, v, checks, promptRepair);
       }
       await reconcileActiveRun(c, repo, v);
       if (v.executionError) {
         checks = await observeCandidateChecks(forge, c.repositoryURL, v);
-        return settleCandidate(c, repo, v, checks);
+        return settleCandidate(c, repo, v, checks, promptRepair);
       }
       return { row: { ...v, ...checks }, promptedRepair: false };
     },

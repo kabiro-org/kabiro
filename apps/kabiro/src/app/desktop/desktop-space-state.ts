@@ -131,7 +131,7 @@ export const useStudioWindowChrome = (): Accessor<StudioWindowChrome> => {
   return () => ({ onClose: s.nav.closeDocument, closeLabel: t("desktop.closeWindow") });
 };
 
-export const TERMINAL_CHANGE_STATES = new Set(["cancelled", "delivering", "delivered"]);
+export const TERMINAL_CHANGE_STATES = new Set(["cancelled", "queued", "delivering", "delivered"]);
 
 const STATIC_SPACE_LABELS = {
   board: "desktop.home",
@@ -233,6 +233,7 @@ export const isRunningProjectChange = (c: TicketDeliverySummary, projectID: stri
       c.projectId === projectID &&
       (c.buildTurnState === "running" ||
         c.deliveryState === "verifying" ||
+        c.state === "queued" ||
         c.state === "delivering"),
   );
 

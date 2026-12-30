@@ -471,3 +471,130 @@ test("Coding ticket opens Evidence Deck with Before/Compare/After slider, Safety
     checksDrawer.getByText("Duplicate checkout requests return the original receipt."),
   ).toBeVisible();
 });
+
+test("Board renders Merge Queue position, Blast Radius, Scope Overlap pills, Dequeue action, and Epic Run waves", async ({
+  page,
+}) => {
+  const { projectId: projectID, projectSlug } = await session.addProject({
+    name: "Parallel Factory",
+    slugPrefix: "parallel-factory",
+    membership: { role: "developer", manageProject: true },
+  });
+  const sql = session.database.client;
+  const baseSha = "1".repeat(40);
+  const shaA = "2".repeat(40);
+  const shaB = "3".repeat(40);
+  const epicID = crypto.randomUUID();
+  const [ticketA, ticketB, wave1Ticket, wave2Ticket] = [
+    crypto.randomUUID(),
+    crypto.randomUUID(),
+    crypto.randomUUID(),
+    crypto.randomUUID(),
+  ];
+
+  // Seed 2 queued Changes with overlapping files & high blast radius on B.
+  for (const [id, title, head, prNum, queuedOffsetSec, blast, files] of [
+    [ticketA, "Primary checkout merge", shaA, 11, 20, "low", ["src/checkout.ts", "src/a.ts"]],
+    [ticketB, "Billing auth migration", shaB, 12, 10, "high", ["src/checkout.ts", "src/auth.ts"]],
+  ] as const) {
+    await sql`
+      INSERT INTO kabiro.ticket (
+        id, project_id, title, description, state, created_by,
+        branch_name, base_sha, head_sha, pr_number,
+        delivery_approval, delivery_queued_at
+      ) VALUES (
+        ${id}, ${projectID}, ${title}, 'Verified delivery candidate.', 'in-progress', ${session.userID},
+        ${`kabiro/change-${id.slice(0, 8)}`}, ${baseSha}, ${head}, ${prNum},
+        ${JSON.stringify({
+          commitSha: head,
+          baseSha,
+          approvedBy: session.userID,
+          approvedAt: new Date().toISOString(),
+        })}::text::jsonb,
+        now() - (${queuedOffsetSec}::int * interval '1 second')
+      )`;
+    await sql`
+      INSERT INTO kabiro.verification (
+        id, ticket_id, commit_sha, created_by, completed_at,
+        review_id, review_state, review_result, changed_files, blast_radius
+      ) VALUES (
+        ${crypto.randomUUID()}, ${id}, ${head}, ${session.userID}, now(),
+        ${crypto.randomUUID()}, 'passed',
+        ${JSON.stringify({
+          verdict: "passed",
+          blastRadius: blast,
+          summary: "All checks passed.",
+          ui: "not-applicable",
+          criteria: [{ criterion: 1, status: "passed", evidence: "Verified" }],
+          findings: [],
+        })}::text::jsonb,
+        ${JSON.stringify(files)}::text::jsonb,
+        ${blast}
+      )`;
+  }
+
+  // Seed an Epic with Wave 1 -> Wave 2 dependency.
+  await sql`
+    INSERT INTO kabiro.epic (id, project_id, title, description, created_by)
+    VALUES (${epicID}, ${projectID}, 'Checkout Wave Sprint', 'Multi-wave epic execution.', ${session.userID})`;
+  await sql`
+    INSERT INTO kabiro.ticket (id, project_id, epic_id, title, description, state, created_by)
+    VALUES
+      (${wave1Ticket}, ${projectID}, ${epicID}, 'API schema foundation', 'Add checkout receipt columns and typed validation rules for downstream consumers.', 'ready', ${session.userID}),
+      (${wave2Ticket}, ${projectID}, ${epicID}, 'Checkout receipt UI', 'Render saved receipt summary and download button once API schema lands.', 'ready', ${session.userID})`;
+  await sql`
+    INSERT INTO kabiro.ticket_dependency (project_id, ticket_id, prerequisite_id, created_by)
+    VALUES (${projectID}, ${wave2Ticket}, ${wave1Ticket}, ${session.userID})`;
+
+  const epicRunCalls: Array<{ epicId: string; action: string }> = [];
+  await mockKabiroRpc(page, {
+    delivery: {
+      dequeueView: async (_userID, id) => {
+        await sql`UPDATE kabiro.ticket SET delivery_approval = NULL, delivery_queued_at = NULL WHERE id = ${id}`;
+        return { openReviewThreads: 0, verificationState: "succeeded", reviewState: "passed" };
+      },
+    },
+    epicRun: {
+      setEpicRun: async (_userID, input) => {
+        epicRunCalls.push({ epicId: input.epicId, action: input.action });
+        const next = input.action === "start" ? "running" : "paused";
+        await sql`UPDATE kabiro.epic SET run_state = ${next} WHERE id = ${input.epicId}`;
+        return { epicId: input.epicId, runState: next };
+      },
+    },
+  });
+
+  await page.goto(`/projects/${projectSlug}`);
+  await expect(page.getByText("Billing auth migration")).toBeVisible();
+  await expect(page.getByText("Queue #2")).toBeVisible();
+  await expect(page.getByText("High blast")).toBeVisible();
+  await expect(page.getByText("Overlap · 1").first()).toBeVisible();
+  const cardMetaOverflow = await page
+    .locator(".ticket-card")
+    .filter({ hasText: "Billing auth migration" })
+    .evaluate((el) => {
+      const meta = el.querySelector(".ticket-card-meta, .flex.min-w-0.flex-nowrap");
+      return meta ? meta.scrollWidth - meta.clientWidth : 0;
+    });
+  expect(cardMetaOverflow).toBeLessThanOrEqual(2);
+
+  // Open the Epic dialog, verify Wave 1 & Wave 2 sections, and toggle Start / Pause Epic optimistically.
+  await page
+    .getByRole("button", { name: /Checkout Wave Sprint/i })
+    .first()
+    .click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("Wave 1")).toBeVisible();
+  await expect(dialog.getByText("Wave 2")).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Start Epic", exact: true }).click();
+  await expect(dialog.getByText("Running")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Pause Epic", exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Pause Epic", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Start Epic", exact: true })).toBeVisible();
+  expect(epicRunCalls).toEqual([
+    { epicId: epicID, action: "start" },
+    { epicId: epicID, action: "pause" },
+  ]);
+});

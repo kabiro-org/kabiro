@@ -207,7 +207,7 @@ function TicketDocument(props: { current: TicketDetail }) {
     Boolean(change() && (previewTarget() || (canDevelop() && change()?.state === "active")));
 
   const reviewReadOnly = () =>
-    ["delivering", "delivered", "cancelled"].includes(change()?.state ?? "");
+    ["queued", "delivering", "delivered", "cancelled"].includes(change()?.state ?? "");
   const reviewEligible = createMemo(() =>
     Boolean(
       userID() &&
@@ -392,6 +392,10 @@ function TicketDocument(props: { current: TicketDetail }) {
       restore: () => void ticketCmd.ticketTrashCommand(tk().id, "restore"),
       revision: () => reviewActions()?.revision?.request(false),
       deliver: triggerDeliver,
+      dequeue: () => {
+        const ch = change();
+        if (ch) void ticketCmd.dequeueDelivery(ch.id);
+      },
       implement: () => void ticketCmd.implementTicket(),
       "follow-up": () => void ticketCmd.createFollowUp(),
       interview: () => void conversation.beginRequirementsInterview(),

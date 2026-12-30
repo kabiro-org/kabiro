@@ -17,7 +17,7 @@ import {
 } from "drizzle-orm/pg-core";
 import type { CodingAdmission } from "#domain/agent-execution";
 import type { CarriedApprovalRecord } from "#domain/review";
-import type { TicketState } from "#domain/ticket";
+import type { EpicRunState, TicketState } from "#domain/ticket";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
@@ -35,6 +35,9 @@ export const epic = kabiroSchema.table(
     createdBy: uuid("created_by")
       .notNull()
       .references(() => authUser.id),
+    runState: text("run_state").$type<EpicRunState>().default("idle").notNull(),
+    runStartedBy: uuid("run_started_by").references(() => authUser.id),
+    runUpdatedAt: timestamp("run_updated_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -89,8 +92,12 @@ export const ticket = kabiroSchema.table(
       baseSha: string;
       approvedBy: string;
       approvedAt: string;
+      autoQueued?: boolean | undefined;
+      needsReverify?: boolean | undefined;
     } | null>(),
     carriedApproval: jsonb("carried_approval").$type<CarriedApprovalRecord | null>(),
+    deliveryQueuedAt: timestamp("delivery_queued_at", { withTimezone: true }),
+    humanReviewRequired: boolean("human_review_required").default(false).notNull(),
     codingStoppedAt: timestamp("coding_stopped_at", { withTimezone: true }),
     deliveryError: text("delivery_error"),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
@@ -104,6 +111,9 @@ export const ticket = kabiroSchema.table(
     uniqueIndex("ticket_project_branch_uidx")
       .on(t.projectId, t.branchName)
       .where(sql`${t.branchName} IS NOT NULL`),
+    index("ticket_merge_queue_idx")
+      .on(t.projectId, t.deliveryQueuedAt, t.id)
+      .where(sql`${t.deliveryQueuedAt} IS NOT NULL AND ${t.mergeSha} IS NULL`),
     index("ticket_research_idx").using(
       "gin",
       sql`research_vector(title, description || ' ' || coalesce(current_content, '')) tsvector_ops`,

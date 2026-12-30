@@ -6,7 +6,7 @@ import {
   boardStages,
   type TicketBoardStatusCode,
 } from "#domain/interface";
-import { epicFamilyIds, type PrerequisiteView } from "#domain/ticket";
+import { computeEpicWaves, epicFamilyIds, type PrerequisiteView } from "#domain/ticket";
 import { formatPlural, formatRelativeTime, type TranslationKey, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Dialog, DialogBackdrop, DialogContent } from "../../app/ui/dialog";
@@ -36,6 +36,7 @@ const STATUS_KEYS: Readonly<Record<TicketBoardStatusCode, TranslationKey>> = {
   delivered: "common.published",
   cancelled: "common.cancelled",
   completed: "tickets.statusCompleted",
+  queued: "tickets.statusQueued",
   delivering: "common.publishing",
   "review-needs-attention": "tickets.statusReviewNeedsAttention",
   "independent-review": "tickets.statusIndependentReview",
@@ -56,6 +57,7 @@ const LIVE_STATUSES = new Set([
   "verification-starting",
   "verification-running",
   "independent-review",
+  "queued",
   "delivering",
 ]);
 const FAILED_STATUSES = new Set(["verification-failed", "change-failed", "review-needs-attention"]);
@@ -265,9 +267,20 @@ function CardStageMeta(props: {
         </span>
       </Show>
       <Show when={!props.attention && props.stage === "review"}>
-        <Show when={props.isLive && !props.isReadyToPublish}>
-          <span class={`${MICRO_META} text-shimmer`}>
-            <span>{localizeBoardStatus(props.status)}</span>
+        <Show
+          when={props.change?.queuePosition && props.change.queuePosition > 1}
+          fallback={
+            <Show when={props.isLive && !props.isReadyToPublish}>
+              <span class={`${MICRO_META} text-shimmer`}>
+                <span>{localizeBoardStatus(props.status)}</span>
+              </span>
+            </Show>
+          }
+        >
+          <span class={`${MICRO_META} text-ink tabular-nums`}>
+            <span>
+              {t("tickets.boardQueuePosition", { position: props.change?.queuePosition ?? 1 })}
+            </span>
           </span>
         </Show>
         <Show when={props.change?.verificationState === "succeeded"}>
@@ -279,10 +292,31 @@ function CardStageMeta(props: {
         <Show when={props.change?.evidenceMediaId}>
           <EvidenceHoverBadge ticketId={props.ticket.id} mediaId={props.change?.evidenceMediaId} />
         </Show>
-        <Show when={props.change?.reviewDelivery === "human-required"}>
-          <span class={`${MICRO_META} text-warning`}>
-            <span>{t("tickets.boardProofSensitive")}</span>
+        <Show when={props.change?.blastRadius === "high" || props.change?.blastRadius === "medium"}>
+          <span
+            class={`${MICRO_META} ${props.change?.blastRadius === "high" ? "text-warning" : "text-ink-muted"}`}
+          >
+            <span>
+              {t(
+                props.change?.blastRadius === "high"
+                  ? "tickets.boardProofSensitive"
+                  : "tickets.boardBlastMedium",
+              )}
+            </span>
           </span>
+        </Show>
+        <Show when={props.change?.scopeOverlaps?.length ? props.change.scopeOverlaps : undefined}>
+          {(overlaps) => {
+            const tip = () =>
+              overlaps()
+                .map((p) => `${p.title}: ${p.sharedFiles.join(", ")}`)
+                .join("\n");
+            return (
+              <span class={`${MICRO_META} text-warning`} title={tip()}>
+                <span>{t("tickets.boardScopeOverlap", { count: overlaps().length })}</span>
+              </span>
+            );
+          }}
         </Show>
         <Show when={(props.change?.openReviewThreads ?? 0) > 0}>
           <span class={`${MICRO_META} text-warning tabular-nums`}>
@@ -354,6 +388,9 @@ type TicketBoardProps = {
   epicID: string;
   onEpic(id: string): void;
   onSaveEpic(input: EpicEdit, current?: Epic): Promise<boolean>;
+  canRunEpic?: boolean;
+  epicRunPending?: boolean;
+  onToggleEpicRun?(epic: Epic, action: "start" | "pause"): void | Promise<void>;
   ticketsIncomplete?: boolean;
 };
 
@@ -1178,11 +1215,19 @@ export function TicketBoardContents(props: TicketBoardProps) {
         >
           <Show when={selected()}>
             {(epic) => {
-              const children = () => props.epics.filter((c) => c.parentId === epic().id);
-              const direct = () =>
+              const children = createMemo(() =>
+                props.epics.filter((c) => c.parentId === epic().id),
+              );
+              const direct = createMemo(() =>
                 [...boardStages.map((s) => s.id), "history"].flatMap((st) =>
                   members().filter((tk) => tk.epicId === epic().id && props.stage(tk) === st),
-                );
+                ),
+              );
+              const waves = createMemo(() => computeEpicWaves(direct(), props.dependencies ?? []));
+              const isRunning = createMemo(() => epic().runState === "running");
+              const hasPendingMembers = createMemo(() =>
+                members().some((tk) => tk.state !== "done" && tk.state !== "cancelled"),
+              );
               return (
                 <>
                   <header class="epic-folder-heading flex flex-col items-start gap-1.5">
@@ -1200,12 +1245,20 @@ export function TicketBoardContents(props: TicketBoardProps) {
                     </Show>
                     <div class="flex w-full flex-wrap items-start justify-between gap-2.5">
                       <div class="min-w-0 flex-1">
-                        <h2
-                          id="epic-folder-title"
-                          class="m-0 mb-0.5 text-xl font-semibold [overflow-wrap:anywhere]"
-                        >
-                          {epic().title}
-                        </h2>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <h2
+                            id="epic-folder-title"
+                            class="m-0 mb-0.5 text-xl font-semibold [overflow-wrap:anywhere]"
+                          >
+                            {epic().title}
+                          </h2>
+                          <Show when={isRunning()}>
+                            <span class="inline-flex items-center gap-1 rounded-pill border border-line-accent bg-accent/20 px-2 py-0.5 text-[11px] font-semibold text-ink">
+                              <span class="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                              <span>{t("tickets.epicRunActive")}</span>
+                            </span>
+                          </Show>
+                        </div>
                         <span class="epic-progress text-xs text-ink-muted">
                           {t("tickets.epicProgressDone", {
                             done: members().filter((tk) => tk.state === "done").length,
@@ -1214,6 +1267,29 @@ export function TicketBoardContents(props: TicketBoardProps) {
                         </span>
                       </div>
                       <div class="inline-flex flex-none items-center gap-1.5">
+                        <Show
+                          when={
+                            props.canRunEpic &&
+                            props.onToggleEpicRun &&
+                            (isRunning() || hasPendingMembers())
+                          }
+                        >
+                          <button
+                            type="button"
+                            class={[
+                              "workspace-action h-[30px] rounded-pill border px-3 text-xs font-medium transition-colors",
+                              isRunning()
+                                ? "border-line-subtle text-ink-muted hover:text-ink"
+                                : "border-line-accent bg-accent text-river-deep hover:opacity-90",
+                            ]}
+                            disabled={props.pending || Boolean(props.epicRunPending)}
+                            onClick={() =>
+                              void props.onToggleEpicRun?.(epic(), isRunning() ? "pause" : "start")
+                            }
+                          >
+                            {t(isRunning() ? "tickets.epicRunPause" : "tickets.epicRunStart")}
+                          </button>
+                        </Show>
                         <button
                           type="button"
                           class="workspace-action h-[30px] rounded-pill border border-line-subtle px-2.5 text-xs font-medium text-ink-muted hover:text-ink"
@@ -1240,25 +1316,66 @@ export function TicketBoardContents(props: TicketBoardProps) {
                       {epic().description}
                     </p>
                   </Show>
-                  <div class="epic-folder-grid mt-4 flex flex-wrap justify-center gap-3 [&>.epic-stack]:m-0 [&>.epic-stack]:flex-[0_1_17rem] [&>.ticket-card]:m-0 [&>.ticket-card]:flex-[0_1_17rem]">
-                    <For each={children()} keyed={(c) => c.id}>
-                      {(child) => (
-                        <EpicCard
-                          epic={child()}
-                          tickets={members().filter(
-                            (tk) =>
-                              tk.epicId && epicFamilyIds(props.epics, child().id).has(tk.epicId),
+                  <Show
+                    when={waves().length > 1}
+                    fallback={
+                      <div class="epic-folder-grid mt-4 flex flex-wrap justify-center gap-3 [&>.epic-stack]:m-0 [&>.epic-stack]:flex-[0_1_17rem] [&>.ticket-card]:m-0 [&>.ticket-card]:flex-[0_1_17rem]">
+                        <For each={children()} keyed={(c) => c.id}>
+                          {(child) => (
+                            <EpicCard
+                              epic={child()}
+                              tickets={members().filter(
+                                (tk) =>
+                                  tk.epicId &&
+                                  epicFamilyIds(props.epics, child().id).has(tk.epicId),
+                              )}
+                            />
                           )}
-                        />
-                      )}
-                    </For>
-                    <For each={direct()} keyed={(tk) => tk.id}>
-                      {(tk) => <TicketCard ticket={tk()} showStatus />}
-                    </For>
-                    <Show when={!members().length && !children().length}>
-                      <p class="m-0 text-center text-sm text-ink-muted">{t("tickets.epicEmpty")}</p>
-                    </Show>
-                  </div>
+                        </For>
+                        <For each={direct()} keyed={(tk) => tk.id}>
+                          {(tk) => <TicketCard ticket={tk()} showStatus />}
+                        </For>
+                        <Show when={!members().length && !children().length}>
+                          <p class="m-0 text-center text-sm text-ink-muted">
+                            {t("tickets.epicEmpty")}
+                          </p>
+                        </Show>
+                      </div>
+                    }
+                  >
+                    <div class="mt-4 grid gap-4">
+                      <Show when={children().length > 0}>
+                        <div class="epic-folder-grid flex flex-wrap justify-center gap-3 [&>.epic-stack]:m-0 [&>.epic-stack]:flex-[0_1_17rem]">
+                          <For each={children()} keyed={(c) => c.id}>
+                            {(child) => (
+                              <EpicCard
+                                epic={child()}
+                                tickets={members().filter(
+                                  (tk) =>
+                                    tk.epicId &&
+                                    epicFamilyIds(props.epics, child().id).has(tk.epicId),
+                                )}
+                              />
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+                      <For each={waves()} keyed={(w) => w.index}>
+                        {(wave) => (
+                          <section class="grid gap-2">
+                            <h3 class="m-0 text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                              {t("tickets.epicWaveLabel", { index: wave().index })}
+                            </h3>
+                            <div class="epic-folder-grid flex flex-wrap gap-3 [&>.ticket-card]:m-0 [&>.ticket-card]:flex-[0_1_17rem]">
+                              <For each={wave().tickets} keyed={(tk) => tk.id}>
+                                {(tk) => <TicketCard ticket={tk()} showStatus />}
+                              </For>
+                            </div>
+                          </section>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
                 </>
               );
             }}

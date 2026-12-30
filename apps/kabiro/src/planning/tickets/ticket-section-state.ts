@@ -18,7 +18,15 @@ export type TicketView = Pick<
     Pick<Ticket, "projectId" | "epicId" | "updatedAt" | "trashedAt" | "requirementApprovedAt">
   >;
 export type TicketActionId =
-  "restore" | "revision" | "deliver" | "follow-up" | "implement" | "interview" | "preview" | "ide";
+  | "restore"
+  | "revision"
+  | "deliver"
+  | "dequeue"
+  | "follow-up"
+  | "implement"
+  | "interview"
+  | "preview"
+  | "ide";
 export type TicketHeaderAction = {
   id: TicketActionId;
   label: string;
@@ -232,7 +240,7 @@ export function deriveTicketPhase(o: TicketPhaseInput) {
       [trashed, "trashed"],
       [tk.state === "cancelled" || c?.state === "cancelled", "cancelled"],
       [c?.state === "delivered" || tk.state === "done", "delivered"],
-      [c?.state === "delivering", "delivering"],
+      [c?.state === "delivering" || c?.state === "queued", "delivering"],
       [Boolean(c), busy || correction || !committed ? "building" : "review"],
       [tk.state === "in-progress", "building"],
       [tk.state === "ready" || o.hasRequirement, "requirements"],
@@ -251,7 +259,7 @@ export function deriveTicketPhase(o: TicketPhaseInput) {
     busy,
     correction,
     committed,
-    terminal: hasIn(c?.state, "delivered", "delivering", "cancelled"),
+    terminal: hasIn(c?.state, "delivered", "delivering", "queued", "cancelled"),
     deliverable,
     canDeliver: deliverable && o.canDevelop,
     canImplement: Boolean(idle && tk.state !== "cancelled" && !approved && o.hasRequirement),
@@ -426,6 +434,13 @@ export function deriveTicketActions(o: TicketActionsInput) {
       f.trashed && { id: "restore", label: t("common.restore"), disabled: o.pending },
       live &&
         f.canDeliver && { id: "deliver", label: t("tickets.actionDeliver"), disabled: o.pending },
+      live &&
+        o.canDevelop &&
+        (live.state === "queued" || live.state === "delivering") && {
+          id: "dequeue",
+          label: t("tickets.actionDequeue"),
+          disabled: o.pending,
+        },
       f.canImplement && {
         id: "implement",
         label: t("tickets.actionImplement"),

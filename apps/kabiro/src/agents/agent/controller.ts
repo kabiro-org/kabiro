@@ -183,10 +183,15 @@ const sessionPermissions = (run: ActiveRun, isReview: boolean) => [
   { action: "question", resource: "*", effect: "deny" as const },
 ];
 
-const startInput = (codingReasoning?: CodingReasoning, text?: string): BuildRunInput => ({
+const startInput = (
+  codingReasoning?: CodingReasoning,
+  text?: string,
+  personal = true,
+): BuildRunInput => ({
   kind: "change-start",
   ...(codingReasoning && { codingReasoning }),
   ...(text?.trim() && { text: text.trim() }),
+  personal,
 });
 
 const setReviewState = (
@@ -1038,7 +1043,8 @@ export function createAgentController(
       userID: string,
       codingReasoning?: CodingReasoning,
       text?: string,
-    ) => admitIn(tx, changeID, userID, startInput(codingReasoning, text)),
+      personal = true,
+    ) => admitIn(tx, changeID, userID, startInput(codingReasoning, text, personal)),
     prompt: (
       changeID: string,
       text: string,

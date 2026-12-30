@@ -11,6 +11,7 @@ import {
   isCompleteRequirement,
   requirementContentInput,
   requirementFormattingKey,
+  synthesizeRequirementFromTicket,
   type TicketDocumentInput,
 } from "#domain/requirement";
 import type { createAgentController } from "../../agents/agent/api";
@@ -277,30 +278,83 @@ export function createTicketService(options: {
     async implement(
       userID: string,
       ticketID: string,
-      input?: { codingReasoning?: CodingReasoning | undefined; text?: string | undefined },
+      input?: {
+        codingReasoning?: CodingReasoning | undefined;
+        text?: string | undefined;
+        personal?: boolean | undefined;
+      },
     ) {
       if (!options.delivery || !options.agent)
         throw new CommandError("unavailable", "Implementation is unavailable");
-      const [saved] = await db
-        .select({
-          projectID: ticketTable.projectId,
-          currentContent: ticketTable.currentContent,
-          requirementApprovedAt: ticketTable.requirementApprovedAt,
-          branchName: ticketTable.branchName,
-        })
-        .from(ticketTable)
-        .where(liveTicketById(ticketID));
-      if (!saved) throw new CommandError("not-found", "Ticket not found");
-      if (input?.codingReasoning) await projectDevelopmentAuthorityIn(db, userID, saved.projectID);
-      if (!saved.currentContent || !isCompleteRequirement(saved.currentContent))
-        throw new CommandError("conflict", "Finish the current specification before implementing.");
-      if (saved.requirementApprovedAt != null || saved.branchName != null)
-        throw new CommandError("conflict", "Implementation has already started for this Ticket.");
+      await db.transaction(async (tx) => {
+        const [saved] = await tx
+          .select({
+            projectID: ticketTable.projectId,
+            title: ticketTable.title,
+            description: ticketTable.description,
+            version: ticketTable.version,
+            currentContent: ticketTable.currentContent,
+            requirementApprovedAt: ticketTable.requirementApprovedAt,
+            branchName: ticketTable.branchName,
+          })
+          .from(ticketTable)
+          .where(liveTicketById(ticketID));
+        if (!saved) throw new CommandError("not-found", "Ticket not found");
+        // Always authorize before any state inspection or write (never mutate unauthorized tickets).
+        if (input?.codingReasoning)
+          await projectDevelopmentAuthorityIn(tx, userID, saved.projectID);
+        else await projectAuthorityIn(tx, userID, saved.projectID);
+        if (saved.requirementApprovedAt != null || saved.branchName != null)
+          throw new CommandError("conflict", "Implementation has already started for this Ticket.");
+        if (!saved.currentContent) {
+          const synthesized = synthesizeRequirementFromTicket(saved.title, saved.description);
+          if (!synthesized)
+            throw new CommandError(
+              "conflict",
+              "Finish the current specification before implementing.",
+            );
+          const [updated] = await tx
+            .update(ticketTable)
+            .set({
+              currentContent: synthesized.canonicalContent,
+              state: sql`CASE WHEN ${inArray(ticketTable.state, ["inbox", "backlog"])} THEN 'ready'::text ELSE ${ticketTable.state} END`,
+              version: sql`${ticketTable.version} + 1`,
+              updatedAt: sql`now()`,
+            })
+            .where(
+              and(
+                eq(ticketTable.id, ticketID),
+                eq(ticketTable.version, saved.version),
+                isNull(ticketTable.currentContent),
+                isNull(ticketTable.requirementApprovedAt),
+              ),
+            )
+            .returning({ id: ticketTable.id });
+          if (!updated)
+            throw new CommandError(
+              "conflict",
+              "The document changed elsewhere. Review the current specification before implementing.",
+            );
+        } else if (!isCompleteRequirement(saved.currentContent)) {
+          // Never overwrite a partially authored human specification.
+          throw new CommandError(
+            "conflict",
+            "Finish the current specification before implementing.",
+          );
+        }
+      });
       const agent = options.agent;
       const summary = await options.delivery.start(ticketID, userID, {
         ...(input?.codingReasoning ? { codingReasoning: input.codingReasoning } : {}),
         admitBuild: (tx, changeID) =>
-          agent.admitStartIn(tx, changeID, userID, input?.codingReasoning, input?.text),
+          agent.admitStartIn(
+            tx,
+            changeID,
+            userID,
+            input?.codingReasoning,
+            input?.text,
+            input?.personal ?? true,
+          ),
       });
       return { id: summary?.id ?? ticketID };
     },

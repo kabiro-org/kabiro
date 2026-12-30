@@ -5,6 +5,7 @@ import {
   desc,
   eq,
   exists,
+  inArray,
   isNotNull,
   isNull,
   ne,
@@ -22,6 +23,13 @@ import {
 } from "#db/invalidation";
 import { project, ticket as T, verification as V, workspace } from "#db/schema";
 import type { VerificationDiagnosis, VerificationReceipt } from "#domain/agent-execution";
+import {
+  type BlastRadius,
+  detectScopeOverlaps,
+  mergeBlastRadius,
+  readReportedBlastRadius,
+  type ScopeOverlapPeer,
+} from "#domain/review";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
@@ -81,8 +89,42 @@ export const activeDeliveryWhere = () =>
   );
 export const preDeliveryWhere = () =>
   and(isNull(T.mergeSha), isNull(T.deliveredAt), isNull(T.deliveryApproval));
+export const queuedDeliveryWhere = () =>
+  and(
+    isNull(T.trashedAt),
+    ne(T.state, "cancelled"),
+    isNotNull(T.branchName),
+    isNull(T.mergeSha),
+    isNull(T.deliveredAt),
+    isNotNull(T.deliveryApproval),
+    isNull(T.codingStoppedAt),
+  );
 export const isReviewReady = (r: { state: string; hasBlockingFindings: boolean }) =>
   r.state === "passed" || (r.state === "incomplete" && !r.hasBlockingFindings);
+
+export function isAutoQueueEligible(input: {
+  verificationState?: string | null | undefined;
+  reviewState?: string | null | undefined;
+  blastRadius?: BlastRadius | null | undefined;
+  hasDeterministicBlastRadius?: boolean | undefined;
+  openReviewThreads: number;
+  hasActiveTurn: boolean;
+  alreadyQueued: boolean;
+  humanReviewRequired: boolean;
+  policyAllowsAutoQueue: boolean;
+}): boolean {
+  return (
+    input.policyAllowsAutoQueue &&
+    !input.alreadyQueued &&
+    !input.hasActiveTurn &&
+    !input.humanReviewRequired &&
+    input.openReviewThreads === 0 &&
+    input.verificationState === "succeeded" &&
+    input.reviewState === "passed" &&
+    input.hasDeterministicBlastRadius !== false &&
+    input.blastRadius === "low"
+  );
+}
 export const isVerificationCleanedUp = (v: {
   runnerID: string | null;
   actorState?: string | null | undefined;
@@ -207,6 +249,7 @@ type DiagnosisMeta =
 
 type ReviewResultShape = {
   summary?: string | null;
+  blastRadius?: BlastRadius | null;
   delivery?: "ordinary" | "human-required" | "unverified" | null;
   criteria?: DeliveryView["reviewCriteria"] | null;
   findings?: DeliveryView["reviewFindings"] | null;
@@ -240,6 +283,8 @@ export const verificationColumns = {
   reviewState: V.reviewState,
   reviewResult: V.reviewResult,
   reviewScenarios: V.reviewScenarios,
+  changedFiles: V.changedFiles,
+  blastRadius: V.blastRadius,
 };
 
 const verificationSummaryColumns = {
@@ -254,10 +299,12 @@ const verificationSummaryColumns = {
   reviewId: V.reviewId,
   reviewState: V.reviewState,
   reviewResult:
-    query<unknown>`CASE WHEN ${V.reviewResult} IS NULL THEN NULL ELSE jsonb_build_object('delivery', ${V.reviewResult}->>'delivery') END`.as(
+    query<unknown>`CASE WHEN ${V.reviewResult} IS NULL THEN NULL ELSE jsonb_build_object('delivery', ${V.reviewResult}->>'delivery', 'blastRadius', ${V.reviewResult}->>'blastRadius') END`.as(
       "ver_review_summary",
     ),
   reviewScenarios: query<Array<Record<string, unknown>>>`'[]'::jsonb`.as("ver_review_scenarios"),
+  changedFiles: V.changedFiles,
+  blastRadius: V.blastRadius,
 };
 
 export async function observeCandidateChecks(
@@ -356,12 +403,15 @@ export function projectDeliveryStatus(s: {
   codingStoppedAt: Date | null;
   deliveryApproval: { commitSha: string; baseSha: string } | null;
   deliveryError: string | null;
+  queuePosition?: number | null | undefined;
   verification: { state: string } | null;
   latestReview: { state: string; hasBlockingFindings: boolean } | null;
 }): NonNullable<TicketDeliverySummary["deliveryState"]> | null {
   if (s.mergeSha && s.deliveredAt) return "delivered";
-  if (s.deliveryApproval?.commitSha === s.commitSHA && s.deliveryApproval?.baseSha === s.baseSHA)
+  if (s.deliveryApproval && s.deliveryApproval.commitSha === s.commitSHA) {
+    if (s.queuePosition != null && s.queuePosition > 1) return "queued";
     return "delivering";
+  }
   if (s.trashed || s.ticketState === "cancelled" || !s.branchName) return null;
   if (s.codingAdmission) return s.codingAdmission.kind === "review" ? "reviewing" : "building";
   if (s.codingStoppedAt) return "stopped";
@@ -371,8 +421,25 @@ export function projectDeliveryStatus(s: {
   return s.latestReview && isReviewReady(s.latestReview) ? "ready" : "reviewing";
 }
 
-export async function loadDeliveryState(db: Database["db"], ticketID: string, forge: ForgeClient) {
-  return (await loadDeliveryStates(db, forge, eq(T.id, ticketID)))[0] ?? null;
+export async function loadDeliveryState(
+  db: Database["db"],
+  ticketID: string,
+  forge: ForgeClient,
+  options?: { includeOverlaps?: boolean | undefined },
+) {
+  return (
+    (
+      await loadDeliveryStates(
+        db,
+        forge,
+        eq(T.id, ticketID),
+        false,
+        true,
+        undefined,
+        options?.includeOverlaps ?? false,
+      )
+    )[0] ?? null
+  );
 }
 
 async function loadDeliveryStates(
@@ -382,6 +449,7 @@ async function loadDeliveryStates(
   listOrder = false,
   evidence = true,
   signal?: AbortSignal,
+  includeOverlaps = !evidence,
 ) {
   const vw = alias(workspace, "verification_actor");
   const q = db
@@ -401,6 +469,8 @@ async function loadDeliveryStates(
       deliveryApproval: T.deliveryApproval,
       carriedApproval: T.carriedApproval,
       requirementApprovedAt: T.requirementApprovedAt,
+      deliveryQueuedAt: T.deliveryQueuedAt,
+      humanReviewRequired: T.humanReviewRequired,
       codingStoppedAt: T.codingStoppedAt,
       codingAdmission: T.codingAdmission,
       deliveryError: T.deliveryError,
@@ -444,6 +514,73 @@ async function loadDeliveryStates(
         .limit(200)
     : await q.limit(200);
   const runsByRepository = new Map<string, Awaited<ReturnType<ForgeClient["listActionRuns"]>>>();
+  const projectIDs = [...new Set(rows.map((r) => r.projectID))];
+  const queuePositions = new Map<string, number>();
+  const scopeOverlapsByTicket = new Map<string, ScopeOverlapPeer[]>();
+  if (projectIDs.length) {
+    const hasQueued = rows.some((r) => r.deliveryApproval && !r.mergeSha);
+    const [queuedRows, overlapRows] = await Promise.all([
+      hasQueued
+        ? db
+            .select({ id: T.id, projectID: T.projectId })
+            .from(T)
+            .where(
+              and(
+                inArray(T.projectId, projectIDs),
+                isNotNull(T.deliveryApproval),
+                isNull(T.mergeSha),
+                isNull(T.trashedAt),
+                ne(T.state, "cancelled"),
+              ),
+            )
+            .orderBy(asc(T.deliveryQueuedAt), asc(T.createdAt), asc(T.id))
+        : Promise.resolve([]),
+      includeOverlaps
+        ? db
+            .select({
+              id: T.id,
+              projectID: T.projectId,
+              title: T.title,
+              changedFiles: V.changedFiles,
+            })
+            .from(T)
+            .innerJoin(V, and(eq(V.ticketId, T.id), eq(V.commitSha, T.headSha)))
+            .where(
+              and(
+                inArray(T.projectId, projectIDs),
+                isNotNull(T.branchName),
+                isNotNull(V.changedFiles),
+                isNull(T.mergeSha),
+                isNull(T.deliveredAt),
+                isNull(T.trashedAt),
+                ne(T.state, "cancelled"),
+              ),
+            )
+            .limit(100)
+        : Promise.resolve([]),
+    ]);
+    const countsByProject = new Map<string, number>();
+    for (const qRow of queuedRows) {
+      const next = (countsByProject.get(qRow.projectID) ?? 0) + 1;
+      countsByProject.set(qRow.projectID, next);
+      queuePositions.set(qRow.id, next);
+    }
+    if (overlapRows.length >= 2) {
+      for (const pid of projectIDs) {
+        const peers = overlapRows
+          .filter(
+            (p) => p.projectID === pid && Array.isArray(p.changedFiles) && p.changedFiles.length,
+          )
+          .map((p) => ({
+            id: p.id,
+            title: p.title,
+            files: p.changedFiles as string[],
+          }));
+        if (peers.length < 2) continue;
+        for (const [tid, list] of detectScopeOverlaps(peers)) scopeOverlapsByTicket.set(tid, list);
+      }
+    }
+  }
   const computes = await observeWorkspaceComputes(
     rows.flatMap((r) => [
       ...(r.workspace ? [r.workspace] : []),
@@ -474,6 +611,15 @@ async function loadDeliveryStates(
           .catch(() => null)
       : null;
 
+  const resolveBlast = (
+    deterministic: BlastRadius | null | undefined,
+    latestReview: ReturnType<typeof makeReviewSummary> | null,
+  ): BlastRadius | undefined => {
+    const reported = latestReview?.result
+      ? readReportedBlastRadius(latestReview.result)
+      : undefined;
+    return deterministic ? mergeBlastRadius(deterministic, reported) : reported;
+  };
   const projectState = async (r: (typeof rows)[number]) => {
     const [compute, verCompute, checks, pull, runReceipt] = await Promise.all([
       r.workspace ? computes.get(r.workspace.id) : null,
@@ -491,6 +637,10 @@ async function loadDeliveryStates(
       evidence ? loadTicketRunReceipt(db, r.id, r.projectID).catch(() => null) : null,
     ]);
     const activeRun = activeRuns.byChange(r.id) ?? null;
+    const latestReview =
+      r.candidate?.reviewId && r.candidate.reviewState
+        ? makeReviewSummary(r.candidate.reviewId, r.candidate.reviewState, r.candidate.reviewResult)
+        : null;
     const result = {
       ...r,
       runReceipt,
@@ -501,6 +651,10 @@ async function loadDeliveryStates(
       prNumber: pull?.number ?? r.prNumber,
       prUrl: pull?.url ?? null,
       pullRequest: pull,
+      queuePosition: queuePositions.get(r.id),
+      hasDeterministicBlastRadius: Boolean(r.candidate?.blastRadius),
+      blastRadius: resolveBlast(r.candidate?.blastRadius, latestReview),
+      scopeOverlaps: scopeOverlapsByTicket.get(r.id),
       verification:
         r.candidate && checks
           ? {
@@ -510,14 +664,7 @@ async function loadDeliveryStates(
               actorState: verCompute?.state ?? null,
             }
           : null,
-      latestReview:
-        r.candidate?.reviewId && r.candidate.reviewState
-          ? makeReviewSummary(
-              r.candidate.reviewId,
-              r.candidate.reviewState,
-              r.candidate.reviewResult,
-            )
-          : null,
+      latestReview,
     };
     return { ...result, deliveryState: projectDeliveryStatus(result) };
   };
@@ -539,7 +686,7 @@ function toSummary(row: DeliveryState): TicketDeliverySummary {
     ? "failed"
     : row.verification?.state;
   const state =
-    row.deliveryState && ["delivered", "delivering", "failed"].includes(row.deliveryState)
+    row.deliveryState && ["delivered", "delivering", "queued", "failed"].includes(row.deliveryState)
       ? row.deliveryState
       : row.ticketState === "cancelled" || !row.deliveryState
         ? "cancelled"
@@ -552,13 +699,13 @@ function toSummary(row: DeliveryState): TicketDeliverySummary {
     state,
     ...(row.commitSHA ? { headSha: row.commitSHA } : {}),
     ...(row.deliveryState ? { deliveryState: row.deliveryState } : {}),
+    ...(row.queuePosition ? { queuePosition: row.queuePosition } : {}),
     ...(row.deliveryError ? { failure: row.deliveryError } : {}),
     ...(row.workspaceState ? { runtimeState: row.workspaceState } : {}),
     ...(verState ? { verificationState: verState } : {}),
     ...(row.latestReview?.state ? { reviewState: row.latestReview.state } : {}),
-    ...(row.latestReview?.result?.delivery
-      ? { reviewDelivery: row.latestReview.result.delivery }
-      : {}),
+    ...(row.blastRadius ? { blastRadius: row.blastRadius } : {}),
+    ...(row.scopeOverlaps?.length ? { scopeOverlaps: row.scopeOverlaps } : {}),
     ...(row.openReviewThreads > 0 ? { openReviewThreads: row.openReviewThreads } : {}),
     ...(row.evidenceMediaId ? { evidenceMediaId: row.evidenceMediaId } : {}),
     ...(run
@@ -599,7 +746,7 @@ export function nextDeliveryAction(s: DeliveryState): "cancel" | "noop" | "verif
 
 export function checkReadyForDelivery(
   s: DeliveryState | null,
-  params: { commitSHA: string; baseSHA: string },
+  params: { commitSHA: string; baseSHA: string; requireCurrentBase?: boolean | undefined },
 ): boolean {
   const [v, r] = [s?.verification, s?.latestReview];
   if (
@@ -610,7 +757,7 @@ export function checkReadyForDelivery(
     !r ||
     !isReviewReady(r) ||
     (r.state === "incomplete" && Boolean(s?.deliveryError)) ||
-    s.baseSHA !== params.baseSHA
+    (params.requireCurrentBase !== false && s.baseSHA !== params.baseSHA)
   )
     return false;
   if (s.openReviewThreads > 0)
@@ -729,6 +876,10 @@ export function buildDeliveryView(s: DeliveryState): DeliveryView {
     approvedAt: s.deliveredAt?.toISOString(),
     carriedApproval: s.carriedApproval ?? null,
     runReceipt: s.runReceipt ?? null,
+    queuePosition: opt(s.queuePosition),
+    autoQueued: s.deliveryApproval?.autoQueued ? true : undefined,
+    blastRadius: opt(s.blastRadius),
+    scopeOverlaps: s.scopeOverlaps?.length ? s.scopeOverlaps : undefined,
   };
 }
 
@@ -737,6 +888,6 @@ export const getDeliveryView = async (
   ticketID: string,
   forge: ForgeClient,
 ): Promise<DeliveryView | null> => {
-  const state = await loadDeliveryState(database.db, ticketID, forge);
+  const state = await loadDeliveryState(database.db, ticketID, forge, { includeOverlaps: true });
   return state ? buildDeliveryView(state) : null;
 };
