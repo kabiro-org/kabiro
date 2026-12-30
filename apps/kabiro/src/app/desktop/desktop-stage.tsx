@@ -135,7 +135,6 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
       setSplitDropHover(false);
     };
     window.addEventListener("dragstart", (e) => hasDockSplitType(e) && setSplitDragActive(true), {
-      capture: true,
       signal,
     });
     for (const [ev, cap] of [
@@ -323,10 +322,10 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
             <section
               aria-label={t("desktop.dropToSplit")}
               class={[
-                "absolute inset-y-2 right-2 z-30 flex w-[calc(50%-8px)] items-center justify-center rounded-window border-2 border-dashed transition-colors duration-[var(--duration-fast)]",
+                "absolute inset-y-2 right-2 z-30 flex w-[calc(50%-8px)] items-center justify-center rounded-window border-2 border-dashed transition-colors duration-[var(--duration-fast)] animate-[board-drop-in_var(--duration-fast)_var(--ease-enter)]",
                 splitDropHover()
-                  ? "border-river-deep bg-accent/70 text-river-deep [backdrop-filter:blur(10px)]"
-                  : "border-glass-border-strong bg-chrome/55 text-ink-muted [backdrop-filter:blur(6px)]",
+                  ? "border-river-deep bg-accent/70 text-river-deep [backdrop-filter:var(--backdrop-chrome)]"
+                  : "border-glass-border-strong bg-chrome/55 text-ink-muted [backdrop-filter:var(--backdrop-backdrop)]",
               ]}
               onDragOver={(e) => {
                 if (!splitDragActive() && !hasDockSplitType(e)) return;
