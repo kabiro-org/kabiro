@@ -21,6 +21,7 @@ import {
   downloadWorkspaceFile,
   type GitGutterHunks,
   isCompanionRepoPath,
+  isDeletedGitStatus,
   normalizePath,
   parentDir,
   type WorkspaceIDEClient,
@@ -299,17 +300,25 @@ function MonacoEditorSurface(props: {
   };
 
   const attachListeners = (m: typeof MonacoNS, ed: MonacoNS.editor.IStandaloneCodeEditor) => {
-    ed.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyL, () => {
-      const [sel, model] = [ed.getSelection(), ed.getModel()];
-      if (activePath && sel && model)
-        ide.askCoding(
-          activePath,
-          sel.startLineNumber,
-          sel.endLineNumber,
-          model.getValueInRange(sel).slice(0, 2_000),
-        );
+    const askAction = ed.addAction({
+      id: "kabiro.askCoding",
+      label: t("workspace.ideAgentAddSelectionToChat"),
+      keybindings: [m.KeyMod.CtrlCmd | m.KeyCode.KeyL],
+      contextMenuGroupId: "navigation",
+      contextMenuOrder: 0.5,
+      run: () => {
+        const [sel, model] = [ed.getSelection(), ed.getModel()];
+        if (activePath && sel && model)
+          ide.askCoding(
+            activePath,
+            sel.startLineNumber,
+            sel.endLineNumber,
+            model.getValueInRange(sel).slice(0, 2_000),
+          );
+      },
     });
     return [
+      askAction,
       ed.onDidChangeCursorSelection(() => emitCursor(ed)),
       ed.onDidFocusEditorText(() => {
         ide.patchState({ focusedPane: props.pane });
@@ -569,7 +578,6 @@ export function IDEEditorPane(props: {
   const isPrimary = () => props.pane === "primary";
   const [draggedTab, setDraggedTab] = createSignal<string | null>(null);
   const [inlineDiff, setInlineDiff] = createSignal(false);
-  const [previewTabs, setPreviewTabs] = createSignal<Record<string, boolean>>({});
   const [tabMenu, setTabMenu] = createSignal<{
     tab: OpenEditorTab;
     anchor: { x: number; y: number };
@@ -598,8 +606,27 @@ export function IDEEditorPane(props: {
       cur?.kind === "file" && !cur.binary && (isSvgPath(cur.path) || isMarkdownPath(cur.path)),
     );
   };
-  const isPreviewOpen = () =>
-    Boolean(activeTab()?.id && canPreview() && previewTabs()[activeTab()?.id ?? ""]);
+  const isPreviewOpen = () => Boolean(canPreview() && activeTab()?.previewOpen);
+  const changedGitFiles = createMemo(() =>
+    (ide.gitStatus()?.files ?? []).filter(
+      (f) => normalizePath(f.path) !== "" && f.status !== "??" && !isDeletedGitStatus(f.status),
+    ),
+  );
+  const currentChangedIndex = createMemo(() => {
+    const cur = activeTab();
+    if (cur?.kind !== "file" || !cur.diff || cur.diff.readOnly) return -1;
+    const clean = normalizePath(cur.path);
+    return changedGitFiles().findIndex((f) => normalizePath(f.path) === clean);
+  });
+  const stepChangedFile = (delta: -1 | 1) => {
+    const list = changedGitFiles();
+    if (list.length < 2) return;
+    const idx = currentChangedIndex();
+    const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
+    const target = list[nextIdx];
+    if (!target) return;
+    void ide.openFile(target.path, props.pane === "secondary", { openDiff: true });
+  };
   const segments = () => {
     const p = activeTab()?.path;
     if (!p) return [];
@@ -723,9 +750,9 @@ export function IDEEditorPane(props: {
                   </Show>
                   <Button
                     variant="icon"
-                    size="xs"
+                    size="2xs"
                     aria-label={`Close ${baseName(tab().path)}`}
-                    class={`ms-0.5 size-4 min-h-0 flex-none rounded-xs text-ink-faint transition-opacity group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 hover:bg-code hover:text-ink [&_svg]:size-2.5 ${isActive() ? "opacity-70" : "opacity-0"}`}
+                    class={`ms-0.5 rounded-xs text-ink-faint transition-opacity group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 hover:bg-code hover:text-ink [&_svg]:size-2.5 ${isActive() ? "opacity-70" : "opacity-0"}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       ide.closeTab(tab().id, props.pane);
@@ -761,6 +788,10 @@ export function IDEEditorPane(props: {
                     <span>Close tabs to right</span>
                   </MenuItem>
                   <MenuSeparator />
+                  <MenuItem onSelect={() => ide.addFileToChat(tab().path)}>
+                    <Icon name="agent" />
+                    <span>{t("workspace.ideAgentAddFileToChat")}</span>
+                  </MenuItem>
                   <MenuItem onSelect={() => ide.copyPath(tab().path)}>
                     <Icon name="copy" />
                     <span>{t("workspace.ideCopyPath")}</span>
@@ -785,13 +816,34 @@ export function IDEEditorPane(props: {
               class="h-6 text-2xs"
               onClick={() => {
                 const id = activeTab()?.id;
-                if (id) setPreviewTabs((p) => ({ ...p, [id]: !p[id] }));
+                if (id) ide.toggleTabPreview(id);
               }}
             >
               {isPreviewOpen() ? "Source" : t("common.preview")}
             </IDETinyBtn>
           </Show>
           <Show when={activeTab()?.diff && !isPreviewOpen()}>
+            <Show when={changedGitFiles().length > 1 && currentChangedIndex() >= 0}>
+              <div class="me-1 inline-flex items-center gap-0.5 rounded-xs border border-line-subtle px-1 py-px font-mono text-[10px] tabular-nums text-ink-muted">
+                <IDEIconBtn
+                  size="2xs"
+                  icon="chevron-left"
+                  label={t("workspace.idePrevChangedFile")}
+                  class="[&_svg]:size-2.5"
+                  onClick={() => stepChangedFile(-1)}
+                />
+                <span>
+                  {currentChangedIndex() + 1}/{changedGitFiles().length}
+                </span>
+                <IDEIconBtn
+                  size="2xs"
+                  icon="chevron-right"
+                  label={t("workspace.ideNextChangedFile")}
+                  class="[&_svg]:size-2.5"
+                  onClick={() => stepChangedFile(1)}
+                />
+              </div>
+            </Show>
             <IDEIconBtn
               icon="chevron-left"
               label="Previous change"
@@ -852,6 +904,10 @@ export function IDEEditorPane(props: {
                   <Icon name="more" />
                 </MenuTrigger>
                 <MenuContent align="end">
+                  <MenuItem onSelect={() => ide.addFileToChat(cur().path)}>
+                    <Icon name="agent" />
+                    <span>{t("workspace.ideAgentAddFileToChat")}</span>
+                  </MenuItem>
                   <MenuItem onSelect={() => ide.copyPath(cur().path)}>
                     <Icon name="copy" />
                     <span>{t("workspace.ideCopyPath")}</span>
@@ -1040,11 +1096,20 @@ export function IDEEditorPane(props: {
       <Show when={!activeTab()}>
         <div class="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-ink-muted">
           <p class="m-0 text-sm font-medium text-ink">Select a file to start editing</p>
-          <Button variant="pill" size="sm" onClick={() => ide.openQuickOpen("files")}>
-            <Icon name="search" />
-            <span>{t("workspace.ideQuickOpen")}</span>
-            <kbd class={`${KBD_CLASS} ms-1`}>{formatShortcut("mod+p")}</kbd>
-          </Button>
+          <div class="flex flex-wrap items-center justify-center gap-2">
+            <Button variant="pill" size="sm" onClick={() => ide.openQuickOpen("files")}>
+              <Icon name="search" />
+              <span>{t("workspace.ideQuickOpen")}</span>
+              <kbd class={`${KBD_CLASS} ms-1`}>{formatShortcut("mod+p")}</kbd>
+            </Button>
+            <Show when={!ide.prefs.sidebarOpen}>
+              <Button variant="ghost" size="sm" onClick={() => ide.toggleSidebar()}>
+                <Icon name="sidebar-left" />
+                <span>{t("workspace.ideExplorer")}</span>
+                <kbd class={`${KBD_CLASS} ms-1`}>{formatShortcut("mod+b")}</kbd>
+              </Button>
+            </Show>
+          </div>
         </div>
       </Show>
 

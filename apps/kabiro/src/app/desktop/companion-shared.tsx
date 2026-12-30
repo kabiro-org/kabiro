@@ -12,6 +12,7 @@ import {
   untrack,
 } from "solid-js";
 import {
+  type ContextItem,
   type ConversationEntry,
   type InterviewQuestion,
   interviewQuestionInput,
@@ -889,9 +890,33 @@ export function TicketHandoverBar(p: {
   );
 }
 
+export function formatIDEContextDraft(req: {
+  readonly text: string;
+  readonly contextItem?: ContextItem | undefined;
+}): string {
+  const item = req.contextItem;
+  const lines = item?.meta?.["lines"];
+  const ref = item
+    ? `@${item.subtitle ?? item.id}${typeof lines === "string" && lines ? `:${lines}` : ""}`
+    : "";
+  const body = req.text.trim();
+  if (ref && body) return `${ref}\n\n${body}`;
+  if (ref) return `${ref} `;
+  return req.text;
+}
+
 export function StandaloneConversationPane(p: {
   projectID: string;
   target: StandaloneConversationTarget;
+  draftRequest?:
+    | {
+        readonly seq: number;
+        readonly text: string;
+        readonly contextItem?: ContextItem | undefined;
+      }
+    | undefined;
+  onConsumeDraftRequest?: ((seq: number) => void) | undefined;
+  onBeforeSendPrompt?: (() => Promise<boolean> | undefined) | undefined;
   onSessionCreated: (sessionID: string) => void;
   onSessionsChanged: () => void;
   onTitleChange?: ((title: string | undefined) => void) | undefined;
@@ -910,6 +935,8 @@ export function StandaloneConversationPane(p: {
     onSessionsChanged: () => p.onSessionsChanged(),
   });
   const [draft, setDraft] = useDraftText(conv.scopeKey);
+  const [textareaEl, setTextareaEl] = createSignal<HTMLTextAreaElement | undefined>();
+  const [flushing, setFlushing] = createSignal(false);
   const [agentError, setAgentError] = createSignal("");
   const [agentActionBusy, setAgentActionBusy] = createSignal(false);
   const ticketID = () => (p.target.kind === "ticket" ? p.target.ticketID : undefined);
@@ -974,11 +1001,26 @@ export function StandaloneConversationPane(p: {
     (title) => p.onTitleChange?.(title),
   );
   createChangeEffect(
-    () => buildBusy(),
-    (working, prev) => {
-      if (prev && !working) p.onAgentTurnComplete?.();
+    () => ({ working: buildBusy(), key: ticketID() ?? "" }),
+    (cur, prev) => {
+      if (prev?.working && !cur.working && prev.key === cur.key) p.onAgentTurnComplete?.();
     },
     { defer: true },
+  );
+  createChangeEffect(
+    () => [p.draftRequest, textareaEl()] as const,
+    ([req, el]) => {
+      if (!req || !el?.isConnected) return;
+      p.onConsumeDraftRequest?.(req.seq);
+      const nextText = formatIDEContextDraft(req);
+      if (nextText) {
+        const cur = draft().trim();
+        const combined = cur && !req.text ? `${cur} ${nextText}` : nextText;
+        setDraft(combined);
+        setTextareaValue(el, combined, { moveCaretToEnd: true });
+      }
+      if (!el.disabled) el.focus({ preventScroll: true });
+    },
   );
 
   const runBuildAction = async (
@@ -1034,23 +1076,48 @@ export function StandaloneConversationPane(p: {
     const id = ticketID();
     if (!isBuild() || !id) return void conv.send(rawText);
     const trimmed = rawText.trim();
-    if (!trimmed) return;
+    if (!trimmed || flushing()) return;
+    const scopeAtStart = conv.scopeKey();
     const commandId = crypto.randomUUID();
     const optimisticID = `msg_kabiro_${commandId.replaceAll("-", "")}`;
     if (draft().trim() === trimmed) setDraft("");
-    void runBuildAction(() => rpc.sendCodingPrompt({ id, input: { commandId, text: trimmed } }), {
-      lockComposer: false,
-      optimistic: (cur) => ({
-        ...cur,
-        state: "working",
-        admittedMessages: [
-          ...(cur.admittedMessages ?? []),
-          { id: optimisticID, commandId, role: "user" as const, text: trimmed, at: Date.now() },
-        ],
-      }),
-    }).then((ok) => {
-      if (!ok && !draft().trim()) setDraft(trimmed);
-    });
+    setFlushing(true);
+    void (async () => {
+      let flushed = true;
+      try {
+        const res = await p.onBeforeSendPrompt?.();
+        if (res === false) flushed = false;
+      } catch {
+        flushed = false;
+      } finally {
+        setFlushing(false);
+      }
+      if (!flushed || conv.scopeKey() !== scopeAtStart) {
+        if (conv.scopeKey() === scopeAtStart && !draft().trim()) setDraft(trimmed);
+        return;
+      }
+      const ok = await runBuildAction(
+        () => rpc.sendCodingPrompt({ id, input: { commandId, text: trimmed } }),
+        {
+          lockComposer: false,
+          optimistic: (cur) => ({
+            ...cur,
+            state: "working",
+            admittedMessages: [
+              ...(cur.admittedMessages ?? []),
+              {
+                id: optimisticID,
+                commandId,
+                role: "user" as const,
+                text: trimmed,
+                at: Date.now(),
+              },
+            ],
+          }),
+        },
+      );
+      if (!ok && conv.scopeKey() === scopeAtStart && !draft().trim()) setDraft(trimmed);
+    })();
   };
 
   const buildMessages = () => {
@@ -1203,7 +1270,7 @@ export function StandaloneConversationPane(p: {
         onDraftChange={setDraft}
         busy={isBuild() ? buildBusy() : conv.busy()}
         busyMode={canSteer() ? "steer" : "queue"}
-        disabled={agentActionBusy()}
+        disabled={agentActionBusy() || flushing()}
         error={agentError() || conv.error() || undefined}
         onStop={() => {
           const id = ticketID();
@@ -1211,6 +1278,7 @@ export function StandaloneConversationPane(p: {
           else conv.stop();
         }}
         onSubmit={sendText}
+        onTextareaRef={setTextareaEl}
       />
     </div>
   );

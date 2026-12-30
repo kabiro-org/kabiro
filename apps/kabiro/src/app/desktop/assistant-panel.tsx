@@ -16,6 +16,7 @@ import {
   CompanionComposer,
   CompanionSwitcherTrigger,
   CompanionThreadSwitcher,
+  formatIDEContextDraft,
   TicketHandoverBar,
   ticketTitleFor,
   useCompanionSurface,
@@ -390,13 +391,51 @@ export function AssistantPanel(p: {
   const contextEntries = createMemo(() =>
     isCodingTarget() || isBuild() ? [] : surface.contextEntries(s.assistantTicketID()),
   );
-  const submitText = (rawText: string) =>
-    surface.submit(rawText, {
-      isBuild: isBuild(),
-      isStartBuild: isStartBuild(),
-      reply: effectiveReply(),
-      onBeforeSend: () => setSkippedEntryID(undefined),
-    });
+  const [flushingIDE, setFlushingIDE] = createSignal(false);
+  createChangeEffect(
+    () => (!isCodingTarget() ? s.ideBridge()?.draftRequest() : undefined),
+    (req) => {
+      if (!req) return;
+      s.ideBridge()?.consumeDraftRequest(req.seq);
+      const text = formatIDEContextDraft(req);
+      s.requestComposer({ ...(text ? { text, replace: Boolean(req.text) } : {}), focus: true });
+    },
+  );
+  const submitText = (rawText: string) => {
+    const bridge = isBuild() ? s.ideBridge() : undefined;
+    if (!bridge) {
+      surface.submit(rawText, {
+        isBuild: isBuild(),
+        isStartBuild: isStartBuild(),
+        reply: effectiveReply(),
+        onBeforeSend: () => setSkippedEntryID(undefined),
+      });
+      return;
+    }
+    if (flushingIDE()) return;
+    const scopeAtStart = companionDraftScope(s);
+    const buildFlag = isBuild();
+    const startBuildFlag = isStartBuild();
+    const reply = effectiveReply();
+    setFlushingIDE(true);
+    void (async () => {
+      let flushed = true;
+      try {
+        flushed = await bridge.flushDirtyFiles();
+      } catch {
+        flushed = false;
+      } finally {
+        setFlushingIDE(false);
+      }
+      if (!flushed || companionDraftScope(s) !== scopeAtStart) return;
+      surface.submit(rawText, {
+        isBuild: buildFlag,
+        isStartBuild: startBuildFlag,
+        reply,
+        onBeforeSend: () => setSkippedEntryID(undefined),
+      });
+    })();
+  };
 
   const readOnlyNotice = () => {
     const ch = s.presentation.threadChange();
@@ -434,7 +473,7 @@ export function AssistantPanel(p: {
         : s.windowState.closeChat();
   const composerDisabled = () =>
     isBuild()
-      ? s.pending() || s.assistantContextLoading()
+      ? s.pending() || s.assistantContextLoading() || flushingIDE()
       : s.assistantContextLoading() || !s.board.selectedProject();
   const showReadOnlyNotice = () =>
     isBuild() &&
@@ -519,6 +558,7 @@ export function AssistantPanel(p: {
               if (s.codingDraftRequest()?.seq === seq) s.consumeCodingDraft(seq);
               else s.ideBridge()?.consumeDraftRequest(seq);
             }}
+            onBeforeSendPrompt={() => s.ideBridge()?.flushDirtyFiles()}
             onOpenFile={
               s.ideBridge()
                 ? (path, line, opts) => s.ideBridge()?.openFile(path, line, opts)

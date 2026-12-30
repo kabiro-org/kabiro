@@ -767,6 +767,10 @@ export function IDEExplorer() {
               return (
                 <>
                   <Show when={!isDir()}>
+                    <MenuItem onSelect={() => ide.addFileToChat(r().fullPath)}>
+                      <Icon name="agent" />
+                      <span>{t("workspace.ideAgentAddFileToChat")}</span>
+                    </MenuItem>
                     <MenuItem onSelect={() => void ide.openFile(r().fullPath, true)}>
                       <Icon name="columns" />
                       <span>{t("workspace.ideOpenToSide")}</span>

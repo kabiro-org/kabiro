@@ -8,6 +8,7 @@ import {
   type PrerequisiteView,
   prerequisiteIsDelivered,
 } from "#domain/ticket";
+import type { IDECompanionBridge } from "../../coding/workspace/developer-ide-workspace";
 import { createPersonalCodingController } from "../../coding/workspace/personal-coding-state";
 import { createInboxClient, revealInboxSource } from "../../planning/inbox/client";
 import type { InboxItem } from "../../planning/inbox/contracts";
@@ -455,23 +456,7 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
       }
     | undefined
   >(() => undefined);
-  const [ideBridge, setIdeBridge] = createSignal<
-    | {
-        readonly activeFile: () => string | undefined;
-        readonly workspaceFiles: () => readonly string[];
-        readonly openFile: (path: string, line?: number, opts?: { openDiff?: boolean }) => void;
-        readonly onAgentTurnComplete: () => void;
-        readonly draftRequest: () =>
-          | {
-              readonly seq: number;
-              readonly text: string;
-              readonly contextItem?: ContextItem | undefined;
-            }
-          | undefined;
-        readonly consumeDraftRequest: (seq: number) => void;
-      }
-    | undefined
-  >(undefined);
+  const [ideBridge, setIdeBridge] = createSignal<IDECompanionBridge | undefined>(undefined);
 
   let wakeRetries = 0;
   let wakeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -740,8 +725,12 @@ function buildDesktopContext(
       ),
   );
   createChangeEffect(
-    () => coding.isWorking(),
-    (working, prev) => prev && !working && core.ideBridge()?.onAgentTurnComplete(),
+    () => ({ working: coding.isWorking(), key: coding.sessionKey() }),
+    (cur, prev) =>
+      prev?.working &&
+      !cur.working &&
+      prev.key === cur.key &&
+      core.ideBridge()?.onAgentTurnComplete(),
     { defer: true },
   );
 

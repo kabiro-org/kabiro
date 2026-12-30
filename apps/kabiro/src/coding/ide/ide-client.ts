@@ -524,3 +524,67 @@ export function createWorkspaceIDEClient(workspaceID: string) {
 }
 
 export type WorkspaceIDEClient = ReturnType<typeof createWorkspaceIDEClient>;
+
+export type LandingTarget = {
+  readonly path: string;
+  readonly openDiff: boolean;
+  readonly previewOpen: boolean;
+};
+
+export const DEFAULT_COMPANION_WIDTH = 380;
+
+export const clampCompanionWidth = (raw: unknown): number =>
+  typeof raw === "number" && Number.isFinite(raw)
+    ? Math.min(620, Math.max(320, Math.round(raw)))
+    : DEFAULT_COMPANION_WIDTH;
+
+export const isDeletedGitStatus = (status: string): boolean => {
+  const s = status.trim();
+  return s === "D" || status[0] === "D" || status[1] === "D";
+};
+
+export function selectLandingTarget(
+  files: readonly string[],
+  gitFiles?: readonly WorkspaceGitFile[],
+): LandingTarget | undefined {
+  const firstChanged = (gitFiles ?? []).find(
+    (f) => normalizePath(f.path) !== "" && !isDeletedGitStatus(f.status),
+  );
+  if (firstChanged) {
+    return {
+      path: normalizePath(firstChanged.path),
+      openDiff: firstChanged.status !== "??",
+      previewOpen: false,
+    };
+  }
+  const root = files.filter((f) => !f.includes("/"));
+  const readme = root.find((f) => /^readme\.md$/i.test(f));
+  if (readme) return { path: readme, openDiff: false, previewOpen: true };
+  const fallback = root.find((f) => f === "package.json") ?? root[0] ?? files[0];
+  return fallback ? { path: fallback, openDiff: false, previewOpen: false } : undefined;
+}
+
+export function formatDiagnosticsFixPrompt(
+  diagnostics: ReadonlyArray<{
+    readonly path: string;
+    readonly line: number;
+    readonly column: number;
+    readonly severity: string;
+    readonly message: string;
+  }>,
+): string {
+  const errors = diagnostics.filter((d) => d.severity === "error");
+  const pool = errors.length ? errors : diagnostics;
+  const list = pool.slice(0, 10);
+  if (!list.length) return "";
+  const kind = errors.length ? "errors" : "problems";
+  const lines = list.map((d) => {
+    const msg = d.message.replace(/\s+/g, " ").trim().slice(0, 180);
+    return `- \`${d.path}:${d.line}:${d.column}\` (${d.severity}): ${msg}`;
+  });
+  const header =
+    pool.length > list.length
+      ? `Fix these workspace ${kind} (showing ${list.length} of ${pool.length}):`
+      : `Fix these workspace ${kind}:`;
+  return `${header}\n${lines.join("\n")}`.slice(0, 2_000);
+}

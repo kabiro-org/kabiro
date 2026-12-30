@@ -30,11 +30,14 @@ import {
   type OpenEditorTab,
 } from "../ide/ide-chrome";
 import {
+  baseName,
   computeGitGutterHunks,
   createWorkspaceIDEClient,
   fileReloadDisposition,
   isCompanionRepoPath,
+  isDeletedGitStatus,
   normalizePath,
+  selectLandingTarget,
   type SourceChange,
   type SourceEntry,
   type WorkspaceRuntimeContext,
@@ -75,6 +78,7 @@ export type IDECompanionBridge = {
   readonly activeFile: () => string | undefined;
   readonly workspaceFiles: () => readonly string[];
   readonly openFile: (path: string, line?: number, opts?: { openDiff?: boolean }) => void;
+  readonly flushDirtyFiles: () => Promise<boolean>;
   readonly onAgentTurnComplete: () => void;
   readonly draftRequest: () =>
     | {
@@ -95,6 +99,7 @@ type DeveloperIDEProps = {
   preparationFailure?: string | undefined;
   onRetrySelection?: (() => void) | undefined;
   active: boolean;
+  collapseSidebarOnPreview?: boolean | undefined;
   onDevelopmentPreview: (message: DevelopmentPreviewMessage) => void;
   navigation?: ActivityNavigationRequest | undefined;
   onNavigationOutcome?: ((id: string, error?: string) => void) | undefined;
@@ -244,7 +249,6 @@ function WorkspaceIDESession(
     {};
   const rt = {
     disposed: false,
-    tabsRestored: false,
     seq: 0,
     selection: "",
     lsp: undefined as IDELspManager | undefined,
@@ -252,6 +256,7 @@ function WorkspaceIDESession(
     lastNavID: "",
     lastLogID: "",
   };
+  const [tabsRestored, setTabsRestored] = createSignal(false);
   let editorStageEl: HTMLDivElement | undefined;
 
   const runtimeRead = createAsyncRead<
@@ -455,14 +460,15 @@ function WorkspaceIDESession(
     return f.includes("package-lock.json") ? "npm" : "bun";
   });
   const openPreview = (process: string, label: string) => {
-    if (isReady())
-      props.onDevelopmentPreview({
-        type: "kabiro:open-development-preview",
-        attemptID: c.workspaceID,
-        workspaceID: c.workspaceID,
-        process,
-        label,
-      });
+    if (!isReady()) return;
+    if (props.collapseSidebarOnPreview && prefs.sidebarOpen) patchPrefs({ sidebarOpen: false });
+    props.onDevelopmentPreview({
+      type: "kabiro:open-development-preview",
+      attemptID: c.workspaceID,
+      workspaceID: c.workspaceID,
+      process,
+      label,
+    });
   };
   const updateTab = (id: string, fn: (tab: OpenEditorTab) => OpenEditorTab) =>
     setState((s) => {
@@ -555,7 +561,11 @@ function WorkspaceIDESession(
     } catch {}
   }
 
-  const makeFileTab = (path: string, unloaded = false): OpenEditorTab => ({
+  const makeFileTab = (
+    path: string,
+    unloaded = false,
+    opts?: { autoOpened?: boolean; previewOpen?: boolean },
+  ): OpenEditorTab => ({
     id: path,
     kind: "file",
     path,
@@ -565,6 +575,8 @@ function WorkspaceIDESession(
     loadState: unloaded ? "unloaded" : "loading",
     saving: false,
     conflict: false,
+    ...(opts?.autoOpened ? { autoOpened: true } : {}),
+    ...(opts?.previewOpen ? { previewOpen: true } : {}),
   });
 
   async function restoreInitialTabs(
@@ -595,14 +607,53 @@ function WorkspaceIDESession(
       await fetchFileTab(active);
       return;
     }
-    const root = files.filter((f) => !f.includes("/"));
-    const landing =
-      root.find((f) => /^readme\.md$/i.test(f)) ??
-      root.find((f) => f === "package.json") ??
-      root[0] ??
-      files[0];
+    const landing = selectLandingTarget(files, gitStatus()?.files);
     if (landing && !sig.aborted && !rt.disposed && !props.navigation && !state.tabs.length)
-      await openFile(landing, false);
+      await openFile(landing.path, false, {
+        autoOpened: true,
+        openDiff: landing.openDiff,
+        previewOpen: landing.previewOpen,
+      });
+  }
+
+  const activeContextFile = () => {
+    const tab = activeTab();
+    return tab && !tab.autoOpened ? tab.path : undefined;
+  };
+
+  async function refreshOpenDiffTabs() {
+    for (const tab of state.tabs) {
+      if (tab.kind !== "file" || !tab.diff || tab.diff.readOnly || tab.loadState !== "ready")
+        continue;
+      const doc = getDoc(tab.path);
+      if (!gitModifiedPaths().has(normalizePath(tab.path))) {
+        updateTab(tab.id, clearDiff);
+        continue;
+      }
+      const refreshed = await loadDiff(tab.path, tab.diff.scope ?? "working");
+      if (ownsDoc(tab.path, doc))
+        updateTab(tab.id, (t) => (t.diff && !t.diff.readOnly ? applyDiff(t, refreshed) : t));
+    }
+  }
+
+  async function syncWorkspaceAfterAgentTurn() {
+    for (const tab of state.tabs)
+      if (tab.kind === "file" && !tab.dirty && !tab.binary && tab.loadState === "ready")
+        void reloadFile(tab.path, true);
+    const prevHead = gitStatus()?.head;
+    await gitRead.reload();
+    if (rt.disposed) return;
+    if (gitStatus()?.head !== prevHead) gitHeadCache.clear();
+    await refreshOpenDiffTabs();
+    const onlyAutoOrEmpty =
+      state.tabs.length === 0 ||
+      state.tabs.every((t) => t.kind === "file" && Boolean(t.autoOpened) && !t.dirty);
+    if (!onlyAutoOrEmpty) return;
+    const firstChanged = (gitStatus()?.files ?? []).find(
+      (f) => normalizePath(f.path) !== "" && !isDeletedGitStatus(f.status),
+    );
+    if (firstChanged)
+      await openFile(firstChanged.path, false, { openDiff: firstChanged.status !== "??" });
   }
 
   createChangeEffect(isReady, (ready) => {
@@ -613,18 +664,23 @@ function WorkspaceIDESession(
       s.refreshToken += 1;
     });
     const bridge: IDECompanionBridge = {
-      activeFile: activePath,
+      activeFile: activeContextFile,
       workspaceFiles: allFiles,
       openFile: (path, line, opts) =>
         void openFile(path, false, {
           ...(line !== undefined ? { line } : {}),
           ...(opts?.openDiff ? { openDiff: true } : {}),
         }),
+      flushDirtyFiles: async () => {
+        const dirty = state.tabs.filter(
+          (tab) => tab.kind === "file" && !tab.binary && tab.loadState === "ready" && tab.dirty,
+        );
+        if (!dirty.length) return true;
+        const results = await Promise.all(dirty.map((tab) => saveFile(tab.path, false, false)));
+        return results.every(Boolean);
+      },
       onAgentTurnComplete: () => {
-        scheduleGitRefresh();
-        for (const tab of state.tabs)
-          if (!tab.dirty && !tab.binary && tab.loadState === "ready")
-            void reloadFile(tab.path, true);
+        void syncWorkspaceAfterAgentTurn();
       },
       draftRequest: () => state.agentDraftRequest,
       consumeDraftRequest: (seq) => {
@@ -637,16 +693,22 @@ function WorkspaceIDESession(
     };
   });
 
-  createChangeEffect(filesRead.data, (listed) => {
-    if (!listed) return;
-    void loadPackageScripts(listed.files);
-    const ac = new AbortController();
-    if (!rt.tabsRestored)
-      void restoreInitialTabs(listed.files, listed.truncated, ac.signal).then(() => {
-        if (!ac.signal.aborted && !rt.disposed) rt.tabsRestored = true;
-      });
-    return () => ac.abort();
-  });
+  createChangeEffect(
+    () =>
+      filesRead.data() && (gitRead.data() !== undefined || gitRead.error())
+        ? filesRead.data()
+        : undefined,
+    (listed) => {
+      if (!listed) return;
+      void loadPackageScripts(listed.files);
+      const ac = new AbortController();
+      if (!untrack(tabsRestored))
+        void restoreInitialTabs(listed.files, listed.truncated, ac.signal).then(() => {
+          if (!ac.signal.aborted && !rt.disposed) setTabsRestored(true);
+        });
+      return () => ac.abort();
+    },
+  );
 
   createChangeEffect(
     () => {
@@ -697,32 +759,37 @@ function WorkspaceIDESession(
     },
   );
 
+  createChangeEffect(
+    () => (isReady() ? { ...prefs } : undefined),
+    (p) => {
+      if (!p) return;
+      debounce("persist-prefs", 200, () => writeJSON(PREFS_KEY, p));
+    },
+  );
   const openTabsKey = createMemo(() =>
     state.tabs
-      .filter((t) => t.kind === "file")
+      .filter((t) => t.kind === "file" && !t.autoOpened)
       .map((t) => t.path)
       .join("\0"),
   );
   createChangeEffect(
     () =>
-      isReady()
+      isReady() && tabsRestored()
         ? {
-            ...prefs,
             key: openTabsKey(),
             primaryPath:
-              findTab(state.primaryTabId)?.kind === "file"
+              findTab(state.primaryTabId)?.kind === "file" &&
+              !findTab(state.primaryTabId)?.autoOpened
                 ? findTab(state.primaryTabId)?.path
                 : undefined,
           }
         : undefined,
     (p) => {
-      if (!p || !rt.tabsRestored) return;
-      debounce("persist", 300, () => {
-        const { key, primaryPath, ...rest } = p;
-        writeJSON(PREFS_KEY, rest);
+      if (!p) return;
+      debounce("persist-tabs", 300, () => {
         writeJSON(`${TABS_PREFIX}${c.workspaceID}`, {
-          openTabs: key ? key.split("\0") : [],
-          ...(primaryPath ? { primaryPath } : {}),
+          openTabs: p.key ? p.key.split("\0") : [],
+          ...(p.primaryPath ? { primaryPath: p.primaryPath } : {}),
         });
       });
     },
@@ -1071,6 +1138,31 @@ function WorkspaceIDESession(
     return fetchFileTab(tab.path, opts);
   }
 
+  function syncExistingTabOnOpen(
+    path: string,
+    existing: OpenEditorTab,
+    opts?: { line?: number; openDiff?: boolean; autoOpened?: boolean; previewOpen?: boolean },
+  ) {
+    const clearPreviewForCode = Boolean(
+      opts?.previewOpen !== true &&
+        (opts?.openDiff || opts?.line !== undefined || (existing.autoOpened && !opts?.autoOpened)),
+    );
+    const shouldClearAuto = !opts?.autoOpened && existing.autoOpened;
+    const shouldUpdatePreview =
+      opts?.previewOpen !== undefined || (clearPreviewForCode && existing.previewOpen);
+    if (!shouldClearAuto && !shouldUpdatePreview) return;
+    updateTab(path, (t) => ({
+      ...t,
+      autoOpened: opts?.autoOpened ? t.autoOpened : false,
+      previewOpen:
+        opts?.previewOpen !== undefined
+          ? opts.previewOpen
+          : clearPreviewForCode
+            ? false
+            : t.previewOpen,
+    }));
+  }
+
   async function openFile(
     rawPath: string,
     beside?: boolean,
@@ -1081,6 +1173,8 @@ function WorkspaceIDESession(
       diffScope?: DiffScope;
       deleted?: boolean;
       skipRecord?: boolean;
+      autoOpened?: boolean;
+      previewOpen?: boolean;
     },
   ) {
     const path = normalizePath(rawPath);
@@ -1094,11 +1188,22 @@ function WorkspaceIDESession(
     const existing = findTab(path);
     let pendingLoad: Promise<void> | undefined;
     if (!existing) {
+      let inserted = false;
       setState((s) => {
-        s.tabs.push(makeFileTab(path, false));
+        if (s.tabs.some((t) => t.id === path)) return;
+        inserted = true;
+        s.tabs.push(
+          makeFileTab(path, false, {
+            ...(opts?.autoOpened ? { autoOpened: true } : {}),
+            ...(opts?.previewOpen ? { previewOpen: true } : {}),
+          }),
+        );
       });
-      pendingLoad = fetchFileTab(path, opts);
-    } else if (existing.loadState === "unloaded") pendingLoad = ensureTabLoaded(existing.id, opts);
+      if (inserted) pendingLoad = fetchFileTab(path, opts);
+    } else {
+      syncExistingTabOnOpen(path, existing, opts);
+      if (existing.loadState === "unloaded") pendingLoad = ensureTabLoaded(existing.id, opts);
+    }
     selectTargetPane(path, path, beside, opts?.line, opts?.column, opts?.skipRecord);
     if (pendingLoad) return pendingLoad;
     if (opts?.openDiff) {
@@ -1239,7 +1344,8 @@ function WorkspaceIDESession(
     delete d.pending;
     const isDirty = value !== d.saved;
     const existing = findTab(path);
-    if (existing && existing.dirty !== isDirty) updateTab(path, (t) => ({ ...t, dirty: isDirty }));
+    if (existing && (existing.dirty !== isDirty || existing.autoOpened))
+      updateTab(path, (t) => ({ ...t, dirty: isDirty, autoOpened: false }));
     rt.lsp?.changeDocument(
       path,
       detectLanguage(path, runtimeCtx()?.languageServerExtensions).lspId,
@@ -1346,7 +1452,8 @@ function WorkspaceIDESession(
     if (tab.diff) return updateTab(tabId, clearDiff);
     const doc = getDoc(tab.path);
     const diff = await loadDiff(tab.path);
-    if (ownsDoc(tab.path, doc)) updateTab(tabId, (t) => applyDiff(t, diff));
+    if (ownsDoc(tab.path, doc))
+      updateTab(tabId, (t) => ({ ...applyDiff(t, diff), autoOpened: false, previewOpen: false }));
   }
 
   function renameOpenTabs(path: string, nextPath: string) {
@@ -1455,6 +1562,7 @@ function WorkspaceIDESession(
     ],
     ["mod+shift+f", openSearch, ideNonTerm],
     ["mod+b", toggleSidebar, ideNonTerm],
+    ["ctrl+`", toggleConsole, ideReady],
   ];
   for (const [keys, run, when] of shortcuts) useShortcut(keys, run, { allowInInput: true, when });
 
@@ -1489,12 +1597,33 @@ function WorkspaceIDESession(
           : { insertSpaces: true, tabSize: 2 },
     );
 
+  const addFileToChat = (path: string) => {
+    const clean = normalizePath(path);
+    if (!clean) return;
+    openAgentWithPrompt("", {
+      kind: "file",
+      id: clean,
+      label: baseName(clean),
+      subtitle: clean,
+    });
+  };
+  const toggleTabPreview = (tabId: string) => {
+    const tab = findTab(tabId);
+    if (tab?.kind !== "file") return;
+    updateTab(tabId, (t) => ({ ...t, autoOpened: false, previewOpen: !t.previewOpen }));
+  };
+
   const ideCommands = createMemo(() =>
     buildIDECommands({
       prefs,
       splitOpen: state.splitOpen,
+      hasActiveFile: Boolean(activePath()),
       hasLocalIDE: Boolean(props.onOpenLocalIDE),
       patchPrefs,
+      addActiveFileToChat: () => {
+        const path = activePath();
+        if (path) addFileToChat(path);
+      },
       formatDocument: () => {
         const path = activePath();
         if (!path || isCompanionRepoPath(path)) return;
@@ -1583,6 +1712,8 @@ function WorkspaceIDESession(
         }
       }),
     toggleSplit,
+    toggleSidebar,
+    toggleTabPreview,
     toggleDiff,
     saveFile: (path, force) => saveFile(path, force, true),
     reloadFile: (path) => reloadFile(path, false),
@@ -1599,6 +1730,7 @@ function WorkspaceIDESession(
         meta: { lines },
       });
     },
+    addFileToChat,
     openQuickOpen,
     revealInExplorer: (path) => {
       openSidebar("explorer");
@@ -1733,12 +1865,24 @@ function WorkspaceIDESession(
               <Show when={runtimeCtx()?.writerState === "agent"}>
                 <div
                   role="status"
-                  class="flex flex-none items-center gap-2 border-b border-warning/35 bg-warning-soft/55 px-3 py-1 text-xs text-ink"
+                  class="flex flex-none items-center justify-between gap-2 border-b border-warning/35 bg-warning-soft/55 px-3 py-1 text-xs text-ink"
                 >
-                  <span class="size-2 flex-none rounded-full bg-warning" aria-hidden="true" />
-                  <span>
-                    Agent is actively editing this workspace — editor is temporarily read-only.
+                  <span class="flex min-w-0 items-center gap-2">
+                    <span class="size-2 flex-none rounded-full bg-warning" aria-hidden="true" />
+                    <span class="truncate">{t("workspace.ideAgentEditingBanner")}</span>
                   </span>
+                  <Show when={props.onFocusCompanion}>
+                    {(focusCompanion) => (
+                      <Button
+                        variant="ghost"
+                        size="2xs"
+                        class="h-5 flex-none px-2 text-2xs font-medium text-ink"
+                        onClick={() => focusCompanion()()}
+                      >
+                        {t("workspace.ideAgentFocusChat")}
+                      </Button>
+                    )}
+                  </Show>
                 </div>
               </Show>
               <div

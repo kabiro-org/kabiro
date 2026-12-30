@@ -29,8 +29,16 @@ export const hasOpenDialog = () =>
       'dialog[open]:not([data-exiting="true"]):not([data-ending-style]), [role="dialog"]:not([hidden]):not([data-exiting="true"]):not([data-ending-style])',
     ),
   );
-export const joinClass = (base: string, extra: unknown) =>
-  typeof extra === "string" && extra.trim() ? `${base} ${extra}` : base;
+export const joinClass = (base: string, extra: unknown) => {
+  const resolved = Array.isArray(extra)
+    ? extra
+        .filter((part): part is string => typeof part === "string" && Boolean(part.trim()))
+        .join(" ")
+    : typeof extra === "string"
+      ? extra.trim()
+      : "";
+  return resolved ? `${base} ${resolved}` : base;
+};
 export const mergePartClass = <State>(
   base: string,
   extra: unknown,

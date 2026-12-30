@@ -6,7 +6,7 @@ import { Input } from "../../app/ui/input";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import { createChangeEffect } from "../../shared/change-effect";
 import { IDEIconBtn, IDETinyBtn, useIDE } from "./ide-chrome";
-import type { RuntimeProcess } from "./ide-client";
+import { formatDiagnosticsFixPrompt, type RuntimeProcess } from "./ide-client";
 import { parseAnsiOutput, xtermBackgroundForMode, xtermThemeForMode } from "./ide-theme";
 
 export type ConsoleTab = "problems" | "services" | "terminal";
@@ -515,9 +515,9 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                     </button>
                     <Button
                       variant="icon"
-                      size="xs"
+                      size="2xs"
                       aria-label={`Close ${term().name}`}
-                      class="size-4 min-h-0 rounded-xs text-ink-faint hover:text-ink [&_svg]:size-2.5"
+                      class="rounded-xs text-ink-faint hover:text-ink [&_svg]:size-2.5"
                       onClick={() => void closeTerminal(term().id)}
                     >
                       <Icon name="close" />
@@ -629,18 +629,34 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
         <Show when={activeTab() === "problems"}>
           <div class="flex h-full min-h-0 flex-col">
             <Show when={ide.state.diagnostics.length > 0}>
-              <div class="flex flex-none items-center gap-1 border-b border-line-subtle px-2.5 py-1">
-                {(["all", "error", "warning"] as const).map((k) => (
-                  <IDETinyBtn
-                    active={problemFilter() === k}
-                    class={`px-2 text-2xs capitalize ${problemFilter() === k ? "" : "text-ink-muted"}`}
-                    onClick={() => setProblemFilter(k)}
+              <div class="flex flex-none items-center justify-between gap-2 border-b border-line-subtle px-2.5 py-1">
+                <div class="flex items-center gap-1">
+                  {(["all", "error", "warning"] as const).map((k) => (
+                    <IDETinyBtn
+                      active={problemFilter() === k}
+                      class={`px-2 text-2xs capitalize ${problemFilter() === k ? "" : "text-ink-muted"}`}
+                      onClick={() => setProblemFilter(k)}
+                    >
+                      {k === "all"
+                        ? `All (${ide.state.diagnostics.length})`
+                        : `${k}s (${ide.state.diagnostics.filter((d) => d.severity === k).length})`}
+                    </IDETinyBtn>
+                  ))}
+                </div>
+                <Show when={ide.state.diagnostics.some((d) => d.severity === "error")}>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    class="h-6 min-h-6 gap-1 px-2 text-xs text-river-deep"
+                    onClick={() => {
+                      const prompt = formatDiagnosticsFixPrompt(ide.state.diagnostics);
+                      if (prompt) ide.openAgentWithPrompt(prompt);
+                    }}
                   >
-                    {k === "all"
-                      ? `All (${ide.state.diagnostics.length})`
-                      : `${k}s (${ide.state.diagnostics.filter((d) => d.severity === k).length})`}
-                  </IDETinyBtn>
-                ))}
+                    <Icon name="agent" />
+                    <span>{t("workspace.ideAgentFixAllErrors")}</span>
+                  </Button>
+                </Show>
               </div>
             </Show>
             <div class="min-h-0 flex-1 overflow-y-auto p-1">
@@ -683,7 +699,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                       <Button
                         variant="icon"
                         size="xs"
-                        class="size-6 min-h-0 min-w-0 flex-none rounded-pill text-ink-muted opacity-0 transition-opacity group-hover/diag:opacity-100 focus-visible:opacity-100 hover:text-river-deep"
+                        class="size-6 min-h-0 min-w-0 flex-none rounded-pill text-ink-muted opacity-55 transition-opacity group-hover/diag:opacity-100 focus-visible:opacity-100 hover:text-river-deep"
                         aria-label={t("workspace.ideAgentFixDiagnostic")}
                         data-tip={t("workspace.ideAgentFixDiagnostic")}
                         onClick={() =>

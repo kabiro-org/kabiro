@@ -1,3 +1,4 @@
+import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { ContextItem } from "#domain/conversation";
 import { ChangeAgentActivityGroup } from "../../agents/conversations/conversation-components";
@@ -59,12 +60,79 @@ const formatContextTokens = (tokens: number) =>
 const contextTokenTint = (tokens: number) =>
   tokens >= 120_000 ? "text-warning" : "text-ink-muted";
 
+function CodingEmptyState(props: {
+  available: boolean;
+  hasDirtyFiles: boolean;
+  onApplyStarter: (promptText: string, nextMode?: "build" | "plan") => void;
+}) {
+  return (
+    <div class="my-auto flex flex-col items-center gap-3 px-4 py-8 text-center">
+      <div class="flex flex-col items-center gap-1.5">
+        <p class="m-0 text-sm font-medium text-ink">{t("desktop.codingEmptyIdeTitle")}</p>
+        <p class="m-0 max-w-[260px] text-xs leading-[1.5] text-ink-muted">
+          {props.available ? t("desktop.codingEmptyIdeBody") : t("desktop.openingWorkspace")}
+        </p>
+      </div>
+      <Show when={props.available}>
+        <div class="flex max-w-[290px] flex-wrap items-center justify-center gap-1.5">
+          <Show when={props.hasDirtyFiles}>
+            <Button
+              variant="pill"
+              size="xs"
+              class="h-6 min-h-6 px-2.5 text-2xs font-medium text-ink"
+              onClick={() =>
+                props.onApplyStarter(t("desktop.codingStarterReviewChangesPrompt"), "plan")
+              }
+            >
+              {t("desktop.codingStarterReviewChanges")}
+            </Button>
+          </Show>
+          <Button
+            variant="pill"
+            size="xs"
+            class="h-6 min-h-6 px-2.5 text-2xs font-medium text-ink"
+            onClick={() => props.onApplyStarter(t("desktop.codingStarterExplorePrompt"), "plan")}
+          >
+            {t("desktop.codingStarterExplore")}
+          </Button>
+          <Button
+            variant="pill"
+            size="xs"
+            class="h-6 min-h-6 px-2.5 text-2xs font-medium text-ink"
+            onClick={() => props.onApplyStarter("", "plan")}
+          >
+            {t("desktop.codingStarterPlan")}
+          </Button>
+        </div>
+        <div class="flex max-w-[290px] flex-wrap items-center justify-center gap-x-3 gap-y-1.5 pt-1 text-2xs text-ink-faint">
+          {(
+            [
+              ["@", t("desktop.codingEmptyHintFiles")],
+              [formatShortcut("mod+l"), t("desktop.codingEmptyHintSelection")],
+              ["Shift+Tab", t("desktop.codingEmptyHintMode")],
+              ["/", t("desktop.codingEmptyHintCommands")],
+            ] as const
+          ).map(([kbd, label]) => (
+            <span class="inline-flex items-center gap-1">
+              <kbd class="rounded-xs border border-line-subtle bg-subpane px-1 py-px font-mono text-[10px] leading-none text-ink-muted">
+                {kbd}
+              </kbd>
+              <span>{label}</span>
+            </span>
+          ))}
+        </div>
+      </Show>
+    </div>
+  );
+}
+
 export function CodingThreadView(props: {
   coding: ReturnType<typeof createPersonalCodingController>;
   projectID: string | undefined;
   activeFile?: string | undefined;
   workspaceFiles?: readonly string[] | undefined;
   extraMentionItems?: readonly ContextItem[] | undefined;
+  autoFocus?: boolean | undefined;
   draftRequest?:
     | {
         readonly seq: number;
@@ -73,11 +141,14 @@ export function CodingThreadView(props: {
       }
     | undefined;
   onConsumeDraftRequest?: ((seq: number) => void) | undefined;
+  onBeforeSendPrompt?: (() => Promise<boolean> | undefined) | undefined;
   onOpenFile?: ((path: string, line?: number, opts?: { openDiff?: boolean }) => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
   onAgentTurnComplete?: (() => void) | undefined;
 }) {
   const [textareaEl, setTextareaEl] = createSignal<HTMLTextAreaElement | undefined>();
+  const [autoFocusedKey, setAutoFocusedKey] = createSignal("");
+  const [flushing, setFlushing] = createSignal(false);
   const [dismissedActiveFile, setDismissedActiveFile] = createSignal<string | undefined>(() => {
     props.activeFile;
     return undefined;
@@ -88,6 +159,22 @@ export function CodingThreadView(props: {
     props.coding.sessionKey();
     return [];
   });
+
+  createChangeEffect(
+    () =>
+      props.autoFocus && props.coding.isAvailable()
+        ? ([props.coding.sessionKey(), textareaEl()] as const)
+        : undefined,
+    (entry) => {
+      if (!entry) return;
+      const [key, el] = entry;
+      if (!el?.isConnected || el.disabled || autoFocusedKey() === key) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      setAutoFocusedKey(key);
+      el.focus({ preventScroll: true });
+    },
+  );
 
   createChangeEffect(
     () => [props.draftRequest, textareaEl()] as const,
@@ -172,9 +259,11 @@ export function CodingThreadView(props: {
   };
 
   function submitText(text: string) {
-    if (!text || !props.coding.isAvailable()) return;
+    if (!text || !props.coding.isAvailable() || flushing()) return;
     const startSessionKey = props.coding.sessionKey();
     const delivery = props.coding.isWorking() ? "steer" : undefined;
+    const mode = props.coding.mode();
+    const reasoning = props.coding.reasoning();
     const contextItems = composerContextEntries().map((e) => e.item);
     const prevPinned = pinnedContext();
     const prevImages = pastedImages();
@@ -182,26 +271,54 @@ export function CodingThreadView(props: {
       dataUrl,
       ...(name ? { name } : {}),
     }));
+    const restore = () => {
+      if (props.coding.sessionKey() !== startSessionKey || (props.coding.draft() ?? "").trim())
+        return;
+      props.coding.setDraft(text);
+      setPinnedContext(prevPinned);
+      setPastedImages(prevImages);
+    };
     props.coding.setDraft("");
     setPinnedContext([]);
     setPastedImages([]);
-    void props.coding.sendPrompt(
-      {
-        text,
-        mode: props.coding.mode(),
-        reasoning: props.coding.reasoning(),
-        ...(contextItems.length ? { contextItems } : {}),
-        ...(images.length ? { images } : {}),
-        ...(delivery ? { delivery } : {}),
-      },
-      () => {
-        if (props.coding.sessionKey() !== startSessionKey || (props.coding.draft() ?? "").trim())
-          return;
-        props.coding.setDraft(text);
-        setPinnedContext(prevPinned);
-        setPastedImages(prevImages);
-      },
-    );
+    setFlushing(true);
+    void (async () => {
+      let flushed = true;
+      try {
+        const res = await props.onBeforeSendPrompt?.();
+        if (res === false) flushed = false;
+      } catch {
+        flushed = false;
+      } finally {
+        setFlushing(false);
+      }
+      if (!flushed || props.coding.sessionKey() !== startSessionKey) {
+        restore();
+        return;
+      }
+      const sent = await props.coding.sendPrompt(
+        {
+          text,
+          mode,
+          reasoning,
+          ...(contextItems.length ? { contextItems } : {}),
+          ...(images.length ? { images } : {}),
+          ...(delivery ? { delivery } : {}),
+        },
+        restore,
+      );
+      if (!sent) restore();
+    })();
+  }
+
+  function applyStarterPrompt(promptText: string, nextMode?: "build" | "plan") {
+    if (nextMode && props.coding.mode() !== nextMode) props.coding.setMode(nextMode);
+    const el = textareaEl();
+    if (promptText) {
+      props.coding.setDraft(promptText);
+      if (el?.isConnected) setTextareaValue(el, promptText, { moveCaretToEnd: true });
+    }
+    if (el?.isConnected && !el.disabled) el.focus({ preventScroll: true });
   }
 
   return (
@@ -240,14 +357,11 @@ export function CodingThreadView(props: {
         <Show
           when={messages().length > 0 || view()?.pendingForm}
           fallback={
-            <div class="my-auto flex flex-col items-center gap-2 px-4 py-8 text-center">
-              <p class="m-0 text-sm font-medium text-ink">{t("desktop.codingEmptyIdeTitle")}</p>
-              <p class="m-0 max-w-[260px] text-xs leading-[1.5] text-ink-muted">
-                {props.coding.isAvailable()
-                  ? t("desktop.codingEmptyIdeBody")
-                  : t("desktop.openingWorkspace")}
-              </p>
-            </div>
+            <CodingEmptyState
+              available={props.coding.isAvailable()}
+              hasDirtyFiles={(view()?.dirtyFiles.length ?? 0) > 0}
+              onApplyStarter={applyStarterPrompt}
+            />
           }
         >
           <For each={threadItems()} keyed={(item) => item.id}>
@@ -256,7 +370,7 @@ export function CodingThreadView(props: {
                 <Match when={item().kind === "reasoning" ? item() : undefined}>
                   {(r) => (
                     <Collapsible class="my-0.5 rounded-sm border border-line-subtle/60 bg-subpane px-2.5 py-1 text-xs">
-                      <CollapsibleTrigger class="flex w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left font-medium text-ink-muted hover:text-ink [&_svg]:size-3">
+                      <CollapsibleTrigger class="flex h-5 min-h-0 w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left font-medium text-ink-muted hover:text-ink [&_svg]:size-3">
                         <Icon name="agent" />
                         <span>{t("workspace.ideAgentThinking")}</span>
                       </CollapsibleTrigger>
@@ -426,7 +540,7 @@ export function CodingThreadView(props: {
         }
         draft={props.coding.draft() ?? ""}
         onDraftChange={props.coding.setDraft}
-        disabled={!props.coding.isAvailable()}
+        disabled={!props.coding.isAvailable() || flushing()}
         busy={props.coding.isWorking()}
         busyMode="steer"
         contextItems={composerContextEntries()}

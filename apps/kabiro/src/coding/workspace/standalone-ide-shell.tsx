@@ -1,5 +1,5 @@
 import { formatShortcut, useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createMemo, createSignal, Loading, Show } from "solid-js";
+import { createMemo, createSignal, Loading, onCleanup, Show } from "solid-js";
 import {
   CompanionSwitcherTrigger,
   StandaloneConversationPane,
@@ -9,6 +9,7 @@ import { CompanionCollapsedPill, ThreadSwitcher } from "../../app/desktop/thread
 import { t } from "../../app/i18n/client";
 import { standalonePreviewURL } from "../../app/navigation/params";
 import { createAsyncRead } from "../../app/realtime/reads";
+import { hasOpenDialog } from "../../app/ui/client";
 import { definePanel } from "../../app/ui/feedback";
 import { Icon, IconBox } from "../../app/ui/icon";
 import { resolvedTheme, setThemePreference } from "../../app/ui/theme";
@@ -27,6 +28,8 @@ import {
   type IDEChromeState,
   IDEIconBtn,
 } from "../ide/ide-chrome";
+import { clampCompanionWidth, DEFAULT_COMPANION_WIDTH } from "../ide/ide-client";
+import { COMPANION_WIDTH_KEY, ResizeHandle, readJSON, writeJSON } from "../ide/ide-workspace-ui";
 import {
   closedPreviewPort,
   formatPreviewElementPrompt,
@@ -71,12 +74,47 @@ export function StandaloneIDEShell(props: {
   >();
   const [localIDEOpen, setLocalIDEOpen] = createSignal(false);
   const [companionOpen, setCompanionOpen] = createSignal(true);
+  const [companionWidth, setCompanionWidth] = createSignal(
+    clampCompanionWidth(readJSON<{ width?: number }>(COMPANION_WIDTH_KEY, {}).width),
+  );
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [bridge, setBridge] = createSignal<IDECompanionBridge | undefined>();
   const [target, setTarget] = createSignal<ThreadTarget>({ kind: "coding" });
   const [convTitle, setConvTitle] = createSignal<string | undefined>();
   let appliedInitialKey: string | undefined;
   let nextPreviewDraftSeq = 0;
+  let dragCleanup: (() => void) | undefined;
+  let companionEl: HTMLElement | undefined;
+  const updateCompanionWidth = (raw: number, persist = true) => {
+    const next = clampCompanionWidth(raw);
+    setCompanionWidth(next);
+    if (persist) writeJSON(COMPANION_WIDTH_KEY, { width: next });
+  };
+  const beginCompanionResize = (e: PointerEvent) => {
+    e.preventDefault();
+    dragCleanup?.();
+    const startX = e.clientX;
+    const startWidth = companionEl?.getBoundingClientRect().width ?? companionWidth();
+    let latest = clampCompanionWidth(startWidth);
+    document.body.classList.add("select-none");
+    const onMove = (ev: PointerEvent) => {
+      latest = clampCompanionWidth(startWidth + (ev.clientX - startX));
+      setCompanionWidth(latest);
+    };
+    const stop = () => {
+      document.body.classList.remove("select-none");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+      if (dragCleanup === stop) dragCleanup = undefined;
+      writeJSON(COMPANION_WIDTH_KEY, { width: latest });
+    };
+    dragCleanup = stop;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+  };
+  onCleanup(() => dragCleanup?.());
 
   const inbox = createInboxClient();
   const needsYou = () => (inbox.view()?.items ?? []).filter((i) => i.needsAction);
@@ -168,14 +206,16 @@ export function StandaloneIDEShell(props: {
   );
 
   createChangeEffect(
-    () => coding.isWorking(),
-    (w, prev) => prev && !w && bridge()?.onAgentTurnComplete(),
+    () => ({ working: coding.isWorking(), key: coding.sessionKey() }),
+    (cur, prev) =>
+      prev?.working && !cur.working && prev.key === cur.key && bridge()?.onAgentTurnComplete(),
     { defer: true },
   );
   useShortcut("mod+j", () => setCompanionOpen((v) => !v), {
     allowInInput: true,
     when: () =>
       !localIDEOpen() &&
+      !hasOpenDialog() &&
       !(document.activeElement instanceof HTMLElement && document.activeElement.closest(".xterm")),
   });
   createChangeEffect(
@@ -224,10 +264,12 @@ export function StandaloneIDEShell(props: {
     <main class="flex h-dvh w-screen flex-row gap-[var(--desktop-gutter)] overflow-hidden bg-paper-cool p-[var(--desktop-gutter)] text-ink">
       <Show when={props.allowed && companionOpen()}>
         <aside
+          ref={companionEl}
           data-companion-mode={
             target().kind === "coding" ? "coding" : workspaceTicketID() ? "build" : "plan"
           }
-          class="stage-pane-chat glass-window flex h-full w-[min(380px,36vw)] min-w-[320px] flex-none flex-col overflow-hidden bg-panel"
+          class="stage-pane-chat glass-window flex h-full min-w-[320px] flex-none flex-col overflow-hidden bg-panel"
+          style={{ width: `min(${companionWidth()}px, 48vw)` }}
         >
           <WindowChromeBar
             start={
@@ -340,6 +382,9 @@ export function StandaloneIDEShell(props: {
               <StandaloneConversationPane
                 projectID={props.projectID}
                 target={target() as StandaloneConversationTarget}
+                draftRequest={bridge()?.draftRequest()}
+                onConsumeDraftRequest={(seq) => bridge()?.consumeDraftRequest(seq)}
+                onBeforeSendPrompt={() => bridge()?.flushDirtyFiles()}
                 onSessionCreated={(sessionID) => setTarget({ kind: "orchestrator", sessionID })}
                 onSessionsChanged={() => void sessionsQuery.reload()}
                 onTitleChange={setConvTitle}
@@ -359,11 +404,13 @@ export function StandaloneIDEShell(props: {
               projectID={props.projectID}
               activeFile={bridge()?.activeFile()}
               workspaceFiles={bridge()?.workspaceFiles()}
+              autoFocus={!props.initialFile}
               draftRequest={previewDraftRequest() ?? bridge()?.draftRequest()}
               onConsumeDraftRequest={(seq) => {
                 if (previewDraftRequest()?.seq === seq) setPreviewDraftRequest(undefined);
                 else bridge()?.consumeDraftRequest(seq);
               }}
+              onBeforeSendPrompt={() => bridge()?.flushDirtyFiles()}
               onOpenFile={
                 bridge() ? (path, line, opts) => bridge()?.openFile(path, line, opts) : undefined
               }
@@ -372,6 +419,16 @@ export function StandaloneIDEShell(props: {
             />
           </Show>
         </aside>
+        <div class="-mx-[var(--desktop-gutter)] flex w-[var(--desktop-gutter)] flex-none items-stretch justify-center">
+          <ResizeHandle
+            orientation="vertical"
+            label={t("workspace.ideResizeChat")}
+            class="w-full after:bg-line-strong/35"
+            onPointerDown={beginCompanionResize}
+            onDblClick={() => updateCompanionWidth(DEFAULT_COMPANION_WIDTH)}
+            onStep={(d) => updateCompanionWidth(companionWidth() + d * 24)}
+          />
+        </div>
       </Show>
 
       <section class="workspace-window flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -433,6 +490,7 @@ export function StandaloneIDEShell(props: {
             preparationFailure={prepFailure()}
             onRetrySelection={ensureWorkspace}
             active={true}
+            collapseSidebarOnPreview={true}
             navigation={nav()}
             onNavigationOutcome={(id) => nav()?.id === id && setNav(undefined)}
             focusServiceLogs={focusLogs()}

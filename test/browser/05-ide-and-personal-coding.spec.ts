@@ -100,18 +100,29 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
 
   const idePane = page.getByRole("region", { name: "IDE" });
   await expect(idePane.locator('[data-kabiro-ide="native"]')).toBeVisible();
-  // ADE opens Agent-First (Companion visible, File Explorer collapsed by default -> Toggle sidebar opens Explorer)
-  await expect(page.locator('[data-companion-mode="coding"]')).toBeVisible();
+  // ADE opens Agent-First: Companion visible, File Explorer collapsed by default,
+  // auto-opened README.md renders in Markdown Preview without polluting passive chat context.
+  const codingPanel = page.locator('[data-companion-mode="coding"]');
+  await expect(codingPanel).toBeVisible();
+  await expect(idePane.locator('[data-ide-path="README.md"]')).toBeHidden();
+  await expect(idePane.getByRole("button", { name: "Source", exact: true })).toBeVisible();
+  await expect(idePane.getByText("Live Native IDE workspace repository.").first()).toBeVisible();
+  await expect(codingPanel.getByText("README.md", { exact: true })).toHaveCount(0);
   // Collapsing Companion in ADE via Cmd+J shows CompanionCollapsedPill; clicking restores Companion
   await page.keyboard.press("ControlOrMeta+j");
-  await expect(page.locator('[data-companion-mode="coding"]')).toBeHidden();
+  await expect(codingPanel).toBeHidden();
   const reopenPill = idePane.getByRole("button", { name: /Kabiro Assistant/i });
   await expect(reopenPill).toBeVisible();
   await reopenPill.click();
-  await expect(page.locator('[data-companion-mode="coding"]')).toBeVisible();
-  // File tree sidebar opens by default so developers see workspace files immediately.
+  await expect(codingPanel).toBeVisible();
+  // Toggle Sidebar opens the File Explorer on demand.
+  await idePane.getByRole("button", { name: "Toggle Sidebar", exact: true }).click();
   await expect(idePane.locator('[data-ide-path="README.md"]')).toBeVisible();
   await expect(idePane.locator('[data-ide-path="package.json"]')).toBeVisible();
+  // Explorer context menu pins a file directly into the Coding Chat composer.
+  await idePane.locator('[data-ide-path="package.json"]').click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Add to Coding Chat", exact: true }).click();
+  await expect(codingPanel.getByText("package.json", { exact: true })).toBeVisible();
   await expect.poll(() => processConnections).toBeGreaterThanOrEqual(2);
 
   // Verify Outline & tab-bar "Ask AI" clutter are gone and tab bar never vertically scrolls.
@@ -122,9 +133,10 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
     .evaluate((el) => getComputedStyle(el).overflowY);
   expect(tabListOverflowY).toBe("hidden");
 
-  // Open README.md in real Monaco editor and verify its live file contents.
+  // Explicitly clicking README.md in Explorer enters Monaco source editing and binds passive file context.
   await idePane.locator('[data-ide-path="README.md"]').click();
   await expect(idePane.getByText("Live Native IDE workspace repository.").first()).toBeVisible();
+  await expect(codingPanel.getByText("README.md", { exact: true })).toBeVisible();
 
   // Edit and save README.md via Monaco keyboard input -> persisted to disk via /api/workspaces/:id/source/write.
   const editor = idePane.locator(".monaco-editor .view-lines").first();
@@ -147,7 +159,6 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   // Verify Cmd+L pins a structured file:line context chip instead of dumping raw code into the composer.
   await idePane.locator(".monaco-editor .view-lines").first().click();
   await page.keyboard.press("ControlOrMeta+l");
-  const codingPanel = page.locator('[data-companion-mode="coding"]');
   await expect(codingPanel.getByText(/^app\.ts:\d+/)).toBeVisible();
   await expect(codingPanel.locator('textarea[name="message"]')).toHaveValue("");
   // Both panes bind the same workspace-owned document, not a second text cache.
@@ -189,9 +200,9 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
     "true",
   );
 
-  // Verify Terminal opens cleanly via first-party same-origin WebSocket stream (full width, no side rail)
+  // Verify Terminal opens cleanly via global Ctrl+` shortcut (full width, no side rail)
   // and "Ask Agent about terminal output" forwards terminal output cleanly to the Coding composer.
-  await idePane.getByRole("button", { name: "Toggle Console", exact: true }).click();
+  await page.keyboard.press("Control+`");
   await expect(idePane.locator('[data-connection-state="connected"]')).toBeVisible();
   await expect(idePane.locator(".xterm").first()).toBeVisible();
   await idePane.locator(".xterm").first().click();
@@ -361,6 +372,17 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   await page.goto(popoutHref as string, { waitUntil: "domcontentloaded" });
   await expect(page.locator('[data-kabiro-ide="native"]')).toBeVisible();
   await expect(page.getByRole("link", { name: "Back to Kabiro", exact: true })).toBeVisible();
+  // Standalone ADE chat panel is keyboard-resizable and opening Live Preview auto-collapses the sidebar.
+  const chatResize = page.getByRole("separator", { name: "Resize chat panel", exact: true });
+  await expect(chatResize).toBeVisible();
+  const chatPane = page.locator("aside.stage-pane-chat");
+  const initialChatWidth = await chatPane.evaluate((el) => el.getBoundingClientRect().width);
+  await chatResize.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect
+    .poll(() => chatPane.evaluate((el) => el.getBoundingClientRect().width))
+    .toBeGreaterThan(initialChatWidth);
+  await expect(page.locator('[data-ide-path="README.md"]')).toBeVisible();
   await page.getByRole("button", { name: "Live preview", exact: true }).click();
   for (const theme of ["light", "dark"] as const) {
     await page.evaluate((value) => {
@@ -379,6 +401,7 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   await page.getByRole("menuitem", { name: "Port 5174", exact: true }).click();
   const splitPreview = page.getByRole("region", { name: "Preview", exact: true });
   await expect(splitPreview).toBeVisible();
+  await expect(page.locator('[data-ide-path="README.md"]')).toBeHidden();
   await expect(splitPreview.locator("iframe")).toHaveAttribute("src", /app-port-5174/);
   const popupWait = page.waitForEvent("popup");
   await splitPreview.getByRole("link", { name: "Open Preview in new tab", exact: true }).click();

@@ -1,8 +1,9 @@
+import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { Show } from "solid-js";
-import { readStorageJSON, writeStorageJSON } from "../../shared/browser-storage";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
+import { readStorageJSON, writeStorageJSON } from "../../shared/browser-storage";
 import {
   type DiffScope,
   type IDEPrefs,
@@ -18,10 +19,11 @@ export type DiffPayload = {
   readonly modified?: string;
   readonly readOnly: boolean;
   readonly label: string;
+  readonly scope?: DiffScope | undefined;
 };
 
 export const DEFAULT_PREFS: IDEPrefs = {
-  sidebarOpen: true,
+  sidebarOpen: false,
   sidebarWidth: 264,
   consoleHeight: 230,
   wordWrap: false,
@@ -33,6 +35,7 @@ export const DEFAULT_PREFS: IDEPrefs = {
 };
 export const PREFS_KEY = "kabiro:ide-prefs:v1";
 export const TABS_PREFIX = "kabiro:ide-tabs:";
+export const COMPANION_WIDTH_KEY = "kabiro:ide-companion-width:v1";
 
 export const readJSON = <T,>(key: string, fallback: T): T =>
   readStorageJSON<T>(key, (raw) => (raw && typeof raw === "object" ? (raw as T) : undefined)) ??
@@ -92,18 +95,25 @@ export async function resolveDiffPayload(
       modified: "",
       readOnly: true,
       label: "Deleted",
+      scope,
     };
   if (scope === "staged" || scope === "base") {
     const [original, modified] = await Promise.all([
       show(originalRef),
       show(scope === "staged" ? ":0:" : "HEAD"),
     ]);
-    return { original, modified, readOnly: true, label: scope === "staged" ? "Staged" : "Branch" };
+    return {
+      original,
+      modified,
+      readOnly: true,
+      label: scope === "staged" ? "Staged" : "Branch",
+      scope,
+    };
   }
   if (scope === "unstaged") {
-    return { original: await originalContent(), readOnly: false, label: "Diff" };
+    return { original: await originalContent(), readOnly: false, label: "Diff", scope };
   }
-  return { original: await show("HEAD"), readOnly: false, label: "Diff" };
+  return { original: await show("HEAD"), readOnly: false, label: "Diff", scope };
 }
 
 export const applyDiff = (tab: OpenEditorTab, d: DiffPayload): OpenEditorTab => ({
@@ -119,8 +129,10 @@ export const clearDiff = (tab: OpenEditorTab): OpenEditorTab => ({
 export function buildIDECommands(opts: {
   prefs: IDEPrefs;
   splitOpen: boolean;
+  hasActiveFile: boolean;
   hasLocalIDE: boolean;
   patchPrefs: (patch: Partial<IDEPrefs>) => void;
+  addActiveFileToChat: () => void;
   formatDocument: () => void;
   openWorkspaceSymbols: () => void;
   cycleIndent: () => void;
@@ -133,7 +145,19 @@ export function buildIDECommands(opts: {
   openLocalIDE?: (() => void) | undefined;
 }): IDECommandAction[] {
   const { prefs, patchPrefs } = opts;
-  const rows: Array<readonly [string, string, string, IconName, () => void]> = [
+  const rows: Array<readonly [string, string, string, IconName, () => void, string?]> = [
+    ...(opts.hasActiveFile
+      ? [
+          [
+            "add-file-to-chat",
+            "Agent",
+            t("workspace.ideAgentAddFileToChat"),
+            "agent",
+            opts.addActiveFileToChat,
+            formatShortcut("mod+l"),
+          ] as const,
+        ]
+      : []),
     ["format", "Editor", t("workspace.ideFormatDocument"), "code", opts.formatDocument],
     [
       "workspace-symbols",
@@ -141,6 +165,7 @@ export function buildIDECommands(opts: {
       t("workspace.ideGoToWorkspaceSymbolPlaceholder"),
       "search",
       opts.openWorkspaceSymbols,
+      formatShortcut("mod+t"),
     ],
     [
       "toggle-format-on-save",
@@ -198,6 +223,7 @@ export function buildIDECommands(opts: {
       t("workspace.ideToggleConsole"),
       "terminal",
       opts.toggleConsole,
+      formatShortcut("ctrl+`"),
     ],
     ["git-fetch", "Git", "Fetch from origin", "git-branch", opts.gitFetch],
     ["reload-file", "File", "Reload active file from disk", "refresh", opts.reloadActiveFile],
@@ -214,11 +240,12 @@ export function buildIDECommands(opts: {
         ]
       : []),
   ];
-  return rows.map(([id, category, label, icon, run]) => ({
+  return rows.map(([id, category, label, icon, run, shortcut]) => ({
     id,
     category,
     label,
     icon,
+    ...(shortcut ? { shortcut } : {}),
     run,
   }));
 }
@@ -228,6 +255,7 @@ export function ResizeHandle(props: {
   label: string;
   hidden?: boolean | undefined;
   tinted?: boolean | undefined;
+  class?: string | undefined;
   onPointerDown: (e: PointerEvent) => void;
   onDblClick: () => void;
   onStep?: ((delta: -1 | 1) => void) | undefined;
@@ -241,8 +269,8 @@ export function ResizeHandle(props: {
       aria-label={props.label}
       class={
         isVert()
-          ? `relative m-0 grid h-auto w-1.5 flex-none cursor-col-resize place-items-center border-0 outline-none after:h-9 after:w-0.5 after:rounded-pill after:transition-[background-color,height] hover:after:h-14 focus-visible:after:h-14 focus-visible:after:bg-river-deep [&[hidden]]:hidden ${props.tinted ? "bg-line-subtle/40 after:bg-line-strong/50 hover:after:bg-river-deep" : "bg-transparent after:bg-transparent hover:after:bg-river-deep/70"}`
-          : "relative m-0 grid h-1.5 w-full flex-none cursor-row-resize place-items-center border-0 bg-transparent outline-none after:h-0.5 after:w-10 after:rounded-pill after:bg-transparent after:transition-[background-color,width] hover:after:w-16 hover:after:bg-river-deep/70 focus-visible:after:w-16 focus-visible:after:bg-river-deep [&[hidden]]:hidden"
+          ? `relative m-0 grid h-auto w-1.5 flex-none touch-none cursor-col-resize place-items-center border-0 outline-none after:h-9 after:w-0.5 after:rounded-pill after:transition-[background-color,height] hover:after:h-14 focus-visible:after:h-14 focus-visible:after:bg-river-deep [&[hidden]]:hidden ${props.tinted ? "bg-line-subtle/40 after:bg-line-strong/50 hover:after:bg-river-deep" : "bg-transparent after:bg-transparent hover:after:bg-river-deep/70"} ${props.class ?? ""}`
+          : `relative m-0 grid h-1.5 w-full flex-none touch-none cursor-row-resize place-items-center border-0 bg-transparent outline-none after:h-0.5 after:w-10 after:rounded-pill after:bg-transparent after:transition-[background-color,width] hover:after:w-16 hover:after:bg-river-deep/70 focus-visible:after:w-16 focus-visible:after:bg-river-deep [&[hidden]]:hidden ${props.class ?? ""}`
       }
       onPointerDown={(e) => props.onPointerDown(e)}
       onDblClick={() => props.onDblClick()}

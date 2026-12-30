@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import type * as MonacoNS from "monaco-editor";
 import { createRoot, createStore, flush } from "solid-js";
 import { previewSearchSchema, standalonePreviewURL } from "../../app/navigation/params";
+import { joinClass } from "../../app/ui/client";
 import {
   isThemePreference,
   readStoredThemePreference,
@@ -20,13 +21,18 @@ import {
 import { forgejoSsoURL, sourceReviewURL } from "../../shared/source-review";
 import {
   applyProcessEvent,
+  clampCompanionWidth,
   computeGitGutterHunks,
+  DEFAULT_COMPANION_WIDTH,
   fileReloadDisposition,
+  formatDiagnosticsFixPrompt,
   fuzzyMatchFiles,
-  joinPath,
   isCompanionRepoPath,
+  isDeletedGitStatus,
+  joinPath,
   normalizePath,
   parentDir,
+  selectLandingTarget,
 } from "../ide/ide-client";
 import { detectLanguage, imageMimeType, isMarkdownPath, isSvgPath } from "../ide/ide-languages";
 import {
@@ -424,6 +430,7 @@ describe("IDE tab document lifetime", () => {
         modified: "",
         readOnly: true,
         label: "Deleted",
+        scope,
       });
       expect(refs).toEqual([
         scope === "base" ? "merge-base" : scope === "unstaged" ? ":0:" : "HEAD",
@@ -1012,6 +1019,102 @@ describe("Native Solid 2 IDE languages, search, processes, ANSI logs, and themes
   ] as const)("detectLanguage(%s) -> %s / lsp=%s", (path, monacoId, lspId) => {
     const lang = detectLanguage(path);
     expect([lang.monacoId, lang.lspId]).toEqual([monacoId, lspId]);
+  });
+
+  test.each([
+    [
+      "modified git file opens diff-first",
+      ["README.md", "src/app.ts"],
+      [{ path: "src/app.ts", status: " M" }],
+      { path: "src/app.ts", openDiff: true, previewOpen: false },
+    ],
+    [
+      "untracked git file opens directly without diff",
+      ["README.md", "src/new.ts"],
+      [{ path: "src/new.ts", status: "??" }],
+      { path: "src/new.ts", openDiff: false, previewOpen: false },
+    ],
+    [
+      "deleted-only git status falls back to README preview",
+      ["README.md", "package.json"],
+      [{ path: "old.ts", status: " D" }],
+      { path: "README.md", openDiff: false, previewOpen: true },
+    ],
+    [
+      "clean repo with README opens in Markdown preview",
+      ["src/app.ts", "README.md", "package.json"],
+      [],
+      { path: "README.md", openDiff: false, previewOpen: true },
+    ],
+    [
+      "clean repo without README falls back to package.json",
+      ["src/app.ts", "package.json"],
+      [],
+      { path: "package.json", openDiff: false, previewOpen: false },
+    ],
+    [
+      "nested-only repo falls back to first file",
+      ["src/app.ts"],
+      [],
+      { path: "src/app.ts", openDiff: false, previewOpen: false },
+    ],
+    ["empty repo returns undefined", [], [], undefined],
+  ] as const)("selectLandingTarget: %s", (_label, files, gitFiles, expected) => {
+    expect(selectLandingTarget(files, gitFiles)).toEqual(expected);
+  });
+
+  test.each([
+    [undefined, DEFAULT_COMPANION_WIDTH],
+    [Number.NaN, DEFAULT_COMPANION_WIDTH],
+    [120, 320],
+    [420.4, 420],
+    [900, 620],
+  ] as const)("clampCompanionWidth(%s) -> %s", (input, expected) => {
+    expect(clampCompanionWidth(input)).toBe(expected);
+  });
+
+  test.each([
+    [" D", true],
+    ["D ", true],
+    ["D", true],
+    [" M", false],
+    ["??", false],
+  ] as const)("isDeletedGitStatus(%s) -> %s", (status, expected) => {
+    expect(isDeletedGitStatus(status)).toBe(expected);
+  });
+
+  test("formatDiagnosticsFixPrompt prioritizes errors, normalizes lines, and caps count/length", () => {
+    expect(formatDiagnosticsFixPrompt([])).toBe("");
+    const mixed = [
+      { path: "src/a.ts", line: 3, column: 2, severity: "warning", message: "Unused var" },
+      { path: "src/b.ts", line: 9, column: 5, severity: "error", message: "Type\n  mismatch" },
+    ];
+    const prompt = formatDiagnosticsFixPrompt(mixed);
+    expect(prompt).toContain("src/b.ts:9:5");
+    expect(prompt).toContain("Type mismatch");
+    expect(prompt).not.toContain("src/a.ts");
+    const warningsOnly = Array.from({ length: 12 }, (_, i) => ({
+      path: `src/w${i}.ts`,
+      line: i + 1,
+      column: 1,
+      severity: "warning",
+      message: "Unused import",
+    }));
+    expect(formatDiagnosticsFixPrompt(warningsOnly)).toContain("problems (showing 10 of 12)");
+    const manyErrors = Array.from({ length: 14 }, (_, i) => ({
+      path: `src/f${i}.ts`,
+      line: i + 1,
+      column: 1,
+      severity: "error",
+      message: "x".repeat(250),
+    }));
+    const capped = formatDiagnosticsFixPrompt(manyErrors);
+    expect(capped).toContain("showing 10 of 14");
+    expect(capped).toContain("src/f9.ts:10:1");
+    expect(capped.length).toBeLessThanOrEqual(2_000);
+    expect(joinClass("base", ["bg-accent", "", "[&_svg]:rotate-90"])).toBe(
+      "base bg-accent [&_svg]:rotate-90",
+    );
   });
 
   test("fuzzy file search, process events, fallback outline, themes, and app theme preference", () => {

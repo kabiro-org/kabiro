@@ -43,6 +43,8 @@ export type OpenEditorTab = {
   readonly loadState: "unloaded" | "loading" | "ready";
   readonly saving: boolean;
   readonly conflict: boolean;
+  readonly autoOpened?: boolean | undefined;
+  readonly previewOpen?: boolean | undefined;
   readonly error?: string | undefined;
   readonly diff?: DiffPayload | undefined;
 };
@@ -133,6 +135,8 @@ export type IDEContextValue = {
       diffScope?: DiffScope;
       deleted?: boolean;
       skipRecord?: boolean;
+      autoOpened?: boolean;
+      previewOpen?: boolean;
     },
   ) => Promise<void>;
   readonly openTabBeside: (tabId: string) => void;
@@ -150,11 +154,14 @@ export type IDEContextValue = {
   readonly closeTabs: (pane: "primary" | "secondary", ids: readonly string[]) => void;
   readonly reorderTab: (pane: "primary" | "secondary", fromTabId: string, toTabId: string) => void;
   readonly toggleSplit: () => void;
+  readonly toggleSidebar: () => void;
+  readonly toggleTabPreview: (tabId: string) => void;
   readonly toggleDiff: (tabId: string) => Promise<void>;
   readonly saveFile: (path: string, forceOverwrite?: boolean) => Promise<boolean>;
   readonly reloadFile: (path: string) => Promise<void>;
   readonly setSelectionText: (text: string) => void;
   readonly askCoding: (path: string, startLine: number, endLine: number, snippet: string) => void;
+  readonly addFileToChat: (path: string) => void;
   readonly openQuickOpen: (mode?: QuickOpenMode) => void;
   readonly revealInExplorer: (path: string) => void;
   readonly copyPath: (path: string) => void;
@@ -196,7 +203,7 @@ export function IDEIconBtn(props: {
       data-tip={props.tip ?? props.label}
       data-tip-kbd={props.kbd}
       data-tip-speed="quick"
-      class={[props.active ? "bg-accent text-river-deep" : "", props.class ?? ""]}
+      class={`${props.active ? "bg-accent text-river-deep" : ""} ${props.class ?? ""}`.trim()}
       {...(props.onClick ? { onClick: props.onClick } : {})}
     >
       <Icon name={props.icon} />
@@ -218,13 +225,13 @@ export function IDETinyBtn(props: {
     <Button
       type="button"
       variant="ghost"
-      size="xs"
+      size="2xs"
       disabled={Boolean(props.disabled)}
       aria-pressed={props.pressed !== undefined ? (props.pressed ? "true" : "false") : undefined}
       data-tip={props.tip}
       data-tip-kbd={props.kbd}
       data-tip-speed="quick"
-      class={`h-5 min-h-0 rounded-xs px-1.5 font-mono text-3xs font-normal ${props.active ? "bg-accent text-river-deep" : ""} ${props.class ?? ""}`}
+      class={`h-5 rounded-xs px-1.5 font-mono text-3xs font-normal ${props.active ? "bg-accent text-river-deep" : ""} ${props.class ?? ""}`}
       onClick={props.onClick}
     >
       {props.children}
@@ -254,9 +261,9 @@ export function InlineConfirm(props: {
     <span class="inline-flex flex-none items-center gap-0.5">
       <Button
         variant="danger"
-        size="xs"
+        size="2xs"
         disabled={Boolean(props.disabled)}
-        class="h-5 min-h-0 px-1.5 text-3xs"
+        class="h-5 px-1.5 text-3xs"
         onClick={(e) => {
           e.stopPropagation();
           props.onConfirm();
@@ -395,6 +402,7 @@ export function IDEChromeLayoutToggles(props: { chrome: IDEChromeState | undefin
             size="sm"
             icon="terminal"
             label={t("workspace.ideToggleConsole")}
+            kbd={formatShortcut("ctrl+`")}
             pressed={c().consoleOpen}
             class={c().consoleOpen ? "text-ink" : undefined}
             onClick={() => c().toggleConsole()}
