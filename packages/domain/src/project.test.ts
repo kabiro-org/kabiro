@@ -140,6 +140,27 @@ test.each([
     suggestedName: "123service",
     suggestedSlug: "p-123service",
   },
+  {
+    url: "git@github.com:maxcodefaster/byt.git",
+    provider: "github",
+    tokenURL: "https://github.com/settings/personal-access-tokens/new",
+    suggestedName: "Byt",
+    suggestedSlug: "byt",
+  },
+  {
+    url: "git@ssh.dev.azure.com:v3/contoso/WebPortal/shop-api",
+    provider: "azure-devops",
+    tokenURL: "https://dev.azure.com/contoso/_usersSettings/tokens",
+    suggestedName: "Shop Api",
+    suggestedSlug: "shop-api",
+  },
+  {
+    url: "https://codeberg.org/maxcodefaster/teammind",
+    provider: "git",
+    tokenURL: "https://codeberg.org/user/settings/applications",
+    suggestedName: "Teammind",
+    suggestedSlug: "teammind",
+  },
 ] as const)("parses Git hosting provider and deterministic token deep-link: %j", (c) => {
   const parsed = P.parseGitRepositoryURL(c.url);
   expect(parsed).not.toBeNull();

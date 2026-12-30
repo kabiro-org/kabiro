@@ -320,7 +320,8 @@ export function ProjectSetupPanel(props: {
                   class={`${FIELD_CLS} pl-9`}
                   disabled={props.setup.pending()}
                   required
-                  type="url"
+                  type="text"
+                  inputmode="url"
                   placeholder="https://github.com/team/project"
                   value={fields().sourceURL}
                   onValueChange={handleURLChange}

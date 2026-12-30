@@ -408,7 +408,30 @@ function detectGitProvider(
       tokenURL: `https://bitbucket.org/${bbSegs[0]}/${cleanRepo}/admin/access-tokens`,
     };
   }
+  if (host === "codeberg.org") {
+    return {
+      provider: "git",
+      repoSegments: repoSegments.length >= 2 ? repoSegments.slice(0, 2) : repoSegments,
+      tokenURL: "https://codeberg.org/user/settings/applications",
+    };
+  }
   return { provider: "git", repoSegments, tokenURL: null };
+}
+
+function normalizeSshCloneURL(raw: string): string {
+  // Support common SSH clone URLs copied from `git remote -v` or Git hosting UIs:
+  // e.g. git@github.com:owner/repo.git or git@ssh.dev.azure.com:v3/org/project/repo
+  const scp = raw.match(/^git@([a-z0-9.-]+):\/?([^\s?#]+)$/i);
+  if (scp?.[1] && scp[2]) {
+    const host = scp[1].toLowerCase();
+    const path = scp[2].replace(/^\/+/, "");
+    if (host === "ssh.dev.azure.com") {
+      const m = path.match(/^v3\/([^/]+)\/([^/]+)\/([^/]+?)(?:\.git)?$/i);
+      if (m?.[1] && m[2] && m[3]) return `https://dev.azure.com/${m[1]}/${m[2]}/_git/${m[3]}`;
+    }
+    return `https://${host}/${path}`;
+  }
+  return raw;
 }
 
 function decodeSafeSegments(pathname: string): string[] | null {
@@ -426,7 +449,7 @@ function decodeSafeSegments(pathname: string): string[] | null {
 }
 
 export function parseGitRepositoryURL(raw: string): ParsedGitRepositoryURL | null {
-  const trimmedValue = raw.trim();
+  const trimmedValue = normalizeSshCloneURL(raw.trim());
   if (
     !trimmedValue ||
     unsafeChars(trimmedValue) ||
