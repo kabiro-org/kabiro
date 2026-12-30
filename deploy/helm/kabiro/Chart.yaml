@@ -1,6 +1,6 @@
 apiVersion: v2
 name: kabiro
-description: Kabiro on an existing Kubernetes cluster
+description: The sovereign software factory for enterprise teams.
 type: application
 version: 0.1.0-dev
 appVersion: development

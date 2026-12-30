@@ -1,6 +1,6 @@
 # Contributing to Kabiro
 
-Thank you for your interest in contributing to **Kabiro — The Sovereign Open Software Factory**!
+Thank you for your interest in contributing to **Kabiro** — the sovereign software factory for enterprise teams.
 
 ## Developer Certificate of Origin (DCO)
 

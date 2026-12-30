@@ -2,7 +2,7 @@
   <a href="https://kabiro.org">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/brand/kabiro-banner-dark.jpg" />
-      <img src="assets/brand/kabiro-banner-light.jpg" alt="Kabiro — The Sovereign Open Software Factory" width="100%" />
+      <img src="assets/brand/kabiro-banner-light.jpg" alt="Kabiro — The sovereign software factory for enterprise teams." width="100%" />
     </picture>
   </a>
 </p>
@@ -14,11 +14,11 @@
   <a href="https://kabiro.org"><img alt="Website" src="https://img.shields.io/badge/Website-kabiro.org-18211e.svg" /></a>
 </p>
 
-# Kabiro — The Sovereign Open Software Factory
+# Kabiro
 
-**Self-hosted, requirements-first software engineering with autonomous coding agents, isolated Kubernetes Workspaces, independent verification, and DORA-ready provenance.**
+**Self-hosted software factory for enterprise engineering — approved requirements, isolated workspaces, verified coding agents, and auditable governance.**
 
-Import any private or public Git repository, approve exact requirement revisions, and let coding agents implement changes inside isolated Kubernetes Workspaces powered by **pinned official Substrate** (`microVM` / `gVisor`, Linux `arm64` & `amd64`). Independent sandbox verification, visual Evidence Decks, and configurable approval policies gate every delivery before merge. **Apache-2.0. Zero telemetry.**
+Import any private or public Git repository, approve exact requirement revisions, and let coding agents implement changes inside isolated workspaces powered by **pinned official Substrate** (`microVM` / `gVisor`, Linux `arm64` & `amd64`). Independent sandbox verification, visual Evidence Decks, and configurable approval policies gate every delivery before merge. **Apache-2.0. Zero telemetry.**
 
 [Quickstart](#quickstart) · [Product Tour](#product-tour) · [Capabilities](#capabilities) · [MCP & SSH](#local-agents--ides-via-mcp-and-ssh) · [Architecture](#architecture) · [Contributing](CONTRIBUTING.md)
 
@@ -66,7 +66,7 @@ Every candidate commit runs exact-commit CI and an **independent Review Agent** 
   <img alt="Kabiro Review Evidence Deck with CI verification, screenshot filmstrip, Expected vs Observed evidence, Run Receipt, and Publish approval chrome" src="assets/screens/review-light.jpg" width="100%" />
 </picture>
 
-### 2. Isolated Kubernetes Workspaces, Native Browser IDE & Live Steering
+### 2. Isolated Workspaces, Native Browser IDE & Live Steering
 
 Open any Project or Ticket Workspace in the browser-only **Solid 2 + Monaco + LSP + xterm.js IDE** (zero per-user IDE pods) with live App Previews (`*.runtime.<domain>`) and durable **Memory Suspend / Resume**. The left-docked **Single Companion** binds directly to the active Workspace: inject **Live Steering** notes without hard aborts, rewind linearly to any checkpoint without force-pushes, or **Take over** / **Hand back** with clean per-author `git blame` attribution.
 
