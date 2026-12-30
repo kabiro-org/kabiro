@@ -1,8 +1,10 @@
+import { bindLayer } from "@ui-sdk/core";
 import { createMemo, createRoot, createSignal, For, Show } from "solid-js";
 import type { ProjectReadinessView } from "#domain/project";
 import { stageEnvironmentSecretPrefill } from "../../coding/environments/settings-state";
 import { ticketReference } from "../../planning/projects/contracts";
 import { rpc } from "../../platform/rpc/client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
 import { createAsyncRead } from "../realtime/reads";
 import { Icon } from "../ui/icon";
@@ -24,7 +26,6 @@ export type CompanionTrayItem = {
   readonly tone: "info" | "success" | "warning" | "danger";
   readonly badge?: string | undefined;
   readonly label: string;
-  readonly shortLabel?: string | undefined;
   readonly actionLabel?: string | undefined;
   readonly pulse?: boolean | undefined;
   readonly onOpen?: (() => void) | undefined;
@@ -40,10 +41,10 @@ const TONE_DOT = {
 } as const;
 
 const DOCKED_TONE_BG = {
-  danger: "bg-danger-surface/75 text-danger",
+  danger: "bg-danger-surface/80 text-danger",
   warning: "bg-warning-soft/50 text-ink",
-  success: "bg-[color-mix(in_srgb,var(--color-ink)_2.5%,transparent)] text-ink",
-  info: "bg-[color-mix(in_srgb,var(--color-ink)_2.5%,transparent)] text-ink",
+  success: "bg-subpane/60 text-ink",
+  info: "bg-subpane/60 text-ink",
 } as const;
 
 // Shared reactive dismissal/progress stores across Floating Island and Docked Sidebar.
@@ -448,7 +449,6 @@ export function useCompanionTrayItems(
   return createMemo<readonly CompanionTrayItem[]>(() => {
     const items: CompanionTrayItem[] = buildAttentionTrayItems(s);
 
-    // P2: Active AI turn in the current project.
     if (s.assistantPending()) {
       const progress =
         s.conversationState.liveProgress() ?? s.conversationState.current()?.turn?.progress;
@@ -463,11 +463,9 @@ export function useCompanionTrayItems(
       });
     }
 
-    // P2/P3: Factory Readiness, Auto-Setup, Kaniko Work-Image, Missing Secrets.
     const readiness = readinessItem();
     if (readiness) items.push(readiness);
 
-    // P4: Role-based Getting Started checklist.
     const onboarding = onboardingItem();
     if (onboarding) items.push(onboarding);
 
@@ -489,15 +487,15 @@ function SheetRow(props: {
   return (
     <div
       class={[
-        "flex flex-col overflow-hidden text-xs",
+        "group/row flex flex-col overflow-hidden text-xs",
         props.docked
           ? ["border-b border-line-subtle/60", DOCKED_TONE_BG[props.item.tone]]
-          : "rounded-[14px] transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_4.5%,transparent)]",
+          : "rounded-popover-item transition-colors hover:bg-row-hover",
       ]}
       data-tray-kind={props.item.kind}
       role={props.item.tone === "danger" ? "alert" : "status"}
     >
-      <div class="flex min-h-8 items-center justify-between gap-2 px-3 py-1.5">
+      <div class="flex min-h-8 items-center justify-between gap-2 px-2.5 py-1">
         <button
           type="button"
           class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs text-inherit"
@@ -506,7 +504,7 @@ function SheetRow(props: {
         >
           <span
             class={[
-              "size-1.5 flex-none rounded-full",
+              "size-1.5 flex-none rounded-pill",
               TONE_DOT[props.item.tone],
               props.item.pulse ? "animate-pulse motion-reduce:animate-none" : "",
             ]}
@@ -514,7 +512,7 @@ function SheetRow(props: {
           />
           <Show when={props.item.badge}>
             {(badge) => (
-              <span class="flex-none font-mono text-[11px] font-semibold text-ink-soft">
+              <span class="flex-none font-mono text-[11px] font-medium text-ink-muted">
                 {badge()}
               </span>
             )}
@@ -523,37 +521,37 @@ function SheetRow(props: {
             {props.item.label}
           </span>
         </button>
-        <div class="flex flex-none items-center gap-1">
+
+        <div class="flex flex-none items-center gap-1.5">
           <Show when={props.item.actionLabel && props.item.onOpen}>
             <button
               type="button"
-              class="cursor-pointer rounded-pill border-0 bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] px-2.5 py-0.5 text-[11px] font-medium text-ink transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_13%,transparent)]"
+              class="cursor-pointer border-0 bg-transparent px-1 py-0.5 text-[11.5px] font-medium text-river-deep transition-opacity hover:underline"
               onClick={() => props.item.onOpen?.()}
             >
               {props.item.actionLabel}
             </button>
           </Show>
           <Show when={hasChecklist()}>
-            <button
-              type="button"
+            <span
               class={[
-                "inline-grid size-6 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted transition-[color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] hover:text-ink [&_svg]:size-3",
+                "inline-grid size-4 place-items-center text-ink-faint transition-transform duration-150 [&_svg]:size-3",
                 props.checklistOpen ? "rotate-180" : "",
               ]}
-              aria-label={
-                props.checklistOpen
-                  ? t("onboarding.checklistCollapse")
-                  : t("onboarding.checklistExpand")
-              }
-              onClick={() => props.onToggleChecklist()}
+              aria-hidden="true"
             >
               <Icon name="chevron" />
-            </button>
+            </span>
           </Show>
           <Show when={props.item.onDismiss}>
             <button
               type="button"
-              class="inline-grid size-6 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] hover:text-ink [&_svg]:size-3"
+              class={[
+                "inline-grid size-5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-[color,opacity] hover:text-ink [&_svg]:size-3",
+                props.docked
+                  ? "opacity-75 hover:opacity-100"
+                  : "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100",
+              ]}
               aria-label={t("common.dismiss")}
               onClick={() => props.item.onDismiss?.()}
             >
@@ -564,40 +562,48 @@ function SheetRow(props: {
       </div>
 
       <Show when={hasChecklist() && props.checklistOpen}>
-        <ol class="m-0 grid list-none gap-0.5 border-t border-line-subtle/50 px-3 py-2 text-xs">
+        <ol class="m-0 grid list-none gap-0.5 border-t border-line-subtle/60 px-2 py-1.5 text-xs">
           <For each={props.item.checklist ?? []} keyed={(step) => step.id}>
-            {(step) => (
-              <li class="flex items-center justify-between gap-2 rounded-pill px-1.5 py-0.5 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)]">
-                <span
-                  class={[
-                    "inline-flex min-w-0 flex-1 items-center gap-2",
-                    step().done ? "text-ink-muted line-through" : "text-ink",
-                  ]}
-                >
-                  <span
-                    class={[
-                      "inline-grid size-4 flex-none place-items-center rounded-pill border text-[10px] [&_svg]:size-2.5",
-                      step().done
-                        ? "border-line-accent bg-accent text-river-deep"
-                        : "border-line-default text-transparent",
-                    ]}
-                    aria-hidden="true"
-                  >
-                    <Icon name="check" />
-                  </span>
-                  <span class="truncate">{step().label}</span>
-                </span>
-                <Show when={!step().done && step().actionLabel && step().onAction}>
+            {(step) => {
+              const interactive = () => Boolean(!step().done && step().onAction);
+              return (
+                <li>
                   <button
                     type="button"
-                    class="flex-none cursor-pointer rounded-pill border-0 bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2.5 py-0.5 text-[11px] font-medium text-ink transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_12%,transparent)]"
-                    onClick={() => step().onAction?.()}
+                    disabled={!interactive()}
+                    class={[
+                      "flex w-full items-center justify-between gap-2 rounded-popover-item border-0 bg-transparent px-1.5 py-1 text-left text-xs transition-colors",
+                      interactive()
+                        ? "cursor-pointer text-ink hover:bg-row-hover"
+                        : "cursor-default text-ink-muted",
+                    ]}
+                    onClick={() => interactive() && step().onAction?.()}
                   >
-                    {step().actionLabel}
+                    <span class="inline-flex min-w-0 flex-1 items-center gap-2">
+                      <span
+                        class={[
+                          "inline-grid size-4 flex-none place-items-center rounded-pill border text-[10px] [&_svg]:size-2.5",
+                          step().done
+                            ? "border-line-accent bg-accent text-river-deep"
+                            : "border-line-default text-transparent",
+                        ]}
+                        aria-hidden="true"
+                      >
+                        <Icon name="check" />
+                      </span>
+                      <span class={["truncate", step().done ? "line-through" : ""]}>
+                        {step().label}
+                      </span>
+                    </span>
+                    <Show when={interactive() && step().actionLabel}>
+                      <span class="flex-none text-[11px] font-medium text-river-deep">
+                        {step().actionLabel}
+                      </span>
+                    </Show>
                   </button>
-                </Show>
-              </li>
-            )}
+                </li>
+              );
+            }}
           </For>
         </ol>
       </Show>
@@ -606,10 +612,11 @@ function SheetRow(props: {
 }
 
 /**
- * Apple Liquid Glass Option A:
- * - Floating collapsed: concise w-fit full-pill + 6px detached circular glass counter bubble (zero glass-on-glass).
- * - Floating expanded: morphs symmetrically to Composer width (540px / 640px) with concentric corners.
- * - Docked Sidebar: renders the same deterministic items cleanly at the top of the Sidebar.
+ * Apple Liquid Glass Option A built strictly on Kabiro's tokens (`glass-sheet`, `glass-lift`,
+ * `rounded-pill`, `rounded-window`, `rounded-popover-item`, `bindLayer`):
+ * - Floating collapsed: crisp `glass-sheet` full-pill + detached circular glass counter bubble.
+ * - Floating expanded: morphs symmetrically to Composer width (`540px`/`640px`), zero extra close chrome.
+ * - Docked Sidebar: renders the exact same deterministic items at the top of the Sidebar.
  */
 export function CompanionTrayStack(props: {
   items: readonly CompanionTrayItem[];
@@ -620,12 +627,24 @@ export function CompanionTrayStack(props: {
 }) {
   const [expanded, setExpanded] = createSignal(false);
   const [openChecklistID, setOpenChecklistID] = createSignal<string | undefined>(undefined);
+  let stackHostEl: HTMLElement | undefined;
 
   const front = () => props.items[0];
   const isSheetOpen = () =>
     props.variant === "floating" &&
     !props.compact &&
     (expanded() || (props.items.length === 1 && openChecklistID() === front()?.id));
+
+  createChangeEffect(isSheetOpen, (open) =>
+    open && stackHostEl
+      ? bindLayer(stackHostEl, {
+          onDismiss: () => {
+            setExpanded(false);
+            setOpenChecklistID(undefined);
+          },
+        })
+      : undefined,
+  );
 
   const toggleChecklist = (id: string) =>
     setOpenChecklistID((prev) => (prev === id ? undefined : id));
@@ -668,7 +687,7 @@ export function CompanionTrayStack(props: {
                     <Show when={props.items.length > 1}>
                       <button
                         type="button"
-                        class="flex flex-none cursor-pointer items-center border-0 border-b border-line-subtle/60 bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] px-2.5 font-mono text-[11px] font-semibold text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] hover:text-ink"
+                        class="flex flex-none cursor-pointer items-center border-0 border-b border-line-subtle/60 bg-subpane/60 px-2.5 font-mono text-[11px] font-semibold text-ink-muted transition-colors hover:bg-row-hover hover:text-ink"
                         aria-expanded={expanded() ? "true" : "false"}
                         aria-label={
                           expanded()
@@ -700,6 +719,9 @@ export function CompanionTrayStack(props: {
         }
       >
         <section
+          ref={(el) => {
+            stackHostEl = el;
+          }}
           aria-label={t("onboarding.readinessTitle")}
           class={[
             "companion-tray-stack pointer-events-auto flex justify-center",
@@ -717,18 +739,18 @@ export function CompanionTrayStack(props: {
                 {(top) => (
                   <div class="flex max-w-full items-center justify-center gap-1.5 animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)]">
                     <div
-                      class="glass-chrome flex h-7 max-w-[min(360px,calc(100vw-80px))] items-center gap-1.5 rounded-pill px-2.5 text-[11.5px] text-ink transition-[background-color,transform] duration-150 ease-standard hover:bg-chrome-hover"
+                      class="glass-sheet glass-lift flex h-7 max-w-[min(360px,calc(100vw-80px))] items-center gap-2 rounded-pill px-3 text-xs text-ink"
                       data-tray-kind={top().kind}
                       role={top().tone === "danger" ? "alert" : "status"}
                     >
                       <button
                         type="button"
-                        class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-[11.5px] text-inherit"
+                        class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs text-inherit"
                         onClick={() => handlePillPrimary(top())}
                       >
                         <span
                           class={[
-                            "size-1.5 flex-none rounded-full",
+                            "size-1.5 flex-none rounded-pill",
                             TONE_DOT[top().tone],
                             top().pulse ? "animate-pulse motion-reduce:animate-none" : "",
                           ]}
@@ -736,7 +758,7 @@ export function CompanionTrayStack(props: {
                         />
                         <Show when={top().badge}>
                           {(badge) => (
-                            <span class="flex-none font-mono text-[10.5px] font-semibold text-ink-soft">
+                            <span class="flex-none font-mono text-[11px] font-medium text-ink-muted">
                               {badge()}
                             </span>
                           )}
@@ -747,13 +769,13 @@ export function CompanionTrayStack(props: {
                             top().pulse ? "text-shimmer" : "",
                           ]}
                         >
-                          {top().shortLabel ?? top().label}
+                          {top().label}
                         </span>
                       </button>
                       <Show when={top().actionLabel && top().onOpen}>
                         <button
                           type="button"
-                          class="flex-none cursor-pointer rounded-pill border-0 bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] px-2 py-0.5 text-[10.5px] font-medium text-ink transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_13%,transparent)]"
+                          class="flex-none cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-medium text-river-deep hover:underline"
                           onClick={() => top().onOpen?.()}
                         >
                           {top().actionLabel}
@@ -762,7 +784,7 @@ export function CompanionTrayStack(props: {
                       <Show when={top().onDismiss && props.items.length === 1}>
                         <button
                           type="button"
-                          class="inline-grid size-5 flex-none cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink [&_svg]:size-2.5"
+                          class="inline-grid size-4 flex-none cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-colors hover:text-ink [&_svg]:size-2.5"
                           aria-label={t("common.dismiss")}
                           onClick={() => top().onDismiss?.()}
                         >
@@ -774,7 +796,7 @@ export function CompanionTrayStack(props: {
                     <Show when={props.items.length > 1}>
                       <button
                         type="button"
-                        class="glass-chrome inline-grid size-7 flex-none cursor-pointer place-items-center rounded-pill font-mono text-[11px] font-semibold text-ink tabular-nums transition-[background-color,scale] duration-150 ease-standard hover:bg-chrome-hover active:scale-95"
+                        class="glass-sheet glass-lift inline-grid size-7 flex-none cursor-pointer place-items-center rounded-pill font-mono text-[11px] font-semibold text-ink tabular-nums"
                         aria-expanded="false"
                         aria-label={t("onboarding.checklistExpand")}
                         onClick={() => setExpanded(true)}
@@ -787,23 +809,7 @@ export function CompanionTrayStack(props: {
               </Show>
             }
           >
-            <div class="glass-sheet flex w-full flex-col gap-0.5 rounded-[20px] p-1.5 shadow-float animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)]">
-              <div class="flex items-center justify-between px-2.5 pt-0.5 pb-1">
-                <span class="font-mono text-[10.5px] font-semibold tracking-[0.04em] text-ink-muted uppercase">
-                  {t("onboarding.readinessTitle")} · {props.items.length}
-                </span>
-                <button
-                  type="button"
-                  class="inline-grid size-6 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink [&_svg]:size-3"
-                  aria-label={t("onboarding.checklistCollapse")}
-                  onClick={() => {
-                    setExpanded(false);
-                    setOpenChecklistID(undefined);
-                  }}
-                >
-                  <Icon name="close" />
-                </button>
-              </div>
+            <div class="glass-sheet flex w-full flex-col gap-0.5 rounded-window p-[var(--popover-padding)] animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)]">
               <For each={props.items} keyed={(item) => item.id}>
                 {(item) => (
                   <SheetRow

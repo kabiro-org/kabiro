@@ -111,6 +111,7 @@ export function TeamHub(props: {
   );
 
   const pastedUrl = createMemo(() => {
+    if (!props.session) return null;
     const trimmed = query().trim();
     return URL_RE.test(trimmed) ? trimmed : null;
   });
@@ -297,7 +298,9 @@ export function TeamHub(props: {
                 openInlineCompose(pastedUrl() ?? undefined);
               }
             }}
-            placeholder="Search links, or paste https://… to save"
+            placeholder={
+              props.session ? "Search links, or paste https://… to save" : "Search team links…"
+            }
             class="h-11 w-full border-0 border-b border-zinc-200 bg-transparent pr-28 text-[15px] text-zinc-950 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-950"
           />
 
@@ -329,7 +332,7 @@ export function TeamHub(props: {
                 class="absolute top-1/2 right-0 inline-flex h-7 -translate-y-1/2 cursor-pointer items-center rounded-full bg-zinc-950 px-3 text-xs font-medium text-white transition-colors hover:bg-zinc-800"
                 onClick={() => openInlineCompose(url())}
               >
-                {props.session ? "Save ↵" : "Sign in to save"}
+                Save ↵
               </button>
             )}
           </Show>
