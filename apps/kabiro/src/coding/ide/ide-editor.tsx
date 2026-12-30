@@ -92,14 +92,14 @@ function ImagePreviewSurface(props: {
   mime: string;
   inlineText?: string | undefined;
 }) {
-  const [src, setSrc] = createSignal<string | null>(null);
+  const [preview, setPreview] = createSignal<{ url: string; blob: Blob } | null>(null);
   const [byteSize, setByteSize] = createSignal(0);
   const [dims, setDims] = createSignal<{ w: number; h: number } | null>(null);
   const [failed, setFailed] = createSignal(false);
-  const setUrl = (url: string | null) =>
-    setSrc((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return url;
+  const setBlob = (blob: Blob | null) =>
+    setPreview((prev) => {
+      if (prev) URL.revokeObjectURL(prev.url);
+      return blob ? { url: URL.createObjectURL(blob), blob } : null;
     });
 
   createChangeEffect(
@@ -110,8 +110,8 @@ function ImagePreviewSurface(props: {
       if (props.inlineText !== undefined) {
         const bytes = new TextEncoder().encode(props.inlineText);
         setByteSize(bytes.byteLength);
-        setUrl(URL.createObjectURL(new Blob([bytes], { type: props.mime })));
-        return () => setUrl(null);
+        setBlob(new Blob([bytes], { type: props.mime }));
+        return () => setBlob(null);
       }
       const ac = new AbortController();
       void props.client
@@ -119,32 +119,32 @@ function ImagePreviewSurface(props: {
         .then(({ buffer }) => {
           if (ac.signal.aborted) return;
           setByteSize(buffer.byteLength);
-          setUrl(URL.createObjectURL(new Blob([buffer], { type: props.mime })));
+          setBlob(new Blob([buffer], { type: props.mime }));
         })
         .catch(() => !ac.signal.aborted && setFailed(true));
       return () => {
         ac.abort();
-        setUrl(null);
+        setBlob(null);
       };
     },
   );
-  onCleanup(() => setUrl(null));
+  onCleanup(() => setBlob(null));
 
   return (
     <div class="flex size-full flex-col items-center justify-center gap-3 overflow-auto p-6">
       <Show
-        when={!failed() && src()}
+        when={!failed() && preview()}
         fallback={
           <p class="m-0 text-xs text-ink-muted">
             {failed() ? `Could not load image preview (${props.path}).` : "Loading image…"}
           </p>
         }
       >
-        {(url) => (
+        {(image) => (
           <>
             <div class="flex max-h-[75%] max-w-[90%] items-center justify-center overflow-hidden rounded-md border border-line-subtle bg-[repeating-conic-gradient(color-mix(in_srgb,var(--color-ink)_6%,transparent)_0%_25%,transparent_0%_50%)_50%/16px_16px] p-4">
               <img
-                src={url()}
+                src={image().url}
                 alt={baseName(props.path)}
                 class="max-h-[60vh] max-w-full object-contain"
                 onLoad={(e) =>
@@ -162,14 +162,24 @@ function ImagePreviewSurface(props: {
                 )}
               </Show>
               <span>{fmtBytes(byteSize())}</span>
-              <a
-                href={url()}
-                download={baseName(props.path)}
-                class="inline-flex items-center gap-1 text-river-deep hover:underline [&_svg]:size-3"
+              <button
+                type="button"
+                onClick={() => {
+                  const downloadURL = URL.createObjectURL(
+                    new Blob([image().blob], { type: "application/octet-stream" }),
+                  );
+                  Object.assign(document.createElement("a"), {
+                    href: downloadURL,
+                    download: baseName(props.path),
+                    rel: "noopener noreferrer",
+                  }).click();
+                  setTimeout(() => URL.revokeObjectURL(downloadURL), 1_000);
+                }}
+                class="inline-flex min-h-0 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-river-deep hover:underline [&_svg]:size-3"
               >
                 <Icon name="download" />
                 <span>{t("workspace.ideDownloadFile")}</span>
-              </a>
+              </button>
             </div>
           </>
         )}
@@ -824,7 +834,7 @@ export function IDEEditorPane(props: {
           </Show>
           <Show when={activeTab()?.diff && !isPreviewOpen()}>
             <Show when={changedGitFiles().length > 1 && currentChangedIndex() >= 0}>
-              <div class="me-1 inline-flex items-center gap-0.5 rounded-xs border border-line-subtle px-1 py-px font-mono text-[10px] tabular-nums text-ink-muted">
+              <div class="me-1 inline-flex items-center gap-0.5 rounded-xs border border-line-subtle px-1 py-px font-mono text-3xs tabular-nums text-ink-muted">
                 <IDEIconBtn
                   size="2xs"
                   icon="chevron-left"
