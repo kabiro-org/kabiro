@@ -1,30 +1,72 @@
 import { createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { type createDatabase, isUniqueViolation } from "#db/client";
+import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation, projectCreatedInvalidationEvents } from "#db/invalidation";
 import { project } from "#db/schema";
 import { desktopBackgroundKeys } from "#domain/interface";
 import {
+  type GitImportHostsView,
+  gitImportHostsSave,
   isStarterProjectKind,
+  type ProjectImportProbeResult,
+  type ProjectReadinessView,
   type ProjectSetupView,
+  type ProjectWorkImageBuildView,
+  parseGitRepositoryURL,
+  projectImportProbeInput,
   projectImportURL,
   projectSetupCreate,
 } from "#domain/project";
+import { SYSTEM_CONTRACT_PATH } from "#domain/system-contract";
 import {
   type createForgejoClient,
   ForgeConflictError,
   VERIFICATION_WORKFLOW_PATH,
 } from "#forge/forge";
+import type { createForgejoReleases } from "#forge/releases";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import type { createEnvironmentController } from "../../coding/environments/controller";
 import { CommandError } from "../../shared/command-error";
+import { createKeyedQueue } from "../../shared/singleflight";
 import {
   commitProjectRegistrationIn,
   projectDevelopmentAuthorityIn,
+  requireActiveAccountIn,
   requireSystemManagerIn,
 } from "../access/authority";
 import { logFailure, reportFailure } from "../server/failure-log";
+import { scanRepositoryAdoption, validateAdoptionFiles } from "./configuration";
+import {
+  buildProjectReadinessView,
+  buildReadinessViewFromSnapshot,
+  ensureFactorySetupTicket,
+  gitImportAuthUsername,
+  inspectDirectFactoryFiles,
+  loadCachedReadinessSnapshot,
+  loadGitImportHosts,
+  probeSmartHttpRepository,
+  saveCachedReadinessSnapshot,
+  saveCustomGitImportHosts,
+  saveStoredSetupTicket,
+  seedSandboxStarterTickets,
+  type StarterTicketLocale,
+} from "./readiness";
+import {
+  loadExistingPersonalSandbox,
+  loadPersonalSandboxPolicy,
+  personalSandboxSlug,
+  savePersonalSandboxPolicy,
+  saveUserPersonalSandbox,
+} from "./sandbox";
 import { starterFiles } from "./starter";
+import {
+  buildWorkImageDestination,
+  kanikoBuildEgressHosts,
+  pinWorkImageDigestInSystemContract,
+  readForgejoOciDigest,
+  WORK_IMAGE_DOCKERFILE_PATH,
+  type WorkImageDestination,
+} from "./work-image";
 
 function formatSetupFailure(error: unknown, kind: "starter" | "import"): string {
   if (error instanceof CommandError) return error.message;
@@ -49,19 +91,50 @@ function formatSetupFailure(error: unknown, kind: "starter" | "import"): string 
     : "Repository setup could not finish. Check repository access and try again.";
 }
 
+export type WorkImageBuildExecutionContext = {
+  db: DbExecutor;
+  buildID: string;
+  projectID: string;
+  kanikoImage: string;
+  commitSha: string;
+  dockerfilePath: string;
+  archiveURL: string;
+  destination: WorkImageDestination;
+  egressHosts: readonly string[];
+  registryCredentials: { username: string; password: string };
+};
+
 export function createProjectSetupController(options: {
   database: ReturnType<typeof createDatabase>;
   forge: ReturnType<typeof createForgejoClient>;
   forgeOwner: string;
   forgeOrigin: string;
+  forgePublicURL?: string | undefined;
+  forgeActorURL?: string | undefined;
   importOrigins: readonly string[];
   environments?: ReturnType<typeof createEnvironmentController>;
+  publication?: ReturnType<typeof createForgejoReleases>;
+  kanikoImage?: string | undefined;
+  executeWorkImageBuild?: (ctx: WorkImageBuildExecutionContext) => Promise<void>;
+  probeFetch?: typeof fetch;
   signingKey?: string;
   ensureHook?: (projectID: string) => Promise<void>;
   ensurePreview?: (projectID: string, userID: string) => Promise<unknown>;
+  startSetupTicket?: (userID: string, ticketID: string) => Promise<unknown>;
   onCreated?: (projectID: string, userID: string) => Promise<void>;
 }) {
   const { db } = options.database;
+  const setupQueue = createKeyedQueue();
+  const sandboxQueue = createKeyedQueue();
+  const workImageQueue = createKeyedQueue();
+  const buildingWorkImages = new Set<string>();
+  const workImageBuildAvailable = () =>
+    Boolean(
+      options.kanikoImage &&
+        options.forgePublicURL?.startsWith("https://") &&
+        options.publication?.configuredAccess &&
+        options.executeWorkImageBuild,
+    );
 
   async function seedStarterEnv(
     projectID: string,
@@ -76,16 +149,18 @@ export function createProjectSetupController(options: {
         .update(`starter:${projectID}:${environment}:${f}`)
         .digest("hex");
     const pw = derive("postgres");
-    await options.environments.save(projectID, userID, environment, {
-      version: 0,
-      variables: (
+    await options.environments.seedInitial(
+      projectID,
+      userID,
+      environment,
+      (
         [
           ["POSTGRES_PASSWORD", pw],
           ["DATABASE_URL", `postgresql://app:${pw}@127.0.0.1:5432/app`],
           ["BETTER_AUTH_SECRET", derive("auth")],
         ] as const
       ).map(([name, value]) => ({ name, value, runtime: true, verification: true })),
-    });
+    );
   }
 
   async function bootstrapProject(
@@ -94,6 +169,7 @@ export function createProjectSetupController(options: {
     slug: string,
     branch: string,
     starter: boolean,
+    sandboxLocale?: StarterTicketLocale,
   ) {
     if (starter) {
       await seedStarterEnv(projectID, userID, "development").catch(
@@ -115,6 +191,13 @@ export function createProjectSetupController(options: {
     ];
     if (starter) {
       work.push(
+        ...(sandboxLocale
+          ? [
+              seedSandboxStarterTickets(db, projectID, userID, sandboxLocale).catch(
+                reportFailure("Sandbox starter Tickets need attention"),
+              ),
+            ]
+          : []),
         seedStarterEnv(projectID, userID, "main-preview")
           .then(() => options.ensurePreview?.(projectID, userID))
           .catch(reportFailure("Main-Preview startup needs attention")),
@@ -128,12 +211,16 @@ export function createProjectSetupController(options: {
     input: { setupID: string; kind: "starter" | "import"; sourceURL: string },
     importToken?: string,
   ) {
+    const provider =
+      input.kind === "import" ? (parseGitRepositoryURL(input.sourceURL)?.provider ?? "git") : "git";
+    const importUsername = importToken ? gitImportAuthUsername(provider) : undefined;
     try {
       return await options.forge.createSetupRepository({
         repository,
         setupID: input.setupID,
         ...(input.kind === "import" ? { sourceURL: input.sourceURL } : {}),
         ...(importToken ? { importToken } : {}),
+        ...(importUsername ? { importUsername } : {}),
       });
     } catch (cause) {
       if (
@@ -190,29 +277,344 @@ export function createProjectSetupController(options: {
     if (taken) throw new CommandError("conflict", "A Project with that slug already exists.");
   }
 
+  async function readRepoSnapshot(projectID: string): Promise<{
+    paths: string[];
+    readOptionalFile?: (path: string) => Promise<string | null>;
+  }> {
+    const [row] = await db
+      .select({ url: project.repositoryUrl })
+      .from(project)
+      .where(eq(project.id, projectID))
+      .limit(1);
+    const repository = row?.url ? forgeRepositoryFromURL(row.url) : null;
+    if (!repository) return { paths: [] };
+    const branch = await options.forge.getDefaultBranch(repository);
+    const paths = (await options.forge.listFiles(repository, branch.headSha)).map((e) => e.path);
+    return {
+      paths,
+      readOptionalFile: (path) => options.forge.getOptionalFile(repository, path, branch.headSha),
+    };
+  }
+
+  async function resolveImportOrigins(): Promise<string[]> {
+    return (await loadGitImportHosts(db, options.importOrigins)).allowed;
+  }
+
+  async function runFactorySetup(
+    userID: string,
+    projectID: string,
+    opts: { deferWhenMissingSecrets?: boolean } = {},
+  ): Promise<{
+    started: boolean;
+    ticketID?: string;
+    startError?: string;
+    readiness: ProjectReadinessView;
+  }> {
+    return setupQueue.run(projectID, async () => {
+      const { paths, readOptionalFile } = await readRepoSnapshot(projectID);
+      const report = scanRepositoryAdoption(paths);
+      const currentReadiness = await buildProjectReadinessView(
+        db,
+        projectID,
+        report,
+        readOptionalFile,
+      );
+      if (currentReadiness.ready) {
+        return { started: false, readiness: currentReadiness };
+      }
+      const { ticketID, active } = await ensureFactorySetupTicket(
+        db,
+        projectID,
+        userID,
+        report,
+        currentReadiness.configErrors,
+      );
+      const deferredForSecrets =
+        Boolean(opts.deferWhenMissingSecrets) && currentReadiness.missingSecretNames.length > 0;
+      let started = active;
+      let startError: string | undefined;
+      if (!active && !deferredForSecrets && options.startSetupTicket) {
+        try {
+          await options.startSetupTicket(userID, ticketID);
+          started = true;
+          await saveStoredSetupTicket(db, projectID, userID, { ticketID });
+        } catch (cause) {
+          startError =
+            cause instanceof Error && cause.message
+              ? cause.message
+              : "Automatic Factory Readiness setup could not start yet.";
+          await saveStoredSetupTicket(db, projectID, userID, { ticketID, startError }).catch(
+            () => undefined,
+          );
+          reportFailure("Automatic Factory Readiness run deferred")(cause);
+        }
+      }
+      return {
+        started,
+        ticketID,
+        ...(startError ? { startError } : {}),
+        readiness: await buildProjectReadinessView(db, projectID, report, readOptionalFile),
+      };
+    });
+  }
+
+  async function parseImportSource(value: ReturnType<typeof projectSetupCreate.parse>) {
+    if (value.importToken && value.kind !== "import")
+      throw new CommandError("invalid", "Access tokens are only used when importing a repository.");
+    if (value.kind !== "import") return "";
+    const allowed = await resolveImportOrigins();
+    try {
+      return projectImportURL(value.sourceURL, allowed);
+    } catch (cause) {
+      throw new CommandError(
+        "invalid",
+        cause instanceof Error && cause.message.startsWith("Use ")
+          ? cause.message
+          : "Enter a valid HTTPS Git URL.",
+      );
+    }
+  }
+
+  async function executeProjectWorkImageBuild(
+    projectID: string,
+  ): Promise<ProjectWorkImageBuildView> {
+    if (
+      !options.kanikoImage ||
+      !options.forgePublicURL?.startsWith("https://") ||
+      !options.publication?.configuredAccess ||
+      !options.executeWorkImageBuild
+    ) {
+      throw new CommandError(
+        "unavailable",
+        "Automated work-image builds require workImageBuilder.kanikoImage and Forgejo registry access.",
+      );
+    }
+    const kanikoImage = options.kanikoImage;
+    const forgePublicURL = options.forgePublicURL;
+    const actorArchiveOrigin = (options.forgeActorURL || forgePublicURL).replace(/\/+$/, "");
+    const publication = options.publication;
+    const executeBuild = options.executeWorkImageBuild;
+
+    return workImageQueue.run(projectID, async () => {
+      const [projRow] = await db
+        .select({
+          url: project.repositoryUrl,
+          defaultBranch: project.defaultBranch,
+          executionPolicy: project.executionPolicy,
+        })
+        .from(project)
+        .where(eq(project.id, projectID))
+        .limit(1);
+      const repository = projRow?.url ? forgeRepositoryFromURL(projRow.url) : null;
+      if (!repository || !projRow) throw new CommandError("not-found", "Project not found");
+
+      const defaultBranch = await options.forge.getDefaultBranch(repository);
+      const dockerfile = await options.forge.getOptionalFile(
+        repository,
+        WORK_IMAGE_DOCKERFILE_PATH,
+        defaultBranch.headSha,
+      );
+      if (dockerfile === null) {
+        throw new CommandError(
+          "conflict",
+          `Add ${WORK_IMAGE_DOCKERFILE_PATH} before building a custom work image.`,
+        );
+      }
+
+      const buildID = crypto.randomUUID();
+      const destination = buildWorkImageDestination(
+        forgePublicURL,
+        projectID,
+        defaultBranch.headSha,
+      );
+      const username = `wi-${buildID.replaceAll("-", "").slice(0, 20)}`;
+      const password = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().slice(0, 8);
+      const egressHosts = kanikoBuildEgressHosts(
+        projRow.executionPolicy?.policy?.egressHosts ?? [],
+      );
+      const archiveURL = `${actorArchiveOrigin}/api/v1/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/archive/${encodeURIComponent(defaultBranch.headSha)}.tar.gz`;
+
+      buildingWorkImages.add(projectID);
+      await notifyInvalidation(db, [
+        { projectId: projectID, scope: "lifecycle", resourceId: projectID, audience: "shared" },
+      ]).catch(() => undefined);
+
+      let digest: string;
+      let machineAttempted = false;
+      let repoGrantAttempted = false;
+      try {
+        machineAttempted = true;
+        await publication.ensureMachine(username, password);
+        await publication.packageGrant(destination.owner, username);
+        repoGrantAttempted = true;
+        await publication.grantRepoRead(repository, username);
+        await executeBuild({
+          db,
+          buildID,
+          projectID,
+          kanikoImage,
+          commitSha: defaultBranch.headSha,
+          dockerfilePath: WORK_IMAGE_DOCKERFILE_PATH,
+          archiveURL,
+          destination,
+          egressHosts,
+          registryCredentials: { username, password },
+        });
+        digest = await readForgejoOciDigest(
+          destination,
+          { username, password },
+          options.probeFetch,
+          options.forgeOrigin,
+        );
+      } finally {
+        buildingWorkImages.delete(projectID);
+        await notifyInvalidation(db, [
+          { projectId: projectID, scope: "lifecycle", resourceId: projectID, audience: "shared" },
+        ]).catch(() => undefined);
+        if (repoGrantAttempted) {
+          await publication
+            .revokeRepoRead(repository, username)
+            .catch(reportFailure("Work-image repo access cleanup needs attention"));
+        }
+        if (machineAttempted) {
+          await publication
+            .revokeMachine(destination.owner, username)
+            .catch(reportFailure("Work-image machine credential cleanup needs attention"));
+        }
+      }
+
+      const existingSystemJson = await options.forge.getOptionalFile(
+        repository,
+        SYSTEM_CONTRACT_PATH,
+        defaultBranch.headSha,
+      );
+      const updatedSystemJson = pinWorkImageDigestInSystemContract(
+        existingSystemJson,
+        destination.repository,
+        digest,
+      );
+      const validation = validateAdoptionFiles([
+        { path: SYSTEM_CONTRACT_PATH, content: updatedSystemJson },
+      ]);
+      if (!validation.valid) {
+        throw new CommandError(
+          "conflict",
+          validation.errors[0]?.message ?? "Generated .kabiro/system.json failed validation.",
+        );
+      }
+
+      const branch = `kabiro/work-image-${defaultBranch.headSha.slice(0, 7)}`;
+      await options.forge.ensureBranch(repository, branch, defaultBranch.headSha);
+      const { commitSha } = await options.forge.upsertFile({
+        repository,
+        branch,
+        path: SYSTEM_CONTRACT_PATH,
+        content: updatedSystemJson,
+        message: `Pin work image ${destination.tag} (${digest.slice(0, 19)})`,
+      });
+      const pr = await options.forge.ensurePullRequest({
+        repository,
+        baseBranch: defaultBranch.name,
+        headBranch: branch,
+        expectedHeadSha: commitSha || defaultBranch.headSha,
+        title: `Pin work container image (${destination.tag})`,
+        body: `Built \`${WORK_IMAGE_DOCKERFILE_PATH}\` inside an isolated Kaniko Substrate Actor and pinned \`${destination.repository}@${digest}\` in \`${SYSTEM_CONTRACT_PATH}\`.`,
+      });
+      return {
+        digest,
+        image: `${destination.repository}@${digest}`,
+        branch,
+        commitSha: commitSha || defaultBranch.headSha,
+        pullRequestUrl: pr.url,
+      };
+    });
+  }
+
+  async function reconcileWorkImage(projectID: string): Promise<void> {
+    if (!workImageBuildAvailable() || buildingWorkImages.has(projectID)) return;
+    const [projRow] = await db
+      .select({ url: project.repositoryUrl })
+      .from(project)
+      .where(eq(project.id, projectID))
+      .limit(1);
+    const repository = projRow?.url ? forgeRepositoryFromURL(projRow.url) : null;
+    if (!repository) return;
+    const defaultBranch = await options.forge.getDefaultBranch(repository);
+    const [dockerfile, existingSystemJson] = await Promise.all([
+      options.forge.getOptionalFile(repository, WORK_IMAGE_DOCKERFILE_PATH, defaultBranch.headSha),
+      options.forge.getOptionalFile(repository, SYSTEM_CONTRACT_PATH, defaultBranch.headSha),
+    ]);
+    if (dockerfile === null) return;
+    const dest = buildWorkImageDestination(
+      options.forgePublicURL as string,
+      projectID,
+      defaultBranch.headSha,
+    );
+    // Already pinned to this repository's Forgejo work image OR PR branch already exists -> idempotent.
+    if (existingSystemJson?.includes(`${dest.repository}@sha256:`)) return;
+    const branch = `kabiro/work-image-${defaultBranch.headSha.slice(0, 7)}`;
+    if (await options.forge.getBranch(repository, branch)) return;
+    await executeProjectWorkImageBuild(projectID);
+  }
+
+  async function finalizeImportedProject(
+    projectID: string,
+    userID: string,
+    value: ReturnType<typeof projectSetupCreate.parse>,
+  ): Promise<{ setupTicketID?: string; setupStarted?: boolean }> {
+    if (value.kind !== "import" || !value.autoSetup) return {};
+    const setupRun = await runFactorySetup(userID, projectID, {
+      deferWhenMissingSecrets: true,
+    }).catch((cause) => {
+      reportFailure("Automatic Factory Readiness scan needs attention")(cause);
+      return undefined;
+    });
+    if (workImageBuildAvailable()) {
+      void reconcileWorkImage(projectID).catch(
+        reportFailure("Automatic work-image build needs attention"),
+      );
+    }
+    return {
+      ...(setupRun?.ticketID ? { setupTicketID: setupRun.ticketID } : {}),
+      ...(setupRun ? { setupStarted: setupRun.started } : {}),
+    };
+  }
+
   return {
+    resolveImportOrigins,
+    async getImportHosts(userID: string): Promise<GitImportHostsView> {
+      await requireSystemManagerIn(db, userID);
+      return loadGitImportHosts(db, options.importOrigins);
+    },
+    async saveImportHosts(userID: string, input: unknown): Promise<GitImportHostsView> {
+      await requireSystemManagerIn(db, userID);
+      const parsed = gitImportHostsSave.parse(input);
+      try {
+        return await saveCustomGitImportHosts(db, userID, options.importOrigins, parsed.origins);
+      } catch (cause) {
+        throw new CommandError(
+          "invalid",
+          cause instanceof Error
+            ? cause.message
+            : "Git import hosts must be exact HTTPS origins without credentials.",
+        );
+      }
+    },
+    async probeImport(userID: string, input: unknown): Promise<ProjectImportProbeResult> {
+      await requireSystemManagerIn(db, userID);
+      const parsed = projectImportProbeInput.parse(input);
+      const allowed = await resolveImportOrigins();
+      return probeSmartHttpRepository(
+        parsed.sourceURL,
+        allowed,
+        parsed.importToken,
+        options.probeFetch,
+      );
+    },
     async create(userID: string, input: unknown): Promise<ProjectSetupView> {
       await requireSystemManagerIn(db, userID);
       const value = projectSetupCreate.parse(input);
-      let sourceURL = "";
-      if (value.kind === "import") {
-        try {
-          sourceURL = projectImportURL(value.sourceURL, options.importOrigins);
-        } catch (cause) {
-          throw new CommandError(
-            "invalid",
-            cause instanceof Error && cause.message.startsWith("Use ")
-              ? cause.message
-              : "Enter a valid HTTPS Git URL.",
-          );
-        }
-      }
-      if (value.importToken && value.kind !== "import")
-        throw new CommandError(
-          "invalid",
-          "Access tokens are only used when importing a repository.",
-        );
-
+      const sourceURL = await parseImportSource(value);
       const [setupID, projectID] = [crypto.randomUUID(), crypto.randomUUID()];
       await assertSlugAvailable(value.slug);
 
@@ -248,8 +650,15 @@ export function createProjectSetupController(options: {
           );
         });
         await bootstrapProject(projectID, userID, value.slug, branch, value.kind === "starter");
+        const setupOutcome = await finalizeImportedProject(projectID, userID, value);
         await options.onCreated?.(projectID, userID);
-        return { projectID, name: value.name, slug: value.slug, kind: value.kind };
+        return {
+          projectID,
+          name: value.name,
+          slug: value.slug,
+          kind: value.kind,
+          ...setupOutcome,
+        };
       } catch (error) {
         if (isUniqueViolation(error)) await assertSlugAvailable(value.slug);
         logFailure("Project setup failed", error, {
@@ -268,15 +677,152 @@ export function createProjectSetupController(options: {
     },
     async listRepoPaths(uid: string, projectID: string): Promise<string[]> {
       await projectDevelopmentAuthorityIn(db, uid, projectID);
+      return (await readRepoSnapshot(projectID)).paths;
+    },
+    async readiness(uid: string, projectID: string): Promise<ProjectReadinessView> {
+      await projectDevelopmentAuthorityIn(db, uid, projectID);
       const [row] = await db
         .select({ url: project.repositoryUrl })
         .from(project)
         .where(eq(project.id, projectID))
         .limit(1);
-      const repository = row?.url ? forgeRepositoryFromURL(row.url) : null;
-      if (!repository) return [];
+      let repository: ReturnType<typeof forgeRepositoryFromURL> | null = null;
+      if (row?.url) {
+        try {
+          repository = forgeRepositoryFromURL(row.url);
+        } catch {
+          repository = null;
+        }
+      }
+      if (!repository) {
+        return buildReadinessViewFromSnapshot(db, projectID, {
+          headSha: "",
+          present: [],
+          missing: [".kabiro/system.json", ".forgejo/workflows/kabiro-verification.yml"],
+          configErrors: [
+            {
+              path: ".kabiro/system.json",
+              message: "Project repository is not hosted in Kabiro Forge.",
+            },
+          ],
+          envTemplates: [],
+          templateVarNames: [],
+          runtimes: [],
+          detectedLanguages: [],
+          recommendations: [],
+        });
+      }
       const branch = await options.forge.getDefaultBranch(repository);
-      return (await options.forge.listFiles(repository, branch.headSha)).map((e) => e.path);
+      let snapshot = await loadCachedReadinessSnapshot(db, projectID, branch.headSha);
+      if (!snapshot) {
+        snapshot = await inspectDirectFactoryFiles(branch.headSha, (path) =>
+          options.forge.getOptionalFile(repository, path, branch.headSha),
+        );
+        await saveCachedReadinessSnapshot(db, projectID, uid, snapshot).catch(() => undefined);
+      }
+      return buildReadinessViewFromSnapshot(
+        db,
+        projectID,
+        snapshot,
+        workImageBuildAvailable(),
+        buildingWorkImages.has(projectID),
+      );
+    },
+    reconcileWorkImage,
+    async buildWorkImage(uid: string, projectID: string): Promise<ProjectWorkImageBuildView> {
+      await projectDevelopmentAuthorityIn(db, uid, projectID);
+      return executeProjectWorkImageBuild(projectID);
+    },
+    async startFactorySetup(uid: string, projectID: string) {
+      await projectDevelopmentAuthorityIn(db, uid, projectID);
+      return runFactorySetup(uid, projectID);
+    },
+    async isPersonalSandboxEnabled(): Promise<boolean> {
+      return (await loadPersonalSandboxPolicy(db)).enabled;
+    },
+    async getPersonalSandboxPolicy(userID: string) {
+      await requireSystemManagerIn(db, userID);
+      return loadPersonalSandboxPolicy(db);
+    },
+    async savePersonalSandboxPolicy(userID: string, input: unknown) {
+      await requireSystemManagerIn(db, userID);
+      return savePersonalSandboxPolicy(db, userID, input);
+    },
+    async openPersonalSandbox(
+      userID: string,
+      locale: StarterTicketLocale = "en",
+    ): Promise<{ projectID: string; name: string; slug: string; created: boolean }> {
+      await requireActiveAccountIn(db, userID);
+      return sandboxQueue.run(userID, async () => {
+        const cfg = await loadPersonalSandboxPolicy(db);
+        if (!cfg.enabled)
+          throw new CommandError(
+            "forbidden",
+            "Personal sandboxes are disabled by an administrator.",
+          );
+        const existing = await loadExistingPersonalSandbox(db, userID);
+        if (existing) return { ...existing, created: false };
+
+        const [setupID, projectID] = [crypto.randomUUID(), crypto.randomUUID()];
+        const slug = personalSandboxSlug(userID);
+        const name = "My Sandbox";
+        await assertSlugAvailable(slug);
+        try {
+          const branch = await ensureRepository({
+            setupID,
+            slug,
+            kind: "starter",
+            sourceURL: "",
+          });
+          await db.transaction(async (tx) => {
+            await requireActiveAccountIn(tx, userID);
+            const repositoryUrl = new URL(
+              `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(slug)}`,
+              `${options.forgeOrigin}/`,
+            ).toString();
+            await commitProjectRegistrationIn(
+              tx,
+              { id: projectID, createdBy: userID, manageProject: false },
+              {
+                createProject: async () => {
+                  await tx.insert(project).values({
+                    id: projectID,
+                    slug,
+                    name,
+                    repositoryUrl,
+                    defaultBranch: branch,
+                    createdBy: userID,
+                    desktopBackgroundKey:
+                      desktopBackgroundKeys[
+                        Math.floor(Math.random() * desktopBackgroundKeys.length)
+                      ],
+                    executionPolicy: {
+                      version: 1,
+                      policy: cfg.policy,
+                      updatedBy: userID,
+                      updatedAt: new Date().toISOString(),
+                    },
+                  });
+                  await notifyInvalidation(tx, projectCreatedInvalidationEvents(projectID, userID));
+                },
+              },
+            );
+          });
+          await saveUserPersonalSandbox(db, userID, projectID);
+          await bootstrapProject(projectID, userID, slug, branch, true, locale);
+          await options.onCreated?.(projectID, userID);
+          return { projectID, name, slug, created: true };
+        } catch (error) {
+          logFailure("Personal sandbox setup failed", error, {
+            userId: userID,
+            projectId: projectID,
+            component: "setup.sandbox",
+            setupID,
+          });
+          if (error instanceof CommandError) throw error;
+          throw new CommandError("unavailable", formatSetupFailure(error, "starter"));
+        }
+      });
     },
   };
 }

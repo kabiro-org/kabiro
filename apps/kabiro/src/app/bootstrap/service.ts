@@ -82,6 +82,7 @@ export function createBootstrapService(options: {
   policy(): Bootstrap["identity"];
   forgeOrigins: NonNullable<Bootstrap["forgeOrigins"]>;
   modelAvailability(): Promise<boolean>;
+  personalSandboxEnabled?(): Promise<boolean>;
   readInitialPlanning?(
     userID: string,
     route?: BootstrapRouteContext,
@@ -98,8 +99,11 @@ export function createBootstrapService(options: {
             ...(route.skipBoard !== undefined ? { skipBoard: route.skipBoard } : {}),
           }
         : undefined;
-      const [modelRelayConfigured, initialPlanning] = await Promise.all([
+      const [modelRelayConfigured, personalSandboxEnabled, initialPlanning] = await Promise.all([
         options.modelAvailability(),
+        options.personalSandboxEnabled
+          ? options.personalSandboxEnabled().catch(() => true)
+          : Promise.resolve(true),
         session && options.readInitialPlanning
           ? options.readInitialPlanning(session.user.id, resolvedRoute).catch(() => undefined)
           : Promise.resolve(undefined),
@@ -109,6 +113,7 @@ export function createBootstrapService(options: {
         identity: options.policy(),
         forgeOrigins: options.forgeOrigins,
         modelRelayConfigured,
+        personalSandboxEnabled,
         attachmentLimits: {
           ...configuredAttachmentLimits(),
           configured: objectStorageConfigured(),

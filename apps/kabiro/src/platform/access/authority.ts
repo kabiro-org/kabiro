@@ -175,7 +175,7 @@ export async function libraryCapabilitiesIn(db: DbExecutor, userId: string, proj
 
 export async function commitProjectRegistrationIn<TCreated>(
   db: DbExecutor,
-  input: { id: string; createdBy: string },
+  input: { id: string; createdBy: string; manageProject?: boolean },
   options: {
     createProject: () => Promise<TCreated>;
     afterAccessEnqueued?: (db: DbExecutor, projectId: string) => Promise<void>;
@@ -187,7 +187,7 @@ export async function commitProjectRegistrationIn<TCreated>(
     projectId: input.id,
     userId: input.createdBy,
     role: "developer",
-    manageProject: true,
+    manageProject: input.manageProject ?? true,
     updatedBy: input.createdBy,
   });
   await options.afterAccessEnqueued?.(db, input.id);

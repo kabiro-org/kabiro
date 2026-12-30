@@ -40,12 +40,28 @@ export function filterVariables(
 export function mergeImportedVariables(
   items: DraftEnvironmentVariable[],
   entries: Array<{ name: string; value: string }>,
+  defaultVerification = false,
 ): DraftEnvironmentVariable[] {
   const out = [...items];
   for (const e of entries) {
     const i = out.findIndex((item) => item.name === e.name);
-    if (i < 0) out.push({ id: crypto.randomUUID(), ...e, runtime: true, verification: false });
+    if (i < 0)
+      out.push({ id: crypto.randomUUID(), ...e, runtime: true, verification: defaultVerification });
     else if (out[i]) out[i] = { ...out[i], value: e.value };
   }
   return out;
+}
+
+const pendingSecretPrefills = new Map<string, readonly string[]>();
+
+export function stageEnvironmentSecretPrefill(projectID: string, names: readonly string[]) {
+  const clean = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
+  if (clean.length) pendingSecretPrefills.set(projectID, clean);
+}
+
+export function consumeEnvironmentSecretPrefill(projectID: string): string[] {
+  const names = pendingSecretPrefills.get(projectID);
+  if (!names) return [];
+  pendingSecretPrefills.delete(projectID);
+  return [...names];
 }

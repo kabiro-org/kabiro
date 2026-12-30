@@ -257,6 +257,38 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
               )}
             </For>
           </div>
+          <Show
+            when={
+              s.personalSandbox.enabled() &&
+              !projects().some((proj) => proj.slug.startsWith("sandbox-"))
+            }
+          >
+            <div class="border-t border-line-subtle pt-2">
+              <button
+                type="button"
+                class="project-row project-choice flex w-full items-center justify-between gap-2 rounded-menu-item bg-transparent px-2 py-1.5 text-left hover:bg-accent"
+                data-popover-option
+                disabled={s.personalSandbox.busy()}
+                onClick={() => {
+                  s.windowState.closeMenus();
+                  void s.personalSandbox.open().then((id) => {
+                    if (id) s.nav.selectProject(id);
+                  });
+                }}
+              >
+                <span class="grid min-w-0 gap-0.5">
+                  <strong class="text-sm font-medium text-ink">
+                    {s.personalSandbox.busy()
+                      ? t("onboarding.sandboxOpening")
+                      : t("onboarding.mySandbox")}
+                  </strong>
+                  <small class="truncate text-xs font-normal text-ink-faint normal-case">
+                    {t("onboarding.mySandboxSubtitle")}
+                  </small>
+                </span>
+              </button>
+            </div>
+          </Show>
         </PopoverContent>
       </Popover>
     </div>

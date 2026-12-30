@@ -238,7 +238,7 @@ export function scanRepositoryAdoption(rawPaths: readonly string[]): RepositoryA
       ...recommendedLanguageServers.map(({ language, server, source, installHint }) =>
         source === "bundled"
           ? `${language}: ${server} is bundled in Kabiro language-tools and auto-activates when a file is opened; no cold-boot downloads are needed.`
-          : `${language}: ${installHint} ${server} auto-activates from PATH. Use languageServers in .kabiro/system.json for a custom command, extensions, or to disable a server; Browser IDE and OpenCode honor the same overrides.`,
+          : `${language}: ${installHint} ${server} auto-activates from PATH. Use languageServers in .kabiro/system.json for a custom command, extensions, or to disable a server; Browser IDE and coding agents honor the same overrides.`,
       ),
       ...(missing.length
         ? [

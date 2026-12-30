@@ -394,12 +394,6 @@ export function KabiroComposer(p: {
       }
       data-surface={p.surface}
     >
-      <Show when={isSidebar()}>
-        {renderContextBubbles(
-          "flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto px-0.5 pb-1.5",
-        )}
-      </Show>
-
       <Show when={mentionMatches().length > 0}>
         <div
           class="glass-menu absolute inset-x-2 bottom-full z-30 mb-1.5 grid max-h-56 overflow-y-auto rounded-md border border-glass-border-strong p-1 shadow-float"
@@ -445,6 +439,11 @@ export function KabiroComposer(p: {
         }
         data-voice-active={voiceActive() ? "true" : undefined}
       >
+        {renderContextBubbles(
+          isSidebar()
+            ? "flex items-center gap-1 overflow-x-auto flex-nowrap px-2 pt-1.5 pb-0 [scrollbar-width:none]"
+            : "kabiro-island-context-bubbles flex items-center gap-1 overflow-x-auto flex-nowrap px-3 pt-1.5 pb-0 [scrollbar-width:none]",
+        )}
         <Show when={p.topBanner}>
           {(banner) => <div class="flex w-full flex-col [&:not(:has(>*))]:hidden">{banner()}</div>}
         </Show>

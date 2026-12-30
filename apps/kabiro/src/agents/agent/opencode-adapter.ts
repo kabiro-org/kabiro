@@ -20,7 +20,7 @@ const nativeDirectory = z
       v !== "/" &&
       !v.endsWith("/") &&
       !/[\0\r\n]/.test(v),
-    "OpenCode workspace directory is invalid",
+    "Coding workspace directory is invalid",
   );
 const t = (ms = 5_000) => ({ signal: AbortSignal.timeout(ms) });
 const sessionMissing = (cause: unknown, sessionID: string) =>
@@ -41,7 +41,7 @@ export async function readOpenCodeWorkspace(
     nativeDirectory.parse(ctx.project.directory),
   ];
   if (directory !== checkoutDirectory && !directory.startsWith(`${checkoutDirectory}/`))
-    throw new Error("OpenCode workspace is outside its native checkout");
+    throw new Error("Coding workspace is outside its native checkout");
   return { location: { directory }, checkoutDirectory };
 }
 
@@ -82,7 +82,10 @@ export function classifyOpenCodeInput(
   if (terminal?.outcome === "succeeded") return { state: "succeeded" as const };
   if (terminal?.outcome === "interrupted") return { state: "stopped" as const };
   if (terminal?.outcome === "failed")
-    return { state: "failed" as const, error: terminal.error ?? "OpenCode execution failed" };
+    return {
+      state: "failed" as const,
+      error: terminal.error ?? "Coding agent execution failed",
+    };
   return { state: "pending" as const };
 }
 
@@ -108,7 +111,7 @@ export async function readOpenCodeInputMessages(
     }
     cursor = page.cursor?.next ?? undefined;
     if (!cursor) return { data };
-    if (cursors.has(cursor)) throw new Error("OpenCode repeated a message cursor");
+    if (cursors.has(cursor)) throw new Error("Coding agent repeated a message cursor");
     cursors.add(cursor);
   }
 }
@@ -149,7 +152,7 @@ async function interruptOpenCodeSession(client: OpenCodeClient, sessionID: strin
 export async function admitOpenCodeInput(work: () => Promise<{ id: string }>) {
   try {
     const admitted = await work();
-    if (!admitted?.id) throw new Error("OpenCode returned an invalid durable admission");
+    if (!admitted?.id) throw new Error("Coding agent returned an invalid durable admission");
   } catch (cause) {
     if (!isOpenCodeObservationTransportError(cause)) throw cause;
     // An ambiguous acknowledgement requires native observation, never a repeated prompt.
@@ -280,7 +283,7 @@ export async function awaitOpenCodeModel(
   }
   throw new CommandError(
     "unavailable",
-    "OpenCode and the configured Kabiro model did not become ready. The IDE remains available.",
+    "The coding agent and configured Kabiro model did not become ready. The IDE remains available.",
   );
 }
 
@@ -459,7 +462,7 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
         data.push(...page.data);
         cursor = page.cursor?.next ?? undefined;
         if (!cursor) return data;
-        if (cursors.has(cursor)) throw new Error("OpenCode repeated a session cursor");
+        if (cursors.has(cursor)) throw new Error("Coding agent repeated a session cursor");
         cursors.add(cursor);
       }
     },

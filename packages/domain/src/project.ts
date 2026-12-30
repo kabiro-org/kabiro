@@ -236,14 +236,16 @@ const isCleanHttpsUrl = (url: URL, raw: string) => isPlainUrl(url, "https:") && 
 export const isStarterProjectKind = (kind: string | null | undefined): kind is "starter" =>
   kind === "starter";
 
-const sourceURLSchema = trimmedOpt(2000).refine((v) => {
-  if (!v) return true;
-  try {
-    return isCleanHttpsUrl(new URL(v), v);
-  } catch {
-    return false;
-  }
-}, "Use an HTTPS Git URL without credentials or query parameters.");
+const sourceURLSchema = trimmedOpt(2000)
+  .transform((v) => (v ? normalizeSshCloneURL(v) : v))
+  .refine((v) => {
+    if (!v) return true;
+    try {
+      return isCleanHttpsUrl(new URL(v), v);
+    } catch {
+      return false;
+    }
+  }, "Use an HTTPS Git URL without credentials or query parameters.");
 
 export const projectSetupCreate = z.strictObject({
   name: trimmed(200),
@@ -256,19 +258,240 @@ export const projectSetupCreate = z.strictObject({
   importToken: nonEmpty(8192)
     .refine((v) => !unsafeChars(v))
     .optional(),
+  autoSetup: z.boolean().optional(),
 });
 export type ProjectSetupFields = {
   name: string;
   slug: string;
   kind: "starter" | "import";
   sourceURL: string;
+  autoSetup?: boolean | undefined;
+};
+export type GitHostingProvider = "github" | "gitlab" | "azure-devops" | "bitbucket" | "git";
+export type ParsedGitRepositoryURL = {
+  provider: GitHostingProvider;
+  origin: string;
+  normalizedURL: string;
+  repoPath: string;
+  suggestedName: string;
+  suggestedSlug: string;
+  tokenURL: string | null;
+};
+type ProjectImportProbeStatus =
+  "public" | "auth-required" | "authenticated" | "not-found" | "host-not-allowed" | "unreachable";
+export type ProjectImportProbeResult = {
+  status: ProjectImportProbeStatus;
+  provider: GitHostingProvider;
+  origin: string;
+  normalizedURL: string;
+  tokenURL: string | null;
+  defaultBranch?: string | undefined;
+  suggestedName: string;
+  suggestedSlug: string;
+  message?: string | undefined;
+};
+export const projectImportProbeInput = z.strictObject({
+  sourceURL: sourceURLSchema.refine((v) => Boolean(v), "Enter a valid HTTPS Git URL."),
+  importToken: nonEmpty(8192)
+    .refine((v) => !unsafeChars(v))
+    .optional(),
+});
+export const gitImportHostsSave = z.strictObject({
+  origins: z.array(trimmed(512)).max(64),
+});
+export type GitImportHostsView = {
+  defaults: string[];
+  custom: string[];
+  allowed: string[];
+};
+export type ProjectReadinessStage = "planning" | "configured" | "factory-native";
+export type ProjectReadinessView = {
+  ready: boolean;
+  stage: ProjectReadinessStage;
+  detectedLanguages: string[];
+  runtimes: string[];
+  factoryFiles: { present: string[]; missing: string[] };
+  configErrors: Array<{ path: string; message: string }>;
+  envTemplates: string[];
+  missingSecretNames: string[];
+  hasWorkDockerfile?: boolean | undefined;
+  workImageBuildAvailable?: boolean | undefined;
+  workImageBuilding?: boolean | undefined;
+  setupTicket: {
+    id: string;
+    title: string;
+    state: string;
+    active: boolean;
+    startError?: string | undefined;
+  } | null;
+  recommendations: string[];
+};
+export type ProjectWorkImageBuildView = {
+  digest: string;
+  image: string;
+  branch: string;
+  commitSha: string;
+  pullRequestUrl: string;
 };
 export type ProjectSetupView = {
   projectID: string;
   name: string;
   slug: string;
   kind: "starter" | "import";
+  setupTicketID?: string | undefined;
+  setupStarted?: boolean | undefined;
 };
+
+function sanitizeSlug(raw: string): string {
+  const base = raw
+    .toLowerCase()
+    .replace(/\.git$/i, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 63);
+  if (!base) return "";
+  const prefixed = /^[a-z]/.test(base) ? base : `p-${base}`.slice(0, 63);
+  return prefixed.length >= 2 ? prefixed : `${prefixed}-app`;
+}
+
+function titleFromSegment(raw: string): string {
+  const cleaned = raw
+    .replace(/\.git$/i, "")
+    .replace(/[-_]+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  return cleaned
+    .split(/\s+/)
+    .map((word) => (word.length ? word[0]?.toUpperCase() + word.slice(1) : ""))
+    .join(" ")
+    .slice(0, 200);
+}
+
+function detectGitProvider(
+  host: string,
+  origin: string,
+  rawSegments: readonly string[],
+): { provider: GitHostingProvider; repoSegments: string[]; tokenURL: string | null } {
+  const repoSegments = [...rawSegments];
+  if (host === "github.com") {
+    return {
+      provider: "github",
+      repoSegments: repoSegments.length >= 2 ? repoSegments.slice(0, 2) : repoSegments,
+      tokenURL: "https://github.com/settings/personal-access-tokens/new",
+    };
+  }
+  if (host === "gitlab.com" || host.startsWith("gitlab.")) {
+    const dashIdx = repoSegments.indexOf("-");
+    const trimmedSegs = dashIdx > 0 ? repoSegments.slice(0, dashIdx) : repoSegments;
+    const cleanPath = trimmedSegs.join("/").replace(/\.git$/i, "");
+    return {
+      provider: "gitlab",
+      repoSegments: trimmedSegs,
+      tokenURL: trimmedSegs.length >= 2 ? `${origin}/${cleanPath}/-/settings/access_tokens` : null,
+    };
+  }
+  if (host === "dev.azure.com" || host.endsWith(".visualstudio.com")) {
+    const gitIdx = repoSegments.indexOf("_git");
+    const azureSegs =
+      gitIdx >= 0 && repoSegments[gitIdx + 1] ? repoSegments.slice(0, gitIdx + 2) : repoSegments;
+    const tokenURL =
+      host === "dev.azure.com"
+        ? repoSegments[0]
+          ? `https://dev.azure.com/${repoSegments[0]}/_usersSettings/tokens`
+          : null
+        : `${origin}/_usersSettings/tokens`;
+    return { provider: "azure-devops", repoSegments: azureSegs, tokenURL };
+  }
+  if (host === "bitbucket.org" && repoSegments.length >= 2) {
+    const bbSegs = repoSegments.slice(0, 2);
+    const cleanRepo = (bbSegs[1] ?? "").replace(/\.git$/i, "");
+    return {
+      provider: "bitbucket",
+      repoSegments: bbSegs,
+      tokenURL: `https://bitbucket.org/${bbSegs[0]}/${cleanRepo}/admin/access-tokens`,
+    };
+  }
+  if (host === "codeberg.org") {
+    return {
+      provider: "git",
+      repoSegments: repoSegments.length >= 2 ? repoSegments.slice(0, 2) : repoSegments,
+      tokenURL: "https://codeberg.org/user/settings/applications",
+    };
+  }
+  return { provider: "git", repoSegments, tokenURL: null };
+}
+
+function normalizeSshCloneURL(raw: string): string {
+  // Support common SSH clone URLs copied from `git remote -v` or Git hosting UIs:
+  // e.g. git@github.com:owner/repo.git or git@ssh.dev.azure.com:v3/org/project/repo
+  const scp = raw.match(/^git@([a-z0-9.-]+):\/?([^\s?#]+)$/i);
+  if (scp?.[1] && scp[2]) {
+    const host = scp[1].toLowerCase();
+    const path = scp[2].replace(/^\/+/, "");
+    if (host === "ssh.dev.azure.com") {
+      const m = path.match(/^v3\/([^/]+)\/([^/]+)\/([^/]+?)(?:\.git)?$/i);
+      if (m?.[1] && m[2] && m[3]) return `https://dev.azure.com/${m[1]}/${m[2]}/_git/${m[3]}`;
+    }
+    return `https://${host}/${path}`;
+  }
+  return raw;
+}
+
+function decodeSafeSegments(pathname: string): string[] | null {
+  const segments = pathname.split("/").filter(Boolean);
+  if (!segments.length) return null;
+  for (const seg of segments) {
+    try {
+      const dec = decodeURIComponent(seg);
+      if (dec === "." || dec === "..") return null;
+    } catch {
+      return null;
+    }
+  }
+  return segments;
+}
+
+export function parseGitRepositoryURL(raw: string): ParsedGitRepositoryURL | null {
+  const trimmedValue = normalizeSshCloneURL(raw.trim());
+  if (
+    !trimmedValue ||
+    unsafeChars(trimmedValue) ||
+    /\/(?:\.|\.\.)(?:\/|$)|%2e|%2f|%5c/i.test(trimmedValue)
+  )
+    return null;
+  let url: URL;
+  try {
+    url = new URL(trimmedValue);
+  } catch {
+    return null;
+  }
+  if (!isCleanHttpsUrl(url, trimmedValue) || url.pathname === "/") return null;
+  const rawSegments = decodeSafeSegments(url.pathname);
+  if (!rawSegments) return null;
+
+  const { provider, repoSegments, tokenURL } = detectGitProvider(
+    url.hostname.toLowerCase(),
+    url.origin,
+    rawSegments,
+  );
+  const repoNameSeg = repoSegments.at(-1) ?? "";
+  let decodedName = repoNameSeg;
+  try {
+    decodedName = decodeURIComponent(repoNameSeg);
+  } catch {
+    // Keep raw segment when percent-encoding is partial.
+  }
+
+  return {
+    provider,
+    origin: url.origin,
+    normalizedURL: `${url.origin}/${repoSegments.join("/")}`,
+    repoPath: repoSegments.join("/").replace(/\.git$/i, ""),
+    suggestedName: titleFromSegment(decodedName),
+    suggestedSlug: sanitizeSlug(decodedName),
+    tokenURL,
+  };
+}
 
 export const setupFile = z.strictObject({
   path: z

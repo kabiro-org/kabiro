@@ -1,7 +1,7 @@
 import { useSearch } from "@tanstack/solid-router";
 import { bindLayer } from "@ui-sdk/core";
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
-import { createMemo, createSignal, Errored, For, Show } from "solid-js";
+import { createMemo, createSignal, Errored, Show } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { BOARD_CARD_MIME } from "../../planning/tickets/ticket-board";
 import { createChangeEffect } from "../../shared/change-effect";
@@ -11,24 +11,19 @@ import { Icon } from "../ui/icon";
 import { AssistantThread } from "./assistant-thread";
 import { buildOrchestratorSlashActions, companionDraftScope } from "./companion-context";
 import {
-  CompanionActivityBanner,
-  type CompanionBannerActivity,
   CompanionComposer,
   CompanionThreadSwitcher,
-  notificationToBanner,
   ticketTitleFor,
   useCompanionSurface,
 } from "./companion-shared";
-import { ContextChip, contextItemKey } from "./context-chip";
+import { CompanionTrayStack, useCompanionTrayItems } from "./companion-tray-stack";
 import { useDesktopShell } from "./desktop-space-state";
 
-const islandTriggerClass = (open: boolean, needsCount: number) =>
+const islandTriggerClass = (open: boolean) =>
   `kabiro-island-trigger relative inline-flex h-7 min-h-7 flex-none cursor-pointer items-center justify-center gap-1.5 rounded-pill border px-2 text-xs font-semibold transition-[background-color,border-color,color,scale] duration-150 ease-standard active:scale-[var(--glass-press-scale)] [&_svg]:size-3.5 ${
     open
       ? "border-line-accent bg-accent-strong text-river-deep"
-      : needsCount > 0
-        ? "border-warning/45 bg-warning-soft text-warning"
-        : "border-transparent bg-transparent text-ink-muted hover:border-line-subtle hover:bg-row-hover hover:text-ink"
+      : "border-transparent bg-transparent text-ink-muted hover:border-line-subtle hover:bg-row-hover hover:text-ink"
   }`;
 
 const hasBoardCardDrag = (e: DragEvent) =>
@@ -81,37 +76,12 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
     return tid && !s.studio.isPassiveDismissed(`ticket:${tid}`) ? tid : undefined;
   });
   const activeReply = createMemo(() => surface.activeReply(mode() === "peek"));
-  const needsYouItems = () => s.inbox.allNeedsYou();
 
-  const idleActivity = (): CompanionBannerActivity | undefined => {
-    if (!s.assistantPending()) return undefined;
-    const p = s.conversationState.liveProgress() ?? s.conversationState.current()?.turn?.progress;
-    return {
-      tone: "info",
-      label: p?.step || t("desktop.progressPreparing"),
-      pulse: true,
-      onOpen: () => setMode("peek"),
-    };
-  };
-
-  const liveActivity = createMemo<CompanionBannerActivity | undefined>(() => {
-    const notif = notificationToBanner(s);
-    if (notif) return notif;
-    const tid = contextualTicketID();
-    const waiting = tid
-      ? needsYouItems().find((i) => i.ticketId === tid && i.target === "conversation")
-      : undefined;
-    if (waiting && tid)
-      return {
-        tone: "warning",
-        label: t("desktop.islandQuestionWaiting", {
-          ref: ticketTitleFor(s, tid)?.trim() || t("desktop.ticket"),
-        }),
-        actionLabel: t("desktop.islandAnswerQuestion"),
-        onOpen: () => void s.inbox.open(waiting),
-      };
-    return mode() === "idle" ? idleActivity() : undefined;
-  });
+  const trayItems = useCompanionTrayItems(
+    s,
+    () => setMode("peek"),
+    () => visible(),
+  );
 
   const dockLeft = () => {
     setMode("idle");
@@ -184,29 +154,14 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
           islandHostEl = el;
         }}
       >
-        <Show when={islandContextEntries().length > 0}>
-          <div
-            class={[
-              "kabiro-island-context-bubbles pointer-events-auto flex flex-wrap items-center gap-1.5 px-1 transition-[width] duration-[220ms] ease-sheet",
-              mode() === "idle" ? "w-[min(540px,100%)]" : "w-[min(640px,100%)]",
-            ]}
-          >
-            <For each={islandContextEntries()} keyed={(c) => contextItemKey(c.item)}>
-              {(entry) => (
-                <ContextChip
-                  item={entry().item}
-                  passive={entry().passive}
-                  floating
-                  onClear={() => {
-                    const key = contextItemKey(entry().item);
-                    s.studio.dismissPassiveContext(key);
-                    s.studio.removePinnedContextItem(key);
-                  }}
-                />
-              )}
-            </For>
-          </div>
-        </Show>
+        <CompanionTrayStack
+          items={trayItems()}
+          variant="floating"
+          compact={mode() === "peek"}
+          onBeforeExpand={() => mode() === "peek" && setMode("idle")}
+          sheetWidthClass={mode() === "idle" ? "w-[min(540px,100%)]" : "w-[min(640px,100%)]"}
+          class="kabiro-island-live-activity transition-[width] duration-[220ms] ease-sheet"
+        />
 
         <section
           aria-label={t("desktop.kabiroAssistant")}
@@ -252,11 +207,6 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
             );
           }}
         >
-          <Show when={mode() === "idle" && liveActivity()}>
-            {(act) => (
-              <CompanionActivityBanner activity={act()} class="kabiro-island-live-activity" />
-            )}
-          </Show>
           <div class="kabiro-island-drawer" data-open={mode() === "peek" ? "true" : "false"}>
             <div class="min-h-0 overflow-hidden">
               <Show when={mode() === "peek"}>
@@ -350,7 +300,7 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
             placeholder={placeholderText()}
             disabled={s.assistantContextLoading() || !s.selectedProjectID()}
             busy={s.assistantPending()}
-            contextItems={[]}
+            contextItems={islandContextEntries()}
             restoreContext={surface.dismissedPassiveContext(activeIslandTicketID())}
             peopleMentions={Boolean(activeIslandTicketID())}
             attachments={{
@@ -369,17 +319,8 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
                   triggerAriaLabel={t("desktop.companionSwitcherAria")}
                   triggerTip={t("desktop.companionSwitcherTip")}
                   triggerTipKbd={formatShortcut("mod+j")}
-                  triggerClass={islandTriggerClass(switcherOpen(), needsYouItems().length)}
-                  trigger={
-                    <>
-                      <Icon name="comment" />
-                      {needsYouItems().length > 0 && (
-                        <span class="font-mono text-xs font-semibold tabular-nums">
-                          {needsYouItems().length}
-                        </span>
-                      )}
-                    </>
-                  }
+                  triggerClass={islandTriggerClass(switcherOpen())}
+                  trigger={<Icon name="comment" />}
                 />
                 <Show when={mode() === "idle" && hasHistory()}>
                   <Button

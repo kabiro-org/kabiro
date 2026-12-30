@@ -21,7 +21,7 @@ import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 import type { Bootstrap, BootstrapAttachmentLimits } from "../bootstrap/contracts";
-import { t } from "../i18n/client";
+import { resolvedLocale, t } from "../i18n/client";
 import { isUuid, type KabiroRouteView } from "../navigation/params";
 import { createAsyncRead, runOptimistic } from "../realtime/reads";
 import { notify } from "../ui/toast";
@@ -164,14 +164,17 @@ function createInboxController(
 
 function createProjectSetup() {
   const [visible, setVisible] = createSignal(false);
+  const [initialKind, setInitialKind] = createSignal<"starter" | "import">("starter");
   const mutation = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
   return {
     visible,
+    initialKind,
     pending: mutation.busy,
     error: mutation.error,
     setError: mutation.setError,
     show: setVisible,
-    open() {
+    open(kind: "starter" | "import" = "starter") {
+      setInitialKind(kind);
       setVisible(true);
       if (!mutation.busy()) mutation.clearError();
     },
@@ -190,6 +193,7 @@ function createProjectSetup() {
           kind: fields.kind,
           ...(fields.kind === "import" ? { sourceURL: fields.sourceURL } : {}),
           ...(fields.kind === "import" && token ? { importToken: token } : {}),
+          ...(fields.kind === "import" ? { autoSetup: true } : {}),
         });
       });
       return result.ok && !mutation.disposed() ? created : undefined;
@@ -536,6 +540,22 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     { defer: true },
   );
 
+  const [openingSandbox, setOpeningSandbox] = createSignal(false);
+  const openPersonalSandbox = async (): Promise<string | undefined> => {
+    if (openingSandbox()) return undefined;
+    setOpeningSandbox(true);
+    try {
+      const res = await rpc.openPersonalSandbox({ locale: resolvedLocale() });
+      void planning.projectsQuery.reload();
+      return res.projectID;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t("settingsCore.setupUnavailable"));
+      return undefined;
+    } finally {
+      setOpeningSandbox(false);
+    }
+  };
+
   const publicCore = {
     selectedProjectID,
     selectedTicketID,
@@ -589,6 +609,11 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     consumeCodingDraft: (seq: number) =>
       setCodingDraftRequest((cur) => (cur?.seq === seq ? undefined : cur)),
     projectSetup: initialSession.systemManager ? createProjectSetup() : undefined,
+    personalSandbox: {
+      enabled: () => props.personalSandboxEnabled !== false,
+      busy: openingSandbox,
+      open: openPersonalSandbox,
+    },
     pending: () => (pendingContexts()[contextKey()] ?? 0) > 0,
     mutate,
     setError,

@@ -69,3 +69,18 @@ export const verification = pgTable("verification", {
   expiresAt: tz("expires_at").notNull(),
   ...dates(),
 });
+
+export const teamResource = pgTable(
+  "team_resource",
+  {
+    id: uuid("id").primaryKey(),
+    title: text("title").notNull(),
+    url: text("url").notNull(),
+    description: text("description").notNull().default(""),
+    category: text("category").notNull(),
+    pinned: boolean("pinned").notNull().default(false),
+    createdBy: uuid("created_by").references(() => user.id, { onDelete: "set null" }),
+    ...dates(),
+  },
+  (t) => [index("team_resource_category_index").on(t.category)],
+);

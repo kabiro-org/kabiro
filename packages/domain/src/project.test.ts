@@ -82,3 +82,101 @@ test("project capability matrix, secret masking/retention, paste/import URL secu
   ])
     expect(sf(p)).toBe(false);
 });
+
+test.each([
+  {
+    url: "https://github.com/acme/my-shop.git",
+    provider: "github",
+    tokenURL: "https://github.com/settings/personal-access-tokens/new",
+    suggestedName: "My Shop",
+    suggestedSlug: "my-shop",
+  },
+  {
+    url: "https://github.com/acme/my-shop/tree/main",
+    provider: "github",
+    tokenURL: "https://github.com/settings/personal-access-tokens/new",
+    suggestedName: "My Shop",
+    suggestedSlug: "my-shop",
+  },
+  {
+    url: "https://gitlab.com/team/sub/billing-api.git",
+    provider: "gitlab",
+    tokenURL: "https://gitlab.com/team/sub/billing-api/-/settings/access_tokens",
+    suggestedName: "Billing Api",
+    suggestedSlug: "billing-api",
+  },
+  {
+    url: "https://gitlab.company.internal/core/web/-/blob/main/README.md",
+    provider: "gitlab",
+    tokenURL: "https://gitlab.company.internal/core/web/-/settings/access_tokens",
+    suggestedName: "Web",
+    suggestedSlug: "web",
+  },
+  {
+    url: "https://dev.azure.com/contoso/WebPortal/_git/shop-frontend",
+    provider: "azure-devops",
+    tokenURL: "https://dev.azure.com/contoso/_usersSettings/tokens",
+    suggestedName: "Shop Frontend",
+    suggestedSlug: "shop-frontend",
+  },
+  {
+    url: "https://contoso.visualstudio.com/WebPortal/_git/shop-api",
+    provider: "azure-devops",
+    tokenURL: "https://contoso.visualstudio.com/_usersSettings/tokens",
+    suggestedName: "Shop Api",
+    suggestedSlug: "shop-api",
+  },
+  {
+    url: "https://bitbucket.org/acme-ws/mobile_app.git",
+    provider: "bitbucket",
+    tokenURL: "https://bitbucket.org/acme-ws/mobile_app/admin/access-tokens",
+    suggestedName: "Mobile App",
+    suggestedSlug: "mobile-app",
+  },
+  {
+    url: "https://git.internal.corp/platform/123service.git",
+    provider: "git",
+    tokenURL: null,
+    suggestedName: "123service",
+    suggestedSlug: "p-123service",
+  },
+  {
+    url: "git@github.com:maxcodefaster/byt.git",
+    provider: "github",
+    tokenURL: "https://github.com/settings/personal-access-tokens/new",
+    suggestedName: "Byt",
+    suggestedSlug: "byt",
+  },
+  {
+    url: "git@ssh.dev.azure.com:v3/contoso/WebPortal/shop-api",
+    provider: "azure-devops",
+    tokenURL: "https://dev.azure.com/contoso/_usersSettings/tokens",
+    suggestedName: "Shop Api",
+    suggestedSlug: "shop-api",
+  },
+  {
+    url: "https://codeberg.org/maxcodefaster/teammind",
+    provider: "git",
+    tokenURL: "https://codeberg.org/user/settings/applications",
+    suggestedName: "Teammind",
+    suggestedSlug: "teammind",
+  },
+] as const)("parses Git hosting provider and deterministic token deep-link: %j", (c) => {
+  const parsed = P.parseGitRepositoryURL(c.url);
+  expect(parsed).not.toBeNull();
+  expect(parsed?.provider).toBe(c.provider);
+  expect(parsed?.tokenURL).toBe(c.tokenURL);
+  expect(parsed?.suggestedName).toBe(c.suggestedName);
+  expect(parsed?.suggestedSlug).toBe(c.suggestedSlug);
+});
+
+test.each([
+  "",
+  "http://github.com/acme/shop",
+  "https://user:pass@github.com/acme/shop",
+  "https://github.com/",
+  "https://github.com/acme/shop?token=abc",
+  "https://github.com/acme/%2e%2e/shop",
+])("rejects invalid repository URLs in parseGitRepositoryURL: %s", (bad) => {
+  expect(P.parseGitRepositoryURL(bad)).toBeNull();
+});

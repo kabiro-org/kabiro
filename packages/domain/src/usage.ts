@@ -153,6 +153,30 @@ export const parseStoredExecutionPolicy = (raw: unknown): ExecutionPolicy =>
     ? executionPolicy.parse(raw)
     : defaultExecutionPolicy();
 
+const DEFAULT_PERSONAL_SANDBOX_POLICY: ExecutionPolicy = executionPolicy.parse({
+  sandboxes: 2,
+  monthlyTokens: 2_000_000,
+  computeTier: "small",
+  parallelBuilds: 1,
+  autoQueueLowBlastRadius: false,
+  egressHosts: [],
+});
+
+export const personalSandboxPolicy = z.strictObject({
+  enabled: z.boolean().default(true),
+  policy: executionPolicy.default(DEFAULT_PERSONAL_SANDBOX_POLICY),
+});
+export type PersonalSandboxPolicy = z.output<typeof personalSandboxPolicy>;
+const defaultPersonalSandboxPolicy = (): PersonalSandboxPolicy => ({
+  enabled: true,
+  policy: { ...DEFAULT_PERSONAL_SANDBOX_POLICY, egressHosts: [] },
+});
+export const parseStoredPersonalSandboxPolicy = (raw: unknown): PersonalSandboxPolicy => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaultPersonalSandboxPolicy();
+  const parsed = personalSandboxPolicy.safeParse(raw);
+  return parsed.success ? parsed.data : defaultPersonalSandboxPolicy();
+};
+
 export const executionPolicyCommand = z.strictObject({
   policy: executionPolicy,
   timezone: nonEmpty(100)

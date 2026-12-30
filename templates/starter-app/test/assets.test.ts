@@ -18,7 +18,7 @@ test("Start streams scoped HTML and Nitro serves only public production assets",
     assert.equal(page.headers.get("cache-control"), "no-store, no-transform");
     assert.equal(page.headers.get("x-accel-buffering"), "no");
     assert.ok(html.includes(`<base href="${prefix}/">`));
-    assert.ok(html.includes("Welcome back"));
+    assert.ok(html.includes("Team Hub"));
     assert.ok(!html.includes("@vite/client"));
     const script = html.match(new RegExp(`src="${prefix}/(assets/[^"]+\\.js)"`))?.[1];
     assert.ok(script, "Start must emit a scoped browser entry");

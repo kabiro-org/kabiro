@@ -13,15 +13,14 @@ import { AssistantThread } from "./assistant-thread";
 import { changeStatusLabel } from "./chat-primitives";
 import { buildOrchestratorSlashActions, companionDraftScope } from "./companion-context";
 import {
-  CompanionActivityBanner,
   CompanionComposer,
   CompanionSwitcherTrigger,
   CompanionThreadSwitcher,
-  notificationToBanner,
   TicketHandoverBar,
   ticketTitleFor,
   useCompanionSurface,
 } from "./companion-shared";
+import { CompanionTrayStack, useCompanionTrayItems } from "./companion-tray-stack";
 import {
   activeOrchestratorConversationId,
   isRunningProjectChange,
@@ -326,6 +325,11 @@ export function AssistantPanel(p: {
   const s = useDesktopShell();
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [skippedEntryID, setSkippedEntryID] = createSignal<string | undefined>();
+  const trayItems = useCompanionTrayItems(
+    s,
+    () => s.windowState.setAgentOpen(true),
+    () => s.windowState.agentOpen(),
+  );
 
   const isCodingTarget = () => s.store.chatTarget.kind === "coding";
   const isBuild = () => !isCodingTarget() && s.presentation.conversationMode() === "build";
@@ -500,9 +504,7 @@ export function AssistantPanel(p: {
         onReturnToStage={p.onReturnToStage}
         onClose={onClose}
       />
-      <Show when={notificationToBanner(s)}>
-        {(act) => <CompanionActivityBanner activity={act()} />}
-      </Show>
+      <CompanionTrayStack items={trayItems()} variant="docked" class="companion-live-activity" />
       <Show
         when={!isCodingTarget()}
         fallback={

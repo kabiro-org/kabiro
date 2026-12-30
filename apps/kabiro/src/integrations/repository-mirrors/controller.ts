@@ -25,6 +25,7 @@ export function createRepositoryMirrorController(options: {
   publicURL: string;
   owner: string;
   allowedOrigins: readonly string[];
+  resolveAllowedOrigins?: () => Promise<readonly string[]>;
 }) {
   const { database, forge } = options;
 
@@ -94,9 +95,12 @@ export function createRepositoryMirrorController(options: {
     },
     async create(actor: string, projectID: string, value: z.output<typeof repositoryMirrorCreate>) {
       const input = repositoryMirrorCreate.parse(value);
+      const allowedOrigins = options.resolveAllowedOrigins
+        ? await options.resolveAllowedOrigins()
+        : options.allowedOrigins;
       let targetURL: string;
       try {
-        targetURL = projectImportURL(input.targetURL, options.allowedOrigins);
+        targetURL = projectImportURL(input.targetURL, allowedOrigins);
         if (
           [new URL(options.apiURL).origin, new URL(options.publicURL).origin].includes(
             new URL(targetURL).origin,

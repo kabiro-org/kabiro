@@ -1,5 +1,9 @@
 import { createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
-import type { RepositoryMirrorProject, RepositoryMirrorView } from "#domain/project";
+import type {
+  GitImportHostsView,
+  RepositoryMirrorProject,
+  RepositoryMirrorView,
+} from "#domain/project";
 import { formatDateTime, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
@@ -17,6 +21,134 @@ import { createSettingsAction, readableSettingsError } from "../../shared/settin
 
 type Draft = { open: boolean; target: string; username: string; token: string; confirmed: boolean };
 const EMPTY: Draft = { open: false, target: "", username: "", token: "", confirmed: false };
+
+function ApprovedGitHostsCard(props: { active: boolean }) {
+  const [hostDraft, setHostDraft] = createSignal("");
+  const hostsQ = createAsyncRead<GitImportHostsView, true>({
+    scope: () => (props.active ? true : undefined),
+    fetch: (_scope, signal) => rpc.getGitImportHosts(undefined, signal),
+    fallbackError: t("settingsCore.setupUnavailable"),
+    formatError: (c) => readableSettingsError(c, t("settingsCore.setupUnavailable")),
+  });
+  const saveAction = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
+
+  async function saveOrigins(origins: string[]) {
+    await saveAction.run(
+      async () => {
+        const updated = await rpc.saveGitImportHosts({ origins });
+        if (!saveAction.disposed()) {
+          hostsQ.mutate(updated);
+          setHostDraft("");
+        }
+      },
+      { notice: t("settingsCore.setupGitHostsSaved") },
+    );
+  }
+
+  return (
+    <SettingsCard
+      title={t("settingsCore.setupGitHostsTitle")}
+      description={t("settingsCore.setupGitHostsDescription")}
+    >
+      <Show
+        when={hostsQ.data()}
+        fallback={
+          <Show
+            when={hostsQ.error()}
+            fallback={
+              <SettingsCardSkeleton rows={2} label={t("settingsCore.setupGitHostsTitle")} />
+            }
+          >
+            {(err) => (
+              <div class="grid gap-2">
+                <p role="alert" class="text-xs text-danger">
+                  {err()}
+                </p>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  class="justify-self-start"
+                  onClick={() => void hostsQ.reload()}
+                >
+                  {t("common.retry")}
+                </Button>
+              </div>
+            )}
+          </Show>
+        }
+      >
+        {(hosts) => (
+          <div class="grid gap-3">
+            <div class="flex flex-wrap gap-1.5">
+              <For each={hosts().defaults} keyed={(o) => o}>
+                {(origin) => (
+                  <span class="inline-flex items-center rounded-pill border border-line-subtle bg-subpane px-2.5 py-0.5 font-mono text-xs text-ink-muted">
+                    {origin()}
+                  </span>
+                )}
+              </For>
+              <For each={hosts().custom} keyed={(o) => o}>
+                {(origin) => (
+                  <span class="inline-flex items-center gap-1.5 rounded-pill border border-line-default bg-input px-2.5 py-0.5 font-mono text-xs text-ink">
+                    {origin()}
+                    <button
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent p-0 text-xs text-ink-muted hover:text-danger"
+                      disabled={saveAction.busy()}
+                      aria-label={`${t("settingsCore.setupGitHostsRemove")} ${origin()}`}
+                      onClick={() =>
+                        void saveOrigins(hosts().custom.filter((item) => item !== origin()))
+                      }
+                    >
+                      ×
+                    </button>
+                  </span>
+                )}
+              </For>
+            </div>
+            <Show when={saveAction.error()}>
+              <p role="alert" class="text-xs text-danger">
+                {saveAction.error()}
+              </p>
+            </Show>
+            <Show when={saveAction.notice()}>
+              <p role="status" class="text-xs text-ink-muted">
+                {saveAction.notice()}
+              </p>
+            </Show>
+            <form
+              class="flex flex-wrap items-center gap-2"
+              onSubmit={(ev) => {
+                ev.preventDefault();
+                const value = hostDraft().trim();
+                if (!value) return;
+                void saveOrigins([...hosts().custom, value]);
+              }}
+            >
+              <Input
+                type="url"
+                aria-label={t("settingsCore.setupGitHostsTitle")}
+                class="min-w-[14rem] flex-1"
+                placeholder={t("settingsCore.setupGitHostsPlaceholder")}
+                value={hostDraft()}
+                disabled={saveAction.busy()}
+                onValueChange={(v) => setHostDraft(v)}
+              />
+              <Button
+                type="submit"
+                variant="quiet"
+                size="md"
+                disabled={saveAction.busy() || !hostDraft().trim()}
+              >
+                {t("settingsCore.setupGitHostsAdd")}
+              </Button>
+            </form>
+          </div>
+        )}
+      </Show>
+    </SettingsCard>
+  );
+}
 
 export function RepositoryMirrorSettings(props: {
   active: boolean;
@@ -397,6 +529,7 @@ export function RepositoryMirrorSettings(props: {
           </SettingsCard>
         )}
       </Show>
+      <ApprovedGitHostsCard active={props.active} />
     </section>
   );
 }

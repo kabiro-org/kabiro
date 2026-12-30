@@ -23,7 +23,6 @@ export const ContextChip = (p: {
   item: ContextItem;
   passive?: boolean | undefined;
   inline?: boolean | undefined;
-  floating?: boolean | undefined;
   onClear?: (() => void) | undefined;
 }) => (
   <span
@@ -31,30 +30,23 @@ export const ContextChip = (p: {
     data-context-kind={p.item.kind}
     data-passive={p.passive ? "true" : undefined}
     class={[
-      "inline-flex max-w-full items-center gap-1.5 rounded-pill border font-medium transition-colors duration-[var(--duration-fast)] ease-standard [&_svg]:shrink-0",
-      p.floating
-        ? p.passive
-          ? "glass-chrome min-h-7 pointer-coarse:min-h-9 py-0.5 pl-2.5 pr-1.5 text-xs text-ink-muted animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)] hover:bg-chrome-hover hover:text-ink [&_svg]:size-3.5 [&_svg]:text-ink-muted"
-          : "glass-chrome min-h-7 pointer-coarse:min-h-9 border-line-accent/65 py-0.5 pl-2.5 pr-1.5 text-xs text-ink animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)] hover:bg-chrome-hover [&_svg]:size-3.5 [&_svg]:text-river-deep"
-        : p.inline
-          ? "border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] px-2 py-0.5 text-[11px] text-ink [&_svg]:size-3 [&_svg]:text-river-deep"
-          : p.passive
-            ? "border-line-subtle bg-subpane py-0.5 pl-2.5 pr-1.5 text-xs text-ink-muted [&_svg]:size-3.5 [&_svg]:text-ink-muted"
-            : "border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] py-0.5 pl-2.5 pr-1.5 text-xs text-ink [&_svg]:size-3.5 [&_svg]:text-river-deep",
+      "inline-flex max-w-full flex-none items-center gap-1 rounded-pill border font-medium transition-colors duration-[var(--duration-fast)] ease-standard [&_svg]:shrink-0",
+      p.inline
+        ? "border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] px-2 py-0.5 text-[11px] text-ink [&_svg]:size-3 [&_svg]:text-river-deep"
+        : p.passive
+          ? "border-line-subtle bg-subpane/85 py-0.5 pl-2 pr-1 text-[11px] leading-[1.25] text-ink-muted [&_svg]:size-3 [&_svg]:text-ink-muted"
+          : "border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] py-0.5 pl-2 pr-1 text-[11px] leading-[1.25] text-ink [&_svg]:size-3 [&_svg]:text-river-deep",
     ]}
   >
     <Icon name={contextItemIcon(p.item.kind)} />
-    <span class={p.inline ? "max-w-[140px] truncate" : "max-w-[200px] truncate"}>
+    <span class={p.inline ? "max-w-[140px] truncate" : "max-w-[180px] truncate"}>
       {p.item.label}
     </span>
-    {!p.inline &&
-      !p.floating &&
-      p.item.subtitle &&
-      p.item.subtitle.trim() !== p.item.label.trim() && (
-        <span class="max-w-[120px] truncate font-mono text-[10.5px] text-ink-muted">
-          · {p.item.subtitle}
-        </span>
-      )}
+    {!p.inline && p.item.subtitle && p.item.subtitle.trim() !== p.item.label.trim() && (
+      <span class="max-w-[100px] truncate font-mono text-[10px] text-ink-muted">
+        · {p.item.subtitle}
+      </span>
+    )}
     <Show when={p.onClear}>
       <button
         type="button"

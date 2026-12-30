@@ -106,6 +106,7 @@ test(
               scope: typeof page | ReturnType<typeof page.frameLocator>,
               name: string,
             ) => {
+              await scope.getByRole("button", { name: "Sign in", exact: true }).click();
               await scope.getByRole("button", { name: "Create an account", exact: true }).click();
               await scope.getByLabel("Name", { exact: true }).fill(name);
               await scope.getByLabel("Email", { exact: true }).fill(`${uid()}@starter.test`);
@@ -114,12 +115,19 @@ test(
             };
             await page.goto(`http://127.0.0.1:${proxy.port}/kabiro-shell`);
             const app = page.frameLocator('iframe[title="Starter preview"]');
-            await fillSignup(app, "Embedded app user");
-            await visible(app.getByRole("heading", { name: "You're home." })).toBeVisible({
+            // Open canvas immediately shows seeded Team Hub directory without a login wall.
+            await visible(app.getByRole("heading", { name: "Team Hub" })).toBeVisible({
               timeout: 5000,
             });
+            await visible(app.getByText("Engineering Handbook")).toBeVisible({ timeout: 5000 });
+            await fillSignup(app, "Embedded app user");
+            await visible(
+              app.getByRole("button", { name: "Add resource", exact: true }),
+            ).toBeVisible({ timeout: 5000 });
             await page.reload();
-            await visible(app.getByRole("heading", { name: "You're home." })).toBeVisible();
+            await visible(
+              app.getByRole("button", { name: "Add resource", exact: true }),
+            ).toBeVisible();
             await app.getByRole("button", { name: "Sign out", exact: true }).click();
             await visible(app.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
             expect(errors).toEqual([]);

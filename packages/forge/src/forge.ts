@@ -311,8 +311,14 @@ export function createForgejoClient(options: ForgeClientOptions) {
       setupID: string;
       sourceURL?: string;
       importToken?: string;
+      importUsername?: string;
     }) {
       const base = { description: `Kabiro Project setup ${input.setupID}`, private: true };
+      const authFields = input.importToken
+        ? input.importUsername
+          ? { auth_username: input.importUsername, auth_password: input.importToken }
+          : { auth_token: input.importToken }
+        : {};
       return toSetupRepo(
         await transport.json<SetupRepoRes>(input.sourceURL ? "repos/migrate" : "user/repos", {
           method: "POST",
@@ -325,7 +331,7 @@ export function createForgejoClient(options: ForgeClientOptions) {
                 repo_name: input.repository.name,
                 repo_owner: input.repository.owner,
                 service: "git",
-                ...(input.importToken ? { auth_token: input.importToken } : {}),
+                ...authFields,
               }
             : { ...base, name: input.repository.name, default_branch: "main", auto_init: false },
         }),
@@ -355,6 +361,37 @@ export function createForgejoClient(options: ForgeClientOptions) {
           })),
         },
       });
+    },
+    async upsertFile(input: {
+      repository: ForgeRepository;
+      branch: string;
+      path: string;
+      content: string;
+      message: string;
+    }): Promise<{ commitSha: string }> {
+      if (hasInvalidRelativePath(input.path)) throw new ForgeConflictError("Invalid file path");
+      const existing = await nullOnNotFound(() =>
+        getFileInfo(input.repository, input.path, input.branch),
+      );
+      const res = await transport.json<{ commit?: { sha?: string } }>(
+        repositoryPath(input.repository, "/contents"),
+        {
+          method: "POST",
+          body: {
+            branch: input.branch,
+            message: input.message,
+            files: [
+              {
+                operation: existing ? "update" : "create",
+                path: input.path,
+                content: Buffer.from(input.content).toString("base64"),
+                ...(existing ? { sha: existing.sha } : {}),
+              },
+            ],
+          },
+        },
+      );
+      return { commitSha: res.commit?.sha ?? "" };
     },
     listPushHooks: (repo: ForgeRepository) =>
       collectPages(

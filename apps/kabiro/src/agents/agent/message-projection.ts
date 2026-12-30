@@ -295,9 +295,9 @@ function projectTimelineItem(
       {
         id: item.id,
         role: "assistant",
-        text: readableError(item.error) ?? "OpenCode execution failed.",
+        text: readableError(item.error) ?? "Coding agent execution failed.",
         at: item.time.created,
-        activity: { name: "OpenCode", status: "error" },
+        activity: { name: "Coding agent", status: "error" },
       },
     ];
   const created = item.time.created;
