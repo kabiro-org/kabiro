@@ -14,6 +14,13 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- with .Values.workImageBuilder }}
+{{- if .kanikoImage }}
+{{- if not (regexMatch "^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$" .kanikoImage) }}
+{{- fail "workImageBuilder.kanikoImage requires an immutable @sha256 image" }}
+{{- end }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -73,6 +80,11 @@ data:
   {{- end }}
   {{- with .Values.starterImages }}
   KABIRO_STARTER_IMAGES: {{ toJson . | quote }}
+  {{- end }}
+  {{- with .Values.workImageBuilder }}
+  {{- if .kanikoImage }}
+  KABIRO_KANIKO_IMAGE: {{ .kanikoImage | quote }}
+  {{- end }}
   {{- end }}
   {{- if .Values.voice.enabled }}
   KABIRO_VOICE_TRANSCRIPTION_URL: "http://{{ include "kabiro.name" . }}-voice.{{ .Release.Namespace }}.svc:{{ .Values.voice.port }}/v1/audio/transcriptions"

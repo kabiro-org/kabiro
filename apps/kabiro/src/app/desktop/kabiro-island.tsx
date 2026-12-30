@@ -12,11 +12,10 @@ import { AssistantThread } from "./assistant-thread";
 import { buildOrchestratorSlashActions, companionDraftScope } from "./companion-context";
 import {
   CompanionActivityBanner,
-  type CompanionBannerActivity,
   CompanionComposer,
   CompanionThreadSwitcher,
-  notificationToBanner,
   ticketTitleFor,
+  useCompanionBannerActivity,
   useCompanionSurface,
 } from "./companion-shared";
 import { ContextChip, contextItemKey } from "./context-chip";
@@ -83,35 +82,11 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
   const activeReply = createMemo(() => surface.activeReply(mode() === "peek"));
   const needsYouItems = () => s.inbox.allNeedsYou();
 
-  const idleActivity = (): CompanionBannerActivity | undefined => {
-    if (!s.assistantPending()) return undefined;
-    const p = s.conversationState.liveProgress() ?? s.conversationState.current()?.turn?.progress;
-    return {
-      tone: "info",
-      label: p?.step || t("desktop.progressPreparing"),
-      pulse: true,
-      onOpen: () => setMode("peek"),
-    };
-  };
-
-  const liveActivity = createMemo<CompanionBannerActivity | undefined>(() => {
-    const notif = notificationToBanner(s);
-    if (notif) return notif;
-    const tid = contextualTicketID();
-    const waiting = tid
-      ? needsYouItems().find((i) => i.ticketId === tid && i.target === "conversation")
-      : undefined;
-    if (waiting && tid)
-      return {
-        tone: "warning",
-        label: t("desktop.islandQuestionWaiting", {
-          ref: ticketTitleFor(s, tid)?.trim() || t("desktop.ticket"),
-        }),
-        actionLabel: t("desktop.islandAnswerQuestion"),
-        onOpen: () => void s.inbox.open(waiting),
-      };
-    return mode() === "idle" ? idleActivity() : undefined;
-  });
+  const liveActivity = useCompanionBannerActivity(
+    s,
+    () => setMode("peek"),
+    () => visible(),
+  );
 
   const dockLeft = () => {
     setMode("idle");
@@ -234,7 +209,7 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
             );
           }}
         >
-          <Show when={mode() === "idle" && liveActivity()}>
+          <Show when={liveActivity()}>
             {(act) => (
               <CompanionActivityBanner activity={act()} class="kabiro-island-live-activity" />
             )}

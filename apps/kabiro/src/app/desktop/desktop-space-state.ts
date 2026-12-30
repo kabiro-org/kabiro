@@ -49,7 +49,12 @@ export type ProjectPaneState = {
 };
 export type KabiroDesktopProps = Pick<
   Bootstrap,
-  "identity" | "modelRelayConfigured" | "forgeOrigins" | "initialProjects" | "initialBoard"
+  | "identity"
+  | "modelRelayConfigured"
+  | "personalSandboxEnabled"
+  | "forgeOrigins"
+  | "initialProjects"
+  | "initialBoard"
 > & { session: Session };
 export type ComposerRequest = {
   readonly text?: string | undefined;

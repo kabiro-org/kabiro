@@ -12,7 +12,9 @@ import {
 import { monitoringSave } from "#domain/monitoring";
 import {
   environmentWrite,
+  gitImportHostsSave,
   projectEnvironment,
+  projectImportProbeInput,
   projectSetupCreate,
   publishRelease,
   repositoryMirrorCreate,
@@ -33,7 +35,7 @@ import {
   skillLibrarySaveInput,
   skillRoleInput,
 } from "#domain/skills-and-mcp";
-import { executionPolicyCommand, usageMonth } from "#domain/usage";
+import { executionPolicyCommand, personalSandboxPolicy, usageMonth } from "#domain/usage";
 import {
   conversationObserveInput,
   conversationReadInput,
@@ -341,6 +343,21 @@ export const kabiroProcedures = {
     modelRelayConfigured: await k.bootstrap.modelAvailability(),
   })),
   createSetupProject: p(v(projectSetupCreate), (k, a, d) => k.setup.controller.create(a, d)),
+  getGitImportHosts: p(empty, (k, a) => k.setup.controller.getImportHosts(a)),
+  saveGitImportHosts: p(v(gitImportHostsSave), (k, a, d) =>
+    k.setup.controller.saveImportHosts(a, d),
+  ),
+  probeImportRepository: p(v(projectImportProbeInput), (k, a, d) =>
+    k.setup.controller.probeImport(a, d),
+  ),
+  getProjectReadiness: byId((k, a, i) => k.setup.controller.readiness(a, i)),
+  startProjectFactorySetup: byId((k, a, i) => k.setup.controller.startFactorySetup(a, i)),
+  buildProjectWorkImage: byId((k, a, i) => k.setup.controller.buildWorkImage(a, i)),
+  openPersonalSandbox: p(empty, (k, a) => k.setup.controller.openPersonalSandbox(a)),
+  getPersonalSandboxPolicy: p(empty, (k, a) => k.setup.controller.getPersonalSandboxPolicy(a)),
+  savePersonalSandboxPolicy: p(v(personalSandboxPolicy), (k, a, d) =>
+    k.setup.controller.savePersonalSandboxPolicy(a, d),
+  ),
   getUsage: p(
     v(z.strictObject({ projectId: z.uuid().nullable(), month: usageMonth.nullable().optional() })),
     (k, a, d) => k.usage.get(a, d.projectId, d.month ?? undefined),

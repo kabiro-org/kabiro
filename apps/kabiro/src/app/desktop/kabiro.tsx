@@ -163,14 +163,17 @@ function createInboxController(
 
 function createProjectSetup() {
   const [visible, setVisible] = createSignal(false);
+  const [initialKind, setInitialKind] = createSignal<"starter" | "import">("starter");
   const mutation = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
   return {
     visible,
+    initialKind,
     pending: mutation.busy,
     error: mutation.error,
     setError: mutation.setError,
     show: setVisible,
-    open() {
+    open(kind: "starter" | "import" = "starter") {
+      setInitialKind(kind);
       setVisible(true);
       if (!mutation.busy()) mutation.clearError();
     },
@@ -189,6 +192,7 @@ function createProjectSetup() {
           kind: fields.kind,
           ...(fields.kind === "import" ? { sourceURL: fields.sourceURL } : {}),
           ...(fields.kind === "import" && token ? { importToken: token } : {}),
+          ...(fields.kind === "import" ? { autoSetup: true } : {}),
         });
       });
       return result.ok && !mutation.disposed() ? created : undefined;
@@ -520,6 +524,22 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     { defer: true },
   );
 
+  const [openingSandbox, setOpeningSandbox] = createSignal(false);
+  const openPersonalSandbox = async (): Promise<string | undefined> => {
+    if (openingSandbox()) return undefined;
+    setOpeningSandbox(true);
+    try {
+      const res = await rpc.openPersonalSandbox();
+      void planning.projectsQuery.reload();
+      return res.projectID;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t("settingsCore.setupUnavailable"));
+      return undefined;
+    } finally {
+      setOpeningSandbox(false);
+    }
+  };
+
   const publicCore = {
     selectedProjectID,
     selectedTicketID,
@@ -555,6 +575,11 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     ideBridge,
     setIdeBridge,
     projectSetup: initialSession.systemManager ? createProjectSetup() : undefined,
+    personalSandbox: {
+      enabled: () => props.personalSandboxEnabled !== false,
+      busy: openingSandbox,
+      open: openPersonalSandbox,
+    },
     pending: () => (pendingContexts()[contextKey()] ?? 0) > 0,
     mutate,
     setError,

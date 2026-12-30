@@ -17,8 +17,8 @@ import {
   CompanionComposer,
   CompanionSwitcherTrigger,
   CompanionThreadSwitcher,
-  notificationToBanner,
   ticketTitleFor,
+  useCompanionBannerActivity,
   useCompanionSurface,
 } from "./companion-shared";
 import {
@@ -325,6 +325,11 @@ export function AssistantPanel(p: {
   const s = useDesktopShell();
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [skippedEntryID, setSkippedEntryID] = createSignal<string | undefined>();
+  const liveActivity = useCompanionBannerActivity(
+    s,
+    () => s.windowState.setAgentOpen(true),
+    () => s.windowState.agentOpen(),
+  );
 
   const isCodingTarget = () => s.store.chatTarget.kind === "coding";
   const isBuild = () => !isCodingTarget() && s.presentation.conversationMode() === "build";
@@ -490,8 +495,8 @@ export function AssistantPanel(p: {
         onReturnToStage={p.onReturnToStage}
         onClose={onClose}
       />
-      <Show when={notificationToBanner(s)}>
-        {(act) => <CompanionActivityBanner activity={act()} />}
+      <Show when={liveActivity()}>
+        {(act) => <CompanionActivityBanner activity={act()} class="companion-live-activity" />}
       </Show>
       <Show
         when={!isCodingTarget()}

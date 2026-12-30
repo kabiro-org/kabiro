@@ -241,13 +241,18 @@ async function createKabiroCore() {
     policy,
     hostKeySecret: runtimeSecret,
   });
+  const forgePublication = createForgejoReleases({
+    apiURL,
+    token,
+    ...(adminToken ? { adminToken } : {}),
+  });
   const releaseController = createReleaseController({
     database,
     signingKey: runtimeSecret,
     secrets: createReleaseSecrets(),
     runtime: runtimeController,
     forge: forgeClient,
-    publication: createForgejoReleases({ apiURL, token, ...(adminToken ? { adminToken } : {}) }),
+    publication: forgePublication,
     publicURL: publicOrigin,
   });
   const observeRecoveredRuntimes = await runtimeController.recover();
@@ -342,23 +347,27 @@ async function createKabiroCore() {
     },
   });
 
-  const projectSetup = createProjectSetupController({
-    database,
-    forge: forgeClient,
-    forgeOwner: owner,
-    forgeOrigin: transportOrigin,
-    importOrigins: config.gitImportOrigins,
-    environments: environmentController,
-    signingKey: runtimeSecret,
-    ensureHook: (pid) => wikiSourceUpdates.ensure(pid),
-    ensurePreview: (pid, uid) => runtimeController.ensureStaging(pid, uid),
-  });
-
   const ticketService = createTicketService({
     database,
     trash: ticketTrash,
     delivery: deliveryController,
     agent: agentController,
+  });
+
+  const projectSetup = createProjectSetupController({
+    database,
+    forge: forgeClient,
+    forgeOwner: owner,
+    forgeOrigin: transportOrigin,
+    forgePublicURL: publicOrigin,
+    importOrigins: config.gitImportOrigins,
+    environments: environmentController,
+    publication: forgePublication,
+    kanikoImage: process.env["KABIRO_KANIKO_IMAGE"]?.trim() || undefined,
+    signingKey: runtimeSecret,
+    ensureHook: (pid) => wikiSourceUpdates.ensure(pid),
+    ensurePreview: (pid, uid) => runtimeController.ensureStaging(pid, uid),
+    startSetupTicket: (uid, tid) => ticketService.implement(uid, tid),
   });
   const planningService = createPlanningService(database);
   const previews = createProjectAppPreviews(
@@ -381,6 +390,7 @@ async function createKabiroCore() {
       publicURL: publicOrigin,
       owner,
       allowedOrigins: config.gitImportOrigins,
+      resolveAllowedOrigins: () => projectSetup.resolveImportOrigins(),
     }),
     inbox: createInboxService(database),
     planning: planningService,
@@ -421,6 +431,7 @@ async function createKabiroCore() {
       modelAvailability: async () =>
         config.fallbackModelConfigured ||
         Boolean((await models.resolveRole("build", database.db)).modelConnection),
+      personalSandboxEnabled: () => projectSetup.isPersonalSandboxEnabled(),
       readInitialPlanning: createInitialPlanningReader(planningService),
     }),
     setup: {

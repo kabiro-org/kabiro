@@ -1,9 +1,15 @@
 import { createMemo, createSignal, For, Show, snapshot } from "solid-js";
-import { type ComputeTier, isAllowedEgressHostname, type UsageSettingsView } from "#domain/usage";
+import {
+  type ComputeTier,
+  isAllowedEgressHostname,
+  type PersonalSandboxPolicy,
+  type UsageSettingsView,
+} from "#domain/usage";
 import { formatNumber, type TranslationKey, t } from "../../app/i18n/client";
 import type { SettingsRouteScope } from "../../app/navigation/params";
 import { createAsyncRead, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
+import { Checkbox } from "../../app/ui/checkbox";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
@@ -64,6 +70,152 @@ export const resolveUsageSettingsScope = (
   scope: SettingsRouteScope | undefined,
   systemManager: boolean | undefined,
 ) => (!projectID ? "system" : scope === "system" && systemManager ? "system" : "project");
+
+const SANDBOX_TOKEN_PRESETS = [
+  { value: "1000000", label: "1,000,000" },
+  { value: "2000000", label: "2,000,000" },
+  { value: "5000000", label: "5,000,000" },
+  { value: "10000000", label: "10,000,000" },
+  { value: "unlimited", label: "Unlimited" },
+] as const;
+
+function PersonalSandboxPolicyCard(props: { active: boolean }) {
+  const query = createAsyncRead<PersonalSandboxPolicy, true>({
+    scope: () => (props.active ? true : undefined),
+    fetch: (_scope, signal) => rpc.getPersonalSandboxPolicy(undefined, signal),
+    fallbackError: t("settingsCore.usageUnavailable"),
+  });
+  const saveAction = createSettingsAction({ fallbackError: t("settingsCore.usageUnavailable") });
+  const [draft, setDraft] = createSignal<PersonalSandboxPolicy | undefined>();
+  const current = createMemo(() => draft() ?? query.data());
+
+  const patch = (next: PersonalSandboxPolicy) => {
+    saveAction.reset();
+    setDraft(next);
+  };
+
+  async function save(ev: SubmitEvent) {
+    ev.preventDefault();
+    const value = current();
+    if (!value || saveAction.busy()) return;
+    await saveAction.run(
+      async () => {
+        const saved = await rpc.savePersonalSandboxPolicy(value);
+        if (!saveAction.disposed()) {
+          query.mutate(saved);
+          setDraft(undefined);
+        }
+      },
+      { notice: t("settingsCore.sandboxPolicySaved") },
+    );
+  }
+
+  return (
+    <SettingsCard
+      title={t("settingsCore.sandboxPolicyTitle")}
+      description={t("settingsCore.sandboxPolicyDescription")}
+    >
+      <Show
+        when={current()}
+        fallback={
+          <Show
+            when={query.error()}
+            fallback={
+              <SettingsCardSkeleton rows={2} label={t("settingsCore.sandboxPolicyTitle")} />
+            }
+          >
+            {(err) => (
+              <SettingsErrorBanner
+                error={err()}
+                retryLabel={t("common.retry")}
+                onRetry={() => void query.reload()}
+              />
+            )}
+          </Show>
+        }
+      >
+        {(cfg) => (
+          <form class="grid gap-3" onSubmit={(ev) => void save(ev)}>
+            <label class="control-check text-sm text-ink">
+              <Checkbox
+                checked={cfg().enabled}
+                disabled={saveAction.busy()}
+                onCheckedChange={(checked) => patch({ ...cfg(), enabled: checked === true })}
+              />
+              {t("settingsCore.sandboxPolicyEnableLabel")}
+            </label>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div class="control-field">
+                <span class="text-xs font-medium text-ink-muted">
+                  {t("settingsCore.sandboxPolicyTierLabel")}
+                </span>
+                <ChoiceSelect
+                  aria-label={t("settingsCore.sandboxPolicyTierLabel")}
+                  value={cfg().policy.computeTier}
+                  disabled={!cfg().enabled || saveAction.busy()}
+                  options={[
+                    { value: "small", label: t("settingsCore.usageComputeTierSmall") },
+                    { value: "medium", label: t("settingsCore.usageComputeTierMedium") },
+                  ]}
+                  onChange={(tier) =>
+                    patch({
+                      ...cfg(),
+                      policy: { ...cfg().policy, computeTier: tier as ComputeTier },
+                    })
+                  }
+                />
+              </div>
+              <div class="control-field">
+                <span class="text-xs font-medium text-ink-muted">
+                  {t("settingsCore.sandboxPolicyTokenLabel")}
+                </span>
+                <ChoiceSelect
+                  aria-label={t("settingsCore.sandboxPolicyTokenLabel")}
+                  value={
+                    cfg().policy.monthlyTokens === null
+                      ? "unlimited"
+                      : String(cfg().policy.monthlyTokens)
+                  }
+                  disabled={!cfg().enabled || saveAction.busy()}
+                  options={SANDBOX_TOKEN_PRESETS.map((p) => ({ value: p.value, label: p.label }))}
+                  onChange={(raw) =>
+                    patch({
+                      ...cfg(),
+                      policy: {
+                        ...cfg().policy,
+                        monthlyTokens: raw === "unlimited" ? null : Number(raw),
+                      },
+                    })
+                  }
+                />
+              </div>
+            </div>
+            <Show when={saveAction.error()}>
+              <p role="alert" class="m-0 text-xs text-danger">
+                {saveAction.error()}
+              </p>
+            </Show>
+            <Show when={saveAction.notice()}>
+              <p role="status" class="m-0 text-xs text-river-deep">
+                {saveAction.notice()}
+              </p>
+            </Show>
+            <div class="flex justify-end">
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                disabled={saveAction.busy() || !draft()}
+              >
+                {saveAction.busy() ? t("common.saving") : t("settingsCore.usageSaveChanges")}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Show>
+    </SettingsCard>
+  );
+}
 
 export function UsageSettings(props: {
   active?: boolean | undefined;
@@ -651,6 +803,9 @@ export function UsageSettings(props: {
                 </div>
               </Show>
             </SettingsCard>
+            <Show when={selectedScope() === "system" && props.systemManager}>
+              <PersonalSandboxPolicyCard active={props.active !== false} />
+            </Show>
           </>
         )}
       </Show>

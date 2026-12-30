@@ -45,6 +45,41 @@ async function withViewTransition(run: () => void | Promise<void>): Promise<void
   await transition?.updateCallbackDone;
 }
 
+function ProjectBoardEmpty() {
+  const s = useDesktopShell();
+  const openSandbox = () => {
+    s.windowState.closeMenus();
+    void s.personalSandbox.open().then((id) => {
+      if (id) s.nav.selectProject(id);
+    });
+  };
+  const openSetup = (kind: "starter" | "import") => () => {
+    s.windowState.closeMenus();
+    s.projectSetup?.open(kind);
+  };
+  return (
+    <DesktopEmpty
+      hasProjects={(s.planning.projects()?.length ?? 0) > 0}
+      modelRelayConfigured={s.bootstrap.modelRelayConfigured}
+      sandboxBusy={s.personalSandbox.busy()}
+      onChoose={() => s.windowState.setActiveMenu("project-menu")}
+      onCreate={s.projectSetup ? openSetup("starter") : undefined}
+      onImport={s.projectSetup ? openSetup("import") : undefined}
+      onOpenSandbox={s.personalSandbox.enabled() ? openSandbox : undefined}
+      onOpenModels={
+        s.bootstrap.session.systemManager
+          ? () => s.nav.openSettings({ scope: "system", category: "models" })
+          : undefined
+      }
+      onInviteTeam={
+        s.bootstrap.session.systemManager
+          ? () => s.nav.openSettings({ scope: "system", category: "people" })
+          : undefined
+      }
+    />
+  );
+}
+
 export function ProjectBoard() {
   const s = useDesktopShell();
   const archiveTab = () => s.store.boardArchiveTab;
@@ -208,20 +243,7 @@ export function ProjectBoard() {
       <Show
         when={s.board.selectedProject()}
         fallback={
-          s.planning.projectsQuery.loading() || s.routeProjectID() ? null : (
-            <DesktopEmpty
-              hasProjects={(s.planning.projects()?.length ?? 0) > 0}
-              onChoose={() => s.windowState.setActiveMenu("project-menu")}
-              onCreate={
-                s.projectSetup
-                  ? () => {
-                      s.windowState.closeMenus();
-                      s.projectSetup?.open();
-                    }
-                  : undefined
-              }
-            />
-          )
+          s.planning.projectsQuery.loading() || s.routeProjectID() ? null : <ProjectBoardEmpty />
         }
       >
         <Show when={archiveTab() !== "closed"}>

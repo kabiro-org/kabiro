@@ -429,10 +429,6 @@ export function KabiroDesktopShell(props: {
                   <ProjectSetupPanel
                     setup={setup()}
                     onCancel={closeSetup}
-                    onSettings={() => {
-                      s.nav.openSettings();
-                      closeSetup();
-                    }}
                     onProject={(id) => {
                       closeSetup();
                       s.nav.selectProject(id);

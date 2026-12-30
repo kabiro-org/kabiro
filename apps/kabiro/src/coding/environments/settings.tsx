@@ -18,9 +18,11 @@ import {
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
 import { rpc } from "../../platform/rpc/client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
+  consumeEnvironmentSecretPrefill,
   type DraftEnvironmentVariable,
   filterVariables,
   grantLabel,
@@ -83,6 +85,31 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
   const editable = () => view()?.canManage === true && view()?.storeConfigured === true && !busy();
   const dirty = () => isEnvironmentDirty(form.draft.variables, form.baseline());
   const visible = createMemo(() => filterVariables(form.draft.variables, search(), editingID()));
+
+  createChangeEffect(
+    () => (environment() === "development" && view()?.canManage ? view() : undefined),
+    (current) => {
+      if (!current?.storeConfigured) return;
+      const staged = consumeEnvironmentSecretPrefill(props.projectID);
+      if (!staged.length) return;
+      const existing = new Set(untrack(() => form.draft.variables.map((v) => v.name)));
+      const toAdd = staged.filter((name) => !existing.has(name));
+      if (!toAdd.length) return;
+      let firstAddedID: string | undefined;
+      form.update((d) => {
+        const merged = mergeImportedVariables(
+          d.variables,
+          toAdd.map((name) => ({ name, value: "" })),
+          true,
+        );
+        firstAddedID = merged.find((v) => v.name === toAdd[0])?.id;
+        d.variables = merged;
+      });
+      if (firstAddedID) setEditingID(firstAddedID);
+      saveAction.setError("");
+      saveAction.setNotice(t("settingsCore.envPrefilledNotice", { count: toAdd.length }));
+    },
+  );
 
   const patchVar = (id: string, patch: Partial<DraftEnvironmentVariable>) => {
     form.update((d) => {

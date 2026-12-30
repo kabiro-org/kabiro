@@ -8,7 +8,15 @@ import {
   validateConfiguration,
 } from "./configuration";
 import { createProjectSetupController } from "./controller";
+import { probeSmartHttpRepository, readinessStageFor } from "./readiness";
 import { nativeStarterImages, starterFiles } from "./starter";
+import {
+  buildWorkImageDestination,
+  kanikoBuildEgressHosts,
+  pinWorkImageDigestInSystemContract,
+  readForgejoOciDigest,
+  renderKanikoBuildActorTemplate,
+} from "./work-image";
 
 const wfPath = ".forgejo/workflows/kabiro-verification.yml";
 
@@ -251,5 +259,268 @@ describe("deterministic setup configuration and starter templates", () => {
     const appCommand = parsed.apps[0]?.command.join(" ");
     expect(appCommand).toContain("npm run db:wait && npm run db:migrate && exec npm run dev");
     expect(sFiles.find((f) => f.path === "vite.config.ts")?.content).toContain('cacheDir: "/tmp/');
+  });
+
+  test.each([
+    {
+      name: "public GitHub repo with symref",
+      url: "https://github.com/acme/shop",
+      allowed: ["https://github.com"],
+      httpStatus: 200,
+      body: "001e# service=git-upload-pack\n00000080abc HEAD\0symref=HEAD:refs/heads/main agent=git/2.45\n",
+      expectedStatus: "public",
+      expectedBranch: "main",
+      expectedProvider: "github",
+    },
+    {
+      name: "private Azure DevOps repo without token (401)",
+      url: "https://dev.azure.com/contoso/Web/_git/portal",
+      allowed: ["https://dev.azure.com"],
+      httpStatus: 401,
+      body: "",
+      expectedStatus: "auth-required",
+      expectedBranch: undefined,
+      expectedProvider: "azure-devops",
+    },
+    {
+      name: "private GitHub repo without token returns 404 → auth-required",
+      url: "https://github.com/acme/secret-app",
+      allowed: ["https://github.com"],
+      httpStatus: 404,
+      body: "",
+      expectedStatus: "auth-required",
+      expectedBranch: undefined,
+      expectedProvider: "github",
+    },
+    {
+      name: "private GitLab repo authenticated with token",
+      url: "https://gitlab.com/team/billing-api.git",
+      token: "glpat-secret",
+      allowed: ["https://gitlab.com"],
+      httpStatus: 200,
+      contentType: "application/x-git-upload-pack-advertisement",
+      body: "001e# service=git-upload-pack\n00000080abc HEAD\0symref=HEAD:refs/heads/develop\n",
+      expectedStatus: "authenticated",
+      expectedBranch: "develop",
+      expectedProvider: "gitlab",
+      expectedAuthUser: "git",
+    },
+    {
+      name: "Bitbucket repo uses x-token-auth Basic username",
+      url: "https://bitbucket.org/acme-ws/mobile-app.git",
+      token: "bb-repo-token",
+      allowed: ["https://bitbucket.org"],
+      httpStatus: 200,
+      contentType: "application/x-git-upload-pack-advertisement",
+      body: "001e# service=git-upload-pack\n00000080abc HEAD\0symref=HEAD:refs/heads/main\n",
+      expectedStatus: "authenticated",
+      expectedBranch: "main",
+      expectedProvider: "bitbucket",
+      expectedAuthUser: "x-token-auth",
+    },
+    {
+      name: "HTML login page with HTTP 200 without token is auth-required, not public",
+      url: "https://gitlab.com/team/private-app",
+      allowed: ["https://gitlab.com"],
+      httpStatus: 200,
+      contentType: "text/html; charset=utf-8",
+      body: "<html><body>Sign in</body></html>",
+      expectedStatus: "auth-required",
+      expectedBranch: undefined,
+      expectedProvider: "gitlab",
+    },
+    {
+      name: "HTML page with HTTP 200 and token is rejected as unreachable, not authenticated",
+      url: "https://gitlab.com/team/private-app",
+      token: "fake-token",
+      allowed: ["https://gitlab.com"],
+      httpStatus: 200,
+      contentType: "text/html; charset=utf-8",
+      body: "<html><body>Sign in</body></html>",
+      expectedStatus: "unreachable",
+      expectedBranch: undefined,
+      expectedProvider: "gitlab",
+      expectedAuthUser: "git",
+    },
+    {
+      name: "missing repo with token returns not-found",
+      url: "https://github.com/acme/missing",
+      token: "ghp-token",
+      allowed: ["https://github.com"],
+      httpStatus: 404,
+      body: "",
+      expectedStatus: "not-found",
+      expectedBranch: undefined,
+      expectedProvider: "github",
+      expectedAuthUser: "git",
+    },
+    {
+      name: "unapproved self-hosted origin blocked without network call",
+      url: "https://git.internal.corp/team/service",
+      allowed: ["https://github.com"],
+      httpStatus: 200,
+      body: "",
+      expectedStatus: "host-not-allowed",
+      expectedBranch: undefined,
+      expectedProvider: "git",
+      expectNoFetch: true,
+    },
+  ] as const)("probes Smart-HTTP import repository: $name", async (c) => {
+    let calls = 0;
+    let authHeader: string | undefined;
+    const result = await probeSmartHttpRepository(
+      c.url,
+      c.allowed,
+      "token" in c ? c.token : undefined,
+      (async (_input: string | URL | Request, init?: RequestInit) => {
+        calls += 1;
+        const headers = init?.headers as Record<string, string> | undefined;
+        authHeader = headers?.["Authorization"];
+        return new Response(c.body, {
+          status: c.httpStatus,
+          ...("contentType" in c ? { headers: { "content-type": c.contentType } } : {}),
+        });
+      }) as typeof fetch,
+    );
+    expect(result.status).toBe(c.expectedStatus);
+    expect(result.provider).toBe(c.expectedProvider);
+    expect(result.defaultBranch).toBe(c.expectedBranch);
+    if ("expectNoFetch" in c && c.expectNoFetch) expect(calls).toBe(0);
+    else expect(calls).toBe(1);
+    if ("token" in c && c.token) {
+      const expectedUser = "expectedAuthUser" in c ? c.expectedAuthUser : "git";
+      expect(authHeader).toBe(
+        `Basic ${Buffer.from(`${expectedUser}:${c.token}`).toString("base64")}`,
+      );
+    } else expect(authHeader).toBeUndefined();
+  });
+
+  test("cancels oversized Smart-HTTP probe streams at the 4 KiB cap", async () => {
+    let chunksPulled = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled += 1;
+        if (chunksPulled === 1) {
+          controller.enqueue(
+            new TextEncoder().encode(
+              "001e# service=git-upload-pack\n00000080abc HEAD\0symref=HEAD:refs/heads/main\n",
+            ),
+          );
+          return;
+        }
+        controller.enqueue(new Uint8Array(16_384));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const res = await probeSmartHttpRepository(
+      "https://github.com/acme/huge-repo",
+      ["https://github.com"],
+      undefined,
+      (async () =>
+        new Response(stream, {
+          status: 200,
+          headers: { "content-type": "application/x-git-upload-pack-advertisement" },
+        })) as unknown as typeof fetch,
+    );
+    expect(res.status).toBe("public");
+    expect(res.defaultBranch).toBe("main");
+    expect(cancelled).toBe(true);
+    expect(chunksPulled).toBeLessThanOrEqual(6);
+  });
+
+  test.each([
+    { files: [], errors: [], stage: "planning" },
+    { files: [".forgejo/workflows/kabiro-verification.yml"], errors: [], stage: "configured" },
+    {
+      files: [".forgejo/workflows/kabiro-verification.yml"],
+      errors: [{ path: ".forgejo/workflows/kabiro-verification.yml", message: "bad yaml" }],
+      stage: "planning",
+    },
+    { files: requiredConfiguration, errors: [], stage: "factory-native" },
+    {
+      files: requiredConfiguration,
+      errors: [{ path: SYSTEM_CONTRACT_PATH, message: "invalid json" }],
+      stage: "configured",
+    },
+  ] as const)(
+    "computes Factory Readiness stage with validation errors: %j",
+    ({ files, errors, stage }) => {
+      expect(readinessStageFor(scanRepositoryAdoption(files), errors)).toBe(stage);
+    },
+  );
+
+  test("builds Kaniko work-image Actor template, reads Forgejo OCI digest, and pins .kabiro/system.json", async () => {
+    const projectID = "01994a7d-0000-7000-8000-000000000099";
+    const dest = buildWorkImageDestination(
+      "https://git.factory.example",
+      projectID,
+      "deadbeef1234567890",
+    );
+    expect(dest.tag).toBe("work-deadbeef1234");
+    expect(dest.repository).toBe(`git.factory.example/${dest.owner}/work`);
+    expect(() =>
+      buildWorkImageDestination("http://git.factory.example", projectID, "deadbeef1234"),
+    ).toThrow("HTTPS");
+
+    const kanikoImage = `gcr.io/kaniko-project/executor@sha256:${dA}`;
+    expect(() =>
+      renderKanikoBuildActorTemplate({
+        atespace: "kabiro",
+        buildID: "build-1",
+        kanikoImage: "gcr.io/kaniko-project/executor:latest",
+        workerSelector: { role: "runtime" },
+        destination: dest,
+        registryUsername: "wi-user",
+        registryPassword: "wi-password",
+      }),
+    ).toThrow("@sha256");
+
+    const actor = renderKanikoBuildActorTemplate({
+      atespace: "kabiro",
+      buildID: "build-1",
+      kanikoImage,
+      workerSelector: { role: "runtime" },
+      destination: dest,
+      registryUsername: "wi-user",
+      registryPassword: "wi-password",
+    });
+    expect(actor.containers[0]?.command).toContain(`--destination=${dest.taggedRef}`);
+    expect(actor.containers[0]?.command).toContain("--cache-dir=/tmp/kaniko-cache");
+    expect(kanikoBuildEgressHosts(["npm.corp.example"])).toContain("npm.corp.example");
+
+    const digest = `sha256:${dB}`;
+    const readback = await readForgejoOciDigest(
+      dest,
+      { username: "wi-user", password: "wi-password" },
+      (async (input: string | URL | Request) => {
+        const u = String(input);
+        if (u.includes("/v2/token")) return Response.json({ token: "oci-bearer" });
+        return new Response(null, {
+          status: 200,
+          headers: { "docker-content-digest": digest },
+        });
+      }) as unknown as typeof fetch,
+    );
+    expect(readback).toBe(digest);
+
+    // Pinning updates existing work container while preserving apps & postgres sidecar.
+    const pinnedExisting = parseSystemContract(
+      pinWorkImageDigestInSystemContract(sysJson(), dest.repository, digest),
+    );
+    expect(pinnedExisting.runtime?.containers.find((c) => c.name === "work")?.image).toBe(
+      `${dest.repository}@${digest}`,
+    );
+    expect(pinnedExisting.runtime?.containers.some((c) => c.name === "postgres")).toBe(true);
+    expect(pinnedExisting.apps[0]?.id).toBe("web");
+
+    // Pinning onto an empty repo creates a valid runtime with work + source volume.
+    const pinnedFresh = parseSystemContract(
+      pinWorkImageDigestInSystemContract(null, dest.repository, digest),
+    );
+    expect(pinnedFresh.runtime?.containers[0]?.image).toBe(`${dest.repository}@${digest}`);
+    expect(pinnedFresh.runtime?.volumes[0]?.name).toBe("source");
   });
 });

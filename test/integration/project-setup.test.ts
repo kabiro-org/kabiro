@@ -202,3 +202,368 @@ test(
     ),
   60_000,
 );
+
+test(
+  "admin-configurable self-hosted Git hosts, validated Factory Readiness, serialized setup tickets, and secret diffing",
+  () =>
+    withTestDb(async (db) => {
+      const adminID = await seedUser(db.client, { admin: true });
+      const storedEnv = new Map<string, StoredEnvironment>();
+      const environments = createEnvironmentController(db, createMemorySecrets(storedEnv));
+      const startedTickets: string[] = [];
+      let failStart = true;
+      let migrated = false;
+
+      const repoFiles: Record<string, string> = {
+        "package.json": '{"name":"corp-app"}',
+        ".env.example":
+          "KABIRO_OTEL_ENDPOINT=\nWRITE_GATES_MODE=off\nDATABASE_URL=\nSTRIPE_KEY=your_stripe_key\n",
+        ".kabiro/system.json": "{not-valid-json",
+      };
+
+      const forge = createForgejoClient({
+        apiURL: "https://forge.test/api/v1/",
+        token: "owned-token",
+        fetch: async (input, init) => {
+          const { pathname } = requestUrl(input);
+          const method = init?.method ?? "GET";
+          if (method === "GET" && pathname.endsWith("/repos/kabiro/corp-app"))
+            return migrated
+              ? Response.json({ default_branch: "main", empty: false, description: "" })
+              : new Response("not found", { status: 404 });
+          if (method === "POST" && pathname.endsWith("/repos/migrate")) {
+            migrated = true;
+            return Response.json({ default_branch: "main", empty: false });
+          }
+          if (method === "GET" && pathname.includes("/branches/main"))
+            return Response.json({ name: "main", commit: { id: sha("b") } });
+          if (method === "GET" && pathname.includes("/git/trees/"))
+            return Response.json({
+              tree: Object.keys(repoFiles).map((path) => ({ path, type: "blob" })),
+              truncated: false,
+            });
+          if (method === "GET" && pathname.includes("/contents/")) {
+            const rel = decodeURIComponent(pathname.split("/contents/")[1] ?? "");
+            const content = repoFiles[rel];
+            return content !== undefined
+              ? Response.json({
+                  type: "file",
+                  encoding: "base64",
+                  content: Buffer.from(content).toString("base64"),
+                })
+              : new Response("not found", { status: 404 });
+          }
+          if (method === "POST" && pathname.includes("/branch_protections"))
+            return Response.json({}, { status: 201 });
+          return new Response(`unexpected ${method} ${pathname}`, { status: 500 });
+        },
+      });
+
+      const controller = createProjectSetupController({
+        database: db,
+        forge,
+        forgeOwner: "kabiro",
+        forgeOrigin: "https://forge.test",
+        importOrigins: ["https://github.com"],
+        environments,
+        startSetupTicket: async (_uid, ticketID) => {
+          if (failStart) throw new Error("No AI model configured yet");
+          startedTickets.push(ticketID);
+        },
+      });
+
+      // Custom host initially rejected, then approved by admin.
+      const before = await controller.getImportHosts(adminID);
+      expect(before.allowed).toEqual(["https://github.com"]);
+      const updated = await controller.saveImportHosts(adminID, {
+        origins: ["https://git.corp.internal"],
+      });
+      expect(updated.allowed).toEqual(["https://github.com", "https://git.corp.internal"]);
+
+      const created = await controller.create(adminID, {
+        name: "Corp App",
+        slug: "corp-app",
+        kind: "import",
+        sourceURL: "https://git.corp.internal/platform/corp-app.git",
+        importToken: "corp-secret-pat",
+        autoSetup: true,
+      });
+
+      // Missing .env.example secrets defer auto-start cleanly without burning tokens.
+      expect(created.setupTicketID).toBeDefined();
+      expect(created.setupStarted).toBe(false);
+
+      const readiness1 = await controller.readiness(adminID, created.projectID);
+      expect(readiness1.ready).toBe(false);
+      expect(readiness1.stage).toBe("planning");
+      expect(readiness1.configErrors.map((e) => e.path)).toEqual([".kabiro/system.json"]);
+      expect(readiness1.missingSecretNames).toEqual(["DATABASE_URL", "STRIPE_KEY"]);
+      expect(readiness1.setupTicket).toEqual(
+        expect.objectContaining({
+          id: created.setupTicketID,
+          active: false,
+        }),
+      );
+
+      // Explicit start when no AI model is configured records startError honestly.
+      const deferred = await controller.startFactorySetup(adminID, created.projectID);
+      expect(deferred.started).toBe(false);
+      expect(deferred.startError).toBe("No AI model configured yet");
+      expect(deferred.readiness.setupTicket?.startError).toBe("No AI model configured yet");
+
+      // Partial secret config updates missingSecretNames accurately.
+      await environments.save(created.projectID, adminID, "development", {
+        version: 0,
+        variables: [{ name: "DATABASE_URL", value: "pg://1", runtime: true, verification: true }],
+      });
+      const readiness2 = await controller.readiness(adminID, created.projectID);
+      expect(readiness2.missingSecretNames).toEqual(["STRIPE_KEY"]);
+
+      // Concurrent setup retries serialize cleanly and reuse the exact same setup Ticket.
+      failStart = false;
+      const [rA, rB] = await Promise.all([
+        controller.startFactorySetup(adminID, created.projectID),
+        controller.startFactorySetup(adminID, created.projectID),
+      ]);
+      expect(rA.ticketID).toBe(created.setupTicketID);
+      expect(rB.ticketID).toBe(created.setupTicketID);
+      expect(rA.started).toBe(true);
+      expect(startedTickets.length).toBeGreaterThanOrEqual(1);
+    }),
+  30_000,
+);
+
+test(
+  "personal starter sandbox lazy provisioning, admin ExecutionPolicy enforcement, idempotency, and disable gate",
+  () =>
+    withTestDb(async (db) => {
+      const adminID = await seedUser(db.client, { admin: true });
+      const employeeID = await seedUser(db.client, { name: "Employee", admin: false });
+
+      await withTempDir("kabiro-sandbox-test-", async (dir) => {
+        const configPath = join(dir, "native.json");
+        await writeFile(
+          configPath,
+          JSON.stringify({
+            deployment: "owned-test",
+            runtime: { version: { attributes: [{ key: "architecture", value: "arm64" }] } },
+          }),
+        );
+        const cleanupCatalog = await installControlledStarterCatalog(configPath);
+        try {
+          let repoCreated = false;
+          let filesCreated = false;
+          const forge = createForgejoClient({
+            apiURL: "https://forge.test/api/v1/",
+            token: "owned-token",
+            fetch: async (input, init) => {
+              const { pathname } = requestUrl(input);
+              const method = init?.method ?? "GET";
+              if (method === "GET" && pathname.includes("/branches/main"))
+                return filesCreated
+                  ? Response.json({ name: "main", commit: { id: sha("c") } })
+                  : new Response("not found", { status: 404 });
+              if (method === "GET" && pathname.includes("/repos/kabiro/sandbox-"))
+                return repoCreated
+                  ? Response.json({
+                      default_branch: "main",
+                      empty: !filesCreated,
+                      description: "",
+                    })
+                  : new Response("not found", { status: 404 });
+              if (method === "POST" && pathname.endsWith("/user/repos")) {
+                repoCreated = true;
+                return Response.json({ default_branch: "main", empty: true });
+              }
+              if (method === "POST" && pathname.includes("/contents")) {
+                filesCreated = true;
+                return Response.json({ commit: { sha: sha("c") } }, { status: 201 });
+              }
+              if (method === "POST" && pathname.includes("/branch_protections"))
+                return Response.json({}, { status: 201 });
+              return new Response(`unexpected ${method} ${pathname}`, { status: 500 });
+            },
+          });
+
+          const environments = createEnvironmentController(db, createMemorySecrets(new Map()));
+          const controller = createProjectSetupController({
+            database: db,
+            forge,
+            forgeOwner: "kabiro",
+            forgeOrigin: "https://forge.test",
+            importOrigins: ["https://github.com"],
+            environments,
+            signingKey: "sandbox-signing-key",
+          });
+
+          // Admin configures tighter sandbox limits.
+          const savedPolicy = await controller.savePersonalSandboxPolicy(adminID, {
+            enabled: true,
+            policy: {
+              sandboxes: 1,
+              monthlyTokens: 1_500_000,
+              computeTier: "small",
+              egressHosts: [],
+            },
+          });
+          expect(savedPolicy.policy.monthlyTokens).toBe(1_500_000);
+          await expect(controller.getPersonalSandboxPolicy(employeeID)).rejects.toThrow(
+            "System Manager",
+          );
+
+          // Non-admin lazily provisions their own isolated Starter sandbox (idempotent on double-call).
+          const [first, second] = await Promise.all([
+            controller.openPersonalSandbox(employeeID),
+            controller.openPersonalSandbox(employeeID),
+          ]);
+          expect(first.projectID).toBe(second.projectID);
+          expect(first.name).toBe("My Sandbox");
+          expect([first.created, second.created].sort()).toEqual([false, true]);
+
+          // Verify strict RBAC (manageProject: false) and stamped ExecutionPolicy.
+          const [membership] = await db.client<{ role: string; manage_project: boolean }[]>`
+            SELECT role, manage_project FROM kabiro.project_membership
+            WHERE project_id = ${first.projectID} AND user_id = ${employeeID}
+          `;
+          expect(membership).toEqual({ role: "developer", manage_project: false });
+
+          const [projRow] = await db.client<
+            { execution_policy: { policy: { monthlyTokens: number } } }[]
+          >`
+            SELECT execution_policy FROM kabiro.project WHERE id = ${first.projectID}
+          `;
+          expect(projRow?.execution_policy.policy.monthlyTokens).toBe(1_500_000);
+
+          // Admin disables personal sandboxes -> blocked cleanly.
+          await controller.savePersonalSandboxPolicy(adminID, {
+            enabled: false,
+            policy: savedPolicy.policy,
+          });
+          await expect(controller.openPersonalSandbox(employeeID)).rejects.toThrow("disabled");
+        } finally {
+          cleanupCatalog();
+        }
+      });
+    }),
+  30_000,
+);
+
+test(
+  "Kaniko work-image build pushes to Forgejo OCI registry, pins @sha256 digest on branch PR, and revokes machine user",
+  () =>
+    withTestDb(async (db) => {
+      const adminID = await seedUser(db.client, { admin: true });
+      const contributorID = await seedUser(db.client, { name: "Contrib", admin: false });
+      const { projectId } = await seedProjectGraph(db.client, {
+        existingUserId: adminID,
+        repositoryUrl: "https://forge.test/kabiro/polyglot-app",
+      });
+      await seedMember(db.client, projectId, contributorID, {
+        role: "product-contributor",
+        updatedBy: adminID,
+      });
+
+      const baseSha = sha("d");
+      const builtDigest = `sha256:${"e".repeat(64)}`;
+      const events: string[] = [];
+      let committedSystemJson = "";
+
+      const forge = createForgejoClient({
+        apiURL: "https://forge.test/api/v1/",
+        token: "owned-token",
+        fetch: async (input, init) => {
+          const { pathname } = requestUrl(input);
+          const method = init?.method ?? "GET";
+          if (method === "GET" && pathname.endsWith("/repos/kabiro/polyglot-app"))
+            return Response.json({ default_branch: "main", empty: false, description: "" });
+          if (method === "GET" && pathname.includes("/branches/main"))
+            return Response.json({ name: "main", commit: { id: baseSha } });
+          if (method === "GET" && pathname.includes("/contents/.kabiro/images/work/Dockerfile"))
+            return Response.json({
+              type: "file",
+              encoding: "base64",
+              content: Buffer.from("FROM golang:1.24-alpine\n").toString("base64"),
+            });
+          if (method === "GET" && pathname.includes("/contents/.kabiro/system.json"))
+            return new Response("not found", { status: 404 });
+          if (method === "POST" && pathname.endsWith("/branches"))
+            return Response.json(
+              { name: `kabiro/work-image-${baseSha.slice(0, 7)}`, commit: { id: baseSha } },
+              { status: 201 },
+            );
+          if (method === "POST" && pathname.endsWith("/contents")) {
+            const body = JSON.parse(String(init?.body ?? "{}")) as {
+              files?: Array<{ path: string; content: string }>;
+            };
+            const sysFile = body.files?.find((f) => f.path === ".kabiro/system.json");
+            if (sysFile)
+              committedSystemJson = Buffer.from(sysFile.content, "base64").toString("utf8");
+            return Response.json({ commit: { sha: sha("f") } }, { status: 201 });
+          }
+          if (method === "POST" && pathname.endsWith("/pulls"))
+            return Response.json(
+              {
+                number: 7,
+                state: "open",
+                html_url: "https://git.factory.test/kabiro/polyglot-app/pulls/7",
+                base: { ref: "main" },
+                head: { ref: `kabiro/work-image-${baseSha.slice(0, 7)}`, sha: sha("f") },
+              },
+              { status: 201 },
+            );
+          return new Response(`unexpected ${method} ${pathname}`, { status: 500 });
+        },
+      });
+
+      const publication = {
+        configuredAccess: true,
+        ensureMachine: async (u: string) => {
+          events.push(`ensure:${u}`);
+          return 1;
+        },
+        packageGrant: async (owner: string, u: string) => {
+          events.push(`grant:${owner}:${u}`);
+        },
+        revokeMachine: async (owner: string, u: string) => {
+          events.push(`revoke:${owner}:${u}`);
+        },
+      };
+
+      const controller = createProjectSetupController({
+        database: db,
+        forge,
+        forgeOwner: "kabiro",
+        forgeOrigin: "https://forge.test",
+        forgePublicURL: "https://git.factory.test",
+        importOrigins: ["https://github.com"],
+        publication: publication as never,
+        kanikoImage: `gcr.io/kaniko-project/executor@sha256:${"a".repeat(64)}`,
+        executeWorkImageBuild: async (ctx) => {
+          events.push(`build:${ctx.destination.taggedRef}`);
+        },
+        probeFetch: (async (input: string | URL | Request) => {
+          const u = String(input);
+          if (u.includes("/v2/token")) return Response.json({ token: "oci-token" });
+          return new Response(null, {
+            status: 200,
+            headers: { "docker-content-digest": builtDigest },
+          });
+        }) as unknown as typeof fetch,
+      });
+
+      await expect(controller.buildWorkImage(contributorID, projectId)).rejects.toThrow(
+        "Developer access required",
+      );
+
+      const result = await controller.buildWorkImage(adminID, projectId);
+      expect(result.digest).toBe(builtDigest);
+      expect(result.image).toContain(`@${builtDigest}`);
+      expect(result.pullRequestUrl).toContain("/pulls/7");
+      expect(committedSystemJson).toContain(builtDigest);
+      expect(events.some((e) => e.startsWith("ensure:wi-"))).toBe(true);
+      expect(events.some((e) => e.startsWith("grant:"))).toBe(true);
+      expect(events.some((e) => e.startsWith("build:"))).toBe(true);
+      expect(events.at(-1)?.startsWith("revoke:")).toBe(true);
+    }),
+  30_000,
+);
