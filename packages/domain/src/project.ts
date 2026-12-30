@@ -236,14 +236,16 @@ const isCleanHttpsUrl = (url: URL, raw: string) => isPlainUrl(url, "https:") && 
 export const isStarterProjectKind = (kind: string | null | undefined): kind is "starter" =>
   kind === "starter";
 
-const sourceURLSchema = trimmedOpt(2000).refine((v) => {
-  if (!v) return true;
-  try {
-    return isCleanHttpsUrl(new URL(v), v);
-  } catch {
-    return false;
-  }
-}, "Use an HTTPS Git URL without credentials or query parameters.");
+const sourceURLSchema = trimmedOpt(2000)
+  .transform((v) => (v ? normalizeSshCloneURL(v) : v))
+  .refine((v) => {
+    if (!v) return true;
+    try {
+      return isCleanHttpsUrl(new URL(v), v);
+    } catch {
+      return false;
+    }
+  }, "Use an HTTPS Git URL without credentials or query parameters.");
 
 export const projectSetupCreate = z.strictObject({
   name: trimmed(200),
