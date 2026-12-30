@@ -117,8 +117,22 @@ export function createTicketTrashController(
       });
       void reconcile(ticketID);
     },
-    restore: (ticketID: string, userID: string) =>
-      database.db.transaction(async (tx) => {
+    restore: async (ticketID: string, userID: string) => {
+      const [observed] = await database.db
+        .select({
+          projectID: ticket.projectId,
+          trashedAt: ticket.trashedAt,
+          trashedAtToken: sql<string>`${ticket.trashedAt}::text`,
+        })
+        .from(ticket)
+        .where(eq(ticket.id, ticketID));
+      if (!observed) throw new CommandError("not-found", "Ticket not found");
+      await projectAuthorityIn(database.db, userID, observed.projectID);
+      if (!observed.trashedAt) return;
+      const observedTrashedAt = observed.trashedAtToken;
+      if ((await unstoppedWorkspaces(ticketID, database.db)).length)
+        throw new CommandError("conflict", "Wait for Workspace stop confirmation before restoring");
+      return database.db.transaction(async (tx) => {
         const [saved] = await tx
           .select({ projectID: ticket.projectId, trashedAt: ticket.trashedAt })
           .from(ticket)
@@ -126,19 +140,17 @@ export function createTicketTrashController(
         if (!saved) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(tx, userID, saved.projectID);
         if (!saved.trashedAt) return;
-        if ((await unstoppedWorkspaces(ticketID, tx)).length)
-          throw new CommandError(
-            "conflict",
-            "Wait for Workspace stop confirmation before restoring",
-          );
         const [restored] = await tx
           .update(ticket)
           .set({ trashedAt: null, updatedAt: sql<Date>`now()` })
-          .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)))
+          .where(
+            and(eq(ticket.id, ticketID), sql`${ticket.trashedAt}::text = ${observedTrashedAt}`),
+          )
           .returning({ id: ticket.id });
         if (!restored) return;
         await notifyTicketIn(tx, saved.projectID, ticketID);
-      }),
+      });
+    },
     async recover() {
       const tickets = await database.db
         .selectDistinct({ id: ticket.id })

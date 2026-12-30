@@ -1,12 +1,121 @@
 import { describe, expect, test } from "bun:test";
+import { createAgentService } from "../../agents/agent/service";
 import { ownProfileInput } from "./contracts";
 import { createRuntimeAccess } from "./runtime";
+import { createUserSSHKeys } from "./ssh-keys";
 
 const USER_A = "11111111-1111-4111-8111-111111111111";
 const PROJECT_ID = "44444444-4444-4444-8444-444444444444";
 const ATTEMPT_ID = "22222222-2222-4222-8222-222222222222";
 
 describe("access profile and runtime grant lifecycle", () => {
+  test.each(["product-contributor", "developer"] as const)(
+    "only Developers can stop an active Coding Agent (%s)",
+    async (role) => {
+      let selects = 0;
+      const database = {
+        db: {
+          select: () => {
+            const rows =
+              ++selects === 1
+                ? [{ projectID: PROJECT_ID }]
+                : [
+                    {
+                      projectId: PROJECT_ID,
+                      disabledAt: null,
+                      administratorSince: null,
+                      role,
+                      manageProject: false,
+                    },
+                  ];
+            const query = { from: () => query, leftJoin: () => query, where: async () => rows };
+            return query;
+          },
+        },
+      };
+      const stopped: unknown[][] = [];
+      const service = createAgentService({
+        database: database as never,
+        controller: {
+          stop: async (...args: unknown[]) => {
+            stopped.push(args);
+            return {};
+          },
+        } as never,
+      });
+      if (role === "product-contributor")
+        await expect(service.stop(USER_A, ATTEMPT_ID)).rejects.toMatchObject({ code: "forbidden" });
+      else await service.stop(USER_A, ATTEMPT_ID);
+      expect(stopped).toEqual(role === "developer" ? [[ATTEMPT_ID, true]] : []);
+    },
+  );
+  test.each([true, false])(
+    "SSH deletion notifies only after an owned key was deleted (%s)",
+    async (exists) => {
+      let committed = false;
+      const removed: string[] = [];
+      const keys = createUserSSHKeys(
+        {
+          db: {
+            delete: () => ({
+              where: () => ({
+                returning: async () => {
+                  committed = true;
+                  return exists ? [{ id: "key" }] : [];
+                },
+              }),
+            }),
+          },
+        } as never,
+        {
+          onKeyRemoved: (key) => {
+            expect(committed).toBe(true);
+            removed.push(key);
+          },
+        },
+      );
+      if (exists) await expect(keys.remove(USER_A, "key")).resolves.toEqual({ removed: true });
+      else await expect(keys.remove(USER_A, "key")).rejects.toMatchObject({ code: "not-found" });
+      expect(removed).toEqual(exists ? ["key"] : []);
+    },
+  );
+  test.each([false, true])(
+    "SSH key revocation also reaches redeemed grants (%s)",
+    async (redeem) => {
+      const revoked: string[] = [];
+      const access = createRuntimeAccess({} as never, (token) => {
+        if (typeof token === "string") revoked.push(token);
+      });
+      const issue = (sshKeyID: string) =>
+        access.issue({
+          attemptID: ATTEMPT_ID,
+          channel: "ide",
+          userID: USER_A,
+          sshKeyID,
+          ownerToken: "ssh-gateway",
+          authorizedProjectID: PROJECT_ID,
+          expires: Date.now() + 60_000,
+          mode: "top-level",
+        });
+      let token = await issue("deleted-key");
+      const retained = await issue("retained-key");
+      if (redeem) {
+        const response = await access.redeem(
+          new URL(`https://runtime.test/?kabiro-grant=${token}`),
+          ATTEMPT_ID,
+          "ide",
+          "/",
+        );
+        token =
+          response?.headers.get("set-cookie")?.match(/kabiro_runtime_access=([^;]+)/)?.[1] ?? "";
+        expect(token).not.toBe("");
+      }
+      access.revokeSSHKey("deleted-key");
+      expect(access.has(token)).toBe(false);
+      expect(revoked).toContain(token);
+      expect(access.has(retained)).toBe(true);
+    },
+  );
   test("ownProfileInput rejects unsafe/oversized avatars and empty names", () => {
     const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
     expect(ownProfileInput.parse({ name: "  Ada  ", image: png })).toEqual({

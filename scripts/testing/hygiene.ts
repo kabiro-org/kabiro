@@ -107,6 +107,16 @@ const APP_RULES: readonly Rule[] = [
   ],
   [/\brequest\.formData\s*\(/, "unbounded request.formData() forbidden"],
   [/\brequest\.json\s*\(/, "unbounded request.json() forbidden"],
+  [
+    /\brequest\s*\.\s*clone\s*\(\s*\)\s*\.\s*json\s*\(/,
+    "request.clone().json() forbidden (use one bounded body read)",
+    (f) => !isBrowserApp(f),
+  ],
+  [
+    /\brequest\s*\.\s*arrayBuffer\s*\(/,
+    "unbounded request.arrayBuffer() forbidden (use readBoundedRequestBody)",
+    (f) => !isBrowserApp(f),
+  ],
   [/\bBun\.gzipSync\s*\(/, "synchronous Bun.gzipSync() forbidden (use async gzip in http.ts)"],
   [
     /Promise\.allSettled\s*\(\s*\[[^\]]*\bobjects\.remove\s*\(/s,
@@ -356,6 +366,15 @@ async function checkBoundaries(v: string[]) {
       if (!/\bGroups\s*:/.test(body)) v.push(`syscall.Credential must set Groups: ${file}`);
     if (file.startsWith("services/runtime-connector/") && /\bruntime\.NumCPU\s*\(/.test(clean))
       v.push(`runtime.NumCPU() forbidden: ${file}`);
+    if (file.startsWith("services/runtime-connector/")) {
+      if (
+        !file.startsWith("services/runtime-connector/internal/procutil/") &&
+        /\bexec\.Command(?:Context)?\s*\(/.test(clean)
+      )
+        v.push(`raw exec.Command/CommandContext forbidden (use procutil.OwnedCommand): ${file}`);
+      if (/\bprotocol\.PipeWS\s*\([\s\S]*?,\s*0\s*\)/.test(clean))
+        v.push(`protocol.PipeWS zero write timeout forbidden: ${file}`);
+    }
   }
   for (const { file, source } of await load(dockers)) {
     const stages = new Set(["scratch"]);

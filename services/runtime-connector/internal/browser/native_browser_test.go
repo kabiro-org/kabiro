@@ -28,6 +28,17 @@ type unitInput struct{ bytes.Buffer }
 
 func (*unitInput) Close() error { return nil }
 
+type notifyingInput struct {
+	unitInput
+	written chan struct{}
+}
+
+func (in *notifyingInput) Write(p []byte) (int, error) {
+	n, err := in.unitInput.Write(p)
+	close(in.written)
+	return n, err
+}
+
 func unitBootstrap() nativeBrowserBootstrap {
 	return nativeBrowserBootstrap{
 		Version: 1, AttemptID: "01994a7d-0000-7000-8000-000000000001", Token: strings.Repeat("b", 64),
@@ -50,8 +61,78 @@ func unitWorker(t *testing.T, opened bool) (*nativeBrowserWorker, nativeBrowserB
 	if opened {
 		w.process, w.input, w.responses, w.pageOpened, w.app = &exec.Cmd{}, in, make(chan browserMCPReply, 4), true, "web"
 	}
-	t.Cleanup(func() { testutil.Must(t, w.close()) })
+	t.Cleanup(w.close)
 	return w, b, in
+}
+
+func TestNativeBrowserRequestCancellationAndClose(t *testing.T) {
+	for _, deadline := range []bool{false, true} {
+		t.Run(map[bool]string{false: "cancel", true: "deadline"}[deadline], func(t *testing.T) {
+			w, b, _ := unitWorker(t, true)
+			written := make(chan struct{})
+			w.input = &notifyingInput{written: written}
+			scope := b.Scope
+			scope.Call = ToolCall{Name: "browser_snapshot", Arguments: json.RawMessage(`{}`)}
+			ctx, cancel := context.WithCancel(t.Context())
+			if deadline {
+				cancel()
+				ctx, cancel = context.WithTimeout(t.Context(), 30*time.Millisecond)
+			}
+			defer cancel()
+			done := make(chan protocol.Message, 1)
+			go func() { done <- w.handle(ctx, unitOp(b, scope, "browser-call")) }()
+			if !deadline {
+				select {
+				case <-written:
+				case <-time.After(time.Second):
+					t.Fatal("browser call did not start")
+				}
+				cancel()
+			}
+			select {
+			case resp := <-done:
+				testutil.Check(t, resp.Error != "", resp)
+			case <-time.After(time.Second):
+				t.Fatal("cancelled request retained the browser mutex")
+			}
+			w.close()
+		})
+	}
+
+	w, _, _ := unitWorker(t, true)
+	started, release, exited := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer func() {
+		for _, ch := range []chan struct{}{release, exited} {
+			select {
+			case <-ch:
+			default:
+				close(ch)
+			}
+		}
+	}()
+	w.wait = exited
+	w.proxyStop = func() { close(started); <-release }
+	w.abort()
+	<-started
+	done := make(chan struct{})
+	go func() { w.close(); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("close returned while abort teardown was still running")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+		t.Fatal("close returned before Chromium exit")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(exited)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("close did not join abort teardown")
+	}
 }
 
 func TestNativeBrowserGatewayWorkerAndTools(t *testing.T) {

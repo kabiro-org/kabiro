@@ -550,7 +550,7 @@ export function createModelsController(
     },
   ) =>
     database.db.transaction(async (tx) => {
-      if (scopeType === "project") await projectAuthorityIn(tx, userID, projectID, true);
+      await projectAuthorityIn(tx, userID, projectID, scopeType === "project");
       const [snapshot, existingProject] = await Promise.all([
         loadModelSnapshot(tx),
         readScope(tx, "project", projectID),

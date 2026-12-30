@@ -4,7 +4,7 @@ import { ticket, workspace, workspaceCodingSession } from "#db/schema";
 import { runtimeKabiroMcpToken } from "#domain/runtime";
 import { activeRuns, timingSafeEqualString } from "../../agents/active-runs";
 import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
-import { json } from "../../platform/server/http";
+import { json, readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { createMCPController, mcpFetch } from "./controller";
 
@@ -75,12 +75,39 @@ export const validRuntimeMCPRequest = (request: Request, secret: string, workspa
     `Bearer ${runtimeKabiroMcpToken(secret, workspaceID)}`,
   );
 
-export async function validRuntimeMCPCall(request: Request) {
-  if (request.method !== "POST") return true;
-  const payload = await request
-    .clone()
-    .json()
-    .catch(() => null);
+type RuntimePayload = { method?: string; params?: { _meta?: Record<string, unknown> } };
+type RuntimeBody =
+  | { ok: true; bytes: Uint8Array<ArrayBuffer>; payload: RuntimePayload | null }
+  | { ok: false; status: number };
+const runtimeBodies = new WeakMap<Request, Promise<RuntimeBody>>();
+
+function readRuntimeBody(request: Request, preserveBody = false): Promise<RuntimeBody> {
+  const existing = runtimeBodies.get(request);
+  if (existing) return existing;
+  const pending = (async (): Promise<RuntimeBody> => {
+    const body = await readBoundedRequestBody(preserveBody ? request.clone() : request, {
+      maxBytes: 256 << 10,
+      timeoutMs: 15_000,
+      signal: request.signal,
+    });
+    if (!body.ok) return { ok: false, status: body.reason === "too-large" ? 413 : 400 };
+    try {
+      const payload: unknown = JSON.parse(new TextDecoder().decode(body.bytes));
+      if (Array.isArray(payload)) return { ok: false, status: 403 };
+      return {
+        ok: true,
+        bytes: body.bytes,
+        payload: payload && typeof payload === "object" ? (payload as RuntimePayload) : null,
+      };
+    } catch {
+      return { ok: false, status: 400 };
+    }
+  })();
+  runtimeBodies.set(request, pending);
+  return pending;
+}
+
+function validPayload(payload: RuntimePayload | null) {
   if (payload?.method !== "tools/call") return true;
   const sessionID = payload.params?._meta?.["ai.opencode/sessionID"];
   return (
@@ -91,15 +118,21 @@ export async function validRuntimeMCPCall(request: Request) {
   );
 }
 
+export async function validRuntimeMCPCall(request: Request) {
+  if (request.method !== "POST") return true;
+  // The native MCP handler still owns the original body; share one bounded clone between checks.
+  const body = await readRuntimeBody(request, true);
+  return body.ok && validPayload(body.payload);
+}
+
 export async function runtimeMCPRequestSession(request: Request): Promise<string | undefined> {
   if (request.method !== "POST") return undefined;
-  const payload = await request
-    .clone()
-    .json()
-    .catch(() => null);
-  return payload?.method === "tools/call"
-    ? payload.params?._meta?.["ai.opencode/sessionID"]
-    : undefined;
+  const body = await readRuntimeBody(request, true);
+  const sessionID =
+    body.ok && body.payload?.method === "tools/call"
+      ? body.payload.params?._meta?.["ai.opencode/sessionID"]
+      : undefined;
+  return typeof sessionID === "string" ? sessionID : undefined;
 }
 
 export function confinedMCPURL(endpoint: string, remotePath: string | null, allowSSE = false): URL {
@@ -129,12 +162,21 @@ export async function proxyRuntimeMCP(
   mcpID: string,
   controller = createMCPController(database),
 ) {
-  if (
-    !validRuntimeMCPRequest(request, secret, workspaceID) ||
-    !(await validRuntimeMCPCall(request))
-  )
+  if (!validRuntimeMCPRequest(request, secret, workspaceID))
     return json({ error: "Runtime MCP authentication required" }, 403);
-  const sessionID = await runtimeMCPRequestSession(request);
+  const body =
+    request.method === "POST" ||
+    (request.method !== "GET" && request.method !== "HEAD" && request.body)
+      ? await readRuntimeBody(request)
+      : undefined;
+  if (body && !body.ok) return json({ error: "Invalid runtime MCP body" }, body.status);
+  if (body?.ok && !validPayload(body.payload))
+    return json({ error: "Runtime MCP authentication required" }, 403);
+  const session =
+    body?.ok && body.payload?.method === "tools/call"
+      ? body.payload.params?._meta?.["ai.opencode/sessionID"]
+      : undefined;
+  const sessionID = typeof session === "string" ? session : undefined;
   const authority = await runtimeMCPAuthority(database, workspaceID, sessionID, true);
   if (!authority) return json({ error: "No active Build authority" }, 403);
   const entries = await controller.resolveAssignment("build", database.db, authority);
@@ -171,17 +213,15 @@ export async function proxyRuntimeMCP(
     method: request.method,
     headers,
     signal: request.signal,
-    ...(request.method !== "GET" && request.method !== "HEAD"
-      ? { body: await request.arrayBuffer() }
-      : {}),
+    ...(body?.ok ? { body: body.bytes } : {}),
   });
   const output = new Headers({ "cache-control": "no-store" });
   for (const key of ["content-type", "mcp-session-id", "mcp-protocol-version"]) {
     const value = response.headers.get(key);
     if (value) output.set(key, value);
   }
-  let body = response.body;
-  if (body && response.headers.get("content-type")?.includes("text/event-stream")) {
+  let responseBody = response.body;
+  if (responseBody && response.headers.get("content-type")?.includes("text/event-stream")) {
     const decoder = new TextDecoder();
     const encoder = new TextEncoder();
     let buffer = "";
@@ -199,7 +239,7 @@ export async function proxyRuntimeMCP(
       }
       return `${line}\n`;
     };
-    body = body.pipeThrough(
+    responseBody = responseBody.pipeThrough(
       new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
         transform(chunk, stream) {
           buffer += decoder.decode(chunk, { stream: true });
@@ -215,5 +255,5 @@ export async function proxyRuntimeMCP(
       }),
     );
   }
-  return new Response(body, { status: response.status, headers: output });
+  return new Response(responseBody, { status: response.status, headers: output });
 }

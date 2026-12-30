@@ -93,9 +93,8 @@ func nativeLanguageCommand(ctx context.Context, a protocol.Assignment, toolsRoot
 	}
 	env := procutil.FilterLanguageEnvironment(procutil.AssignedEnvironment(os.Environ(), a.RuntimeEnvironment))
 	mkCmd := func(bin string, args ...string) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd := procutil.OwnedCommand(ctx, bin, args...)
 		cmd.Dir, cmd.Env, cmd.Stderr = a.WorkspaceFolder, env, procutil.NewCappedWriter(os.Stderr, 8<<10)
-		procutil.PrepareAssignedProcess(cmd)
 		return cmd
 	}
 	if spec.packagedScript != "" {

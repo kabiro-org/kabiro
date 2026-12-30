@@ -483,7 +483,26 @@ export function createExternalKabiroMCP(
     };
   }
 
+  async function assertAdmittedWorkspace(i: z.output<typeof schemas.workspace>) {
+    if (runtimeActor?.workspaceID && i.action !== "list") {
+      const admitted = runtimeActor.workspaceID;
+      if (i.workspaceID !== admitted) {
+        // A Project-only target means a Personal Workspace, never the admitted Ticket workspace.
+        const [target] =
+          i.action === "open" && i.changeID
+            ? await db()
+                .select({ id: workspace.id })
+                .from(workspace)
+                .where(and(eq(workspace.id, admitted), eq(workspace.ticketId, i.changeID)))
+            : [];
+        if (!target || i.workspaceID)
+          throw new CommandError("forbidden", "Use the admitted Workspace for Coding actions.");
+      }
+    }
+  }
+
   async function runWorkspace(i: z.output<typeof schemas.workspace>, c: CallContext) {
+    await assertAdmittedWorkspace(i);
     if (i.action === "list") {
       await dev(c.userID, i.projectID);
       return {

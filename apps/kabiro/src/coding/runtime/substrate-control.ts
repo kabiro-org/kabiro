@@ -77,6 +77,7 @@ class PersistentSubstrateBridge {
   #ready: Promise<void> | null = null;
   #stderr = "";
   #closed = false;
+  #closing: Promise<void> | undefined;
 
   constructor(bridge: string, onClose: () => void) {
     this.#bridge = bridge;
@@ -142,7 +143,7 @@ class PersistentSubstrateBridge {
     ])
       .finally(() => clearTimeout(startTimer))
       .catch((err) => {
-        this.close();
+        void this.close();
         throw err;
       });
     return this.#ready;
@@ -190,9 +191,8 @@ class PersistentSubstrateBridge {
   }
 
   close() {
-    if (this.#closed) return;
+    if (this.#closing) return this.#closing;
     this.#closed = true;
-    this.#onClose();
     const child = this.#child;
     this.#child = null;
     this.#ready = null;
@@ -202,25 +202,36 @@ class PersistentSubstrateBridge {
       } catch {}
       if (child.exitCode === null) {
         child.kill("SIGTERM");
-        const killTimer = setTimeout(() => {
-          if (child.exitCode === null) child.kill("SIGKILL");
-        }, 5_000);
-        killTimer.unref();
-        void child.exited.finally(() => clearTimeout(killTimer));
       }
     }
-    rmSync(this.#sock, { force: true });
+    this.#closing = (async () => {
+      if (child) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            child.exited,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 2_000);
+            }),
+          ]);
+          if (child.exitCode === null) child.kill("SIGKILL");
+          await child.exited;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      rmSync(this.#sock, { force: true });
+      this.#onClose();
+    })();
+    return this.#closing;
   }
 }
 
 const persistentBridges = new Map<string, PersistentSubstrateBridge>();
 let exitHookRegistered = false;
 
-export function closePersistentSubstrateBridges() {
-  for (const [key, bridge] of persistentBridges) {
-    persistentBridges.delete(key);
-    bridge.close();
-  }
+export async function closePersistentSubstrateBridges(): Promise<void> {
+  await Promise.all([...persistentBridges.values()].map((bridge) => bridge.close()));
 }
 
 function persistentBridgeFor(path: string) {

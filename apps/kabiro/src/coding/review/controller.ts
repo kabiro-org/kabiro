@@ -1,7 +1,7 @@
-import { and, desc, eq, isNotNull, sql as query } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import type { createDatabase, DbExecutor } from "#db/client";
+import { type createDatabase, type DbExecutor, runSerializableTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import {
   authUser,
@@ -294,7 +294,7 @@ async function saveCarriedApprovalIn(
       "conflict",
       "Changes requiring human review cannot use Fix & auto-deliver.",
     );
-  await tx
+  const [saved] = await tx
     .update(T)
     .set({
       carriedApproval: {
@@ -306,7 +306,18 @@ async function saveCarriedApprovalIn(
         feedbackIds,
       },
     })
-    .where(eq(T.id, ticketID));
+    .where(
+      and(
+        eq(T.id, ticketID),
+        eq(T.headSha, cur.commitSHA),
+        isNull(T.deliveryApproval),
+        isNull(T.mergeSha),
+        isNull(T.trashedAt),
+        ne(T.state, "cancelled"),
+      ),
+    )
+    .returning({ id: T.id });
+  if (!saved) throw new CommandError("conflict", "Candidate changed before carried approval");
 }
 
 export function createVisualReviewController(database: Database) {
@@ -351,7 +362,7 @@ export function createVisualReviewController(database: Database) {
     },
     async create(ticketID: string, userID: string, raw: unknown) {
       const input = feedbackCreateInput.parse(raw);
-      return db.transaction(async (tx) => {
+      return runSerializableTransaction(db, async (tx) => {
         const cur = await reviewChangeIn(tx, ticketID, userID, true);
         await assertMessageAttachmentsIn(tx, cur.projectID, userID, input.body);
         const { commitSHA, annotation } = await resolveAnnotation(
@@ -376,7 +387,7 @@ export function createVisualReviewController(database: Database) {
     },
     async update(ticketID: string, userID: string, raw: unknown) {
       const input = feedbackUpdateInput.parse(raw);
-      return db.transaction(async (tx) => {
+      return runSerializableTransaction(db, async (tx) => {
         const cur = await reviewChangeIn(tx, ticketID, userID, true);
         const [fb] = await tx
           .select({ authorID: RF.authorId, messages: RF.messages })

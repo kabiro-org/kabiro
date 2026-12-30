@@ -63,25 +63,31 @@ export function startKabiroLifecycle(app: KabiroApplication) {
       stopping = true;
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
+      const runtimeClose = app.runtimeHub.closeAll();
+      const invalidationClose = app.readInvalidationHub.close();
       await Promise.all([
-        drainNativeOperations(100_000),
-        Promise.all([...running]),
+        runtimeClose,
+        invalidationClose,
+        app.services.epicRun.close(),
+        app.services.setup.controller.close(),
+        app.wikiSourceUpdates.close(),
         app.services.sshGateway.close(),
+        app.idleCompute.close(),
+        app.agentController.shutdown(),
+        app.services.conversations.shutdown(),
+        app.services.workspaces.personalCoding.shutdown(),
+        Promise.all([...running]),
+      ]);
+      await app.buildBrowserController.close();
+      await Promise.all([
         app.workspaceSubmission.close(),
         app.services.delivery.close(),
-        app.buildBrowserController.close(),
         app.services.releases.close(),
-        app.services.conversations.shutdown(),
-      ]);
-      await Promise.all([
-        app.idleCompute.close(),
-        app.readInvalidationHub.close(),
         app.services.workspaces.sources.close(),
-        app.services.workspaces.personalCoding.shutdown(),
-        app.agentController.shutdown(),
         app.openCodeSessions.shutdown(),
       ]);
-      closePersistentSubstrateBridges();
+      await drainNativeOperations(100_000);
+      await closePersistentSubstrateBridges();
     })();
     return closing;
   };

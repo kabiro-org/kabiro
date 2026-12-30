@@ -1,4 +1,4 @@
-import { and, eq, exists, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
+import { and, eq, exists, inArray, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyAgentActivity, notifyChangeById } from "#db/invalidation";
 import { authUser, project, ticket, verification, workspace } from "#db/schema";
@@ -503,6 +503,11 @@ export function createAgentController(
           and(
             eq(ticket.id, ticketID),
             query`COALESCE(${ticket.headSha}, ${ticket.baseSha}) = ${expectedParentSHA}`,
+            eq(query<string>`${ticket.codingAdmission}->>'id'`, run.id),
+            isNull(ticket.deliveryApproval),
+            isNull(ticket.mergeSha),
+            isNull(ticket.trashedAt),
+            ne(ticket.state, "cancelled"),
           ),
         )
         .returning({ id: ticket.id });
@@ -1093,6 +1098,10 @@ export function createAgentController(
             eq(query<string>`${ticket.humanControl}->>'userId'`, userID),
           ),
           query`COALESCE(${ticket.headSha}, ${ticket.baseSha}) = ${expectedRemoteHead}`,
+          isNull(ticket.deliveryApproval),
+          isNull(ticket.mergeSha),
+          isNull(ticket.trashedAt),
+          ne(ticket.state, "cancelled"),
         ),
       )
       .returning({ id: ticket.id });
@@ -1221,22 +1230,31 @@ export function createAgentController(
   async function claimTakeOverIn(
     tx: DbExecutor,
     changeID: string,
-    userID: string,
     lease: HumanControlLease,
     grant: CodingAdmission | null | undefined,
+    humanControl: HumanControlLease | null,
   ) {
     const claimed = await tx
       .update(ticket)
-      .set({ updatedAt: query`now()` })
+      .set({
+        codingAdmission: null,
+        codingStoppedAt: null,
+        deliveryError: null,
+        humanControl: lease,
+        updatedAt: query`now()`,
+      })
       .where(
         and(
           eq(ticket.id, changeID),
           grant
             ? eq(query<string>`${ticket.codingAdmission}->>'id'`, grant.id)
             : query`${ticket.codingAdmission} is null`,
+          humanControl
+            ? query`${ticket.humanControl} = ${JSON.stringify(humanControl)}::jsonb`
+            : isNull(ticket.humanControl),
           or(
             isNull(ticket.humanControl),
-            eq(query<string>`${ticket.humanControl}->>'userId'`, userID),
+            eq(query<string>`${ticket.humanControl}->>'userId'`, lease.userId),
           ),
         ),
       )
@@ -1245,7 +1263,6 @@ export function createAgentController(
       throw new CommandError("conflict", "Ticket control state changed. Retry takeover.");
     const run = activeRuns.byChange(changeID);
     if (run || grant) {
-      await stop.confirm(changeID, run);
       const reviewID = run?.reviewId ?? (grant?.kind === "review" ? grant.commandId : null);
       if (run) {
         run.abort.abort();
@@ -1266,16 +1283,6 @@ export function createAgentController(
             ),
           );
     }
-    await tx
-      .update(ticket)
-      .set({
-        codingAdmission: null,
-        codingStoppedAt: null,
-        deliveryError: null,
-        humanControl: lease,
-        updatedAt: query`now()`,
-      })
-      .where(eq(ticket.id, changeID));
     await notifyChangeById(tx, changeID);
   }
 
@@ -1328,6 +1335,10 @@ export function createAgentController(
           eq(ticket.id, changeID),
           isNull(ticket.codingAdmission),
           query`COALESCE(${ticket.headSha}, ${ticket.baseSha}) = ${row.headSHA}`,
+          isNull(ticket.deliveryApproval),
+          isNull(ticket.mergeSha),
+          isNull(ticket.trashedAt),
+          ne(ticket.state, "cancelled"),
         ),
       )
       .returning({ id: ticket.id });
@@ -1519,11 +1530,12 @@ export function createAgentController(
           takenOverAt: new Date().toISOString(),
         };
         const [binding] = await database.db
-          .select({ grant: ticket.codingAdmission })
+          .select({ grant: ticket.codingAdmission, humanControl: ticket.humanControl })
           .from(ticket)
           .where(eq(ticket.id, changeID));
+        await stop.confirm(changeID, activeRuns.byChange(changeID));
         await database.db.transaction((tx) =>
-          claimTakeOverIn(tx, changeID, userID, lease, binding?.grant),
+          claimTakeOverIn(tx, changeID, lease, binding?.grant, binding?.humanControl ?? null),
         );
         if (row.workspaceID) models?.onControlChanged?.(row.workspaceID, userID);
         notifyActivity(changeID);
@@ -1649,9 +1661,10 @@ export function createAgentController(
     stop: (changeID: string, includeNav = true) =>
       ticketOperationQueue.run(changeID, async () => {
         const [binding] = await database.db
-          .select({ grant: ticket.codingAdmission })
+          .select({ grant: ticket.codingAdmission, humanControl: ticket.humanControl })
           .from(ticket)
           .where(eq(ticket.id, changeID));
+        await stop.confirm(changeID, activeRuns.byChange(changeID));
         await database.db.transaction(async (tx) => {
           const claimed = await tx
             .update(ticket)
@@ -1662,11 +1675,13 @@ export function createAgentController(
                 binding?.grant
                   ? eq(query<string>`${ticket.codingAdmission}->>'id'`, binding.grant.id)
                   : query`${ticket.codingAdmission} is null`,
+                binding?.humanControl
+                  ? query`${ticket.humanControl} = ${JSON.stringify(binding.humanControl)}::jsonb`
+                  : isNull(ticket.humanControl),
               ),
             )
             .returning({ id: ticket.id });
           if (!claimed.length) return;
-          await stop.confirm(changeID, activeRuns.byChange(changeID));
           await stop.persist(changeID, "user", tx);
         });
         notifyActivity(changeID);

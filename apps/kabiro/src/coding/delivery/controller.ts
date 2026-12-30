@@ -65,6 +65,7 @@ import {
   notifyIf,
   notifyTicketAndChange,
   patchTicket,
+  preDeliveryWhere,
   prNum,
   promptAutomaticRepair,
   queuedDeliveryWhere,
@@ -474,6 +475,12 @@ export function createDeliveryController(
   ) {
     const carried = state.carriedApproval;
     if (!carried) return;
+    const currentCandidate = and(
+      eq(T.id, state.id),
+      eq(T.headSha, state.commitSHA ?? ""),
+      preDeliveryWhere(),
+      query`${T.carriedApproval} = ${JSON.stringify(carried)}::jsonb`,
+    );
     const openRows = await db
       .select({ id: RF.id })
       .from(RF)
@@ -490,20 +497,24 @@ export function createDeliveryController(
       openFeedbackIds: openRows.map((r) => r.id),
     });
     if (verdict.eligible) {
-      if (carried.feedbackIds.length > 0) {
-        await db
-          .update(RF)
-          .set({ state: "resolved" })
-          .where(and(eq(RF.ticketId, state.id), inArray(RF.id, carried.feedbackIds)));
-      }
-      await patchTicket(db, eq(T.id, state.id), { carriedApproval: null }, state.id);
+      const settled = await db.transaction(async (tx) => {
+        if (!(await patchTicket(tx, currentCandidate, { carriedApproval: null }, state.id)))
+          return false;
+        if (carried.feedbackIds.length > 0)
+          await tx
+            .update(RF)
+            .set({ state: "resolved" })
+            .where(and(eq(RF.ticketId, state.id), inArray(RF.id, carried.feedbackIds)));
+        return true;
+      });
+      if (!settled) return;
       await api
         .approve(state.id, carried.approvedBy)
         .catch(reportFailure("Carried approval auto-delivery"));
       return;
     }
     if (state.commitSHA && state.commitSHA !== carried.fromCommitSha)
-      await patchTicket(db, eq(T.id, state.id), { carriedApproval: null }, state.id);
+      await patchTicket(db, currentCandidate, { carriedApproval: null }, state.id);
   }
 
   async function ensureCandidateReview(state: DeliveryState): Promise<void> {
@@ -808,6 +819,7 @@ export function createDeliveryController(
     async retryStep(ticketID: string, userID: string, step: RetryStepInput) {
       if (step.kind === "bootstrap") {
         const state = await requireState(ticketID);
+        await projectDevelopmentAuthorityIn(db, userID, state.projectID);
         if (buildDeliveryView(state).checksRetryAttemptId !== step.verificationID)
           throw new CommandError("conflict", "Verification is not eligible for bootstrap retry");
       }

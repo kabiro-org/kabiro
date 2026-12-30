@@ -39,7 +39,9 @@ export async function waitForRuntimeCondition(
   const deadline = now() + options.timeoutMS;
   let delayMS = options.initialDelayMS;
   for (;;) {
+    if (options.signal?.aborted) return false;
     const verdict = await options.check();
+    if (options.signal?.aborted) return false;
     if (verdict === "done") return true;
     if (verdict === "stop" || options.signal?.aborted) return false;
     const remaining = deadline - now();
@@ -68,6 +70,7 @@ async function ensureAttemptReady(
     wake?: () => Promise<void>;
   },
 ): Promise<boolean> {
+  if (options.signal?.aborted) return false;
   if (options.fastReady()) return true;
   const now = options.now ?? Date.now;
   const interval = options.observeIntervalMS ?? 0;
@@ -86,7 +89,7 @@ async function ensureAttemptReady(
       if (interval > 0 && elapsed < interval) return "wait";
       const verdict = await options.observe(elapsed, woke);
       if (verdict === "done" || verdict === "stop") return verdict;
-      if (verdict === "wake" && !woke && options.wake) {
+      if (verdict === "wake" && !woke && options.wake && !options.signal?.aborted) {
         woke = true;
         await options.wake();
       }
@@ -106,7 +109,7 @@ export function createRuntimeDemand(
   hub: {
     ready?(workspaceID: string): boolean;
     use(workspaceID: string): boolean;
-    waitForUpdate?(workspaceID: string, timeoutMS: number): Promise<void>;
+    waitForUpdate?(workspaceID: string, timeoutMS: number, signal?: AbortSignal): Promise<void>;
   },
   sleepFn?: (ms: number) => Promise<unknown>,
   now = () => performance.now(),
@@ -120,8 +123,28 @@ export function createRuntimeDemand(
     inflight.set(id, p);
     return p;
   };
-  return (workspaceID: string, userID: string) =>
+  // Detach only this caller. The shared read is retained for other waiters.
+  const waitForCaller = <T>(work: Promise<T>, signal?: AbortSignal): Promise<T | null> => {
+    if (!signal) return work;
+    if (signal.aborted) return Promise.resolve(null);
+    return new Promise((resolve, reject) => {
+      const abort = () => resolve(null);
+      signal.addEventListener("abort", abort, { once: true });
+      void work.then(
+        (value) => {
+          signal.removeEventListener("abort", abort);
+          resolve(value);
+        },
+        (cause) => {
+          signal.removeEventListener("abort", abort);
+          reject(cause);
+        },
+      );
+    });
+  };
+  return (workspaceID: string, userID: string, signal?: AbortSignal) =>
     ensureAttemptReady({
+      signal,
       attemptID: workspaceID,
       hub,
       initialDelayMS: 250,
@@ -131,9 +154,10 @@ export function createRuntimeDemand(
       sleep: sleepFn,
       now,
       fastReady: () => Boolean(hub.ready?.(workspaceID) && hub.use(workspaceID)),
-      wake: async () => void (await runtime.resumeForApp(workspaceID, userID)),
+      wake: async () =>
+        void (await waitForCaller(runtime.resumeForApp(workspaceID, userID), signal)),
       observe: async (_elapsed, woke) => {
-        const cur = await getWorkspace(workspaceID);
+        const cur = await waitForCaller(getWorkspace(workspaceID), signal);
         if (!cur || cur.failure) return "stop";
         if (cur.state === "ready") return hub.use(workspaceID) ? "done" : "stop";
         if (!woke && cur.state === "paused") return "wake";

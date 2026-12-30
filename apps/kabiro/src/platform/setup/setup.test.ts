@@ -16,9 +16,75 @@ import {
   pinWorkImageDigestInSystemContract,
   readForgejoOciDigest,
   renderKanikoBuildActorTemplate,
+  WORK_IMAGE_DOCKERFILE_PATH,
 } from "./work-image";
 
 const wfPath = ".forgejo/workflows/kabiro-verification.yml";
+
+test.each(["create", "revoke"])("setup close drains machine credential %s", async (stage) => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let revoked = false;
+  let created = 0;
+  const projectID = crypto.randomUUID();
+  const query = {
+    from: () => query,
+    where: () => query,
+    limit: async () => [{ url: "https://forge.test/owner/repo", executionPolicy: {} }],
+  };
+  const setup = createProjectSetupController({
+    database: { db: { select: () => query, execute: async () => {} } } as never,
+    forge: {
+      getDefaultBranch: async () => ({ name: "main", headSha: "a".repeat(40) }),
+      getOptionalFile: async (_repo: unknown, path: string) =>
+        path === WORK_IMAGE_DOCKERFILE_PATH ? "FROM scratch" : null,
+      getBranch: async () => null,
+    } as never,
+    forgeOwner: "owner",
+    forgeOrigin: "https://forge.test",
+    forgePublicURL: "https://forge.test",
+    importOrigins: [],
+    kanikoImage: "kaniko",
+    publication: {
+      configuredAccess: true,
+      ensureMachine: async () => {
+        created++;
+        if (stage === "create") {
+          entered.resolve();
+          await release.promise;
+        }
+      },
+      packageGrant: async () => {},
+      grantRepoRead: async () => {},
+      revokeRepoRead: async () => {},
+      revokeMachine: async () => {
+        if (stage === "revoke") {
+          entered.resolve();
+          await release.promise;
+        }
+        revoked = true;
+      },
+    } as never,
+    executeWorkImageBuild: async () => {
+      throw new Error("build failed");
+    },
+  });
+  const work = setup.reconcileWorkImage(projectID).catch((cause) => {
+    if (!created) entered.reject(cause);
+  });
+  await entered.promise;
+  let settled = false;
+  const close = setup.close().then(() => {
+    settled = true;
+  });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  release.resolve();
+  await Promise.all([work, close]);
+  expect(revoked).toBe(true);
+  await setup.reconcileWorkImage(projectID);
+  expect(created).toBe(1);
+});
 
 test.each([
   { repos: [{ alias: "shared-lib", projectSlug: "shared-library" }], valid: true },

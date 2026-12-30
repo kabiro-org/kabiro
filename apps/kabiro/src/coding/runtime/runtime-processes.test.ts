@@ -117,7 +117,9 @@ test.each([
         { KABIRO_FORGEJO_API_URL: `${forge.url.origin}/api/v1`, KABIRO_FORGEJO_TOKEN: "token" },
         async () => {
           const endpoint = createRuntimeBootstrapEndpoint(
-            { db: { transaction: async (run: (tx: unknown) => unknown) => run(tx) } } as never,
+            {
+              db: { ...tx, transaction: async (run: (inner: unknown) => unknown) => run(tx) },
+            } as never,
             {} as never,
             "secret",
             { connectorURL: "https://kabiro.test" } as never,
@@ -474,7 +476,10 @@ test.each([
       limit: async () => [row],
     };
     const database = {
-      db: { transaction: async (run: (tx: unknown) => unknown) => run({ select: () => query }) },
+      db: {
+        select: () => query,
+        transaction: async (run: (tx: unknown) => unknown) => run({ select: () => query }),
+      },
     };
     const endpoint = createRuntimeBootstrapEndpoint(
       database as never,

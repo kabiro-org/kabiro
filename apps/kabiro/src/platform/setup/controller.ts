@@ -128,6 +128,16 @@ export function createProjectSetupController(options: {
   const sandboxQueue = createKeyedQueue();
   const workImageQueue = createKeyedQueue();
   const buildingWorkImages = new Set<string>();
+  const background = new Set<Promise<unknown>>();
+  let closed = false;
+  const track = <T>(work: Promise<T>): Promise<T> => {
+    background.add(work);
+    void work.then(
+      () => background.delete(work),
+      () => background.delete(work),
+    );
+    return work;
+  };
   const workImageBuildAvailable = () =>
     Boolean(
       options.kanikoImage &&
@@ -171,11 +181,15 @@ export function createProjectSetupController(options: {
     starter: boolean,
     sandboxLocale?: StarterTicketLocale,
   ) {
+    if (closed) return;
     if (starter) {
-      await seedStarterEnv(projectID, userID, "development").catch(
-        reportFailure("Development secrets need attention"),
+      await track(
+        seedStarterEnv(projectID, userID, "development").catch(
+          reportFailure("Development secrets need attention"),
+        ),
       );
     }
+    if (closed) return;
     const repo = { owner: options.forgeOwner, name: slug };
     const work: Promise<unknown>[] = [
       options.forge
@@ -203,7 +217,7 @@ export function createProjectSetupController(options: {
           .catch(reportFailure("Main-Preview startup needs attention")),
       );
     }
-    void Promise.allSettled(work);
+    void track(Promise.allSettled(work));
   }
 
   async function createRepo(
@@ -434,6 +448,7 @@ export function createProjectSetupController(options: {
     projectID: string,
     reconcile = false,
   ): Promise<ProjectWorkImageBuildView | null> {
+    if (closed) throw new CommandError("unavailable", "Project setup is shutting down");
     if (
       !options.kanikoImage ||
       !options.forgePublicURL?.startsWith("https://") ||
@@ -451,7 +466,8 @@ export function createProjectSetupController(options: {
     const publication = options.publication;
     const executeBuild = options.executeWorkImageBuild;
 
-    return workImageQueue.run(projectID, async () => {
+    const work = workImageQueue.run(projectID, async () => {
+      if (closed) return null;
       // Idempotency is checked under the build queue, never before waiting for it.
       const prepared = await prepareWorkImageBuild(projectID, forgePublicURL, reconcile);
       if (!prepared) return null;
@@ -553,10 +569,11 @@ export function createProjectSetupController(options: {
         pullRequestUrl: pr.url,
       };
     });
+    return track(work);
   }
 
   async function reconcileWorkImage(projectID: string): Promise<void> {
-    if (!workImageBuildAvailable()) return;
+    if (closed || !workImageBuildAvailable()) return;
     await executeProjectWorkImageBuild(projectID, true);
   }
 
@@ -584,6 +601,10 @@ export function createProjectSetupController(options: {
   }
 
   return {
+    async close() {
+      closed = true;
+      while (background.size) await Promise.allSettled([...background]);
+    },
     resolveImportOrigins,
     async getImportHosts(userID: string): Promise<GitImportHostsView> {
       await requireSystemManagerIn(db, userID);
@@ -615,6 +636,7 @@ export function createProjectSetupController(options: {
       );
     },
     async create(userID: string, input: unknown): Promise<ProjectSetupView> {
+      if (closed) throw new CommandError("unavailable", "Project setup is shutting down");
       await requireSystemManagerIn(db, userID);
       const value = projectSetupCreate.parse(input);
       const sourceURL = await parseImportSource(value);

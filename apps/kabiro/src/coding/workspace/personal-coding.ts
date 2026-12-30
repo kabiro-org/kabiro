@@ -36,7 +36,11 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { admitTokenUsageIn, prepareOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { sha256Hex } from "../delivery/provenance";
-import { createLiveTTLCache, withRuntimeSingleflight } from "../../shared/singleflight";
+import {
+  createKeyedQueue,
+  createLiveTTLCache,
+  withRuntimeSingleflight,
+} from "../../shared/singleflight";
 import { readWorkspaceCompute } from "../runtime/actor-lifecycle";
 import type { RuntimeHub } from "../runtime/api";
 import type {
@@ -51,6 +55,7 @@ export type { PersonalCodingView } from "./contracts";
 
 const ALLOWED_IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
 const formBase = { sessionId: z.string().min(1).optional(), formID: z.string().min(1) };
+const nativeConfigQueue = createKeyedQueue();
 
 export const personalCodingPromptInput = z.strictObject({
   text: z.string().trim().min(1).max(32_000),
@@ -591,12 +596,8 @@ export function createPersonalCoding(
     admission: CodingAdmission,
     client: OpenCodeClient,
   ) =>
-    db.transaction(async (tx) => {
-      await tx
-        .update(workspace)
-        .set({ updatedAt: query`now()` })
-        .where(eq(workspace.id, t.workspaceID));
-      const [current] = await loadSessions(t.workspaceID, rowID, tx);
+    nativeConfigQueue.run(t.workspaceID, async () => {
+      const [current] = await loadSessions(t.workspaceID, rowID);
       if (current?.admission?.id !== admission.id)
         throw new CommandError("conflict", "Coding admission was revoked before dispatch");
       if (admission.subagentModelId)
@@ -611,6 +612,13 @@ export function createPersonalCoding(
             sig(5_000),
           )
           .catch(reportFailure("Personal Coding subagent config update unavailable"));
+      const [claimed] = await db
+        .update(sess)
+        .set({ updatedAt: query`now()` })
+        .where(and(eq(sess.id, rowID), eq(query<string>`${sess.admission}->>'id'`, admission.id)))
+        .returning({ id: sess.id });
+      if (!claimed)
+        throw new CommandError("conflict", "Coding admission was revoked before dispatch");
     });
   const notifyCoding = (t: Target, includeSystem = false) =>
     notifyInvalidation(db, [
@@ -1017,11 +1025,19 @@ export function createPersonalCoding(
       const t = await resolveWs(wsID, userID);
       const session = pick(await loadSessions(wsID), options?.sessionId);
       if (!session) return buildView(t);
+      if (
+        isReady(t, false) &&
+        (await nativeSessions.interrupt(t.attemptID, session.opencodeSessionId)) === "unconfirmed"
+      )
+        throw new CommandError(
+          "unavailable",
+          "Coding agent stop is not confirmed. Its execution remains observable.",
+        );
       await db.transaction(async (tx) => {
         await tx.update(workspace).set({ updatedAt: query`now()` }).where(eq(workspace.id, wsID));
         const claimed = await tx
           .update(sess)
-          .set({ updatedAt: query`now()` })
+          .set({ admission: null, updatedAt: query`now()` })
           .where(
             and(
               eq(sess.id, session.id),
@@ -1032,18 +1048,6 @@ export function createPersonalCoding(
           )
           .returning({ id: sess.id });
         if (!claimed.length) return;
-        if (
-          isReady(t, false) &&
-          (await nativeSessions.interrupt(t.attemptID, session.opencodeSessionId)) === "unconfirmed"
-        )
-          throw new CommandError(
-            "unavailable",
-            "Coding agent stop is not confirmed. Its execution remains observable.",
-          );
-        await tx
-          .update(sess)
-          .set({ admission: null, updatedAt: query`now()` })
-          .where(eq(sess.id, session.id));
       });
       await closeIdleBrowser(wsID);
       return notifyAndRead(t, session.id);

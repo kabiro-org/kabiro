@@ -1,6 +1,7 @@
 import { sso } from "@better-auth/sso";
-import { APIError, betterAuth, type DBAdapter, getCurrentAdapter } from "better-auth";
+import { APIError, type DBAdapter, getCurrentAdapter } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { betterAuth } from "better-auth/minimal";
 import { betterAuthSchema } from "#db/schema";
 import {
   type AuthDatabase,

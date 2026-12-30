@@ -80,6 +80,8 @@ type Manager struct {
 	mutex      sync.Mutex
 	sessions   map[string]*terminalSession
 	starting   map[string]chan struct{}
+	readers    sync.WaitGroup
+	stopping   bool
 }
 
 func NewManager(ctx context.Context, a protocol.Assignment, emit func(protocol.Message)) *Manager {
@@ -100,7 +102,7 @@ func (m *Manager) Publish() {
 }
 
 func (m *Manager) start(id string) (*terminalSession, error) {
-	cmd := exec.CommandContext(m.ctx, procutil.DefaultShell(), "-l")
+	cmd := procutil.PTYCommand(m.ctx, procutil.DefaultShell(), "-l")
 	file, err := procutil.StartWorkspacePTY(cmd, m.assignment.WorkspaceFolder, m.assignment.RuntimeEnvironment, nil, "xterm-256color", pty.Winsize{Rows: 30, Cols: 100})
 	if err != nil {
 		return nil, err
@@ -112,6 +114,9 @@ func (m *Manager) getOrStart(id string) (*terminalSession, bool, int, error) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 	for {
+		if m.stopping || m.ctx.Err() != nil {
+			return nil, false, http.StatusServiceUnavailable, errors.New("terminal execution is unavailable")
+		}
 		if s := m.sessions[id]; s != nil {
 			return s, false, 0, nil
 		}
@@ -134,23 +139,27 @@ func (m *Manager) getOrStart(id string) (*terminalSession, bool, int, error) {
 		m.mutex.Unlock()
 		created, err := m.start(id)
 		m.mutex.Lock()
-		delete(m.starting, id)
-		close(done)
 		if err != nil {
+			delete(m.starting, id)
+			close(done)
 			return nil, false, http.StatusInternalServerError, err
 		}
-		if m.ctx.Err() != nil {
+		if m.stopping || m.ctx.Err() != nil {
 			m.mutex.Unlock()
 			created.queue.Close()
 			_ = created.file.Close()
 			created.killProcess()
 			_ = created.command.Wait()
 			m.mutex.Lock()
+			delete(m.starting, id)
+			close(done)
 			return nil, false, http.StatusServiceUnavailable, errors.New("terminal execution is unavailable")
 		}
+		delete(m.starting, id)
+		close(done)
 		m.sessions[id] = created
 		go m.writeLoop(created)
-		go m.read(created)
+		m.readers.Go(func() { m.read(created) })
 		return created, true, 0, nil
 	}
 }
@@ -313,6 +322,7 @@ func (m *Manager) Close(id string) error {
 
 func (m *Manager) CloseAll() {
 	m.mutex.Lock()
+	m.stopping = true
 	ids := slices.Collect(maps.Keys(m.sessions))
 	for id := range m.starting {
 		if !slices.Contains(ids, id) {
@@ -323,4 +333,5 @@ func (m *Manager) CloseAll() {
 	for _, id := range ids {
 		_ = m.Close(id)
 	}
+	m.readers.Wait()
 }

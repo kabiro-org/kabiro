@@ -10,7 +10,10 @@ import { CommandError } from "../../shared/command-error";
 
 const MAX_SSH_KEYS_PER_USER = 25;
 
-export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
+export function createUserSSHKeys(
+  database: ReturnType<typeof createDatabase>,
+  options?: { onKeyRemoved?: (keyID: string) => void },
+) {
   const { db } = database;
   return {
     async list(userID: string): Promise<UserSSHKeyView[]> {
@@ -95,6 +98,7 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
         .where(and(eq(userSSHKey.id, keyID), eq(userSSHKey.userId, userID)))
         .returning({ id: userSSHKey.id });
       if (!deleted.length) throw new CommandError("not-found", "SSH key not found.");
+      for (const key of deleted) options?.onKeyRemoved?.(key.id);
       return { removed: true };
     },
     async resolveUserByFingerprint(

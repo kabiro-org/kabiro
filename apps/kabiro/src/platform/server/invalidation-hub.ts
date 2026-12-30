@@ -99,6 +99,7 @@ export function createReadInvalidationHub(
   const subscribers = new Map<string, Set<Subscriber>>();
   let listenMeta: Pick<postgres.ListenMeta, "unlisten"> | undefined;
   let starting: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
   let [listening, closed, totalSubscribers] = [false, false, 0];
 
   const gate = (userID: string) =>
@@ -231,13 +232,18 @@ export function createReadInvalidationHub(
     start: ensureStarted,
     handleRoute,
     isListening: () => listening && !closed,
-    async close() {
+    close() {
+      if (closing) return closing;
       [closed, listening] = [true, false];
       closeAll();
       subscribers.clear();
-      const meta = listenMeta;
-      [listenMeta, starting] = [undefined, undefined];
-      if (meta) await meta.unlisten().catch(() => {});
+      closing = (async () => {
+        await starting?.catch(() => {});
+        const meta = listenMeta;
+        [listenMeta, starting] = [undefined, undefined];
+        if (meta) await meta.unlisten();
+      })();
+      return closing;
     },
   };
 }

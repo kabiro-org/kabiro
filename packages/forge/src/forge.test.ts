@@ -16,6 +16,37 @@ const S = (status: number) => new Response(null, { status });
 const br = (name: string, id = sha) => ({ name, commit: { id } });
 const mk = (fetch: ForgeFetch) =>
   createForgejoClient({ apiURL: "http://forge/api/v1/", token: "owned-user", fetch });
+test.each([false, true])("PR diff streaming cancels oversized fallback (%s)", async (oversized) => {
+  let cancelled = false;
+  let reads = 0;
+  const client = mk(async (u) => {
+    if (!String(u).endsWith(".diff"))
+      return J([{ filename: "a.txt", additions: 1, deletions: 0, changes: 1 }]);
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          reads++;
+          if (oversized) controller.enqueue(new Uint8Array(1024 * 1024));
+          else {
+            controller.enqueue(
+              new TextEncoder().encode(
+                "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1 @@\n+hello\n",
+              ),
+            );
+            controller.close();
+          }
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+    );
+  });
+  const result = await client.listPullRequestFiles(repo, 1);
+  expect(cancelled).toBe(oversized);
+  expect(reads).toBeLessThanOrEqual(6);
+  expect(result?.files[0]?.patch.includes("+hello")).toBe(!oversized);
+});
 const runObj = (id: number, event = "pull_request", commit_sha = sha) => ({
   id,
   html_url: `http://forge/kabiro/fixture/actions/runs/${id}`,

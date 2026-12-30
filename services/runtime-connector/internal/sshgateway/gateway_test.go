@@ -162,4 +162,20 @@ func TestGatewaySingleSSHEndToEndExecPTYAndDirectTCPIP(t *testing.T) {
 
 	_, badFwd := client.Dial("tcp", "169.254.169.254:80")
 	testutil.Check(t, badFwd != nil, "non-loopback forwarding must be rejected")
+
+	// Shutdown must join both copy directions of a still-open WS/SSH session.
+	stalled, err := client.NewSession()
+	testutil.Must(t, err)
+	defer stalled.Close()
+	input, err := stalled.StdinPipe()
+	testutil.Must(t, err)
+	defer input.Close()
+	testutil.Must(t, stalled.Start("cat"))
+	closed := make(chan struct{})
+	go func() { _ = gw.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Gateway.Close did not join the stalled WS/SSH session")
+	}
 }

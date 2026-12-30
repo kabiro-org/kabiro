@@ -235,6 +235,52 @@ describe("runtime workspace state, demand, origins, and embedding", () => {
     expect([await dFb("original", "viewer"), waits]).toEqual([true, [250, 500]]);
   });
 
+  test.each(["read", "update"])("runtime demand detaches aborted %s waiter", async (stage) => {
+    const read = Promise.withResolvers<{ state: string }>();
+    const waiting = Promise.withResolvers<void>();
+    const update = Promise.withResolvers<void>();
+    let ready = false;
+    let gets = 0;
+    const demand = createRuntimeDemand(
+      {
+        get: () => {
+          gets++;
+          return read.promise;
+        },
+        resumeForApp: async () => {},
+      },
+      {
+        ready: () => ready,
+        use: () => ready,
+        waitForUpdate: (_id, _ms, signal) => {
+          waiting.resolve();
+          return new Promise((resolve) => {
+            const done = () => {
+              signal?.removeEventListener("abort", done);
+              resolve();
+            };
+            signal?.addEventListener("abort", done, { once: true });
+            void update.promise.then(done);
+          });
+        },
+      },
+    );
+    const abort = new AbortController();
+    const first = demand("workspace", "user", abort.signal);
+    const second = demand("workspace", "user");
+    if (stage === "update") {
+      read.resolve({ state: "starting" });
+      await waiting.promise;
+    }
+    abort.abort();
+    expect(await first).toBe(false);
+    expect(gets).toBe(1);
+    ready = true;
+    read.resolve({ state: "ready" });
+    update.resolve();
+    expect(await second).toBe(true);
+  });
+
   test("runtimeAppOrigins binds ports to origins and rejects non-origins", () => {
     const attemptID = "01234567-89ab-5def-8123-456789abcdef";
     const contract = {

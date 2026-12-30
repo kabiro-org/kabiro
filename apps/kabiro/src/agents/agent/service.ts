@@ -43,7 +43,7 @@ export function createAgentService({
         controller.start(changeID, userID, input.codingReasoning, input.text),
       ),
     stop: (userID: string, changeID: string) =>
-      run(userID, changeID, false, (d) => controller.stop(changeID, d)),
+      run(userID, changeID, true, () => controller.stop(changeID, true)),
     prompt: (userID: string, changeID: string, input: z.output<typeof changeAgentPromptInput>) =>
       run(userID, changeID, true, () =>
         controller.prompt(changeID, input.text, userID, input.commandId, false),

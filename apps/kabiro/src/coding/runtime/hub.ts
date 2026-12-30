@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { ServerWebSocket } from "bun";
 import { RuntimeParentOperationError } from "#domain/runtime";
+import { reportFailure } from "../../platform/server/failure-log";
 import { createManagedEventStream, waitAbortable } from "../../shared/event-stream";
 import {
   appRuntimeHeaders,
@@ -143,6 +144,9 @@ export class RuntimeHub {
   readonly #connListeners = new Set<(id: string, ev: RuntimeConnectivityEvent) => void>();
   readonly #channelListeners = new Set<(id: string) => void>();
   readonly #sockets = new Map<WS, SocketEntry>();
+  readonly #running = new Set<Promise<void>>();
+  #closed = false;
+  #closing: Promise<void> | undefined;
   readonly #onStatus: (id: string, phase: string, error?: string) => Promise<void>;
   readonly #now: () => number;
   #routerConfig: ActorRouteConfig | undefined;
@@ -268,14 +272,17 @@ export class RuntimeHub {
       delete r.idleTimer;
       if (!this.connected(id)) return;
       if (!this.isIdle(id, w.idleMS, w.quietMS)) return this.#scheduleIdleCheck(id);
-      void w
+      const work = w
         .onIdle(id)
         .then((suspended) => {
           if (!suspended && this.connected(id)) this.#scheduleIdleCheck(id);
         })
-        .catch(() => {
+        .catch((cause) => {
+          reportFailure("Runtime idle suspension", { workspaceId: id })(cause);
           if (this.connected(id)) this.#scheduleIdleCheck(id);
-        });
+        })
+        .finally(() => this.#running.delete(work));
+      this.#running.add(work);
     }, delay);
     r.idleTimer.unref?.();
   }
@@ -286,6 +293,7 @@ export class RuntimeHub {
     actorUID: string,
     route?: { token?: string; atespace?: string; actorName?: string; listenURL?: string },
   ) {
+    if (this.#closed) return;
     const r = this.#runtime(id);
     const atespace = route?.atespace ?? r.authority?.atespace;
     const actorName = route?.actorName ?? r.authority?.actorName;
@@ -308,6 +316,7 @@ export class RuntimeHub {
   }
 
   connect(id: string) {
+    if (this.#closed) return;
     const r = this.#runtimes.get(id);
     if (!r?.authority?.token || (!r.authority.atespace && !r.listenURL) || r.sseAbort) return;
     r.activity ??= { lastUse: this.#now(), terminalsIdle: true, terminalObservedAt: this.#now() };
@@ -336,7 +345,8 @@ export class RuntimeHub {
           for (const line of buf.slice(0, idx).split("\n")) {
             if (!line.startsWith("data: ")) continue;
             try {
-              this.#handleEvent(id, r, JSON.parse(line.slice(6)) as ConnectorMessage);
+              if (!this.#closed)
+                this.#handleEvent(id, r, JSON.parse(line.slice(6)) as ConnectorMessage);
             } catch {}
           }
           buf = buf.slice(idx + 2);
@@ -348,11 +358,13 @@ export class RuntimeHub {
   }
 
   #startEventStream(id: string, r: WorkspaceRuntimeRecord) {
+    if (this.#closed) return;
     r.sseAbort?.abort();
     const abort = new AbortController();
     r.sseAbort = abort;
-    const isActive = () => !abort.signal.aborted && Boolean(r.authority) && r.sseAbort === abort;
-    void (async () => {
+    const isActive = () =>
+      !this.#closed && !abort.signal.aborted && Boolean(r.authority) && r.sseAbort === abort;
+    const work = (async () => {
       let backoffMS = 250;
       try {
         while (isActive()) {
@@ -379,7 +391,10 @@ export class RuntimeHub {
           this.#gcRuntime(id);
         }
       }
-    })();
+    })()
+      .catch(reportFailure("Runtime event stream", { workspaceId: id }))
+      .finally(() => this.#running.delete(work));
+    this.#running.add(work);
   }
 
   #handleProcessState(id: string, msg: ConnectorMessage) {
@@ -469,8 +484,12 @@ export class RuntimeHub {
         if (msg.phase === "ready") r.channelsReady = true;
         this.#emitConnectivity(id, msg.phase);
       }
-      if (msg.phase === "ready" || msg.phase === "failed")
-        void this.#onStatus(id, msg.phase, msg.error).catch(() => {});
+      if (msg.phase === "ready" || msg.phase === "failed") {
+        const work = this.#onStatus(id, msg.phase, msg.error)
+          .catch(reportFailure("Runtime status update", { workspaceId: id }))
+          .finally(() => this.#running.delete(work));
+        this.#running.add(work);
+      }
       this.#notifyUpdate(id);
     } else if (msg.type === "process-state") {
       this.#handleProcessState(id, msg);
@@ -541,6 +560,7 @@ export class RuntimeHub {
 
   readonly processEvents = {
     subscribe: (id: string, owner: RuntimeSessionOwner, signal?: AbortSignal): Response => {
+      if (this.#closed) return new Response(null, { status: 503 });
       if (signal?.aborted) return new Response(null, { status: 499 });
       const enc = new TextEncoder();
       const ctrl = new AbortController();
@@ -558,7 +578,7 @@ export class RuntimeHub {
           const entry = {
             owner,
             send: (ev: RuntimeProcessEvent) => sendText(`data: ${JSON.stringify(ev)}\n\n`),
-            close: () => stream.close(),
+            close: () => ctrl.abort(),
           };
           const set = this.#processListeners.get(id) ?? new Set();
           this.#processListeners.set(id, set);
@@ -596,7 +616,7 @@ export class RuntimeHub {
   }
 
   waitForUpdate(id: string, timeoutMS: number, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) return Promise.resolve();
+    if (this.#closed || signal?.aborted) return Promise.resolve();
     const waiters = this.#runtime(id).updateWaiters;
     return new Promise((resolve) => {
       const done = () => {
@@ -695,6 +715,7 @@ export class RuntimeHub {
   }
 
   open(socket: WS) {
+    if (this.#closed) return closeSocket(socket, 1012, "Runtime is shutting down");
     const {
       attemptID: workspaceID,
       channel,
@@ -830,6 +851,19 @@ export class RuntimeHub {
       for (const entry of [...set]) if (match(entry.owner)) entry.close();
   }
 
+  revokeWorkspaceSockets(workspaceID: string, excludeUserID?: string) {
+    for (const [socket, entry] of [...this.#sockets]) {
+      if (
+        entry.workspaceID !== workspaceID ||
+        (excludeUserID !== undefined && entry.owner?.userID === excludeUserID) ||
+        !["terminal", "language"].includes(socket.data.channel)
+      )
+        continue;
+      this.close(socket);
+      closeSocket(socket, 1008, "Workspace control changed");
+    }
+  }
+
   revoke(id: string) {
     const r = this.#runtimes.get(id);
     if (r) delete r.authority;
@@ -838,6 +872,8 @@ export class RuntimeHub {
   }
 
   suspend(id: string) {
+    for (const entry of [...(this.#processListeners.get(id) ?? [])]) entry.close();
+    this.#closeSockets((e) => e.workspaceID === id, 1012, "Runtime suspended");
     const r = this.#runtimes.get(id);
     if (!r) return;
     clearTimeout(r.idleTimer);
@@ -846,7 +882,6 @@ export class RuntimeHub {
     delete r.sseAbort;
     r.connected = r.sourceReady = r.channelsReady = false;
     this.#updateChannels(id, r, { channels: [] });
-    this.#closeSockets((e) => e.workspaceID === id, 1012, "Runtime suspended");
     this.#notifyUpdate(id);
     this.#emitConnectivity(id, "disconnected");
     this.#gcRuntime(id);
@@ -854,6 +889,16 @@ export class RuntimeHub {
 
   stop = (id: string) => this.revoke(id);
   closeAll = () => {
+    if (this.#closing) return this.#closing;
+    this.#closed = true;
+    this.#idleWatcher = undefined;
+    for (const set of [...this.#processListeners.values()])
+      for (const entry of [...set]) entry.close();
+    this.#closeSockets(() => true, 1012, "Runtime is shutting down");
     for (const id of [...this.#runtimes.keys()]) this.stop(id);
+    this.#closing = (async () => {
+      while (this.#running.size) await Promise.all([...this.#running]);
+    })();
+    return this.#closing;
   };
 }

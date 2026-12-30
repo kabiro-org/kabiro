@@ -14,8 +14,47 @@ import {
   applyProjectExecutionPolicy,
   substrateInstallationConfiguration,
 } from "./substrate-config";
-import { createSubstrateControl, type NativeActor } from "./substrate-control";
+import {
+  closePersistentSubstrateBridges,
+  createSubstrateControl,
+  type NativeActor,
+} from "./substrate-control";
 import { createLiveTTLCache } from "../../shared/singleflight";
+import { chmod, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { withTempDir } from "../../../../../test/fixtures/integration-helpers";
+
+test.each([false, true])("bridge close awaits exit (ignore TERM: %s)", async (ignore) => {
+  await withTempDir("kabiro-bridge-close-", async (root) => {
+    const binary = join(root, "bridge");
+    await writeFile(
+      binary,
+      `#!${process.execPath}
+const socket = process.argv[2];
+if (${ignore}) process.on("SIGTERM", () => {});
+Bun.serve({ unix: socket, fetch: () => Response.json({ result: { pid: process.pid, socket } }) });
+console.log("ready");
+`,
+    );
+    await chmod(binary, 0o755);
+    const control = createSubstrateControl({
+      bridge: binary,
+      endpoint: "local",
+      caFile: "",
+      tokenFile: "",
+    });
+    const result = (await control.call("Observe", {})) as { pid: number; socket: string };
+    try {
+      expect(existsSync(result.socket)).toBe(true);
+      await Promise.all([closePersistentSubstrateBridges(), closePersistentSubstrateBridges()]);
+      expect(() => process.kill(result.pid, 0)).toThrow();
+      expect(existsSync(result.socket)).toBe(false);
+    } finally {
+      await closePersistentSubstrateBridges();
+    }
+  });
+});
 
 test.each([2, 3])("TTL cache at capacity %s evicts only the oldest entry", async (capacity) => {
   const cache = createLiveTTLCache<number>(capacity);

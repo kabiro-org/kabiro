@@ -2,6 +2,52 @@ import { expect, test } from "bun:test";
 import { createRoot } from "solid-js";
 import { markdownHTML } from "../editor/markdown";
 import * as state from "./ticket-section-state";
+import { createEpicRunController } from "./epic-run";
+
+test.each([false, true])("Epic close drains advances (reject: %s)", async (reject) => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<Array<{ id: string; runState: string }>>();
+  let reads = 0;
+  const query = {
+    from: () => query,
+    where() {
+      if (reads > 1) entered.resolve();
+      return Object.assign(release.promise, {
+        orderBy: async () => [
+          { id: "epic", projectId: "project", runStartedBy: "user", createdBy: "user" },
+        ],
+      });
+    },
+  };
+  const controller = createEpicRunController({
+    database: {
+      db: {
+        select: () => {
+          reads++;
+          return query;
+        },
+      },
+    } as never,
+    implementTicket: async () => {
+      throw new Error("must not admit after shutdown");
+    },
+  });
+  await controller.recover();
+  await entered.promise;
+  let settled = false;
+  const close = controller.close().then(() => {
+    settled = true;
+  });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  if (reject) release.reject(new Error("advance failed"));
+  else release.resolve([{ id: "epic", runState: "paused" }]);
+  await close;
+  const previous = reads;
+  await controller.recover();
+  await controller.onTicketDelivered("project", "ticket", "user");
+  expect(reads).toBe(previous);
+});
 import {
   createTicketDraft,
   formatRequirementMarkdown,

@@ -53,7 +53,7 @@ async function stopProcess(proc: ReturnType<typeof Bun.spawn>) {
   proc.kill("SIGTERM");
   await Promise.race([proc.exited, Bun.sleep(3_000)]);
   if (proc.exitCode === null) proc.kill("SIGKILL");
-  await Promise.race([proc.exited, Bun.sleep(1_000)]);
+  await proc.exited;
 }
 
 export function resolvePublicSSHConfig(
@@ -114,6 +114,16 @@ export function createWorkspaceSSHGateway(services: {
       () => closing,
     );
   let runningProcess: { stop: () => Promise<void> } | null = null;
+  const pending = new Set<Promise<unknown>>();
+  let shutdown: Promise<void> | undefined;
+  const track = <T>(work: Promise<T>): Promise<T> => {
+    pending.add(work);
+    void work.then(
+      () => pending.delete(work),
+      () => pending.delete(work),
+    );
+    return work;
+  };
   const validSecret = (req: Request) =>
     gatewaySecret.length > 0 &&
     timingSafeEqualString(req.headers.get(GATEWAY_SECRET_HEADER), gatewaySecret);
@@ -187,7 +197,7 @@ export function createWorkspaceSSHGateway(services: {
       if (token) services.runtimeAccess.revoke(token);
       return new Response(null, { status: 204 });
     },
-    async startProcess(options: {
+    startProcess(options: {
       httpPort: number;
       listenHost?: string | undefined;
       listenPort: number;
@@ -195,122 +205,156 @@ export function createWorkspaceSSHGateway(services: {
       restartBackoffBaseMs?: number | undefined;
       restartBackoffMaxMs?: number | undefined;
     }) {
-      if (closing) throw new Error("SSH gateway is closing");
-      const binary =
-        options.binaryPath ??
-        env["KABIRO_RUNTIME_CONNECTOR_BINARY"] ??
-        (existsSync("/usr/local/bin/kabiro-runtime-connector")
-          ? "/usr/local/bin/kabiro-runtime-connector"
-          : "kabiro-runtime-connector");
-      const baseMs = Math.max(10, options.restartBackoffBaseMs ?? 1_000);
-      const maxMs = Math.max(baseMs, options.restartBackoffMaxMs ?? 30_000);
-      const seed =
-        services.hostKeySecret ??
-        env["KABIRO_SSH_HOST_KEY"] ??
-        env["KABIRO_AUTH_SECRET"] ??
-        gatewaySecret;
-      const configJSON = JSON.stringify({
-        listenAddr: `${options.listenHost ?? "0.0.0.0"}:${options.listenPort}`,
-        authorizeURL: `http://127.0.0.1:${options.httpPort}/internal/ssh-gateway/authorize`,
-        streamURL: `ws://127.0.0.1:${options.httpPort}/internal/ssh-gateway`,
-        secret: gatewaySecret,
-        hostKeySeed: createHmac("sha256", seed)
-          .update("kabiro-ssh-gateway-host-key-v1")
-          .digest("hex"),
-      });
+      return track(
+        (async () => {
+          if (closing) throw new Error("SSH gateway is closing");
+          if (runningProcess || pending.size)
+            throw new Error("SSH gateway is already starting or running");
+          const binary =
+            options.binaryPath ??
+            env["KABIRO_RUNTIME_CONNECTOR_BINARY"] ??
+            (existsSync("/usr/local/bin/kabiro-runtime-connector")
+              ? "/usr/local/bin/kabiro-runtime-connector"
+              : "kabiro-runtime-connector");
+          const baseMs = Math.max(10, options.restartBackoffBaseMs ?? 1_000);
+          const maxMs = Math.max(baseMs, options.restartBackoffMaxMs ?? 30_000);
+          const seed =
+            services.hostKeySecret ??
+            env["KABIRO_SSH_HOST_KEY"] ??
+            env["KABIRO_AUTH_SECRET"] ??
+            gatewaySecret;
+          const configJSON = JSON.stringify({
+            listenAddr: `${options.listenHost ?? "0.0.0.0"}:${options.listenPort}`,
+            authorizeURL: `http://127.0.0.1:${options.httpPort}/internal/ssh-gateway/authorize`,
+            streamURL: `ws://127.0.0.1:${options.httpPort}/internal/ssh-gateway`,
+            secret: gatewaySecret,
+            hostKeySeed: createHmac("sha256", seed)
+              .update("kabiro-ssh-gateway-host-key-v1")
+              .digest("hex"),
+          });
 
-      const spawnGateway = async () => {
-        const proc = Bun.spawn([binary, "ssh-gateway"], {
-          stdin: new Blob([configJSON]),
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        const stderr = new Response(proc.stderr).text().catch(() => "");
-        const ready = await readBanner(proc.stdout, 10_000).catch((e) => e as Error);
-        if (!ready || ready instanceof Error) {
-          await stopProcess(proc);
-          const detail = (await Promise.race([stderr, Bun.sleep(300).then(() => "")])).trim();
-          throw new Error(
-            `SSH gateway failed to start: ${detail || (ready instanceof Error ? ready.message : "timed out")}`,
-          );
-        }
-        return { proc, stderr, ...ready };
-      };
+          const spawnGateway = async () => {
+            const proc = Bun.spawn([binary, "ssh-gateway"], {
+              stdin: new Blob([configJSON]),
+              stdout: "pipe",
+              stderr: "pipe",
+            });
+            const stderr = new Response(proc.stderr).text().catch(() => "");
+            const ready = await readBanner(proc.stdout, 10_000).catch((e) => e as Error);
+            if (!ready || ready instanceof Error) {
+              await stopProcess(proc);
+              const detail = (await Promise.race([stderr, Bun.sleep(300).then(() => "")])).trim();
+              throw new Error(
+                `SSH gateway failed to start: ${detail || (ready instanceof Error ? ready.message : "timed out")}`,
+              );
+            }
+            return { proc, stderr, ...ready };
+          };
 
-      const initial = await spawnGateway();
-      let currentProc: ReturnType<typeof Bun.spawn> | null = initial.proc;
-      let [stopped, attempts] = [false, 0];
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const handle = {
-        listenAddr: initial.listenAddr,
-        hostKeyFingerprint: initial.hostKeyFingerprint,
-        async stop() {
-          stopped = true;
-          if (timer !== null) clearTimeout(timer);
-          timer = null;
-          if (runningProcess === handle) runningProcess = null;
-          const p = currentProc;
-          currentProc = null;
-          if (p) await stopProcess(p);
-        },
-      };
-      const retry = (startedAt: number) => {
-        if (Date.now() - startedAt >= 60_000) attempts = 0;
-        timer = setTimeout(
-          () => {
-            timer = null;
+          const initial = await spawnGateway();
+          if (closing) {
+            await stopProcess(initial.proc);
+            return;
+          }
+          let currentProc: ReturnType<typeof Bun.spawn> | null = initial.proc;
+          let [stopped, attempts] = [false, 0];
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          let stopping: Promise<void> | undefined;
+          const handle = {
+            listenAddr: initial.listenAddr,
+            hostKeyFingerprint: initial.hostKeyFingerprint,
+            stop() {
+              if (stopping) return stopping;
+              stopped = true;
+              if (timer !== null) clearTimeout(timer);
+              timer = null;
+              if (runningProcess === handle) runningProcess = null;
+              const p = currentProc;
+              currentProc = null;
+              stopping = track(
+                (async () => {
+                  if (p) await stopProcess(p);
+                })(),
+              );
+              return stopping;
+            },
+          };
+          const retry = (startedAt: number) => {
             if (stopped || closing) return;
-            void spawnGateway().then(
-              (next) => {
-                if (stopped || closing) return void stopProcess(next.proc);
-                currentProc = next.proc;
-                handle.listenAddr = next.listenAddr;
-                handle.hostKeyFingerprint = next.hostKeyFingerprint;
-                watch(next.proc, next.stderr, Date.now());
-              },
-              (cause) => {
+            if (Date.now() - startedAt >= 60_000) attempts = 0;
+            timer = setTimeout(
+              () => {
+                timer = null;
                 if (stopped || closing) return;
-                logFailure("Kabiro SSH gateway restart failed; retrying with backoff", cause, {
-                  component: "ssh-gateway",
-                  attempt: attempts,
-                });
-                retry(startedAt);
+                void track(
+                  spawnGateway().then(
+                    async (next) => {
+                      if (stopped || closing) {
+                        await stopProcess(next.proc);
+                        return;
+                      }
+                      currentProc = next.proc;
+                      handle.listenAddr = next.listenAddr;
+                      handle.hostKeyFingerprint = next.hostKeyFingerprint;
+                      watch(next.proc, next.stderr, Date.now());
+                    },
+                    (cause) => {
+                      if (stopped || closing) return;
+                      logFailure(
+                        "Kabiro SSH gateway restart failed; retrying with backoff",
+                        cause,
+                        {
+                          component: "ssh-gateway",
+                          attempt: attempts,
+                        },
+                      );
+                      retry(startedAt);
+                    },
+                  ),
+                );
               },
+              Math.min(maxMs, baseMs * 2 ** Math.min(attempts++, 10)),
             );
-          },
-          Math.min(maxMs, baseMs * 2 ** Math.min(attempts++, 10)),
-        );
-        timer.unref();
-      };
-      const watch = (
-        proc: ReturnType<typeof Bun.spawn>,
-        stderr: Promise<string>,
-        startedAt: number,
-      ) => {
-        void proc.exited.then(async (exitCode) => {
-          if (stopped || closing || currentProc !== proc) return;
-          currentProc = null;
-          services.runtimeAccess.revokeOwner(SSH_GRANT_OWNER);
-          const err = (await Promise.race([stderr, Bun.sleep(200).then(() => "")])).trim();
-          logFailure(
-            "Kabiro SSH gateway exited unexpectedly; scheduling restart",
-            new Error(`ssh-gateway exited with code ${exitCode}${err ? `: ${err}` : ""}`),
-            { component: "ssh-gateway", exitCode },
-          );
-          retry(startedAt);
-        });
-      };
+            timer.unref();
+          };
+          const watch = (
+            proc: ReturnType<typeof Bun.spawn>,
+            stderr: Promise<string>,
+            startedAt: number,
+          ) => {
+            void track(
+              proc.exited.then(async (exitCode) => {
+                if (stopped || closing || currentProc !== proc) return;
+                currentProc = null;
+                services.runtimeAccess.revokeOwner(SSH_GRANT_OWNER);
+                const err = (await Promise.race([stderr, Bun.sleep(200).then(() => "")])).trim();
+                logFailure(
+                  "Kabiro SSH gateway exited unexpectedly; scheduling restart",
+                  new Error(`ssh-gateway exited with code ${exitCode}${err ? `: ${err}` : ""}`),
+                  { component: "ssh-gateway", exitCode },
+                );
+                retry(startedAt);
+              }),
+            );
+          };
 
-      runningProcess = handle;
-      watch(initial.proc, initial.stderr, Date.now());
-      return handle;
+          runningProcess = handle;
+          watch(initial.proc, initial.stderr, Date.now());
+          return handle;
+        })(),
+      );
     },
-    async close() {
+    close() {
+      if (shutdown) return shutdown;
       closing = true;
       services.runtimeAccess.revokeOwner(SSH_GRANT_OWNER);
       const proc = runningProcess;
       runningProcess = null;
-      await proc?.stop();
+      shutdown = (async () => {
+        await proc?.stop();
+        while (pending.size) await Promise.allSettled([...pending]);
+      })();
+      return shutdown;
     },
   };
 }

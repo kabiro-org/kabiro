@@ -39,6 +39,26 @@ type DrizzleDb = Database["db"];
 type DrizzleTransaction = Parameters<Parameters<DrizzleDb["transaction"]>[0]>[0];
 export type DbExecutor = DrizzleDb | DrizzleTransaction;
 
+/** Retry database-only work after PostgreSQL SSI rejects a concurrent transaction. */
+export async function runSerializableTransaction<T>(
+  db: DrizzleDb,
+  fn: (tx: DrizzleTransaction) => Promise<T>,
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await db.transaction(fn, { isolationLevel: "serializable" });
+    } catch (cause) {
+      let current: unknown = cause;
+      let serializationFailure = false;
+      for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
+        if ("code" in current && current.code === "40001") serializationFailure = true;
+        current = "cause" in current ? current.cause : undefined;
+      }
+      if (!serializationFailure || attempt >= 4) throw cause;
+    }
+  }
+}
+
 export function createDatabase(options?: number | { max?: number | undefined }) {
   const client = postgres(databaseURL(), {
     max: resolveMaxConnections(options),

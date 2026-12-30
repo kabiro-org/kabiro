@@ -221,6 +221,13 @@ func OwnedCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+func PTYCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Cancel = func() error { StopAssignedProcess(cmd); return nil }
+	cmd.WaitDelay = 2 * time.Second
+	return cmd
+}
+
 func ValidCertificates(data []byte) bool {
 	return len(data) > 0 && len(data) <= BootstrapTrustLimit &&
 		!bytes.Contains(data, []byte("PRIVATE KEY")) && x509.NewCertPool().AppendCertsFromPEM(data)

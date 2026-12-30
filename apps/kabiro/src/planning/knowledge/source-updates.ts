@@ -54,6 +54,16 @@ export function createWikiSourceUpdates(options: {
     throw new Error("Wiki webhook receiver and signing key must be configured securely");
   const targetPrefix = new URL("/api/wiki/source-events/", receiver).href;
   const queue = createKeyedQueue();
+  const running = new Set<Promise<unknown>>();
+  let closed = false;
+  const track = <T>(work: Promise<T>): Promise<T> => {
+    running.add(work);
+    void work.then(
+      () => running.delete(work),
+      () => running.delete(work),
+    );
+    return work;
+  };
   const desiredEvents = [...new Set(options.hookEvents ?? ["push"])].sort();
 
   async function project(projectID: string) {
@@ -122,19 +132,27 @@ export function createWikiSourceUpdates(options: {
         return new Response(null, { status: 403 });
       if (parsed.data.ref !== `refs/heads/${cur.branch}` || /^0+$/.test(parsed.data.after))
         return new Response(null, { status: 204 });
-      void queue
-        .run(projectID, () => options.reconcile(projectID))
-        .catch(reportFailure("Wiki event reconciliation needs retry"));
+      if (closed) return new Response(null, { status: 503 });
+      void track(
+        queue
+          .run(projectID, () => (closed ? Promise.resolve() : options.reconcile(projectID)))
+          .catch(reportFailure("Wiki event reconciliation needs retry")),
+      );
       return new Response(null, { status: 202 });
     }
+    return routeRepositoryEvent(request, projectID, value);
+  }
+
+  async function routeRepositoryEvent(request: Request, projectID: string, value: unknown) {
     const env = options.onRepositoryEvent ? repoEnvelope.safeParse(value) : undefined;
     if (!env?.success) return new Response(null, { status: 400 });
     const cur = await project(projectID);
     if (env.data.repository.full_name !== `${cur.repository.owner}/${cur.repository.name}`)
       return new Response(null, { status: 403 });
+    if (closed) return new Response(null, { status: 503 });
     const outcome = await options.onRepositoryEvent?.({
       projectID,
-      event,
+      event: forgeHeader(request, "event"),
       deliveryID: forgeHeader(request, "delivery"),
       payload: value,
     });
@@ -142,6 +160,7 @@ export function createWikiSourceUpdates(options: {
   }
 
   async function receive(request: Request, projectID: string): Promise<Response> {
+    if (closed) return new Response(null, { status: 503 });
     if (request.method !== "POST") return new Response(null, { status: 405 });
     const bodyRes = await readBoundedRequestBody(request, { maxBytes: 1024 * 1024 });
     if (!bodyRes.ok)
@@ -171,5 +190,13 @@ export function createWikiSourceUpdates(options: {
     return rows.length > 0;
   }
 
-  return { ensure, receive, repair };
+  return {
+    ensure: (projectID: string) => (closed ? Promise.resolve() : track(ensure(projectID))),
+    receive: (request: Request, projectID: string) => track(receive(request, projectID)),
+    repair: () => (closed ? Promise.resolve(false) : track(repair())),
+    async close() {
+      closed = true;
+      while (running.size) await Promise.allSettled([...running]);
+    },
+  };
 }

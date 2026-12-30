@@ -2,6 +2,144 @@ import { expect, test } from "bun:test";
 import { hashConnectorToken } from "#domain/runtime";
 import { appRuntimeHeaders, RuntimeHub, scopeAppCookies } from "./hub";
 
+test.each([undefined, "allowed"])("workspace sockets revoke except %s", async (excludeUserID) => {
+  const hub = new RuntimeHub(async () => {});
+  const actor = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('data: {"type":"hello"}\n\n'));
+          },
+        }),
+      ),
+  });
+  try {
+    for (const id of ["workspace", "other"]) {
+      hub.allow(id, "hash", "actor", {
+        token: "token",
+        listenURL: `http://127.0.0.1:${actor.port}`,
+      });
+      hub.connect(id);
+      await hub.waitForUpdate(id, 2_000);
+    }
+    const sockets = [
+      ["workspace", "terminal", "allowed"],
+      ["workspace", "language", "other"],
+      ["workspace", "app", "other"],
+      ["other", "terminal", "other"],
+      ["workspace", "terminal", undefined],
+    ].map(([attemptID, channel, userID]) => {
+      const closed: number[] = [];
+      const socket = {
+        data: {
+          attemptID,
+          channel,
+          path: "/",
+          ...(userID ? { owner: { userID, projectID: "project" } } : {}),
+        },
+        close: (code: number) => closed.push(code),
+      } as unknown as Parameters<RuntimeHub["open"]>[0];
+      hub.open(socket);
+      return closed;
+    });
+    hub.revokeWorkspaceSockets("workspace", excludeUserID);
+    expect(sockets).toEqual([excludeUserID ? [] : [1008], [1008], [], [], [1008]]);
+  } finally {
+    await hub.closeAll();
+    await actor.stop(true);
+  }
+});
+
+test.each(["ready", "failed"])("RuntimeHub drains %s status on close", async (phase) => {
+  const entered = Promise.withResolvers<void>();
+  const status = Promise.withResolvers<void>();
+  const hub = new RuntimeHub(async () => {
+    entered.resolve();
+    await status.promise;
+  });
+  let requests = 0;
+  const actor = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => {
+      requests++;
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                `data: {"type":"hello"}\n\ndata: {"type":"status","phase":"${phase}"}\n\n`,
+              ),
+            );
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    },
+  });
+  try {
+    hub.allow("workspace", "hash", "actor", {
+      token: "token",
+      listenURL: `http://127.0.0.1:${actor.port}`,
+    });
+    hub.connect("workspace");
+    await entered.promise;
+    let settled = false;
+    const close = hub.closeAll();
+    expect(hub.closeAll()).toBe(close);
+    void close.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    status.resolve();
+    await close;
+    hub.allow("workspace", "hash", "actor", {
+      token: "token",
+      listenURL: `http://127.0.0.1:${actor.port}`,
+    });
+    hub.connect("workspace");
+    expect(hub.connected("workspace")).toBe(false);
+    expect(
+      hub.processEvents.subscribe("workspace", { userID: "user", projectID: "project" }).status,
+    ).toBe(503);
+    expect(requests).toBe(1);
+  } finally {
+    status.resolve();
+    await hub.closeAll();
+    await actor.stop(true);
+  }
+});
+
+test.each(["suspend", "closeAll"] as const)(
+  "RuntimeHub %s closes process streams even without a connected runtime",
+  async (action) => {
+    const hub = new RuntimeHub(async () => {});
+    const response = hub.processEvents.subscribe("workspace", {
+      userID: "user",
+      projectID: "project",
+    });
+    if (!response.body) throw new Error("Process stream must have a body");
+    const reader = response.body.getReader();
+    await reader.read();
+    if (action === "suspend") hub.suspend("workspace");
+    else await hub.closeAll();
+    try {
+      expect(
+        await Promise.race([
+          reader.read().then((result) => result.done),
+          Bun.sleep(100).then(() => false),
+        ]),
+      ).toBe(true);
+    } finally {
+      await reader.cancel();
+    }
+  },
+);
+
 test("RuntimeHub updates ad-hoc channels only on set changes via live SSE", async () => {
   const id = "01994a7d-0000-7000-8000-000000000001";
   const hub = new RuntimeHub(async () => {});

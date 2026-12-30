@@ -34,6 +34,54 @@ import {
 } from "./opencode-adapter";
 import { buildGoalInstructions } from "./prepare-run";
 import { parseRetainedMessages } from "./session-archive";
+import { createBuildBrowserController } from "./browser-controller";
+import { runtimeBuildBrowserToken } from "#domain/runtime";
+
+test.each(["active", "closing"])("browser close awaits %s sessions", async (state) => {
+  const ended = Promise.withResolvers<void>();
+  const recovering = Promise.withResolvers<void>();
+  const recovered = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  let closes = 0;
+  const query = {
+    from: () => query,
+    innerJoin: () => query,
+    where: () => query,
+    limit: async () => [{ sessionID: "session", userID: "user", spec: {} }],
+  };
+  const browser = createBuildBrowserController({ db: { select: () => query } } as never, "secret", {
+    connectorURL: "http://kabiro.internal",
+    prepare: async () => {},
+    operation: async () => ({}),
+    close: async () => {
+      closes++;
+      entered.resolve();
+      await ended.promise;
+    },
+    recover: async () => {
+      recovering.resolve();
+      await recovered.promise;
+    },
+  });
+  const token = `Bearer ${runtimeBuildBrowserToken("secret", "workspace", 1)}`;
+  expect(await browser.authorizeRuntime("workspace", "workspace", token)).not.toBeNull();
+  const prior = state === "closing" ? browser.closeTurn("workspace") : undefined;
+  let settled = false;
+  const shutdown = browser.close();
+  expect(browser.close()).toBe(shutdown);
+  void shutdown.then(() => {
+    settled = true;
+  });
+  await entered.promise;
+  expect(settled).toBe(false);
+  ended.resolve();
+  await recovering.promise;
+  expect(settled).toBe(false);
+  recovered.resolve();
+  await Promise.all([prior, shutdown]);
+  expect(closes).toBe(1);
+  expect(await browser.authorizeRuntime("workspace", "workspace", token)).toBeNull();
+});
 
 const [sid, pid] = ["ses_owned", "msg_owned"];
 const oc = createOpenCodeClient;

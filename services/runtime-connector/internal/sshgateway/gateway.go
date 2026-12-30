@@ -144,6 +144,9 @@ func (g *Gateway) Serve(ctx context.Context) error {
 			}
 		}
 		closed := g.closed
+		if admitted {
+			g.wg.Add(1)
+		}
 		g.mu.Unlock()
 		if !admitted {
 			_ = conn.Close()
@@ -152,12 +155,13 @@ func (g *Gateway) Serve(ctx context.Context) error {
 			}
 			continue
 		}
-		g.wg.Go(func() {
+		go func() {
+			defer g.wg.Done()
 			release := sync.OnceFunc(func() { <-g.handshakeSem })
 			defer release()
 			defer func() { g.mu.Lock(); delete(g.conns, conn); g.mu.Unlock(); _ = conn.Close() }()
 			g.handleConn(ctx, conn, release)
-		})
+		}()
 	}
 }
 
@@ -266,14 +270,15 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 	if err != nil {
 		return
 	}
-	defer func() { _ = ch.Close() }()
-
 	open := protocol.SSHExecOpen{Env: map[string]string{}}
 	var ws *protocol.SafeWS
+	var connWG sync.WaitGroup
 	defer func() {
+		_ = ch.Close()
 		if ws != nil {
 			_ = ws.Conn.Close()
 		}
+		connWG.Wait()
 	}()
 
 	start := func(command, subsystem string) bool {
@@ -292,7 +297,7 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 			ws = nil
 			return false
 		}
-		go func() {
+		connWG.Go(func() {
 			defer func() { _ = ch.Close() }()
 			for {
 				mt, data, rErr := conn.ReadMessage()
@@ -319,11 +324,14 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 					}
 				}
 			}
-		}()
-		go protocol.CopyStreamToWS(ch, ws, func() {
-			if !open.PTY {
-				_ = ws.WriteJSON(protocol.SSHExecControl{Type: "eof"})
-			}
+		})
+		pty := open.PTY
+		connWG.Go(func() {
+			protocol.CopyStreamToWS(ch, ws, func() {
+				if !pty {
+					_ = ws.WriteJSON(protocol.SSHExecControl{Type: "eof"})
+				}
+			})
 		})
 		return true
 	}

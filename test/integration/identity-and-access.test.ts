@@ -6,6 +6,7 @@ import { createKabiroAuth } from "#auth/server";
 import { hashPersonalAccessToken } from "#auth/session-access";
 import { authUser, project, projectMembership } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
+import { createAgentService } from "../../apps/kabiro/src/agents/agent/service";
 import { searchResearch } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/coding/runtime/previews";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
@@ -235,6 +236,20 @@ test(
         await grants.issue({ ...baseGrant, channel: "app" }),
       ];
       await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${scopedID}`;
+      let stopped = false;
+      const coding = createAgentService({
+        database,
+        controller: {
+          stop: async () => {
+            stopped = true;
+            return {};
+          },
+        } as never,
+      });
+      await expect(coding.stop(scopedID, owned.ticketID)).rejects.toMatchObject({
+        code: "forbidden",
+      });
+      expect(stopped).toBe(false);
       await grants.revokeMember(owned.projectID, scopedID);
       expect([grants.has(ideTok), grants.has(appTok)]).toEqual([false, false]);
       await expect(grants.issue({ ...baseGrant, channel: "ide" })).rejects.toThrow(

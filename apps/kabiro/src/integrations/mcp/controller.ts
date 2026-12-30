@@ -441,6 +441,24 @@ export function createMCPController(
       let obsoleteSecret: string | undefined;
       let committed = false;
       try {
+        const access = await libraryCapabilitiesIn(database.db, userId, input.projectId);
+        if (!canManageLibraryScope(access, input.scope, input.projectId))
+          throw new CommandError("forbidden", "Manager access required to save this connection.");
+        const [existing] = await database.db
+          .select(MCP_COLUMNS)
+          .from(libraryItem)
+          .where(eq(libraryItem.id, input.libraryId));
+        assertEditable(
+          existing,
+          input,
+          userId,
+          access,
+          input.scope === "project" ? (input.projectId as string) : null,
+        );
+        if (typeof input.secret === "string") {
+          createdSecret = `mcp/${input.libraryId}/${crypto.randomUUID()}`;
+          await secrets.create(createdSecret, { secret: input.secret });
+        }
         const result = await database.db.transaction(async (db) => {
           const access = await libraryCapabilitiesIn(db, userId, input.projectId);
           if (!canManageLibraryScope(access, input.scope, input.projectId))
@@ -455,9 +473,7 @@ export function createMCPController(
           const previousKey = secretKey;
           if (input.secret === null) secretKey = undefined;
           if (typeof input.secret === "string") {
-            secretKey = `mcp/${input.libraryId}/${crypto.randomUUID()}`;
-            await secrets.create(secretKey, { secret: input.secret });
-            createdSecret = secretKey;
+            secretKey = createdSecret;
           }
           const currentContent = { ...input.content, ...(secretKey ? { secretKey } : {}) };
           obsoleteSecret = previousKey !== secretKey ? previousKey : undefined;

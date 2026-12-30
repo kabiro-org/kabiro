@@ -92,6 +92,13 @@ export function createBootstrapService(options: {
     modelAvailability: options.modelAvailability,
     async get(rawSession: unknown, route?: BootstrapRouteContext): Promise<Bootstrap> {
       const session = projectPublicSession(rawSession);
+      if (!session)
+        return {
+          session: null,
+          identity: options.policy(),
+          modelRelayConfigured: false,
+          attachmentLimits: { fileBytes: 0, messageBytes: 0, configured: false },
+        };
       const resolvedRoute: BootstrapRouteContext | undefined = route
         ? {
             ...(route.pathname !== undefined ? parseBootstrapRoute(route.pathname) : {}),

@@ -2,6 +2,77 @@ import { describe, expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { deriveWorkspaceID } from "./client";
+import { chmod, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { withTempDir } from "../../../../../test/fixtures/integration-helpers";
+import { createWorkspaceSSHGateway } from "./ssh-gateway";
+
+test.each(["startup", "restart"])("SSH close awaits %s spawn", async (stage) => {
+  await withTempDir("kabiro-ssh-close-", async (root) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const barrier = Bun.serve({
+      port: 0,
+      fetch: async () => {
+        entered.resolve();
+        await release.promise;
+        return new Response("ready");
+      },
+    });
+    const binary = join(root, "gateway");
+    const pids = join(root, "pids");
+    await writeFile(pids, "");
+    await writeFile(
+      binary,
+      `#!${process.execPath}\nimport { appendFile, readFile } from "node:fs/promises";
+const file = ${JSON.stringify(pids)};
+await appendFile(file, process.pid + "\\n");
+const first = (await readFile(file, "utf8")).trim().split("\\n").length === 1;
+if (${JSON.stringify(stage)} === "startup" || !first) await fetch(${JSON.stringify(barrier.url.href)});
+console.log(JSON.stringify({ listenAddr: "127.0.0.1:2222", hostKeyFingerprint: "test" }));
+if (${JSON.stringify(stage)} === "restart" && first) process.exit(0);
+await Bun.sleep(60_000);
+`,
+    );
+    await chmod(binary, 0o755);
+    const gateway = createWorkspaceSSHGateway({
+      database: {} as never,
+      sshKeys: {} as never,
+      runtimeHub: {} as never,
+      runtimeController: {} as never,
+      runtimeAccess: { revokeOwner() {} } as never,
+      kabiroOrigin: "http://localhost",
+      env: {},
+    });
+    const start = gateway.startProcess({
+      httpPort: 1234,
+      listenPort: 2222,
+      binaryPath: binary,
+      restartBackoffBaseMs: 10,
+    });
+    try {
+      if (stage === "restart") await start;
+      await entered.promise;
+      let settled = false;
+      const close = gateway.close();
+      expect(gateway.close()).toBe(close);
+      void close.then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      release.resolve();
+      await Promise.all([start, close]);
+      const children = (await readFile(pids, "utf8")).trim().split("\n").map(Number);
+      expect(children.length).toBe(stage === "startup" ? 1 : 2);
+      for (const pid of children) expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      release.resolve();
+      await gateway.close();
+      await barrier.stop(true);
+    }
+  });
+});
 import {
   boundedSourceBody,
   createWorkspaceSourceController,

@@ -190,6 +190,7 @@ export function checkFileAst(
   const isTsx = file.endsWith(".tsx");
   const isAppRpc = /^apps\/kabiro\/src\/platform\/rpc\/procedures(?:-[^/]+)?\.ts$/.test(file);
   const checkPoll = browser && /\b(?:while|for|setInterval|setTimeout)\s*\(/.test(src);
+  const checkTransactions = !browser && /\.\s*transaction\s*\(/.test(src);
   const checkMut =
     !browser &&
     !allowProcessRegistry &&
@@ -200,6 +201,7 @@ export function checkFileAst(
     !isAppRpc &&
     !checkPoll &&
     !checkMut &&
+    !checkTransactions &&
     !/createEffect|createMemo|createSignal|createStore|createContext|onSettled|\/_rpc/.test(src)
   )
     return;
@@ -322,6 +324,20 @@ export function checkFileAst(
       }
     }
     if (ts.isCallExpression(n)) {
+      if (checkTransactions && isProp(n.expression, "transaction") && n.arguments[0]) {
+        const callback = functionOf(n.arguments[0]);
+        if (callback?.body)
+          walkAst(callback.body, (inner) => {
+            if (!ts.isCallExpression(inner)) return;
+            if (
+              isId(inner.expression, "fetch") ||
+              (isProp(inner.expression) &&
+                isId(inner.expression.expression, "Bun") &&
+                /^(?:spawn|spawnSync)$/.test(inner.expression.name.text))
+            )
+              push("direct network/process I/O inside transaction() forbidden", inner);
+          });
+      }
       if (bindings.solid(n.expression, "createMemo") && n.arguments[0]) {
         const callback = unwrap(n.arguments[0]);
         if (isFn(callback))

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/browser"
@@ -163,19 +164,26 @@ func handleReviewProbe(ctx context.Context, a protocol.Assignment, msg protocol.
 	}
 	defer func() { _ = os.RemoveAll(tmpRoot) }()
 	probeDir := filepath.Join(tmpRoot, "work")
-	addCmd := exec.CommandContext(bounded, "git", "-C", a.WorkspaceFolder, "worktree", "add", "--detach", probeDir, req.CommitSHA)
+	addCmd := procutil.OwnedCommand(bounded, "git", "-C", a.WorkspaceFolder, "worktree", "add", "--detach", probeDir, req.CommitSHA)
 	if out, addErr := addCmd.CombinedOutput(); addErr != nil {
 		return "", errors.New("could not materialize detached probe checkout: " + strings.TrimSpace(string(out)))
 	}
 	defer func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		_ = exec.CommandContext(cleanupCtx, "git", "-C", a.WorkspaceFolder, "worktree", "remove", "--force", probeDir).Run()
+		_ = procutil.OwnedCommand(cleanupCtx, "git", "-C", a.WorkspaceFolder, "worktree", "remove", "--force", probeDir).Run()
 	}()
 	linkProbeDependencies(a.WorkspaceFolder, probeDir)
 
 	var output boundedBuffer
-	cmd := exec.CommandContext(bounded, "sh", "-c", req.Command)
+	cmd := procutil.OwnedCommand(bounded, "sh", "-c", req.Command)
+	// Review probes also run on the host, where assigned-process helpers
+	// do not isolate groups. Own descendants there as well as in Linux Actors.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		return nil
+	}
 	cmd.Dir = probeDir
 	cmd.Env = sanitizedProbeEnv()
 	cmd.Stdout = &output
@@ -184,11 +192,11 @@ func handleReviewProbe(ctx context.Context, a protocol.Assignment, msg protocol.
 	exitCode := 0
 	if runErr != nil {
 		var exitErr *exec.ExitError
-		if errors.As(runErr, &exitErr) {
-			exitCode = exitErr.ExitCode()
-		} else if errors.Is(bounded.Err(), context.DeadlineExceeded) {
+		if errors.Is(bounded.Err(), context.DeadlineExceeded) {
 			exitCode = 124
 			_, _ = output.Write([]byte("\n[review_probe timed out after 30s]"))
+		} else if errors.As(runErr, &exitErr) {
+			exitCode = exitErr.ExitCode()
 		} else {
 			return "", runErr
 		}

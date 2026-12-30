@@ -67,6 +67,10 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 
 	sessionCtx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
+	cmdFn := procutil.OwnedCommand
+	if open.PTY && open.Subsystem == "" {
+		cmdFn = procutil.PTYCommand
+	}
 	var cmd *exec.Cmd
 	switch {
 	case open.Subsystem == "sftp":
@@ -74,13 +78,12 @@ func (s *actorServer) serveSSHExec(w http.ResponseWriter, r *http.Request) {
 		if bin == "" {
 			return
 		}
-		cmd = exec.CommandContext(sessionCtx, bin)
+		cmd = cmdFn(sessionCtx, bin)
 	case open.Command != "":
-		cmd = exec.CommandContext(sessionCtx, procutil.DefaultShell(), "-lc", open.Command)
+		cmd = cmdFn(sessionCtx, procutil.DefaultShell(), "-lc", open.Command)
 	default:
-		cmd = exec.CommandContext(sessionCtx, procutil.DefaultShell(), "-l")
+		cmd = cmdFn(sessionCtx, procutil.DefaultShell(), "-l")
 	}
-	cmd.Cancel = func() error { procutil.StopAssignedProcess(cmd); return nil }
 	safeEnv := map[string]string{}
 	for k, v := range open.Env {
 		if procutil.AllowedClientEnv(k, v) {
@@ -247,6 +250,8 @@ func (s *actorServer) serveSSHTCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer wsConn.Close()
+	stop := context.AfterFunc(s.ctx, func() { _ = wsConn.Close(); _ = tcpConn.Close() })
+	defer stop()
 	s.publishTerminalState(1)
 	defer s.publishTerminalState(-1)
 	wsConn.SetReadLimit(actorMaxSSHMessage)

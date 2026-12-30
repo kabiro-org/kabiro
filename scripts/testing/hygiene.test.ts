@@ -4,6 +4,20 @@ import { checkFileAst } from "./hygiene-ast";
 const solid =
   'import { createMemo as memo, createSignal as signal, createStore as store } from "solid-js";';
 const rpc = 'import { rpc as api } from "../../platform/rpc/client";';
+test.each([
+  ['db.transaction(async tx => { await fetch("https://remote"); });', true],
+  ['db.transaction(tx => Bun.spawn(["git"]));', true],
+  ['db.transaction(tx => Bun.spawnSync(["git"]));', true],
+  ['const save = async tx => fetch("https://remote"); db.transaction(save);', true],
+  [
+    'db.transaction(async tx => { await tx.insert(table).values({}); }); fetch("https://remote");',
+    false,
+  ],
+] as const)("transaction I/O hygiene: %s", (source, forbidden) => {
+  const violations: string[] = [];
+  checkFileAst("apps/kabiro/src/planning/attachments/store.ts", source, false, violations);
+  expect(violations.some((v) => v.startsWith("direct network/process I/O"))).toBe(forbidden);
+});
 const check = (source: string, extension = "ts") => {
   const violations: string[] = [];
   checkFileAst(`apps/kabiro/src/app/ui/example.${extension}`, source, true, violations);

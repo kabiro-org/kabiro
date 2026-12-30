@@ -11,7 +11,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
-import type { createDatabase, DbExecutor } from "#db/client";
+import { type createDatabase, type DbExecutor, runSerializableTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import {
   authUser,
@@ -242,11 +242,16 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
     projectID: string,
     run: (tx: DbExecutor) => Promise<T>,
     manage = false,
-  ) =>
-    database.db.transaction(async (tx) => {
+    serializable = false,
+  ) => {
+    const authorized = async (tx: DbExecutor) => {
       await projectAuthorityIn(tx, userID, projectID, manage);
       return run(tx);
-    });
+    };
+    return serializable
+      ? runSerializableTransaction(database.db, authorized)
+      : database.db.transaction(authorized);
+  };
   const withProjectRead = async <T>(
     userID: string,
     projectID: string,
@@ -503,26 +508,32 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
     },
 
     updateEpic: (userID: string, args: z.input<typeof updateEpicInput>) =>
-      withProjectTx(userID, args.projectId, async (tx) => {
-        const cur = await tx.query.epic.findFirst({
-          where: { id: args.epicId, projectId: args.projectId },
-        });
-        if (!cur) throw new CommandError("not-found", "Epic not found");
-        if (args.parentId) await assertValidEpicParent(tx, args.projectId, cur.id, args.parentId);
-        const [updated] = await tx
-          .update(epic)
-          .set({
-            ...(args.title !== undefined ? { title: args.title.trim() } : {}),
-            ...(args.description !== undefined ? { description: args.description } : {}),
-            ...(args.parentId !== undefined ? { parentId: args.parentId } : {}),
-            updatedAt: new Date(),
-          })
-          .where(and(eq(epic.id, cur.id), eq(epic.projectId, args.projectId)))
-          .returning(epicFields);
-        if (!updated) throw new CommandError("not-found", "Epic not found");
-        await notifyInvalidation(tx, { projectId: args.projectId, scope: "planning" });
-        return withMs(updated);
-      }),
+      withProjectTx(
+        userID,
+        args.projectId,
+        async (tx) => {
+          const cur = await tx.query.epic.findFirst({
+            where: { id: args.epicId, projectId: args.projectId },
+          });
+          if (!cur) throw new CommandError("not-found", "Epic not found");
+          if (args.parentId) await assertValidEpicParent(tx, args.projectId, cur.id, args.parentId);
+          const [updated] = await tx
+            .update(epic)
+            .set({
+              ...(args.title !== undefined ? { title: args.title.trim() } : {}),
+              ...(args.description !== undefined ? { description: args.description } : {}),
+              ...(args.parentId !== undefined ? { parentId: args.parentId } : {}),
+              updatedAt: new Date(),
+            })
+            .where(and(eq(epic.id, cur.id), eq(epic.projectId, args.projectId)))
+            .returning(epicFields);
+          if (!updated) throw new CommandError("not-found", "Epic not found");
+          await notifyInvalidation(tx, { projectId: args.projectId, scope: "planning" });
+          return withMs(updated);
+        },
+        false,
+        args.parentId !== undefined,
+      ),
 
     addTicketDependency: (
       userID: string,
@@ -554,7 +565,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
       };
       return tx
         ? projectAuthorityIn(tx, userID, args.projectId).then(() => run(tx))
-        : withProjectTx(userID, args.projectId, run);
+        : withProjectTx(userID, args.projectId, run, false, true);
     },
 
     removeTicketDependency: (
@@ -591,6 +602,6 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
     },
 
     moveKnowledgePage: (userID: string, rawInput: z.input<typeof moveKnowledgePageInput>) =>
-      database.db.transaction((tx) => moveKnowledgePage(tx, userID, rawInput)),
+      runSerializableTransaction(database.db, (tx) => moveKnowledgePage(tx, userID, rawInput)),
   };
 }

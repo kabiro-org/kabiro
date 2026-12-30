@@ -27,6 +27,27 @@ import {
 
 export { ForgeConflictError, ForgeHttpError, isTransientForgeError, VERIFICATION_WORKFLOW_PATH };
 
+async function boundedDiff(response: Response): Promise<string | undefined> {
+  if (!response.body) return undefined;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, bytes).toString("utf8");
+      bytes += value.byteLength;
+      if (bytes > 4 * 1024 * 1024) {
+        await reader.cancel();
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 type BranchRes = { name: string; commit: { id: string } };
 type SetupRepoRes = { default_branch: string; empty?: boolean; description?: string };
 type MirrorRes = {
@@ -535,10 +556,8 @@ export function createForgejoClient(options: ForgeClientOptions) {
               headers: { accept: "text/plain" },
             }),
           ).catch(() => null);
-          if (res) {
-            const raw = await res.text();
-            if (raw.length <= 4 * 1024 * 1024) fallback = splitUnifiedDiff(raw);
-          }
+          const raw = res ? await boundedDiff(res) : undefined;
+          if (raw !== undefined) fallback = splitUnifiedDiff(raw);
         }
         return {
           files: trimmed.map((f) => {

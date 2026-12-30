@@ -47,7 +47,12 @@ test("Bootstrap strips private session fields and guards route-aware board prelo
     }),
   });
 
-  expect((await service.get(null)).session).toBeNull();
+  expect(await service.get(null)).toEqual({
+    session: null,
+    identity: { companySignIn: false, sessionDays: 7 },
+    modelRelayConfigured: false,
+    attachmentLimits: { fileBytes: 0, messageBytes: 0, configured: false },
+  });
   expect(boardCalls).toEqual([]);
 
   const rawSession = {

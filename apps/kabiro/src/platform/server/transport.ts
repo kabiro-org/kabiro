@@ -315,10 +315,12 @@ export function startKabiroTransport(app: KabiroApplication) {
   if (workspaceSSHGateway && sshConfig?.enabled && servers[0]?.port) {
     void workspaceSSHGateway
       .startProcess({ httpPort: servers[0].port, listenPort: sshConfig.port })
-      .then((info) =>
-        console.info(
-          `Kabiro SSH gateway listening on ${info.listenAddr} (${info.hostKeyFingerprint})`,
-        ),
+      .then(
+        (info) =>
+          info &&
+          console.info(
+            `Kabiro SSH gateway listening on ${info.listenAddr} (${info.hostKeyFingerprint})`,
+          ),
       )
       .catch((cause) => console.error("Kabiro SSH gateway failed to start:", cause));
   }

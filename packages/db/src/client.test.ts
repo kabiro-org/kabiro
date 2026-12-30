@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { DrizzleQueryError } from "drizzle-orm";
-import { isUniqueViolation } from "./client";
+import { type createDatabase, isUniqueViolation, runSerializableTransaction } from "./client";
 
 const cyclicError: Record<string, unknown> = { code: "23503" };
 cyclicError["cause"] = cyclicError;
@@ -29,4 +29,27 @@ test.each([
   { label: "cyclic cause chain", cause: cyclicError, expected: false },
 ])("isUniqueViolation handles $label", ({ cause, expected }) => {
   expect(isUniqueViolation(cause)).toBe(expected);
+});
+
+test.each([
+  { code: "40001", failures: 0, wrapped: false, attempts: 1, succeeds: true },
+  { code: "40001", failures: 4, wrapped: false, attempts: 5, succeeds: true },
+  { code: "40001", failures: 4, wrapped: true, attempts: 5, succeeds: true },
+  { code: "40001", failures: 5, wrapped: true, attempts: 5, succeeds: false },
+  { code: "23505", failures: 1, wrapped: true, attempts: 1, succeeds: false },
+])("serializable retry: $code / $failures / wrapped=$wrapped", async (input) => {
+  let attempts = 0;
+  const failure = Object.assign(new Error("database conflict"), { code: input.code });
+  const cause = input.wrapped ? new DrizzleQueryError("update t", [], failure) : failure;
+  const db = {
+    async transaction(_fn: unknown, options: unknown) {
+      expect(options).toEqual({ isolationLevel: "serializable" });
+      if (++attempts <= input.failures) throw cause;
+      return "committed";
+    },
+  } as unknown as ReturnType<typeof createDatabase>["db"];
+  const result = runSerializableTransaction(db, async () => "committed");
+  if (input.succeeds) expect(await result).toBe("committed");
+  else await expect(result).rejects.toBe(cause);
+  expect(attempts).toBe(input.attempts);
 });

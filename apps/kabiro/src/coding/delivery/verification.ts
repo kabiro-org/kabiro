@@ -352,7 +352,9 @@ export function createDeliveryVerification(
               runnerToken: r.token,
               updatedAt: query`now()`,
             })
-            .where(and(eq(V.id, v.id), isNull(V.cancelledAt), isNull(V.completedAt)))
+            .where(
+              and(eq(V.id, v.id), isNull(V.cancelledAt), isNull(V.completedAt), isNull(V.runnerId)),
+            )
             .returning({ id: V.id });
           if (updated.length !== 1) return false;
           Object.assign(v, { runnerID: String(r.id), runnerUUID: r.uuid, runnerToken: r.token });

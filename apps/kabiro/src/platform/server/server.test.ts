@@ -4,6 +4,109 @@ import { resolve } from "node:path";
 import { withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { readServerConfig } from "./config";
 import { createStaticAssets } from "./static-assets";
+import { createReadInvalidationHub } from "./invalidation-hub";
+import { startKabiroLifecycle } from "./lifecycle";
+import type { KabiroApplication } from "./application";
+
+test.each(["resolve", "reject"])("invalidation drains listen (%s)", async (outcome) => {
+  const listen = Promise.withResolvers<{ unlisten(): Promise<void> }>();
+  const unlisten = Promise.withResolvers<void>();
+  let calls = 0;
+  const hub = createReadInvalidationHub({ client: { listen: () => listen.promise } });
+  const start = hub.start().catch(() => {});
+  let settled = false;
+  const close = hub.close();
+  expect(hub.close()).toBe(close);
+  void close.then(() => {
+    settled = true;
+  });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  if (outcome === "resolve") {
+    listen.resolve({
+      unlisten: async () => {
+        calls++;
+        await unlisten.promise;
+      },
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    unlisten.resolve();
+  } else listen.reject(new Error("listen failed"));
+  await Promise.all([start, close]);
+  expect(calls).toBe(outcome === "resolve" ? 1 : 0);
+  expect(hub.isListening()).toBe(false);
+  await hub.start();
+});
+
+test("lifecycle waits for agent recovery before browser close and drains every background owner", async () => {
+  const recovered = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const closed: string[] = [];
+  const finish = (name: string) => async () => {
+    closed.push(name);
+  };
+  const owner = (name: string) => ({ close: finish(name) });
+  const sweep = async () => {};
+  const app = {
+    observeRecoveredRuntimes() {},
+    runtimeHub: { closeAll: finish("runtime") },
+    readInvalidationHub: owner("invalidation"),
+    idleCompute: owner("idle"),
+    workspaceSubmission: owner("submission"),
+    openCodeSessions: { shutdown: finish("sessions") },
+    agentController: {
+      shutdown: async () => {
+        entered.resolve();
+        await recovered.promise;
+        closed.push("agent");
+      },
+    },
+    buildBrowserController: owner("browser"),
+    wikiSourceUpdates: { ...owner("wiki"), repair: sweep },
+    reviewMedia: { sweep },
+    environmentSecrets: {},
+    database: { db: { delete: () => ({ where: () => ({ returning: async () => [] }) }) } },
+    services: {
+      epicRun: owner("epic"),
+      setup: { controller: owner("setup") },
+      sshGateway: owner("ssh"),
+      delivery: { ...owner("delivery"), sweep },
+      releases: { ...owner("releases"), recover: sweep },
+      conversations: { shutdown: finish("conversations") },
+      attachments: { sweep },
+      workspaces: { sources: owner("sources"), personalCoding: { shutdown: finish("personal") } },
+    },
+  } as unknown as KabiroApplication;
+  const stop = startKabiroLifecycle(app);
+  const close = stop();
+  expect(stop()).toBe(close);
+  await entered.promise;
+  expect(closed).not.toContain("browser");
+  recovered.resolve();
+  await close;
+  expect(closed.indexOf("agent")).toBeLessThan(closed.indexOf("browser"));
+  expect(new Set(closed)).toEqual(
+    new Set([
+      "runtime",
+      "invalidation",
+      "idle",
+      "submission",
+      "sessions",
+      "agent",
+      "browser",
+      "wiki",
+      "epic",
+      "setup",
+      "ssh",
+      "delivery",
+      "releases",
+      "conversations",
+      "sources",
+      "personal",
+    ]),
+  );
+});
 
 describe("server config and static security headers", () => {
   const baseEnv: NodeJS.ProcessEnv = {

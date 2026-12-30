@@ -31,10 +31,15 @@ export async function startKabiroServer(): Promise<KabiroServerHandle> {
     servers,
     close() {
       closing ??= (async () => {
-        // Close SSE streams and background workers before draining HTTP servers
-        // so open EventSource connections never stall shutdown for the full timeout.
+        // Stop accepting new requests immediately, preserving a grace window for
+        // in-flight HTTP requests. Close long-lived streams before that window.
+        const httpDrain = stopKabiroServers(servers, SERVER_DRAIN_TIMEOUT_MS);
+        await Promise.all([
+          httpDrain,
+          application.readInvalidationHub.close(),
+          application.runtimeHub.closeAll(),
+        ]);
         await closeBackgroundWork();
-        await stopKabiroServers(servers, SERVER_DRAIN_TIMEOUT_MS);
         await application.database.client.end();
       })();
       return closing;

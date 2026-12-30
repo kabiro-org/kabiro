@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { knowledgePage } from "#db/schema";
 import { createPlanningTicketIn, insertInitialTicketIn } from "#db/ticket-authoring";
 import { changeIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
@@ -22,6 +23,49 @@ import {
   withTestDb,
 } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
+
+test.each(["epic", "dependency", "wiki"] as const)(
+  "concurrent opposite links cannot create a planning cycle: %s",
+  (kind) =>
+    withTestDb(async (db) => {
+      const owned = await seedTicketWorkspace(db);
+      const planning = createPlanningService(db);
+      const [a, b] = [uid(), uid()];
+      const projectId = owned.projectID;
+      let link: (id: string, parentId: string) => Promise<unknown>;
+      if (kind === "epic") {
+        for (const id of [a, b])
+          await planning.createEpic(owned.userID, { id, projectId, title: id });
+        link = (epicId, parentId) =>
+          planning.updateEpic(owned.userID, { projectId, epicId, parentId });
+      } else if (kind === "wiki") {
+        await db.db.insert(knowledgePage).values(
+          [a, b].map((id) => ({
+            id,
+            projectId,
+            title: id,
+            slug: id,
+            currentBody: "",
+            createdBy: owned.userID,
+          })),
+        );
+        link = (pageId, parentId) =>
+          planning.moveKnowledgePage(owned.userID, { projectId, pageId, parentId, beforeId: null });
+      } else {
+        await db.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by) VALUES
+        (${a},${projectId},'A',${owned.userID}),(${b},${projectId},'B',${owned.userID})`;
+        link = (ticketId, prerequisiteId) =>
+          planning.addTicketDependency(owned.userID, { projectId, ticketId, prerequisiteId });
+      }
+      const results = await Promise.allSettled([link(a, b), link(b, a)]);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      const rejected = results.find((r) => r.status === "rejected");
+      expect(rejected?.status === "rejected" && rejected.reason).toMatchObject({
+        code: "conflict",
+      });
+    }),
+  60_000,
+);
 
 test.each(["branch", "queued", "delivered", "cancelled-without-change"] as const)(
   "planning protects lifecycle but permits an unimplemented Ticket to reopen: %s",

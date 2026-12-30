@@ -125,6 +125,11 @@ export function createBuildBrowserController(
   const sessions = new Map<string, BrowserSession>();
   const closing = new Map<string, Promise<void>>();
   const closed = createBoundedSet(512);
+  let stopping = false;
+  let shutdown: Promise<void> | undefined;
+  const checkOpen = () => {
+    if (stopping) throw new CommandError("unavailable", "Browser is shutting down");
+  };
   const personalTurn = async (turnID: string, attemptID: string) => {
     if (turnID !== attemptID) return;
     const [row] = await database.db
@@ -152,7 +157,7 @@ export function createBuildBrowserController(
     authorization: string | null,
   ) => {
     const id = sessionIdForTurn(turnID);
-    if (closed.has(id)) return null;
+    if (stopping || closed.has(id)) return null;
     if (
       !timingSafeEqualString(
         authorization,
@@ -162,7 +167,7 @@ export function createBuildBrowserController(
       return null;
     const personal = await personalTurn(turnID, attemptID);
     if (!personal) return null;
-    if (closed.has(id) || sessions.get(id)?.state === "closed") return null;
+    if (stopping || closed.has(id) || sessions.get(id)?.state === "closed") return null;
     const session =
       sessions.get(id) ?? makeSession(id, turnID, attemptID, attemptID, personal.sessionID);
     sessions.set(id, session);
@@ -258,6 +263,7 @@ export function createBuildBrowserController(
 
   return {
     async prepare(turnID: string) {
+      checkOpen();
       const id = sessionIdForTurn(turnID);
       const run = activeRuns.get(turnID);
       if (!run) {
@@ -268,6 +274,7 @@ export function createBuildBrowserController(
             "Personal Coding has no declared Apps available for browser inspection",
           );
         await closing.get(id);
+        checkOpen();
         if (sessions.get(id)?.state === "closed") {
           await closeSession(id);
           if (sessions.has(id))
@@ -295,6 +302,7 @@ export function createBuildBrowserController(
         .limit(1);
       if (!ws)
         throw new CommandError("conflict", "Browser requires the current admitted Build execution");
+      checkOpen();
       const session = makeSession(id, turnID, run.changeId, ws.id, run.sessionId);
       sessions.set(id, session);
       return {
@@ -313,6 +321,7 @@ export function createBuildBrowserController(
       authorization: string | null,
       purpose: "browser" | "facade" = "browser",
     ): Promise<{ session: BrowserSession } | null> {
+      if (stopping) return null;
       const id = sessionIdForTurn(turnID);
       const run = activeRuns.get(turnID);
       if (!run) return authorizePersonalBrowser(attemptID, turnID, authorization);
@@ -333,7 +342,7 @@ export function createBuildBrowserController(
         .from(workspace)
         .where(and(eq(workspace.id, attemptID), eq(workspace.ticketId, run.changeId)))
         .limit(1);
-      if (!ws) return null;
+      if (!ws || stopping) return null;
       const existing = sessions.get(id);
       if (existing) return { session: existing };
       const state: "active" | "closed" = closed.has(id) ? "closed" : "active";
@@ -346,6 +355,7 @@ export function createBuildBrowserController(
       input: unknown,
       signal?: AbortSignal,
     ): Promise<BuildBrowserResult> {
+      checkOpen();
       const call = buildBrowserCallInput.parse(input);
       if (session.state === "closed")
         throw new CommandError(
@@ -384,6 +394,16 @@ export function createBuildBrowserController(
       );
       await native.recover?.(attemptID);
     },
-    close: cleanupWatch.close,
+    close() {
+      if (shutdown) return shutdown;
+      stopping = true;
+      cleanupWatch.close();
+      shutdown = (async () => {
+        await closeMatching(() => true);
+        while (closing.size) await Promise.all([...closing.values()]);
+        await native.recover?.();
+      })();
+      return shutdown;
+    },
   };
 }

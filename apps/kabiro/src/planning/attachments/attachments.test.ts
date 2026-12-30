@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { deflateRawSync } from "node:zlib";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { attachmentIDs, attachmentMarkdown } from "#domain/conversation";
 import {
@@ -47,6 +48,100 @@ async function samplePixel(previewData: Uint8Array, w: number, h: number, x: num
 }
 
 describe("attachment conversion and worker isolation", () => {
+  test.each([64, 65])("DOCX embedded image count is bounded (%s)", async (count) => {
+    const image =
+      '<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rIdImage"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+    const pending = processAttachment(
+      attachmentDOCX(image.repeat(count), {
+        "word/_rels/document.xml.rels": new TextEncoder().encode(
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/reference.png"/></Relationships>',
+        ),
+        "word/media/reference.png": await solidPng(2, 2, "#0055ff"),
+      }),
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    );
+    if (count > 64) await expect(pending).rejects.toThrow("64 embedded image");
+    else expect((await pending).previews).toHaveLength(64);
+  });
+  test.each(["entries", "total", "document", "truncated", "spoofed-deflate"] as const)(
+    "rejects DOCX ZIP resource abuse before conversion: %s",
+    async (kind) => {
+      let data = attachmentDOCX();
+      if (kind === "spoofed-deflate") {
+        // Construct a valid ZIP whose Central Directory lies (uncompressed = 1) for a 9 MiB deflate bomb.
+        const name = new TextEncoder().encode("word/document.xml");
+        const compressed = new Uint8Array(deflateRawSync(new Uint8Array(9 * 1024 * 1024)));
+        const local = new Uint8Array(30 + name.length + compressed.length);
+        const lv = new DataView(local.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(8, 8, true);
+        lv.setUint32(18, compressed.length, true);
+        lv.setUint32(22, 1, true);
+        lv.setUint16(26, name.length, true);
+        local.set(name, 30);
+        local.set(compressed, 30 + name.length);
+        const cd = new Uint8Array(46 + name.length);
+        const cv = new DataView(cd.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(10, 8, true);
+        cv.setUint32(20, compressed.length, true);
+        cv.setUint32(24, 1, true);
+        cv.setUint16(28, name.length, true);
+        const eocd = new Uint8Array(22);
+        const ev = new DataView(eocd.buffer);
+        ev.setUint32(0, 0x06054b50, true);
+        ev.setUint16(8, 1, true);
+        ev.setUint16(10, 1, true);
+        ev.setUint32(12, cd.length, true);
+        ev.setUint32(16, local.length, true);
+        cd.set(name, 46);
+        data = new Uint8Array(local.length + cd.length + eocd.length);
+        data.set(local, 0);
+        data.set(cd, local.length);
+        data.set(eocd, local.length + cd.length);
+      } else {
+        const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        const end = data.byteLength - 22;
+        const central = view.getUint32(end + 16, true);
+        if (kind === "entries") {
+          view.setUint16(end + 8, 501, true);
+          view.setUint16(end + 10, 501, true);
+        } else if (kind === "total") view.setUint32(central + 24, 33 * 1024 * 1024, true);
+        else if (kind === "document") {
+          let offset = central;
+          while (offset < end) {
+            const length = view.getUint16(offset + 28, true);
+            const name = new TextDecoder().decode(data.subarray(offset + 46, offset + 46 + length));
+            if (name === "word/document.xml") view.setUint32(offset + 24, 9 * 1024 * 1024, true);
+            offset +=
+              46 + length + view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
+          }
+        } else if (kind === "truncated") data = data.subarray(0, end);
+      }
+      await expect(
+        convertAttachment(
+          data,
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+      ).rejects.toThrow("invalid or oversized ZIP");
+    },
+  );
+  test("worker conversion obeys caller cancellation", async () => {
+    const controller = new AbortController();
+    const pending = processAttachment(
+      attachmentPDF("cancel"),
+      "application/pdf",
+      controller.signal,
+    );
+    controller.abort(new Error("caller stopped"));
+    await expect(pending).rejects.toThrow("caller stopped");
+    await expect(
+      processAttachment(new Uint8Array(), "text/plain", controller.signal),
+    ).rejects.toThrow("caller stopped");
+  });
   test.each(converters)("converts digital/scanned PDF and DOCX (%s)", async (_, convert) => {
     const pdf = await convert(attachmentPDF("Reference 7319"), "application/pdf");
     expect([pdf.text.includes("Reference 7319"), pdf.previews.length]).toEqual([true, 1]);

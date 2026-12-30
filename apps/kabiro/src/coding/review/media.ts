@@ -263,24 +263,45 @@ export function createReviewMedia(
       try {
         if (expired.length)
           await runBounded(expired, 8, async (row) => {
-            await db
-              .transaction(async (tx) => {
-                const [deleted] = await tx
-                  .delete(RM)
-                  .where(
-                    and(
-                      eq(RM.id, row.id),
-                      notExists(tx.select({ id: RF.id }).from(RF).where(eq(RF.mediaId, RM.id))),
-                    ),
-                  )
-                  .returning({ ticketId: RM.ticketId });
-                if (!deleted) return;
-                const objId = z.uuid().parse(row.id).toLowerCase();
-                await objects.remove(`${prefix}${objId}`);
-                await objects.remove(`${prefix}${objId}-thumb`).catch(() => {});
-                affected.add(deleted.ticketId);
-              })
-              .catch(() => {});
+            const deleted = await db.transaction(async (tx) => {
+              const [deleted] = await tx
+                .delete(RM)
+                .where(
+                  and(
+                    eq(RM.id, row.id),
+                    notExists(tx.select({ id: RF.id }).from(RF).where(eq(RF.mediaId, RM.id))),
+                  ),
+                )
+                .returning();
+              return deleted;
+            });
+            if (!deleted) return;
+            const objId = z.uuid().parse(row.id).toLowerCase();
+            let thumbnailRemoved = false;
+            try {
+              await objects.remove(`${prefix}${objId}-thumb`);
+              thumbnailRemoved = true;
+              await objects.remove(`${prefix}${objId}`);
+              affected.add(deleted.ticketId);
+            } catch (cause) {
+              try {
+                await db.insert(RM).values({
+                  ...deleted,
+                  sourceContext:
+                    thumbnailRemoved &&
+                    deleted.sourceContext &&
+                    typeof deleted.sourceContext === "object"
+                      ? { ...deleted.sourceContext, thumbBytes: 0 }
+                      : deleted.sourceContext,
+                });
+              } catch (rollback) {
+                throw new AggregateError(
+                  [cause, rollback],
+                  "Review media cleanup and manifest restoration failed",
+                );
+              }
+              throw cause;
+            }
           });
       } finally {
         for (const ticketId of affected) await notifyChangeById(db, ticketId, { reviewOnly: true });

@@ -553,6 +553,8 @@ func (s *actorServer) proxyChannelWS(w http.ResponseWriter, r *http.Request, ch 
 		return
 	}
 	defer downConn.Close()
+	stop := context.AfterFunc(s.ctx, func() { _ = downConn.Close(); _ = upConn.Close() })
+	defer stop()
 	_ = downConn.SetCompressionLevel(flate.BestSpeed)
 	upConn.SetReadLimit(actorMaxWSMessage)
 	downConn.SetReadLimit(actorMaxWSMessage)

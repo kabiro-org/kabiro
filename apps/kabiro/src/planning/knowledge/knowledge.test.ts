@@ -17,6 +17,59 @@ import {
 } from "./draft";
 import { kabiroForgeSource } from "./forge-source";
 import { repositoryBrowserURL, repositoryLink } from "./source-link";
+import { createHmac } from "node:crypto";
+import { createWikiSourceUpdates, wikiHookSecret } from "./source-updates";
+
+test.each([false, true])("Wiki close drains webhook reconcile (reject: %s)", async (reject) => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const query = {
+    from: () => query,
+    where: async () => [{ url: "https://forge.test/owner/repo", branch: "main" }],
+  };
+  let calls = 0;
+  const key = "a".repeat(32);
+  const updates = createWikiSourceUpdates({
+    database: { db: { select: () => query } } as never,
+    forge: {} as never,
+    receiverURL: "https://kabiro.test",
+    signingKey: key,
+    reconcile: async () => {
+      calls++;
+      entered.resolve();
+      await release.promise;
+      if (reject) throw new Error("reconcile failed");
+    },
+  });
+  const body = JSON.stringify({
+    ref: "refs/heads/main",
+    after: "a".repeat(40),
+    repository: { full_name: "owner/repo", default_branch: "main" },
+  });
+  const request = () =>
+    new Request("https://kabiro.test/api/wiki/source-events/project", {
+      method: "POST",
+      body,
+      headers: {
+        "x-forgejo-event": "push",
+        "x-forgejo-signature": createHmac("sha256", wikiHookSecret(key, "project"))
+          .update(body)
+          .digest("hex"),
+      },
+    });
+  expect((await updates.receive(request(), "project")).status).toBe(202);
+  await entered.promise;
+  let settled = false;
+  const close = updates.close().then(() => {
+    settled = true;
+  });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  release.resolve();
+  await close;
+  expect((await updates.receive(request(), "project")).status).toBe(503);
+  expect(calls).toBe(1);
+});
 
 const SHA = "a".repeat(40);
 

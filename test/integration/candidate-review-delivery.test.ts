@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { eq, sql as expression, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import { reviewMedia as RM, ticket } from "#db/schema";
+import { type reviewMedia as RM, ticket } from "#db/schema";
 import { candidateReviewResultInput, type VisualReview } from "#domain/review";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
@@ -15,8 +15,14 @@ import { createVerificationTools } from "../../apps/kabiro/src/agents/agent/veri
 import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { createChangeIntegration } from "../../apps/kabiro/src/coding/delivery/integration";
-import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/promotion";
-import { loadDeliverySummaries } from "../../apps/kabiro/src/coding/delivery/state";
+import {
+  enqueueApprovedTicket,
+  retryDeliveryStep,
+} from "../../apps/kabiro/src/coding/delivery/promotion";
+import {
+  loadDeliveryState,
+  loadDeliverySummaries,
+} from "../../apps/kabiro/src/coding/delivery/state";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import { RuntimeHub, RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
@@ -39,6 +45,67 @@ import { nativeJobsFixture } from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
 
 const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
+
+test.each([
+  "head",
+  "queued",
+  "delivered",
+  "trashed",
+  "cancelled",
+  "verification-cancelled",
+] as const)(
+  "review admission rechecks candidate after Forge I/O with one PG connection: %s",
+  (race) =>
+    withOwnedResource(
+      () => candidateReviewFixture(1),
+      async (f) => {
+        const database = f.database;
+        let observed = false;
+        const forge = mockForge({
+          listActionRuns: async (_repo: unknown, commit: string) => {
+            observed = true;
+            if (race === "head")
+              await database.client`UPDATE kabiro.ticket SET head_sha=${sha("e")} WHERE id=${f.changeID}`;
+            if (race === "queued")
+              await database.client`UPDATE kabiro.ticket SET delivery_approval='{}'::jsonb WHERE id=${f.changeID}`;
+            if (race === "delivered")
+              await database.client`UPDATE kabiro.ticket SET merge_sha=${f.commit} WHERE id=${f.changeID}`;
+            if (race === "trashed")
+              await database.client`UPDATE kabiro.ticket SET trashed_at=now() WHERE id=${f.changeID}`;
+            if (race === "cancelled")
+              await database.client`UPDATE kabiro.ticket SET state='cancelled' WHERE id=${f.changeID}`;
+            if (race === "verification-cancelled")
+              await database.client`UPDATE kabiro.verification SET cancelled_at=now() WHERE id=${f.verificationID}`;
+            return [
+              {
+                id: 1,
+                url: "https://forge.invalid/run/1",
+                commitSha: commit,
+                workflowID: "kabiro-verification.yml",
+                event: "pull_request",
+                status: "success",
+              },
+            ];
+          },
+        });
+        await expect(
+          prepareReviewRun(
+            database,
+            f.changeID,
+            f.reviewID,
+            f.userID,
+            async () => ({ modelId: buildModelID }),
+            forge,
+          ),
+        ).rejects.toMatchObject({ code: "conflict" });
+        expect(observed).toBe(true);
+        const [saved] =
+          await database.client`SELECT coding_admission FROM kabiro.ticket WHERE id=${f.changeID}`;
+        expect(saved?.["coding_admission"]).toBeNull();
+      },
+    ),
+  60_000,
+);
 
 test.each(["active", "completed", "cancelled", "failed", "delivered"] as const)(
   "summary batches review evidence and avoids historical Actions lookups: %s",
@@ -85,8 +152,8 @@ test.each(["active", "completed", "cancelled", "failed", "delivered"] as const)(
   60_000,
 );
 
-async function candidateReviewFixture() {
-  const ownedDb = await openOwnedDatabase();
+async function candidateReviewFixture(maxConnections = 10) {
+  const ownedDb = await openOwnedDatabase(maxConnections);
   const { database } = ownedDb;
   const restoreEnv = applyEnv({
     KABIRO_FORGEJO_API_URL: "https://owned-build.kabiro.invalid/api/v1/",
@@ -157,6 +224,8 @@ test.each(["clean", "race", "remove-fails"] as const)(
       }
       const id = uid();
       await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,commit_sha,created_at) VALUES(${id},${f.changeID},NULL,${f.commit},now() - interval '2 days')`;
+      if (mode === "remove-fails")
+        await sql`UPDATE kabiro.review_media SET source_context='{"thumbBytes":100}'::jsonb WHERE id=${id}`;
       let attempted = false;
       const wrapTx = <T extends object>(executor: T): T =>
         new Proxy(executor, {
@@ -171,7 +240,7 @@ test.each(["clean", "race", "remove-fails"] as const)(
                     return (target as typeof f.database.db)
                       .delete(table)
                       .where(condition)
-                      .returning({ ticketId: RM.ticketId });
+                      .returning();
                   },
                 }),
               });
@@ -205,11 +274,15 @@ test.each(["clean", "race", "remove-fails"] as const)(
           },
         },
       );
-      expect(await media.sweep()).toBe(mode === "clean");
+      if (mode === "remove-fails")
+        await expect(media.sweep()).rejects.toThrow("S3 temporary error");
+      else expect(await media.sweep()).toBe(mode === "clean");
       expect(attempted).toBe(true);
       if (mode === "remove-fails") {
         expect(removed).toHaveLength(0);
         expect(await sql`SELECT id FROM kabiro.review_media WHERE id=${id}`).toHaveLength(1);
+        const [restored] = await sql`SELECT source_context FROM kabiro.review_media WHERE id=${id}`;
+        expect(restored?.["source_context"]).toMatchObject({ thumbBytes: 0 });
         expect(await media.sweep()).toBe(true);
       }
       expect(removed).toHaveLength(mode === "race" ? 0 : 1);
@@ -218,6 +291,36 @@ test.each(["clean", "race", "remove-fails"] as const)(
       >`SELECT id FROM kabiro.review_media WHERE ticket_id=${f.changeID}`;
       expect(rows).toHaveLength(mode === "race" ? 65 : 64);
       expect(rows.some((row) => row.id === id)).toBe(mode === "race");
+    }),
+  60_000,
+);
+
+test.each(["create", "reopen"] as const)(
+  "open feedback and queue admission cannot both commit: %s",
+  (action) =>
+    withOwnedResource(candidateReviewFixture, async (f) => {
+      const feedbackId = uid();
+      if (action === "reopen")
+        await f.database.client`
+      INSERT INTO kabiro.review_feedback(id,ticket_id,author_id,state,commit_sha)
+      VALUES(${feedbackId},${f.changeID},${f.userID},'resolved',${f.commit})`;
+      const state = await loadDeliveryState(f.database.db, f.changeID, mockForge());
+      if (!state) throw new Error("Missing delivery state");
+      const visual = createVisualReviewController(f.database);
+      const results = await Promise.allSettled([
+        action === "create"
+          ? visual.create(f.changeID, f.userID, { body: "Please fix the empty state." })
+          : visual.update(f.changeID, f.userID, { feedbackId, action: "reopen" }),
+        enqueueApprovedTicket(f.database.db, state, f.userID),
+      ]);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      const [saved] = await f.database.client`
+      SELECT delivery_approval,
+        (SELECT count(*)::int FROM kabiro.review_feedback WHERE ticket_id=${f.changeID} AND state='open') AS open_count
+      FROM kabiro.ticket WHERE id=${f.changeID}`;
+      expect(Boolean(saved?.["delivery_approval"]) && Number(saved?.["open_count"]) > 0).toBe(
+        false,
+      );
     }),
   60_000,
 );

@@ -14,6 +14,7 @@ import { createKabiroTools } from "../../apps/kabiro/src/agents/orchestrator/too
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import * as mcpConnections from "../../apps/kabiro/src/integrations/mcp/controller";
 import { createMCPController } from "../../apps/kabiro/src/integrations/mcp/controller";
+import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
 import {
   confinedMCPURL,
   proxyRuntimeMCP,
@@ -26,6 +27,8 @@ import {
   admitTestTurn,
   seedMember,
   seedProjectGraph,
+  seedTicket,
+  seedTicketWorkspace,
   seedUser,
   sha,
   uid,
@@ -433,11 +436,89 @@ test.each([undefined, "", " ", "ses_plan"])(
     expect(await validRuntimeMCPCall(request)).toBe(sessionID === "ses_plan");
   },
 );
+test.each([
+  [JSON.stringify([{ jsonrpc: "2.0", method: "tools/call", params: {} }]), 403],
+  [JSON.stringify({ method: "initialize", padding: "x".repeat(256 << 10) }), 413],
+] as const)("runtime proxy rejects invalid bounded body (%s)", async (body, status) => {
+  const workspaceID = uid();
+  const secret = "runtime-mcp-body-test";
+  const request = new Request(`https://kabiro.example/internal/mcp-proxy/${workspaceID}/${uid()}`, {
+    method: "POST",
+    body,
+    headers: { authorization: `Bearer ${runtimeKabiroMcpToken(secret, workspaceID)}` },
+  });
+  expect(
+    (await proxyRuntimeMCP(request, {} as never, secret, workspaceID, uid(), {} as never)).status,
+  ).toBe(status);
+  expect(await validRuntimeMCPCall(new Request(request.url, { method: "POST", body }))).toBe(false);
+});
 const mcpVal = (res: Awaited<ReturnType<Client["callTool"]>>) => {
   const part = "content" in res ? res.content.find((p) => p.type === "text") : undefined;
   if (part?.type !== "text") throw new Error("Missing MCP text");
   return JSON.parse(part.text);
 };
+test(
+  "runtime MCP workspace operations cannot escape the admitted Ticket workspace",
+  () =>
+    withTestDb(async (database) => {
+      const f = await seedTicketWorkspace(database);
+      const foreignTicket = await seedTicket(database.client, f.projectID, f.userID);
+      const handler = createExternalKabiroMCP(
+        {
+          database,
+          kabiroOrigin: "https://kabiro.example",
+          kabiroAuth: {} as never,
+          runtimeController: {} as never,
+          runtimeHub: {} as never,
+        },
+        {
+          userID: f.userID,
+          projectID: f.projectID,
+          workspaceID: f.attemptID,
+          scopes: ["kabiro:read", "kabiro:work"],
+        },
+      );
+      for (const args of [
+        { action: "open", projectID: f.projectID },
+        { action: "open", changeID: foreignTicket },
+        { action: "start", projectID: f.projectID },
+        { action: "resume", projectID: f.projectID },
+        { action: "pause", workspaceID: uid() },
+        { action: "ssh", workspaceID: uid() },
+      ]) {
+        const response = await handler(
+          new Request("https://kabiro.example/internal/kabiro-mcp", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: { name: "workspace", arguments: args },
+            }),
+          }),
+        );
+        const text = await response.text();
+        const value = JSON.parse(
+          text.startsWith("event:")
+            ? (text
+                .split("\n")
+                .find((line) => line.startsWith("data:"))
+                ?.slice(5)
+                .trim() ?? "{}")
+            : text,
+        );
+        expect(value.result?.isError).toBe(true);
+        expect(JSON.parse(value.result.content[0].text)).toMatchObject({
+          error: { code: "forbidden" },
+        });
+      }
+    }),
+  60_000,
+);
 
 test(
   "orchestrator tools handle releases, planning mutations, ticket-scoped mode, and revocation",

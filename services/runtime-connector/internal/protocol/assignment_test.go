@@ -2,9 +2,85 @@ package protocol
 
 import (
 	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 )
+
+func TestBridgeStreamWSHalfClose(t *testing.T) {
+	for _, disconnect := range []bool{true, false} {
+		t.Run(map[bool]string{true: "client disconnect", false: "peer EOF"}[disconnect], func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			peerReady := make(chan net.Conn, 1)
+			go func() {
+				peer, err := ln.Accept()
+				if err == nil {
+					peerReady <- peer
+				}
+			}()
+			halfClosed, done := make(chan struct{}), make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				defer close(done)
+				tcp, err := net.Dial("tcp", ln.Addr().String())
+				if err != nil {
+					return
+				}
+				defer tcp.Close()
+				ws, err := WSUpgrader.Upgrade(rw, r, nil)
+				if err != nil {
+					return
+				}
+				defer ws.Close()
+				BridgeStreamWS(tcp, func() {
+					_ = tcp.(*net.TCPConn).CloseWrite()
+					close(halfClosed)
+				}, &SafeWS{Conn: ws, Timeout: time.Second})
+			}))
+			defer srv.Close()
+			client, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			peer := <-peerReady
+			defer peer.Close()
+			if err := client.WriteMessage(websocket.TextMessage, []byte(`{"type":"eof"}`)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-halfClosed:
+			case <-time.After(time.Second):
+				t.Fatal("stream was not half-closed")
+			}
+			// Ignore input after EOF, but keep observing WebSocket disconnects.
+			_ = client.WriteMessage(websocket.BinaryMessage, []byte("ignored"))
+			if disconnect {
+				_ = client.Close()
+			} else {
+				_ = peer.Close()
+			}
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				_ = peer.Close()
+				_ = client.Close()
+				t.Fatal("bridge leaked its stream reader after half-close")
+			}
+		})
+	}
+}
 
 func validAssignment() Assignment {
 	return Assignment{

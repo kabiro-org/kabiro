@@ -18,6 +18,7 @@ import {
   projectDevelopmentAuthorityIn,
 } from "../../platform/access/authority";
 import { admitTokenUsageIn } from "../../platform/usage/api";
+import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import {
@@ -356,11 +357,21 @@ export function createProjectAgentController(
     };
     turnMeta.set(turn.id, live);
     observer?.admitted(turn.id);
-    const done = executeProjectTurn(executionDeps, turn, run.abort, live, observer).finally(() => {
+    const finish = async () => {
       const outcome = live.outcome ?? {
         state: "failed" as const,
         summary: "The turn did not complete. Your input is saved.",
       };
+      if (outcome.state !== "completed") {
+        await notifyInvalidation(
+          database.db,
+          conversationInvalidationEvents({
+            projectId: turn.command.projectId,
+            ticketId: turn.command.ticketId ?? null,
+            audience: turn.command.ticketId ? "shared" : turn.command.createdBy,
+          }),
+        ).catch(reportFailure("Orchestrator turn invalidation"));
+      }
       turnMeta.delete(turn.id);
       activeRuns.finish(turn.id, {
         scope: turn.command.conversationId,
@@ -375,17 +386,8 @@ export function createProjectAgentController(
           skills: live.skills,
         },
       });
-      if (outcome.state !== "completed") {
-        void notifyInvalidation(
-          database.db,
-          conversationInvalidationEvents({
-            projectId: turn.command.projectId,
-            ticketId: turn.command.ticketId ?? null,
-            audience: turn.command.ticketId ? "shared" : turn.command.createdBy,
-          }),
-        ).catch(() => {});
-      }
-    });
+    };
+    const done = executeProjectTurn(executionDeps, turn, run.abort, live, observer).finally(finish);
     run.done = done;
     return done;
   }
@@ -395,6 +397,10 @@ export function createProjectAgentController(
     userID: string,
     observer?: ProjectResponseObserver,
   ) {
+    const checkOpen = () => {
+      if (closed) throw new CommandError("unavailable", "Orchestrator is shutting down");
+    };
+    checkOpen();
     const running = activeRuns.byCommand(request.commandId);
     if (running) {
       await projectAuthorityIn(database.db, request.createdBy, request.projectId);
@@ -403,6 +409,7 @@ export function createProjectAgentController(
       observer?.admitted(running.id);
       if (running.done) await running.done;
       if (!running.conversationId) throw new Error("Project conversation required");
+      checkOpen();
       return view(await readConversation(database.db, running.conversationId), userID);
     }
     const busy = activeRuns.all().some((r) => {
@@ -414,12 +421,18 @@ export function createProjectAgentController(
     if (busy)
       throw new CommandError("conflict", "Another turn is already active for this conversation");
 
-    const admitted = await database.db.transaction((tx) => recordTurnIn(tx, request));
+    checkOpen();
+    const admitted = await database.db.transaction((tx) => {
+      checkOpen();
+      return recordTurnIn(tx, request);
+    });
+    checkOpen();
     if (admitted.replayed) {
       observer?.admitted(admitted.turnId);
       return view(await readConversation(database.db, admitted.conversationId), userID);
     }
     await startTurnRun(admitted.turn, observer);
+    checkOpen();
     return view(await readConversation(database.db, admitted.turn.command.conversationId), userID);
   }
 

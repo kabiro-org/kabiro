@@ -1,5 +1,5 @@
 import { and, asc, eq, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
-import type { DbExecutor } from "#db/client";
+import { type DbExecutor, runSerializableTransaction } from "#db/client";
 import { upsertInboxItemsIn } from "#db/inbox";
 import { notifyChangeById, notifyUserInboxInvalidation } from "#db/invalidation";
 import { ticket as T, verification as V, workspace } from "#db/schema";
@@ -75,7 +75,7 @@ export async function enqueueApprovedTicket(
   const { commitSHA, baseSHA } = state;
   if (!commitSHA || !baseSHA)
     throw new CommandError("conflict", "Current commit is not eligible for delivery");
-  const ok = await db.transaction(async (tx) => {
+  const ok = await runSerializableTransaction(db, async (tx) => {
     const [policy, [authorRow]] = await Promise.all([
       policyIn(tx, state.projectID),
       tx
@@ -226,7 +226,14 @@ async function evictQueuedTicket(
   await db.transaction(async (tx) => {
     await patchTicket(
       tx,
-      and(eq(T.id, state.id), isNull(T.mergeSha)),
+      and(
+        eq(T.id, state.id),
+        isNull(T.mergeSha),
+        eq(
+          query<string>`${T.deliveryApproval}->>'commitSha'`,
+          state.deliveryApproval?.commitSha ?? "",
+        ),
+      ),
       {
         deliveryApproval: null,
         deliveryQueuedAt: null,

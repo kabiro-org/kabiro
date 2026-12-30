@@ -232,7 +232,7 @@ func (proxy *browserAppProxy) serveAppSocket(w http.ResponseWriter, r *http.Requ
 	defer context.AfterFunc(proxy.authority, func() { _ = clientConn.Close(); _ = upConn.Close() })()
 	clientConn.SetReadLimit(64 << 10)
 	upConn.SetReadLimit(64 << 10)
-	protocol.PipeWS(clientConn, upConn, 0)
+	protocol.PipeWS(clientConn, upConn, 15*time.Second)
 }
 
 func (proxy *browserAppProxy) close() { proxy.upstream.transport.CloseIdleConnections() }

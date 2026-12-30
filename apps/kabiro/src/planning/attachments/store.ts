@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { and, asc, eq, sql as expression, lt } from "drizzle-orm";
+import { and, asc, eq, sql as expression, getTableColumns, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { attachment, installationSetting } from "#db/schema";
@@ -109,14 +109,23 @@ let admittedUploads = 0;
 export function processAttachment(
   data: Uint8Array,
   mediaType: string,
+  signal?: AbortSignal,
 ): Promise<ConvertedAttachment> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
   const worker = new globalThis.Worker(WORKER_URL, { env: {}, preload: [] });
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   return new Promise<ConvertedAttachment>((resolve, reject) => {
+    onAbort = () => {
+      worker.terminate();
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     timer = setTimeout(
       () => reject(new Error("File processing timed out. Attach a smaller document.")),
       60_000,
     );
+    timer.unref();
     worker.onmessage = (e: MessageEvent<{ result?: ConvertedAttachment; error?: string }>) =>
       e.data.result
         ? resolve(e.data.result)
@@ -126,6 +135,7 @@ export function processAttachment(
     worker.postMessage({ data, mediaType });
   }).finally(() => {
     clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
     worker.terminate();
   });
 }
@@ -364,15 +374,27 @@ export function createAttachmentStore(
         .limit(100);
       let swept = false;
       for (const c of candidates) {
-        await database.db.transaction(async (tx) => {
+        const claimed = await database.db.transaction(async (tx) => {
           const [claimed] = await tx
             .delete(attachment)
             .where(and(eq(attachment.id, c.id), eq(attachment.shared, false)))
-            .returning({ objects: attachment.objects });
-          if (!claimed) return;
-          await runBounded(claimed.objects, 16, (obj) => objects.remove(obj.key));
-          swept = true;
+            .returning(getTableColumns(attachment));
+          return claimed;
         });
+        if (!claimed) continue;
+        try {
+          await runBounded(claimed.objects, 16, (obj) => objects.remove(obj.key));
+        } catch (cause) {
+          // Preserve the manifest for the next sweep without holding a transaction over S3.
+          await database.db
+            .insert(attachment)
+            .values(claimed)
+            .catch((rollback) => {
+              console.error("Attachment sweep manifest could not be restored", rollback);
+            });
+          throw cause;
+        }
+        swept = true;
       }
       return swept;
     },

@@ -1,7 +1,7 @@
 import type { ToolOptions } from "@opencode/ai";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
-import type { createDatabase, DbExecutor } from "#db/client";
+import { type createDatabase, type DbExecutor, runSerializableTransaction } from "#db/client";
 import {
   epic,
   monitoringHook as mh,
@@ -267,12 +267,18 @@ export function createKabiroTools(input: KabiroToolsInput): Record<
     schema: T,
     run: (args: z.output<T>, db: DbExecutor) => Promise<ActionOut>,
     forbiddenPrefix?: string,
+    outsideTransaction = false,
   ) =>
-    def(name, description, schema, (args) => {
+    def(name, description, schema, async (args) => {
       const convId = assertPersonal(forbiddenPrefix);
-      return database.db.transaction(async (tx) => {
+      const execute = async () => {
         assertPersonal(forbiddenPrefix);
-        const out = await run(args, tx);
+        return run(args, database.db);
+      };
+      const externalOut = outsideTransaction ? await execute() : undefined;
+      const persist = async (tx: DbExecutor) => {
+        assertPersonal(forbiddenPrefix);
+        const out = externalOut ?? (await run(args, tx));
         const kabiroAction = {
           kind: out.kind ?? kind,
           turnId: turn.id,
@@ -289,7 +295,10 @@ export function createKabiroTools(input: KabiroToolsInput): Record<
           inReplyToEntryId: null,
         });
         return out.outcome;
-      });
+      };
+      return name === "addTicketDependency"
+        ? runSerializableTransaction(database.db, persist)
+        : database.db.transaction(persist);
     });
   const requireDev = async (msg: string) => {
     if (!input.requireDevelopment) throw new CommandError("forbidden", msg);
@@ -680,6 +689,8 @@ export function createKabiroTools(input: KabiroToolsInput): Record<
             "route-to-ticket",
           );
         },
+        undefined,
+        true,
       ),
       stopWorker: act(
         "stopWorker",
@@ -696,6 +707,8 @@ export function createKabiroTools(input: KabiroToolsInput): Record<
           const outcome = { stopped: true, ticketId: t.id, title: t.title, changeId: t.id };
           return ticketOut(t, outcome, `Requested stop for **${esc(t.title)}** worker.`);
         },
+        undefined,
+        true,
       ),
     }),
   };

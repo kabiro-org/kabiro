@@ -455,16 +455,14 @@ export function createRuntimeBootstrapEndpoint(
     );
     if (!auth) return noStoreText("Unauthorized", 401);
     try {
-      const entry = await database.db.transaction((tx) =>
-        resolveActorBootstrapIn(
-          tx,
-          secret,
-          auth.projectID,
-          auth.actorUID,
-          auth.container,
-          models,
-          installation,
-        ),
+      const entry = await resolveActorBootstrapIn(
+        database.db,
+        secret,
+        auth.projectID,
+        auth.actorUID,
+        auth.container,
+        models,
+        installation,
       );
       if (!entry.ok)
         return noStoreText(entry.status === 404 ? "Not found" : "Forbidden", entry.status);

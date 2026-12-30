@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, or, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
@@ -239,6 +239,10 @@ export function createWorkspaceSubmission(
             and(
               eq(ticket.id, saved.ticketID),
               isNull(ticket.codingAdmission),
+              isNull(ticket.deliveryApproval),
+              isNull(ticket.mergeSha),
+              isNull(ticket.trashedAt),
+              ne(ticket.state, "cancelled"),
               or(
                 isNull(ticket.humanControl),
                 eq(query<string>`${ticket.humanControl}->>'userId'`, userID),

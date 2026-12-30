@@ -87,6 +87,11 @@ async function makePreparedRun(
       and(
         eq(ticket.id, run.ticketId),
         isNull(ticket.codingAdmission),
+        isNull(ticket.trashedAt),
+        isNull(ticket.mergeSha),
+        isNull(ticket.deliveryApproval),
+        ne(ticket.state, "cancelled"),
+        ...(run.kind === "review" ? [eq(ticket.headSha, run.commitSha ?? "")] : []),
         or(
           isNull(ticket.humanControl),
           eq(query<string>`${ticket.humanControl}->>'userId'`, run.userId),
@@ -414,7 +419,7 @@ function buildReviewPromptText(input: {
   ].join("\n\n");
 }
 
-export function prepareReviewRun(
+export async function prepareReviewRun(
   database: Database,
   ticketID: string,
   reviewID: string,
@@ -432,56 +437,74 @@ export function prepareReviewRun(
   forge: ForgeClient | undefined,
   changedFiles?: string,
 ): Promise<PreparedRun> {
+  const tx = database.db;
+  const busyMsg = "Wait for the implementation and Stop to settle before review";
+  if (activeRuns.hasActiveChange(ticketID)) throw new CommandError("conflict", busyMsg);
+  const [row] = await tx
+    .select({
+      projectID: ticket.projectId,
+      title: ticket.title,
+      baseSHA: ticket.baseSha,
+      specification: ticket.currentContent,
+      admission: ticket.codingAdmission,
+      conversationID: ticketConversation.id,
+      commitSHA: verification.commitSha,
+      verificationID: verification.id,
+      actionRunID: verification.actionRunId,
+      repositoryURL: project.repositoryUrl,
+    })
+    .from(ticket)
+    .innerJoin(project, eq(project.id, ticket.projectId))
+    .innerJoin(
+      verification,
+      and(eq(verification.ticketId, ticket.id), eq(verification.reviewId, reviewID)),
+    )
+    .leftJoin(ticketConversation, eq(ticketConversation.ticketId, ticket.id))
+    .where(
+      and(
+        eq(ticket.id, ticketID),
+        isNull(ticket.trashedAt),
+        isNotNull(ticket.requirementApprovedAt),
+        isNotNull(ticket.currentContent),
+        isNull(verification.cancelledAt),
+        isNull(verification.executionError),
+        isNull(ticket.mergeSha),
+        isNull(ticket.deliveryApproval),
+        eq(verification.commitSha, ticket.headSha),
+        or(isNull(ticketConversation.id), eq(ticketConversation.mode, "build")),
+      ),
+    )
+    .limit(1);
+  if (!row?.baseSHA || !row.specification)
+    throw new CommandError("conflict", "Review needs the current verified candidate");
+  const baseSHA = row.baseSHA;
+  const specification = row.specification;
+  await projectAuthorityIn(tx, userID, row.projectID);
+  if (row.admission) throw new CommandError("conflict", busyMsg);
+  if (!forge) throw new CommandError("unavailable", "Review verification is not configured");
+  const checks = await observeCandidateChecks(forge, row.repositoryURL, row);
+  if (checks.state !== "succeeded")
+    throw new CommandError(
+      "conflict",
+      "Review needs passed CI checks for the current verified candidate",
+    );
+
   return database.db.transaction(async (tx) => {
-    const busyMsg = "Wait for the implementation and Stop to settle before review";
-    if (activeRuns.hasActiveChange(ticketID)) throw new CommandError("conflict", busyMsg);
-    const [row] = await tx
-      .select({
-        projectID: ticket.projectId,
-        title: ticket.title,
-        baseSHA: ticket.baseSha,
-        specification: ticket.currentContent,
-        admission: ticket.codingAdmission,
-        conversationID: ticketConversation.id,
-        commitSHA: verification.commitSha,
-        verificationID: verification.id,
-        actionRunID: verification.actionRunId,
-        repositoryURL: project.repositoryUrl,
-      })
-      .from(ticket)
-      .innerJoin(project, eq(project.id, ticket.projectId))
-      .innerJoin(
-        verification,
-        and(eq(verification.ticketId, ticket.id), eq(verification.reviewId, reviewID)),
-      )
-      .leftJoin(ticketConversation, eq(ticketConversation.ticketId, ticket.id))
+    await projectAuthorityIn(tx, userID, row.projectID);
+    const [current] = await tx
+      .select({ id: verification.id })
+      .from(verification)
+      .innerJoin(ticket, eq(ticket.id, verification.ticketId))
       .where(
         and(
-          eq(ticket.id, ticketID),
-          isNull(ticket.trashedAt),
-          isNotNull(ticket.requirementApprovedAt),
-          isNotNull(ticket.currentContent),
+          eq(verification.id, row.verificationID),
+          eq(ticket.headSha, row.commitSHA),
           isNull(verification.cancelledAt),
           isNull(verification.executionError),
-          isNull(ticket.mergeSha),
-          isNull(ticket.deliveryApproval),
-          eq(verification.commitSha, ticket.headSha),
-          or(isNull(ticketConversation.id), eq(ticketConversation.mode, "build")),
         ),
-      )
-      .limit(1);
-    if (!row?.baseSHA || !row.specification)
-      throw new CommandError("conflict", "Review needs the current verified candidate");
-    await projectAuthorityIn(tx, userID, row.projectID);
-    if (row.admission) throw new CommandError("conflict", busyMsg);
-    if (!forge) throw new CommandError("unavailable", "Review verification is not configured");
-    const checks = await observeCandidateChecks(forge, row.repositoryURL, row);
-    if (checks.state !== "succeeded")
-      throw new CommandError(
-        "conflict",
-        "Review needs passed CI checks for the current verified candidate",
       );
-
+    if (!current)
+      throw new CommandError("conflict", "Review candidate changed during CI observation");
     const [
       [prev],
       { modelId, modelConnection, subagentModelId, subagentModelConnection, subagentReasoning },
@@ -509,9 +532,9 @@ export function prepareReviewRun(
     const runID = crypto.randomUUID();
     const text = buildReviewPromptText({
       commitSHA: row.commitSHA,
-      baseSHA: row.baseSHA,
+      baseSHA,
       verificationID: row.verificationID,
-      specification: row.specification,
+      specification,
       verificationJobs: formatVerificationJobs(checks.diagnosis?.receipt?.jobs),
       changedFiles,
       prev,
@@ -538,7 +561,7 @@ export function prepareReviewRun(
         reviewId: reviewID,
         verificationId: row.verificationID,
         commitSha: row.commitSHA,
-        baseSha: row.baseSHA,
+        baseSha: baseSHA,
       },
       {
         bootstrap: true,

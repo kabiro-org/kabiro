@@ -209,7 +209,9 @@ async function createKabiroCore() {
     runtimeHub,
     ensureWorkspaceReady,
   );
-  const userSSHKeys = createUserSSHKeys(database);
+  const userSSHKeys = createUserSSHKeys(database, {
+    onKeyRemoved: (keyID) => runtimeAccess.revokeSSHKey(keyID),
+  });
   const personalGit = createPersonalGit(database, runtimeHub);
   const developerIDERuntime = createDeveloperIDERuntime(
     database,
@@ -273,8 +275,10 @@ async function createKabiroCore() {
       controller: models,
       sessions: openCodeSessions,
       forge: forgeClient,
-      onControlChanged: (workspaceID, allowedUserID) =>
-        runtimeAccess.revokeWorkspaceSSH(workspaceID, allowedUserID ?? undefined),
+      onControlChanged: (workspaceID, allowedUserID) => {
+        runtimeAccess.revokeWorkspaceSSH(workspaceID, allowedUserID ?? undefined);
+        runtimeHub.revokeWorkspaceSockets(workspaceID, allowedUserID ?? undefined);
+      },
     },
   );
   deliveryController = createDeliveryController(

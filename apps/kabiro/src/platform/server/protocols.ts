@@ -58,12 +58,13 @@ async function handleRuntimeAccess(
   app: KabiroApplication,
   session: AuthSession,
   url: URL,
+  request: Request,
 ): Promise<Response> {
   const path = url.searchParams.get("path");
   const [, attemptID, route, previewChannel] = path?.match(RUNTIME_ACCESS_RE) ?? [];
   if (!path || !attemptID || !route) return json({ error: "Runtime path is invalid" }, 400);
   const projectID = await requireRuntimeIn(app.database.db, session.user.id, attemptID, "app");
-  if (!(await app.demandRuntime(attemptID, session.user.id)))
+  if (!(await app.demandRuntime(attemptID, session.user.id, request.signal)))
     return json({ error: "Runtime is not ready" }, 409);
   if (previewChannel && !app.runtimeHub.hasAppChannel(attemptID, previewChannel))
     return json({ error: "Declared App is not available" }, 404);
@@ -94,7 +95,7 @@ function createApiProtocol(app: KabiroApplication) {
     if (pathname === "/api/events/invalidation")
       return app.readInvalidationHub?.handleRoute(request, uid);
     if (request.method === "GET" && pathname === "/api/runtime-access")
-      return handleRuntimeAccess(app, session, url);
+      return handleRuntimeAccess(app, session, url, request);
     if (pathname.startsWith("/api/workspaces/"))
       return (
         (await app.sourceProtocol(request, uid)) ??
@@ -289,7 +290,8 @@ function createRuntimeProtocol(app: KabiroApplication) {
   const hubReady = (id: string) => runtimeHub.ready(id) && runtimeHub.use(id);
   const ensureReady = async (req: Request, id: string, token: string) =>
     hubReady(id) ||
-    (runtimeDocumentRequest(req) && (await demandRuntime(id, await runtimeAccess.user(token)))) ||
+    (runtimeDocumentRequest(req) &&
+      (await demandRuntime(id, await runtimeAccess.user(token), req.signal))) ||
     (await isRuntimeReady(database, id, req.signal));
 
   const requireAppAccess = (request: Request, url: URL) => {

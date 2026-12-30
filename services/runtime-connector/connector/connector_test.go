@@ -487,6 +487,72 @@ func TestLazyChannelProcessOwnership(t *testing.T) {
 	}
 }
 
+func TestActorShutdownClosesHijackedRelays(t *testing.T) {
+	for _, tcp := range []bool{false, true} {
+		t.Run(map[bool]string{false: "app socket", true: "SSH TCP"}[tcp], func(t *testing.T) {
+			peerDone := make(chan struct{})
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(peerDone)
+				conn, err := protocol.WSUpgrader.Upgrade(w, r, nil)
+				if err == nil {
+					defer conn.Close()
+					_, _, _ = conn.ReadMessage()
+				}
+			}))
+			defer upstream.Close()
+			a := testutil.ValidAssignment()
+			a.WorkspaceFolder, a.Interactive = t.TempDir(), true
+			a.Channels = []protocol.Channel{{Kind: "app", Name: "app", Target: upstream.URL}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s := newActorServer(ctx, a, "secret")
+			defer s.close()
+			path := "/channel/app/live"
+			if tcp {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				testutil.Must(t, err)
+				defer ln.Close()
+				_, port, err := net.SplitHostPort(ln.Addr().String())
+				testutil.Must(t, err)
+				path = "/ws/ssh/tcp?host=127.0.0.1&port=" + port
+				go func() {
+					conn, err := ln.Accept()
+					if err == nil {
+						defer conn.Close()
+						_, _ = io.Copy(io.Discard, conn)
+					}
+					close(peerDone)
+				}()
+			}
+			handlerDone := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(handlerDone)
+				s.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			headers := http.Header{"Authorization": {"Bearer secret"}, "X-Kabiro-Attempt-ID": {a.RuntimeAttemptID}}
+			client, resp, err := websocket.DefaultDialer.Dial(testutil.WSURL(srv)+path, headers)
+			if resp != nil {
+				resp.Body.Close()
+			}
+			testutil.Must(t, err)
+			defer client.Close()
+			cancel()
+			s.close()
+			for _, done := range []chan struct{}{handlerDone, peerDone} {
+				select {
+				case <-done:
+				case <-time.After(time.Second):
+					t.Fatal("shutdown retained a hijacked relay connection")
+				}
+			}
+			if len(s.sshTCPSem) != 0 {
+				t.Fatal("shutdown retained an SSH forwarding slot")
+			}
+		})
+	}
+}
+
 func TestReviewProbeIsolatedDetachedCheckout(t *testing.T) {
 	dir := t.TempDir()
 	runGit := func(args ...string) string {
@@ -543,6 +609,32 @@ func TestReviewProbeIsolatedDetachedCheckout(t *testing.T) {
 	}
 	testutil.Must(t, json.Unmarshal([]byte(failResp.Data), &failOut))
 	testutil.Check(t, failOut.ExitCode == 7 && strings.Contains(failOut.Output, "boom"), "unexpected failure probe output")
+
+	for _, command := range []string{
+		"sleep 10 & echo child-started; wait",
+		"sleep 10 & echo child-started; exit 0",
+	} {
+		t.Run(command, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 750*time.Millisecond)
+			defer cancel()
+			payload, _ := json.Marshal(map[string]string{"command": command, "commitSha": head})
+			done := make(chan protocol.Message, 1)
+			go func() {
+				done <- handleSourceOperation(ctx, assign, protocol.Message{OperationID: "timeout-probe", Action: "review-probe", Data: string(payload)})
+			}()
+			select {
+			case resp := <-done:
+				var result struct {
+					ExitCode int    `json:"exitCode"`
+					Output   string `json:"output"`
+				}
+				testutil.Must(t, json.Unmarshal([]byte(resp.Data), &result))
+				testutil.Check(t, resp.Error == "" && result.ExitCode == 124 && strings.Contains(result.Output, "child-started"), resp)
+			case <-time.After(4 * time.Second):
+				t.Fatal("probe hung on a descendant's inherited stdout/stderr")
+			}
+		})
+	}
 
 	// 3. Mismatched commit SHA and dirty workspace are rejected.
 	badSha := invoke("echo nope", strings.Repeat("0", 40))

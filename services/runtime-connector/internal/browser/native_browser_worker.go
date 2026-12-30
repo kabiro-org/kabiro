@@ -130,6 +130,7 @@ type nativeBrowserWorker struct {
 	pageOpened    bool
 	app, pagePath string
 	closed        atomic.Bool
+	closeOnce     sync.Once
 	proxyStop     func()
 }
 
@@ -170,7 +171,7 @@ func (w *nativeBrowserWorker) ServeHTTP(rw http.ResponseWriter, r *http.Request)
 	_ = json.NewEncoder(rw).Encode(w.handle(r.Context(), op))
 }
 
-func (w *nativeBrowserWorker) abort() { w.cancel(); go func() { _ = w.close() }() }
+func (w *nativeBrowserWorker) abort() { w.cancel(); go w.close() }
 
 func (w *nativeBrowserWorker) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	w.sequence++
@@ -199,7 +200,7 @@ func (w *nativeBrowserWorker) handle(ctx context.Context, msg protocol.Message) 
 	if err == nil {
 		switch msg.Action {
 		case "browser-call":
-			resp.Data, err = w.call(scope)
+			resp.Data, err = w.call(ctx, scope)
 		default:
 			err = errors.New("unsupported browser operation")
 		}
@@ -208,7 +209,7 @@ func (w *nativeBrowserWorker) handle(ctx context.Context, msg protocol.Message) 
 	return resp
 }
 
-func (w *nativeBrowserWorker) start() error {
+func (w *nativeBrowserWorker) start(ctx context.Context) error {
 	env, err := browserWorkerEnv(w.assignment.Channels)
 	if err != nil {
 		return err
@@ -229,7 +230,7 @@ func (w *nativeBrowserWorker) start() error {
 	cancelWatch := context.AfterFunc(w.ctx, stopProxy)
 	w.proxyStop = func() { cancelWatch(); stopProxy() }
 
-	cmd := exec.CommandContext(w.ctx, "/usr/local/bin/kabiro-browser-worker")
+	cmd := procutil.OwnedCommand(w.ctx, "/usr/local/bin/kabiro-browser-worker")
 	if err := prepareNativeBrowserProcess(cmd); err != nil {
 		return err
 	}
@@ -239,6 +240,12 @@ func (w *nativeBrowserWorker) start() error {
 		output, err = cmd.StdoutPipe()
 	}
 	if err != nil || cmd.Start() != nil {
+		if output != nil {
+			_ = output.Close()
+		}
+		if w.input != nil {
+			_ = w.input.Close()
+		}
 		return errors.New("browser tool process failed to start")
 	}
 	w.process, w.wait, w.responses = cmd, make(chan struct{}), make(chan browserMCPReply, 4)
@@ -258,7 +265,7 @@ func (w *nativeBrowserWorker) start() error {
 			}
 		}
 	}()
-	bounded, end := context.WithTimeout(w.ctx, procutil.BrowserOpenTimeout)
+	bounded, end := context.WithTimeout(ctx, procutil.BrowserOpenTimeout)
 	defer end()
 	if _, err := w.rpc(bounded, "initialize", map[string]any{
 		"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
@@ -272,10 +279,12 @@ func (w *nativeBrowserWorker) start() error {
 	return nil
 }
 
-func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
+func (w *nativeBrowserWorker) call(ctx context.Context, scope RuntimeRequest) (string, error) {
+	stop := context.AfterFunc(ctx, w.abort)
+	defer stop()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed.Load() || w.ctx.Err() != nil {
+	if w.closed.Load() || w.ctx.Err() != nil || ctx.Err() != nil {
 		return "", errors.New("browser session is no longer active")
 	}
 	if w.process == nil {
@@ -285,7 +294,7 @@ func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 		if _, err := resolveBrowserTool(w.assignment.Channels, false, scope.Call); err != nil {
 			return "", err
 		}
-		if err := w.start(); err != nil {
+		if err := w.start(ctx); err != nil {
 			w.abort()
 			return "", err
 		}
@@ -294,7 +303,7 @@ func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	if scope.Call.Name == "browser_open" {
 		timeout = procutil.BrowserOpenTimeout
 	}
-	bounded, end := context.WithTimeout(w.ctx, timeout)
+	bounded, end := context.WithTimeout(ctx, timeout)
 	defer end()
 	dispatch, err := resolveBrowserTool(w.assignment.Channels, w.pageOpened, scope.Call)
 	if err != nil {
@@ -338,31 +347,32 @@ func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	return string(encoded), err
 }
 
-func (w *nativeBrowserWorker) close() error {
+func (w *nativeBrowserWorker) close() {
 	w.cancel()
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed.Swap(true) {
-		return nil
-	}
-	if w.input != nil {
-		_ = w.input.Close()
-	}
-	if w.process != nil && w.process.Process != nil {
-		procutil.TerminateAssignedProcess(w.process)
-	}
-	if w.proxyStop != nil {
-		w.proxyStop()
-		w.proxyStop = nil
-	}
-	if w.wait != nil {
-		select {
-		case <-w.wait:
-		case <-time.After(3 * time.Second):
-			procutil.StopAssignedProcess(w.process)
-			<-w.wait
+	// Once.Do waits for an in-progress teardown, including process exit,
+	// even when abort initiated it in another goroutine.
+	w.closeOnce.Do(func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.closed.Store(true)
+		if w.input != nil {
+			_ = w.input.Close()
 		}
-		w.wait = nil
-	}
-	return nil
+		if w.process != nil && w.process.Process != nil {
+			procutil.TerminateAssignedProcess(w.process)
+		}
+		if w.proxyStop != nil {
+			w.proxyStop()
+			w.proxyStop = nil
+		}
+		if w.wait != nil {
+			select {
+			case <-w.wait:
+			case <-time.After(3 * time.Second):
+				procutil.StopAssignedProcess(w.process)
+				<-w.wait
+			}
+			w.wait = nil
+		}
+	})
 }
