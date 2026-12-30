@@ -517,7 +517,13 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 			if status.Branch == input.Branch && !input.AllowDefaultBranch {
 				return "", errors.New("Direct push to the default branch requires confirmation or a new branch")
 			}
-			if _, err := git("push", "--", input.Repository, "HEAD:refs/heads/"+status.Branch); err != nil {
+			opts, optErr := workspaceGitOptions(ws, false)
+			if optErr != nil {
+				return "", optErr
+			}
+			alias, remoteEnv := scopedRemote(input.Repository)
+			opts.ExtraEnv = append(opts.ExtraEnv, remoteEnv...)
+			if _, err := Run(ctx, opts, "push", "--", alias, "HEAD:refs/heads/"+status.Branch); err != nil {
 				return "", errors.New("Git push failed. Fetch and pull remote changes or check branch protection")
 			}
 			_, _ = git("update-ref", "refs/remotes/origin/"+status.Branch, status.Head)
@@ -528,8 +534,14 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 			if input.Action == "pull" && len(status.Files) != 0 {
 				return "", errors.New("Commit your saved changes before pulling. No files were stashed or reset")
 			}
+			opts, optErr := workspaceGitOptions(ws, false)
+			if optErr != nil {
+				return "", optErr
+			}
+			alias, remoteEnv := scopedRemote(input.Repository)
+			opts.ExtraEnv = append(opts.ExtraEnv, remoteEnv...)
 			refspec := "+refs/heads/" + status.Branch + ":refs/remotes/origin/" + status.Branch
-			if _, err := git(fetchNoWriteArgs(input.Repository, refspec)...); err != nil {
+			if _, err := Run(ctx, opts, fetchNoWriteArgs(alias, refspec)...); err != nil {
 				return "", err
 			}
 			if input.Action == "pull" {

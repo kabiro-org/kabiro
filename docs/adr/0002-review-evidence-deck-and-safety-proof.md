@@ -2,7 +2,7 @@
 
 Status: accepted
 
-Kabiro replaces QA video recording (`video/webm`, Focus Camera cues, and `RecordingStage`) with a fast, screenshot-first **Evidence Deck** paired with unified decision controls in `WindowChromeBar`, an independent **Safety Proof** executed inside an ephemeral Substrate verification sandbox, **Carried Approval** for minor human review fixes, and a quiet single-line **Run Receipt** on the Ticket header.
+Kabiro replaces QA video recording (`video/webm`, Focus Camera cues, and `RecordingStage`) with a fast, screenshot-first **Evidence Deck** paired with unified decision controls in `WindowChromeBar`, an independent **Safety Proof** backed by verified CI checks and live browser observations, **Carried Approval** for minor human review fixes, and a quiet single-line **Run Receipt** on the Ticket header.
 
 ## Decisions
 
@@ -17,7 +17,7 @@ Kabiro replaces QA video recording (`video/webm`, Focus Camera cues, and `Record
    - Carried Approval auto-delivers the resulting fix commit only if every hard invariant holds: the approved specification is unchanged, CI checks pass, `delivery !== "human-required"`, no blocking findings remain, and `safetyProof.level` has not regressed. Any violation invalidates carry-over and returns the change to standard human review. (Automatic rebase / merge-queue carry-over is handled separately by delivery orchestration.)
 3. **Independent Blast-Radius Safety Proof (Single Reviewer on Substrate)**:
    - `review_report` adds a structured `safetyProof` section: the single core safety invariant (`fact`), an honest **Proof Level 1–5** (`1` claimed, `2` `file:line` cited, `3` failure path traced, `4` real code/test executed, `5` reproduced in the live app), concrete `proof`, confirmed `risks[]` with `file:line`, and `cleared[]`.
-   - To achieve genuinely independent Level 4 proofs without monkey-patching or exposing push credentials, the single Review Agent runs inside an **ephemeral Substrate Verification Actor** checked out cleanly at `commitSha` (no git push credentials, no production secrets, no unrestricted egress; container state is discarded after review) with a bounded probe execution tool and the structured `verificationJobs` CI summary in its prompt. Any invariant below Level 4 is surfaced explicitly as **Unproven** — never rounded up.
+   - To preserve strict read-only review isolation without exposing an ad-hoc shell or spawning a second container per review, the single Review Agent uses read-only source inspection, the structured `verificationJobs` CI summary (for Level 4 proofs backed by passed CI tests), and the live browser + Evidence Deck screenshots (for Level 5 proofs reproduced in the running app). Any invariant below Level 4 is surfaced explicitly as **Unproven** — never rounded up.
    - Automatic review-repair prompts (`changes-requested`) pass the failing `review_scenario` (`expected`/`observed`) and failure screenshot alongside blocking findings so fixes land in fewer ping-pong iterations.
 4. **Minimalist Run Receipt & `models.dev` Pricing**:
    - `usage_operation` records `ticketId` and run duration (`durationMs`) so each Ticket Change renders a quiet single-line **Run Receipt** (for example `~$0.42 · 3m 12s`) in `TicketDocumentHeader`, separated from the decision buttons and without a telemetry dashboard.
@@ -27,7 +27,7 @@ Kabiro replaces QA video recording (`video/webm`, Focus Camera cues, and `Record
 
 - **Retain WebM video recording (`RecordingStage` + `focus-camera.ts`) alongside screenshots**: Rejected because video encoding adds significant Substrate browser CPU/storage overhead, slows every review-repair iteration, and makes reviewers scrub timelines instead of scanning clear outcome states; Live Preview already covers motion and exploratory interaction.
 - **Dedicated bottom Decision Bar or embedding Decision Controls inside `KabiroIsland`**: Rejected because a bottom bar collides with `KabiroIsland` and breaks Kabiro's top-chrome action convention, while embedding controls inside `KabiroIsland` breaks when the Companion is docked as a `Sidebar` (where no Island exists) and mixes AI chat with deterministic delivery approval.
-- **Strict no-shell Review Agent relying solely on Build-Agent tests for Level 4**: Rejected because a reviewer that cannot independently execute a bounded probe in an ephemeral sandbox must either trust tests written by the Build Agent or leave subtle edge cases unproven.
+- **Ad-hoc shell / probe execution inside the review workspace**: Rejected because running arbitrary shell commands inside the ticket workspace weakens read-only review isolation, while spinning up a second ephemeral verification actor per review adds cold-start and infrastructure overhead when Forgejo CI (`verificationJobs`) already executes real tests for Level 4 and the live browser covers Level 5.
 - **Mandatory Before/After pairs on every scenario and per-step `Mark reviewed` checkboxes**: Rejected because new screens have no meaningful `before` state and Kabiro's compact chapter counts do not justify extra per-card review state.
 - **Runtime-only `models.dev` fetch without a bundled fallback**: Rejected because Sovereign Enterprise installations frequently restrict outbound egress.
 
@@ -35,5 +35,5 @@ Kabiro replaces QA video recording (`video/webm`, Focus Camera cues, and `Record
 
 - The WebM recording pipeline (`focus-camera.ts`, `RecordingStage`, and video streaming/retention code) is retired in favor of JPEG scenario stills in `review_media` retained alongside the active candidate review.
 - Kabiro's UI kit gains a reusable Split-Button primitive used by `WindowChromeBar` for `Request changes (N) ▾` → `Fix & auto-deliver`.
-- The review runner shifts from a shell-less Ticket Workspace turn to an ephemeral Verification Actor with bounded probe execution, while preserving strict isolation from branch push authority and production secrets.
+- Candidate Review stays strictly shell-less and read-only (no `review_probe` shell execution), grounding Level 4 in passed CI `verificationJobs` and Level 5 in live browser Evidence Deck runs.
 - `usage_operation` and `ticket` schemas gain lightweight attribution and carry-over fields (`ticket_id`, `duration_ms`, and carried-approval intent) without introducing new satellite tables or JSONB history arrays.

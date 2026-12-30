@@ -98,7 +98,6 @@ export function ChatSkillPicker(props: {
             onQueryChange={setQuery}
             onOpenChange={(visible) => {
               setOpen(visible);
-              if (visible && props.projectID) void skillsRead.reload();
             }}
           >
             <TriggerMenuContent

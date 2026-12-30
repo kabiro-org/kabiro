@@ -207,6 +207,8 @@ export function versionSuggestions(previous: string | null) {
 }
 export const releasePackageOwner = (projectID: string) =>
   `frp-${z.uuid().parse(projectID).replaceAll("-", "")}`;
+export const workImagePackageOwner = (projectID: string) =>
+  `fwi-${z.uuid().parse(projectID).replaceAll("-", "")}`;
 
 export const repositoryMirrorCreate = z.strictObject({
   targetURL: trimmed(2048),

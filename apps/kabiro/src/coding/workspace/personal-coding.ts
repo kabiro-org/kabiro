@@ -196,7 +196,7 @@ export const parseDirtyFiles = (
   }));
 
 async function readGitStatus(git: PersonalGit, wsID: string, userID: string) {
-  const raw = await git.read(wsID, userID).catch(() => null);
+  const raw = await git.read(wsID, userID, undefined, { skipEnrich: true }).catch(() => null);
   return raw && "files" in raw ? raw : null;
 }
 

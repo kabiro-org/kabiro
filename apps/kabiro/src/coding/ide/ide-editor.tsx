@@ -462,7 +462,10 @@ function MonacoEditorSurface(props: {
         kind: tab?.kind,
         binary: tab?.binary,
         loadState: tab?.loadState,
-        diff: tab?.diff && { ...tab.diff },
+        diffOriginal: tab?.diff?.original,
+        diffModified: tab?.diff?.modified,
+        diffReadOnly: tab?.diff?.readOnly,
+        diffLabel: tab?.diff?.label,
         codeReady: editorReady(),
         diffReady: diffReady(),
         previewOpen: props.previewOpen,
@@ -577,6 +580,14 @@ function MonacoEditorSurface(props: {
       </Show>
     </div>
   );
+}
+
+function nextTabIndex(key: string, idx: number, length: number): number {
+  if (key === "ArrowRight") return (idx + 1) % length;
+  if (key === "ArrowLeft") return (idx - 1 + length) % length;
+  if (key === "Home") return 0;
+  if (key === "End") return length - 1;
+  return -1;
 }
 
 export function IDEEditorPane(props: {
@@ -723,7 +734,20 @@ export function IDEEditorPane(props: {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       ide.selectPaneTab(props.pane, tab().id);
+                      return;
                     }
+                    const tabs = props.tabs;
+                    const idx = tabs.findIndex((t) => t.id === tab().id);
+                    const nextIdx =
+                      idx >= 0 && tabs.length >= 2 ? nextTabIndex(e.key, idx, tabs.length) : -1;
+                    const nextTab = nextIdx >= 0 ? tabs[nextIdx] : undefined;
+                    if (!nextTab) return;
+                    e.preventDefault();
+                    ide.selectPaneTab(props.pane, nextTab.id);
+                    const tablist = e.currentTarget.parentElement;
+                    queueMicrotask(() => {
+                      tablist?.querySelectorAll<HTMLElement>('[role="tab"]')[nextIdx]?.focus();
+                    });
                   }}
                   onDragStart={(e) => {
                     e.dataTransfer?.setData(TAB_DRAG_MIME, tab().id);

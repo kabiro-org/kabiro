@@ -129,13 +129,18 @@ export async function searchResearch(
     sql`kabiro.research_vector(${epic.title},${epic.description})`,
     sql`kabiro.research_vector(${knowledgePage.title},${knowledgePage.currentBody})`,
   ];
+  const lowerText = text.toLowerCase();
+  const isExactUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+    lowerText,
+  );
+  const isTicketRef = /^tck-[0-9a-f]{6}$/.test(lowerText);
   const match = (
     vec: ReturnType<typeof sql>,
     titleCol: typeof ticket.title | typeof epic.title | typeof knowledgePage.title,
     idCol: typeof ticket.id | typeof epic.id | typeof knowledgePage.id,
-    extra?: ReturnType<typeof sql>,
+    allowTicketRef = false,
   ) =>
-    sql<boolean>`(${vec} @@ ${input.q} OR lower(${titleCol}) % ${input.text} OR lower(${titleCol})=${input.text} OR ${idCol}::text=${input.text}${extra ? sql` OR ${extra}` : sql``})`;
+    sql<boolean>`(${vec} @@ ${input.q} OR lower(${titleCol}) % ${input.text}${isExactUuid ? sql` OR ${idCol} = ${lowerText}::uuid` : sql``}${allowTicketRef && isTicketRef ? sql` OR 'tck-'||left(replace(${idCol}::text,'-',''),6)=${input.text}` : sql``})`;
   const candidates = db.$with("candidates").as(
     db
       .select({
@@ -149,15 +154,7 @@ export async function searchResearch(
       .from(ticket)
       .crossJoin(input)
       .where(
-        and(
-          activeTicketWhere(projectID, source),
-          match(
-            ticketVec,
-            ticket.title,
-            ticket.id,
-            sql`'tck-'||left(replace(${ticket.id}::text,'-',''),6)=${input.text}`,
-          ),
-        ),
+        and(activeTicketWhere(projectID, source), match(ticketVec, ticket.title, ticket.id, true)),
       )
       .unionAll(
         db
@@ -200,19 +197,33 @@ export async function searchResearch(
           ),
       ),
   );
-  const rank = sql<number>`(CASE WHEN lower(${candidates.label})=${input.text} OR ${candidates.id}::text=${input.text} OR 'tck-'||left(replace(${candidates.id}::text,'-',''),6)=${input.text} THEN 10 ELSE 0 END + ts_rank_cd(${candidates.vector},${input.q}) + similarity(lower(${candidates.label}),${input.text}))`;
+  const rank = sql<number>`(CASE WHEN lower(${candidates.label})=${input.text}${isExactUuid ? sql` OR ${candidates.id}=${lowerText}::uuid` : sql``}${isTicketRef ? sql` OR 'tck-'||left(replace(${candidates.id}::text,'-',''),6)=${input.text}` : sql``} THEN 10 ELSE 0 END + ts_rank_cd(${candidates.vector},${input.q}) + similarity(lower(${candidates.label}),${input.text}))`;
+  const top = db.$with("top_candidates").as(
+    db
+      .select({
+        source: candidates.source,
+        id: candidates.id,
+        label: candidates.label,
+        body: candidates.body,
+        updatedAt: candidates.updatedAt,
+        score: rank.as("score"),
+      })
+      .from(candidates)
+      .crossJoin(input)
+      .orderBy(desc(rank), desc(candidates.updatedAt), asc(candidates.id))
+      .limit(8),
+  );
   const rows = await db
-    .with(input, candidates)
+    .with(input, candidates, top)
     .select({
-      source: candidates.source,
-      id: candidates.id,
-      label: candidates.label,
-      excerpt: sql<string>`replace(replace(ts_headline('simple',${candidates.body},${input.q},'MaxWords=60,MinWords=10,MaxFragments=1'),'<b>',''),'</b>','')`,
+      source: top.source,
+      id: top.id,
+      label: top.label,
+      excerpt: sql<string>`replace(replace(ts_headline('simple',${top.body},${input.q},'MaxWords=60,MinWords=10,MaxFragments=1'),'<b>',''),'</b>','')`,
     })
-    .from(candidates)
+    .from(top)
     .crossJoin(input)
-    .orderBy(desc(rank), desc(candidates.updatedAt), asc(candidates.id))
-    .limit(8);
+    .orderBy(desc(top.score), desc(top.updatedAt), asc(top.id));
   return rows.map((row) => researchHit.parse({ ...row, excerpt: row.excerpt.slice(0, 1200) }));
 }
 

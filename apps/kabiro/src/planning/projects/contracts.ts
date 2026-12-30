@@ -35,6 +35,4 @@ export function requirementContent(
   }
 }
 
-export function ticketReference(ticketID: string) {
-  return `TCK-${ticketID.replaceAll("-", "").slice(0, 6).toUpperCase()}`;
-}
+export { ticketReference } from "../../app/navigation/params";

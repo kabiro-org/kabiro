@@ -1,5 +1,5 @@
 import { promisify } from "node:util";
-import { gzip } from "node:zlib";
+import { brotliCompress, gzip, constants as zlibConstants } from "node:zlib";
 import { z } from "zod";
 import { AttachmentBindingError } from "#db/attachment-binding";
 import { SystemContractError } from "#domain/system-contract";
@@ -12,18 +12,19 @@ import {
 import { logFailure } from "./failure-log";
 
 export const maximumHTTPRequestBytes = 128 * 1024 * 1024;
-const GZIP_MIN_BYTES = 1536;
+const COMPRESS_MIN_BYTES = 1536;
 const gzipAsync = promisify(gzip);
+const brotliAsync = promisify(brotliCompress);
 export const json = (value: unknown, status = 200, headers?: HeadersInit) =>
   Response.json(value, headers ? { status, headers } : { status });
 
-export function acceptsGzip(request: Request): boolean {
-  const header = request.headers.get("accept-encoding");
-  if (!header) return false;
+function parseEncodingWeight(header: string | null, names: readonly string[]): number {
+  if (!header) return 0;
+  let best = 0;
   for (const part of header.split(",")) {
     const [rawEnc, ...params] = part.split(";");
     const enc = rawEnc?.trim().toLowerCase();
-    if (enc !== "gzip" && enc !== "x-gzip") continue;
+    if (!enc || !names.includes(enc)) continue;
     let q = 1;
     for (const param of params) {
       const [k, v] = param.split("=").map((s) => s.trim().toLowerCase());
@@ -32,20 +33,42 @@ export function acceptsGzip(request: Request): boolean {
         if (Number.isFinite(parsed)) q = parsed;
       }
     }
-    if (q > 0) return true;
+    if (q > best) best = q;
   }
-  return false;
+  return best;
 }
 
-const gzipBytes = async (
+export function acceptsGzip(request: Request): boolean {
+  return parseEncodingWeight(request.headers.get("accept-encoding"), ["gzip", "x-gzip"]) > 0;
+}
+
+function preferredEncoding(request: Request): "br" | "gzip" | null {
+  const header = request.headers.get("accept-encoding");
+  const brQ = parseEncodingWeight(header, ["br"]);
+  const gzipQ = parseEncodingWeight(header, ["gzip", "x-gzip"]);
+  if (brQ > 0 && brQ >= gzipQ) return "br";
+  if (gzipQ > 0) return "gzip";
+  return null;
+}
+
+const compressBytes = async (
   request: Request,
   raw: Uint8Array<ArrayBuffer>,
   headers: Headers,
 ): Promise<Uint8Array<ArrayBuffer>> => {
-  if (raw.byteLength < GZIP_MIN_BYTES || !acceptsGzip(request)) return raw;
-  const compressed = new Uint8Array(await gzipAsync(raw));
+  if (raw.byteLength < COMPRESS_MIN_BYTES) return raw;
+  const enc = preferredEncoding(request);
+  if (!enc) return raw;
+  const compressed =
+    enc === "br"
+      ? new Uint8Array(
+          await brotliAsync(raw, {
+            params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+          }),
+        )
+      : new Uint8Array(await gzipAsync(raw, { level: 4 }));
   if (compressed.byteLength >= raw.byteLength) return raw;
-  headers.set("content-encoding", "gzip");
+  headers.set("content-encoding", enc);
   headers.append("vary", "Accept-Encoding");
   return compressed;
 };
@@ -58,7 +81,7 @@ export async function compressedJson(
 ): Promise<Response> {
   const out = new Headers(headers);
   out.set("content-type", "application/json; charset=utf-8");
-  const body = await gzipBytes(request, new TextEncoder().encode(JSON.stringify(value)), out);
+  const body = await compressBytes(request, new TextEncoder().encode(JSON.stringify(value)), out);
   return new Response(body, { status, headers: out });
 }
 
@@ -68,7 +91,7 @@ export async function compressResponse(request: Request, response: Response): Pr
     response.status === 204 ||
     response.status === 304 ||
     response.headers.has("content-encoding") ||
-    !acceptsGzip(request)
+    !preferredEncoding(request)
   )
     return response;
   const ct = (response.headers.get("content-type") ?? "").toLowerCase();
@@ -76,7 +99,7 @@ export async function compressResponse(request: Request, response: Response): Pr
   const raw = new Uint8Array(await response.arrayBuffer());
   const out = new Headers(response.headers);
   out.delete("content-length");
-  const body = await gzipBytes(request, raw, out);
+  const body = await compressBytes(request, raw, out);
   return new Response(body, { status: response.status, headers: out });
 }
 

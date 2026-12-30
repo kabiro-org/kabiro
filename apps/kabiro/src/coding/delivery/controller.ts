@@ -28,7 +28,7 @@ import {
   projectDevelopmentAuthorityIn,
 } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
-import { policyIn } from "../../platform/usage/policy";
+import { admitTokenUsageIn, policyIn } from "../../platform/usage/policy";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
@@ -315,6 +315,7 @@ export function createDeliveryController(
     if (!impl) throw new CommandError("invalid", "Use Implement with complete saved requirements.");
     const meta = await readCommissionableTicket(db, ticketID);
     await projectAuthorityIn(db, userID, meta.projectID);
+    await admitTokenUsageIn(db, meta.projectID);
     let defaultBranch: { name: string; headSha: string } | undefined;
     if (!isActiveImpl(meta)) {
       await requireDeliveredPrerequisites(db, meta.projectID, ticketID);

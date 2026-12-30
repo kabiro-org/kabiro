@@ -175,8 +175,15 @@ export function StandaloneIDEShell(props: {
     },
   );
 
+  let ensureSeq = 0;
+  let shellDisposed = false;
+  onCleanup(() => {
+    shellDisposed = true;
+  });
+
   const ensureWorkspace = () => {
     if (!props.allowed || !props.projectID) return;
+    const seq = ++ensureSeq;
     setPrepFailure(undefined);
     void (
       props.initialWorkspaceID
@@ -184,15 +191,17 @@ export function StandaloneIDEShell(props: {
         : rpc.ensurePersonalSource(props.projectID)
     )
       .then((res) => {
+        if (shellDisposed || seq !== ensureSeq) return;
         setWorkspaceID(res.workspaceID);
         setWorkspaceTicketID(res.ticketID);
         if (res.ticketID) setTarget({ kind: "ticket", ticketID: res.ticketID });
       })
-      .catch((c: unknown) =>
+      .catch((c: unknown) => {
+        if (shellDisposed || seq !== ensureSeq) return;
         setPrepFailure(
           c instanceof Error ? plainErrorMessage(c.message) : "Could not open workspace.",
-        ),
-      );
+        );
+      });
   };
 
   const coding = createPersonalCodingController(

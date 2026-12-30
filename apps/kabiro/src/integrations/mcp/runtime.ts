@@ -50,7 +50,7 @@ export async function runtimeMCPAuthority(
         (!requireBuild || r.kind === "build" || r.kind === "repair"),
     );
   const admission = run ?? session?.admission;
-  if (!admission) return null;
+  if (!admission || admission.kind === "review") return null;
   const userID = ws.kind === "personal" ? ws.ownerUserId : admission.userId;
   if (!userID || (ws.kind === "personal" && admission.userId !== userID)) return null;
   if (ws.kind === "ticket") {

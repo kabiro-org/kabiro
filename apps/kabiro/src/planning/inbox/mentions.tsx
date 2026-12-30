@@ -34,8 +34,9 @@ export function MentionSupport(props: {
   let [start, end] = [0, 0];
   const listID = `mention-options-${createUniqueId()}`;
 
+  const [everOpened, setEverOpened] = scopedSignal(scope, () => false);
   const peopleQuery = createAsyncRead<AttentionPerson[], string>({
-    scope: () => (open() ? props.projectID : undefined),
+    scope: () => (open() || everOpened() ? props.projectID : undefined),
     fetch: (id, signal) =>
       props.loadPeople ? props.loadPeople(id) : rpc.getAttentionPeople(id, signal),
     fallbackError: t("knowledge.inboxMembersLoadFailed"),
@@ -91,6 +92,7 @@ export function MentionSupport(props: {
     [start, end] = [cursor - matched.length - 1, cursor];
     setQuery(matched);
     setSelected(0);
+    setEverOpened(true);
     setOpen(true);
     if (!detachLayer) {
       let unbind: (() => void) | undefined;

@@ -628,6 +628,8 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                   title={t("workspace.runtimeKabiroPreview")}
                   data-runtime-attempt-id={workspaceID()}
                   src={frameSrc()}
+                  sandbox="allow-scripts allow-forms allow-same-origin allow-modals allow-downloads allow-popups"
+                  allow=""
                   inert={frameInert()}
                   aria-hidden={frameInert() ? "true" : undefined}
                   onLoad={() => {

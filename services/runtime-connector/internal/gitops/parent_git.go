@@ -2,6 +2,8 @@ package gitops
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -167,9 +169,12 @@ func PrepareCommit(ctx context.Context, workspace string, msg protocol.Message) 
 		if _, err := git("rev-parse", "--verify", "MERGE_HEAD"); err == nil {
 			return "", errors.New("another integration is already in progress")
 		}
+		alias, remoteEnv := scopedRemote(msg.RepositoryURL)
 		if _, err := Run(ctx, RunOptions{
-			Workspace: workspace, Config: []string{"-c", "http.followRedirects=false", "-c", "transfer.unpackLimit=1"},
-		}, fetchNoWriteArgs(msg.RepositoryURL, msg.MergeParentSHA)...); err != nil {
+			Workspace: workspace,
+			Config:    []string{"-c", "protocol.file.allow=never", "-c", "http.followRedirects=false", "-c", "transfer.unpackLimit=1"},
+			ExtraEnv:  remoteEnv,
+		}, fetchNoWriteArgs(alias, msg.MergeParentSHA)...); err != nil {
 			return "", errors.New("integration source could not be fetched")
 		}
 		if _, err := git("-c", "user.name="+msg.AuthorName, "-c", "user.email="+msg.AuthorEmail, "merge", "--no-ff", "--no-commit", msg.MergeParentSHA); err != nil {
@@ -200,6 +205,19 @@ func PrepareCommit(ctx context.Context, workspace string, msg protocol.Message) 
 	return git("rev-parse", "HEAD")
 }
 
+func scopedRemote(dest string) (string, []string) {
+	var raw [16]byte
+	_, _ = rand.Read(raw[:])
+	alias := "http://kabiro-scoped-remote.invalid/" + hex.EncodeToString(raw[:])
+	return alias, []string{
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=url." + dest + ".insteadOf",
+		"GIT_CONFIG_VALUE_0=" + alias,
+		"GIT_CONFIG_KEY_1=url." + dest + ".pushInsteadOf",
+		"GIT_CONFIG_VALUE_1=" + alias,
+	}
+}
+
 func PushCommit(ctx context.Context, workspace string, msg protocol.Message) (string, error) {
 	if !ValidGitBranchName(msg.Branch) || !protocol.ValidCommitSHA(msg.ExpectedSHA) || !protocol.ValidCommitSHA(msg.CommitSHA) {
 		return "", errors.New("push operation is incomplete")
@@ -216,11 +234,16 @@ func PushCommit(ctx context.Context, workspace string, msg protocol.Message) (st
 		return "", errors.New("push destination is not an admitted repository URL")
 	}
 	ref, dest := "refs/heads/"+msg.Branch, msg.RepositoryURL
+	alias, remoteEnv := scopedRemote(dest)
 	runRemote := func(args ...string) (string, error) {
-		return Run(ctx, RunOptions{Workspace: workspace, Config: []string{"-c", "http.followRedirects=false"}}, args...)
+		return Run(ctx, RunOptions{
+			Workspace: workspace,
+			Config:    []string{"-c", "protocol.file.allow=never", "-c", "http.followRedirects=false"},
+			ExtraEnv:  remoteEnv,
+		}, args...)
 	}
 	observeRemote := func(pushErr error) (string, error) {
-		remote, lsErr := runRemote("ls-remote", "--", dest, ref)
+		remote, lsErr := runRemote("ls-remote", "--", alias, ref)
 		if lsErr != nil {
 			return "", errors.New("remote branch could not be observed")
 		}
@@ -242,7 +265,7 @@ func PushCommit(ctx context.Context, workspace string, msg protocol.Message) (st
 	if Command(ctx, RunOptions{Workspace: workspace}, "merge-base", "--is-ancestor", "--", msg.ExpectedSHA, msg.CommitSHA).Run() != nil {
 		return observeRemote(nil)
 	}
-	out, pushErr := runRemote("push", "--porcelain", "--force-with-lease="+ref+":"+msg.ExpectedSHA, "--", dest, msg.CommitSHA+":"+ref)
+	out, pushErr := runRemote("push", "--porcelain", "--force-with-lease="+ref+":"+msg.ExpectedSHA, "--", alias, msg.CommitSHA+":"+ref)
 	if pushErr == nil {
 		target := ":" + ref + "\t"
 		for line := range strings.SplitSeq(out, "\n") {

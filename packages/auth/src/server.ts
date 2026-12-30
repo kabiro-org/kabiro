@@ -115,6 +115,16 @@ function createBetterAuthInstance(params: {
       defaultCookieAttributes: { httpOnly: true, sameSite: "lax", secure, path: "/" },
       disableCSRFCheck: false,
       disableOriginCheck: false,
+      ...(process.env["KABIRO_TRUSTED_PROXIES"]
+        ? {
+            ipAddress: {
+              trustedProxies: process.env["KABIRO_TRUSTED_PROXIES"]
+                .split(",")
+                .map((v) => v.trim())
+                .filter(Boolean),
+            },
+          }
+        : {}),
       database: { generateId: () => crypto.randomUUID(), joins: false },
     },
   });

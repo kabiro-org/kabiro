@@ -711,6 +711,36 @@ export function createChatCommands(deps: {
     presentation.threadChange()?.id === changeID && c.conversationScopeKey() === key;
   const publishIfSelected = (changeID: string, view: AgentView) =>
     presentation.threadChange()?.id === changeID && agentState.publishAgentView(changeID, view);
+  async function runOptimisticAgentControl(
+    changeID: string,
+    keyPrefix: string,
+    optimistic: (prev: AgentView) => AgentView | undefined,
+    exec: (id: string, prev: AgentView) => Promise<AgentView>,
+  ) {
+    const projectID = c.selectedProjectID();
+    const change = c.changes().find((ch) => ch.id === changeID && ch.projectId === projectID);
+    if (!change) return false;
+    const prev = agentState.agent(change.id);
+    let ok = false;
+    await c.mutate(
+      async () => {
+        const next = optimistic(prev);
+        if (next) agentState.publishAgentView(change.id, next);
+        try {
+          agentState.publishAgentView(change.id, await exec(change.id, prev));
+          ok = true;
+        } catch (cause) {
+          agentState.publishAgentView(change.id, prev);
+          throw cause;
+        }
+      },
+      () =>
+        c.selectedProjectID() === projectID &&
+        (c.selectedTicketID() === changeID || c.assistantTicketID() === changeID),
+      `${keyPrefix}:${projectID}:${changeID}`,
+    );
+    return ok;
+  }
 
   return {
     conversation: {
@@ -827,151 +857,71 @@ export function createChatCommands(deps: {
           );
       },
       async takeOverAgent(changeID: string) {
-        const projectID = c.selectedProjectID();
-        const change = c.changes().find((ch) => ch.id === changeID && ch.projectId === projectID);
-        if (!change) return false;
-        const prev = agentState.agent(change.id);
-        let ok = false;
-        await c.mutate(
-          async () => {
-            agentState.publishAgentView(change.id, {
-              ...prev,
-              state: prev.commitSHA ? "committed" : "waiting",
-              canRewind: prev.messages.some((m) => m.role === "user"),
-              humanControl: {
-                userId: c.userID,
-                userName: "You",
-                takenOverAt: new Date().toISOString(),
-              },
-            });
-            try {
-              agentState.publishAgentView(change.id, await rpc.takeOverCoding(change.id));
-              ok = true;
-            } catch (cause) {
-              agentState.publishAgentView(change.id, prev);
-              throw cause;
-            }
-          },
-          () =>
-            c.selectedProjectID() === projectID &&
-            (c.selectedTicketID() === changeID || c.assistantTicketID() === changeID),
-          `takeover-agent:${projectID}:${changeID}`,
+        return runOptimisticAgentControl(
+          changeID,
+          "takeover-agent",
+          (prev) => ({
+            ...prev,
+            state: prev.commitSHA ? "committed" : "waiting",
+            canRewind: prev.messages.some((m) => m.role === "user"),
+            humanControl: {
+              userId: c.userID,
+              userName: "You",
+              takenOverAt: new Date().toISOString(),
+            },
+          }),
+          (id) => rpc.takeOverCoding(id),
         );
-        return ok;
       },
       async handBackAgent(changeID: string, input?: { text?: string; commitMessage?: string }) {
-        const projectID = c.selectedProjectID();
-        const change = c.changes().find((ch) => ch.id === changeID && ch.projectId === projectID);
-        if (!change) return false;
-        const prev = agentState.agent(change.id);
-        let ok = false;
-        await c.mutate(
-          async () => {
-            agentState.publishAgentView(change.id, {
-              ...prev,
-              state: "working",
-              canRewind: false,
-              humanControl: undefined,
-            });
-            try {
-              agentState.publishAgentView(
-                change.id,
-                await rpc.handBackCoding({
-                  id: change.id,
-                  input: {
-                    commandId: crypto.randomUUID(),
-                    ...(input?.text?.trim() ? { text: input.text.trim() } : {}),
-                    ...(input?.commitMessage?.trim()
-                      ? { commitMessage: input.commitMessage.trim() }
-                      : {}),
-                  },
-                }),
-              );
-              ok = true;
-            } catch (cause) {
-              agentState.publishAgentView(change.id, prev);
-              throw cause;
-            }
-          },
-          () =>
-            c.selectedProjectID() === projectID &&
-            (c.selectedTicketID() === changeID || c.assistantTicketID() === changeID),
-          `handback-agent:${projectID}:${changeID}`,
+        return runOptimisticAgentControl(
+          changeID,
+          "handback-agent",
+          (prev) => ({ ...prev, state: "working", canRewind: false, humanControl: undefined }),
+          (id) =>
+            rpc.handBackCoding({
+              id,
+              input: {
+                commandId: crypto.randomUUID(),
+                ...(input?.text?.trim() ? { text: input.text.trim() } : {}),
+                ...(input?.commitMessage?.trim()
+                  ? { commitMessage: input.commitMessage.trim() }
+                  : {}),
+              },
+            }),
         );
-        return ok;
       },
       async rewindAgent(changeID: string, messageId?: string) {
-        const projectID = c.selectedProjectID();
-        const change = c.changes().find((ch) => ch.id === changeID && ch.projectId === projectID);
-        if (!change) return false;
-        const prev = agentState.agent(change.id);
-        let ok = false;
-        await c.mutate(
-          async () => {
+        return runOptimisticAgentControl(
+          changeID,
+          "rewind-agent",
+          (prev) => {
             const cut = messageId ? prev.messages.findIndex((m) => m.id === messageId) : -1;
-            if (cut >= 0)
-              agentState.publishAgentView(change.id, {
-                ...prev,
-                messages: prev.messages.slice(0, cut),
-                admittedMessages: undefined,
-              });
-            try {
-              agentState.publishAgentView(
-                change.id,
-                await rpc.rewindCoding({
-                  id: change.id,
-                  input: messageId ? { messageId } : {},
-                }),
-              );
-              ok = true;
-            } catch (cause) {
-              agentState.publishAgentView(change.id, prev);
-              throw cause;
-            }
+            return cut >= 0
+              ? { ...prev, messages: prev.messages.slice(0, cut), admittedMessages: undefined }
+              : undefined;
           },
-          () =>
-            c.selectedProjectID() === projectID &&
-            (c.selectedTicketID() === changeID || c.assistantTicketID() === changeID),
-          `rewind-agent:${projectID}:${changeID}`,
+          (id) => rpc.rewindCoding({ id, input: messageId ? { messageId } : {} }),
         );
-        return ok;
       },
       async submitTicketWorkspace(changeID: string, message?: string) {
-        const projectID = c.selectedProjectID();
-        const change = c.changes().find((ch) => ch.id === changeID && ch.projectId === projectID);
-        if (!change) return false;
-        const prev = agentState.agent(change.id);
-        let ok = false;
-        await c.mutate(
-          async () => {
-            agentState.publishAgentView(change.id, {
+        return runOptimisticAgentControl(
+          changeID,
+          "submit-ticket-ws",
+          (prev) => ({ ...prev, state: "committed", humanControl: undefined }),
+          async (id, prev) => {
+            const res = await rpc.submitTicketWorkspace({
+              id,
+              input: message?.trim() ? { message: message.trim() } : {},
+            });
+            return {
               ...prev,
               state: "committed",
+              commitSHA: res.commitSHA,
               humanControl: undefined,
-            });
-            try {
-              const res = await rpc.submitTicketWorkspace({
-                id: change.id,
-                input: message?.trim() ? { message: message.trim() } : {},
-              });
-              agentState.publishAgentView(change.id, {
-                ...prev,
-                state: "committed",
-                commitSHA: res.commitSHA,
-                humanControl: undefined,
-              });
-              ok = true;
-            } catch (cause) {
-              agentState.publishAgentView(change.id, prev);
-              throw cause;
-            }
+            };
           },
-          () =>
-            c.selectedProjectID() === projectID &&
-            (c.selectedTicketID() === changeID || c.assistantTicketID() === changeID),
-          `submit-ticket-ws:${projectID}:${changeID}`,
         );
-        return ok;
       },
       async sendBuildText(
         target: ConversationCommandTarget,

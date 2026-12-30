@@ -452,10 +452,6 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
       await native.session.revert.commit({ sessionID }, t(10_000));
       invalidate(attemptID, sessionID);
     },
-    async unrevert(attemptID: string, sessionID: string) {
-      await client(attemptID).session.revert.clear({ sessionID }, t());
-      invalidate(attemptID, sessionID);
-    },
     prompt: (
       attemptID: string,
       input: Parameters<OpenCodeClient["session"]["prompt"]>[0],
@@ -641,7 +637,7 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
           timer = setTimeout(() => {
             timer = undefined;
             if (!signal.aborted) options.onNotify();
-          }, 200);
+          }, 500);
       });
       const native = client(attemptID);
       const observe = async () => {

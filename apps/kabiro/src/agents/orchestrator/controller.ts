@@ -17,8 +17,8 @@ import {
   projectAuthorityIn,
   projectDevelopmentAuthorityIn,
 } from "../../platform/access/authority";
-import { admitTokenUsageIn } from "../../platform/usage/api";
 import { reportFailure } from "../../platform/server/failure-log";
+import { admitTokenUsageIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import {
@@ -259,7 +259,6 @@ export function createProjectAgentController(
 
     const replay = await findReplayIn(tx, current.id, request.commandId);
     if (replay) return replay;
-    await admitTokenUsageIn(tx, request.projectId);
 
     const command: ProjectTurnCommand = { ...request, conversationId: current.id };
     const answer =
@@ -421,6 +420,25 @@ export function createProjectAgentController(
     if (busy)
       throw new CommandError("conflict", "Another turn is already active for this conversation");
 
+    checkOpen();
+    await projectAuthorityIn(database.db, request.createdBy, request.projectId);
+    const existingConv = request.createNew
+      ? undefined
+      : await findConversation(
+          database,
+          request.projectId,
+          request.ticketId ?? undefined,
+          request.createdBy,
+          request.conversationId,
+        );
+    const preflightReplay = existingConv
+      ? await findReplayIn(database.db, existingConv.id, request.commandId)
+      : undefined;
+    if (preflightReplay) {
+      observer?.admitted(preflightReplay.turnId);
+      return view(await readConversation(database.db, preflightReplay.conversationId), userID);
+    }
+    await admitTokenUsageIn(database.db, request.projectId);
     checkOpen();
     const admitted = await database.db.transaction((tx) => {
       checkOpen();

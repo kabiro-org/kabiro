@@ -1,5 +1,6 @@
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
+import { notifyTicketInboxSubscribersIn } from "#db/inbox";
 import {
   changeInvalidationEvents,
   notifyInvalidation,
@@ -114,6 +115,7 @@ export function createTicketTrashController(
               })
             : []),
         ]);
+        await notifyTicketInboxSubscribersIn(tx, ticketID);
       });
       void reconcile(ticketID);
     },
@@ -149,6 +151,7 @@ export function createTicketTrashController(
           .returning({ id: ticket.id });
         if (!restored) return;
         await notifyTicketIn(tx, saved.projectID, ticketID);
+        await notifyTicketInboxSubscribersIn(tx, ticketID);
       });
     },
     async recover() {

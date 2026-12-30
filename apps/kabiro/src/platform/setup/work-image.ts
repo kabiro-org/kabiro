@@ -1,4 +1,4 @@
-import { releasePackageOwner } from "#domain/project";
+import { workImagePackageOwner } from "#domain/project";
 import { parseSystemContract, type SystemContract } from "#domain/system-contract";
 import { type ComputeSize, computeTierResources } from "#domain/usage";
 
@@ -51,7 +51,7 @@ export function buildWorkImageDestination(
   const shortSha = commitSha.trim().slice(0, 12).toLowerCase();
   if (!/^[a-f0-9]{7,12}$/.test(shortSha))
     throw new Error("Commit SHA is required to tag a work image.");
-  const owner = releasePackageOwner(projectID);
+  const owner = workImagePackageOwner(projectID);
   const registryHost = url.host;
   const registryRoot = url.origin;
   const tag = `work-${shortSha}`;
@@ -106,6 +106,7 @@ export function renderKanikoBuildActorTemplate(input: {
     'wget -q --header="Authorization: Basic $KABIRO_ARCHIVE_BASIC" -O /tmp/context.tar.gz "$KABIRO_ARCHIVE_URL"',
     "tar -xzf /tmp/context.tar.gz --strip-components=1 -C /tmp/ctx",
     "rm -f /tmp/context.tar.gz",
+    "unset KABIRO_KANIKO_DOCKER_CONFIG KABIRO_ARCHIVE_BASIC KABIRO_ARCHIVE_URL KABIRO_CA_PEM",
     `exec /kaniko/executor --context=dir:///tmp/ctx --dockerfile="/tmp/ctx/${dockerfilePath}" --destination="${input.destination.taggedRef}" --digest-file=/tmp/kaniko-digest --cache=true --cache-dir=/tmp/kaniko-cache --snapshot-mode=redo --use-new-run --cleanup`,
   ].join("\n");
 

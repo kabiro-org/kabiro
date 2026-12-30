@@ -1,4 +1,4 @@
-import { eq, sql as expression, lt } from "drizzle-orm";
+import { eq, sql as expression, inArray, lt } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { modelConnection, usageOperation } from "#db/schema";
@@ -90,11 +90,21 @@ async function upsertUsage(
 
 export async function pruneUsageOperations({ db }: Database, now = new Date()): Promise<boolean> {
   const cutoff = expression`${now.toISOString()}::timestamptz - interval '13 months'`;
-  const deleted = await db
-    .delete(usageOperation)
-    .where(lt(usageOperation.createdAt, cutoff))
-    .returning({ id: usageOperation.id });
-  return deleted.length > 0;
+  let prunedAny = false;
+  for (;;) {
+    const batch = db
+      .select({ id: usageOperation.id })
+      .from(usageOperation)
+      .where(lt(usageOperation.createdAt, cutoff))
+      .limit(5000);
+    const deleted = await db
+      .delete(usageOperation)
+      .where(inArray(usageOperation.id, batch))
+      .returning({ id: usageOperation.id });
+    if (deleted.length > 0) prunedAny = true;
+    if (deleted.length < 5000) break;
+  }
+  return prunedAny;
 }
 
 function rawModelCounters(cur: Record<string, unknown>, provider: string): UsageCounters {

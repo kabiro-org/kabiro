@@ -149,6 +149,17 @@ const SCOPED_APP_PATH =
   /^\/runtime\/([0-9a-f-]{36})\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/;
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$/;
 const PROTECTED_COOKIE = /^(?:__Host-|__Secure-)?(?:kabiro[._-]|better-auth[._-])/i;
+function isProtectedCookieName(name: string): boolean {
+  if (/^(?:__Host-|__Secure-)/i.test(name) || PROTECTED_COOKIE.test(name)) return true;
+  const customPrefix = process.env["KABIRO_AUTH_COOKIE_PREFIX"]?.trim().toLowerCase();
+  if (!customPrefix) return false;
+  const lower = name.toLowerCase();
+  return (
+    lower.startsWith(`${customPrefix}.`) ||
+    lower.startsWith(`${customPrefix}_`) ||
+    lower.startsWith(`${customPrefix}-`)
+  );
+}
 const WS_PROTO = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$/;
 const BAD_HEADER_VALUE = /[\r\n\0]/;
 const VALID_CHANNEL = /^(?:source|agent|terminal|language|ssh|app(?:-[a-z][a-z0-9-]{0,26})?)$/;
@@ -283,12 +294,7 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
     const idx = pair?.indexOf("=") ?? -1;
     if (!pair || idx <= 0) continue;
     const name = pair.slice(0, idx);
-    if (
-      !COOKIE_NAME.test(name) ||
-      /^(?:__Host-|__Secure-)/i.test(name) ||
-      PROTECTED_COOKIE.test(name)
-    )
-      continue;
+    if (!COOKIE_NAME.test(name) || isProtectedCookieName(name)) continue;
     const safe = attrs.filter(
       (v) => !/^(?:domain|path|samesite|secure|partitioned)(?:\s*=|$)/i.test(v),
     );

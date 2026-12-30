@@ -31,8 +31,8 @@ export const reviewMedia = kabiroSchema.table(
       .notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
-    index("review_media_ticket_commit_idx").on(t.ticketId, t.commitSha, t.createdAt),
     index("review_media_created_at_idx").on(t.createdAt),
+    index("review_media_workspace_idx").on(t.workspaceId).where(sql`${t.workspaceId} IS NOT NULL`),
     index("review_media_evidence_idx")
       .on(t.ticketId, t.commitSha, t.createdAt, t.id)
       .where(sql`${t.reviewId} IS NOT NULL`),

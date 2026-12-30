@@ -163,24 +163,56 @@ export function librarySkillAssignments(
 export const mcpAuthTypeInput = z.enum(["none", "bearer", "header"]);
 export const mcpProviderInput = z.enum(["sentry", "datadog", "custom"]);
 
+function parseIPv6Hextets(raw: string): number[] | null {
+  const parts = raw.split("::");
+  if (parts.length > 2) return null;
+  const parseHalf = (s: string) => {
+    if (!s) return [];
+    const segs = s.split(":");
+    const out: number[] = [];
+    for (const seg of segs) {
+      if (!/^[0-9a-f]{1,4}$/.test(seg)) return null;
+      out.push(Number.parseInt(seg, 16));
+    }
+    return out;
+  };
+  const left = parseHalf(parts[0] ?? "");
+  const right = parts.length === 2 ? parseHalf(parts[1] ?? "") : [];
+  if (!left || !right) return null;
+  if (parts.length === 1) return left.length === 8 ? left : null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function isPublicIPv6(host: string): boolean {
+  if (host.startsWith("::ffff:")) {
+    const mapped = host.slice(7);
+    if (mapped.includes(".")) return isPublicMCPHost(mapped);
+    const parts = mapped.split(":");
+    if (parts.length !== 2 || parts.some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return false;
+    const high = Number.parseInt(parts[0] as string, 16);
+    const low = Number.parseInt(parts[1] as string, 16);
+    return isPublicMCPHost(`${high >>> 8}.${high & 255}.${low >>> 8}.${low & 255}`);
+  }
+  const h = parseIPv6Hextets(host);
+  if (!h) return false;
+  const [h0 = 0, h1 = 0, h2 = 0] = h;
+  if ((h0 & 0xe000) !== 0x2000 || h0 === 0x2002) return false;
+  if (h0 === 0x2001) {
+    if (h1 === 0x0000 || h1 === 0x0db8 || (h1 >= 0x0010 && h1 <= 0x002f)) return false;
+    if (h1 === 0x0002 && h2 === 0x0000) return false;
+  }
+  return true;
+}
+
 /** URL parsing canonicalizes numeric IPv4 spellings before the host check. */
 export function isPublicMCPHost(raw: string): boolean {
   const host = raw
     .toLowerCase()
     .replace(/^\[|\]$/g, "")
     .replace(/\.$/, "");
-  if (host.includes(":")) {
-    if (host.startsWith("::ffff:")) {
-      const mapped = host.slice(7);
-      if (mapped.includes(".")) return isPublicMCPHost(mapped);
-      const parts = mapped.split(":");
-      if (parts.length !== 2 || parts.some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return false;
-      const high = Number.parseInt(parts[0] as string, 16);
-      const low = Number.parseInt(parts[1] as string, 16);
-      return isPublicMCPHost(`${high >>> 8}.${high & 255}.${low >>> 8}.${low & 255}`);
-    }
-    return /^[23][0-9a-f]{3}:/.test(host) && !/^2001:(db8|0):/.test(host);
-  }
+  if (host.includes(":")) return isPublicIPv6(host);
   if (!host.includes(".") || /(?:^|\.)(localhost|local|internal|svc|cluster\.local)$/.test(host))
     return false;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {

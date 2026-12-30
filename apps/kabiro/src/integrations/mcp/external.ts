@@ -436,6 +436,11 @@ export function createExternalKabiroMCP(
       return { ticket: { ...created, ticketID: created.id, projectID: created.projectId } };
     }
     if (i.action === "saveRequirements") return saveTicketRequirements(i, c.userID);
+    if (runtimeActor)
+      throw new CommandError(
+        "forbidden",
+        "Workspace runtimes cannot start Ticket implementation over MCP.",
+      );
     return ticketsSvc().implement(c.userID, i.ticketID, {
       ...(i.codingReasoning && { codingReasoning: i.codingReasoning }),
     });
@@ -579,6 +584,11 @@ export function createExternalKabiroMCP(
   async function runDelivery(input: z.output<typeof schemas.delivery>, call: CallContext) {
     if (input.action === "submit") {
       call.requireWorkScope();
+      if (runtimeActor)
+        throw new CommandError(
+          "forbidden",
+          "Workspace runtimes cannot invoke Delivery submission over MCP.",
+        );
       return svc(services.workspaceSubmission, "Workspace submission").submit(call.userID, {
         workspaceID: input.workspaceID,
         requestID: input.requestID ?? crypto.randomUUID(),
@@ -686,6 +696,11 @@ export function createExternalKabiroMCP(
           const releases = svc(services.releases, "Releases");
           if (input.action === "list") return releases.view(call.userID, input.projectID);
           call.requireWorkScope();
+          if (runtimeActor)
+            throw new CommandError(
+              "forbidden",
+              "Workspace runtimes cannot publish immutable Releases over MCP.",
+            );
           return releases.publish(call.userID, input.projectID, input.release);
         },
       );

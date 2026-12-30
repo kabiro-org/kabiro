@@ -90,7 +90,11 @@ export async function personalGitRepository(
   if (!record) return null;
   if (active.kind === "personal")
     await workspaceAuthorityIn(database.db, active.workspaceID, active.userID);
-  return { repository: active.repository, allowPush: active.allowPush };
+  return {
+    repository: active.repository,
+    allowPush: active.allowPush,
+    ...(active.pushPolicy ? { pushPolicy: active.pushPolicy } : {}),
+  };
 }
 
 export function createPersonalGit(
@@ -277,6 +281,15 @@ export function createPersonalGit(
             userID,
             repository: saved.repositoryURL,
             allowPush: action === "push",
+            ...(action === "push"
+              ? {
+                  pushPolicy: {
+                    kind: "personal",
+                    defaultBranch: saved.branch,
+                    allowDefaultBranch: input.allowDefaultBranch,
+                  },
+                }
+              : {}),
           });
         }
         try {

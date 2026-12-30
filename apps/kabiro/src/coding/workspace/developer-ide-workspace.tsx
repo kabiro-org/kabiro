@@ -37,9 +37,9 @@ import {
   isCompanionRepoPath,
   isDeletedGitStatus,
   normalizePath,
-  selectLandingTarget,
   type SourceChange,
   type SourceEntry,
+  selectLandingTarget,
   type WorkspaceRuntimeContext,
 } from "../ide/ide-client";
 import { IDEConsoleDrawer } from "../ide/ide-console";
@@ -316,9 +316,17 @@ function WorkspaceIDESession(
   const allFiles = () => filesRead.data()?.files ?? [];
   const gitRead = createAsyncRead({
     scope: () => (isReady() ? c.workspaceID : undefined),
-    fetch: (_scope, signal) => c.gitStatus(signal),
+    fetch: (_scope, signal) =>
+      c.gitStatus(signal, { skipEnrich: untrack(() => props.sidebarTab() !== "git") }),
     fallbackError: "Could not refresh Git status.",
   });
+  createChangeEffect(
+    () => props.sidebarTab() === "git",
+    (isGit) => {
+      if (isGit && isReady()) void gitRead.reload();
+    },
+    { defer: true },
+  );
   const gitStatus = gitRead.data;
   const directoryReads = new Map<string, Promise<SourceEntry[]>>();
   const loadDirectory = (rawPath: string) => {
@@ -844,7 +852,35 @@ function WorkspaceIDESession(
       s.refreshToken += 1;
     });
   };
-  const pendingTreeTargets = new Set<{ path: string; isDir: boolean }>();
+  const pendingTreeTargets = new Map<
+    string,
+    { path: string; kind: "added" | "deleted"; isDir: boolean }
+  >();
+  const applyTreeDeltaBatch = (
+    batch: ReadonlyArray<{ path: string; kind: "added" | "deleted"; isDir: boolean }>,
+  ) => {
+    if (batch.length > 24) {
+      refreshFilesAndGit();
+      return;
+    }
+    let needsFullReload = false;
+    for (const item of batch) {
+      invalidateDirectory(item.path, item.isDir && item.kind === "deleted");
+      if (item.isDir) needsFullReload = true;
+    }
+    const currentFiles = filesRead.data();
+    if (needsFullReload || !currentFiles) {
+      void filesRead.reload();
+    } else {
+      const next = new Set(currentFiles.files);
+      for (const item of batch) {
+        if (item.kind === "added") next.add(item.path);
+        else next.delete(item.path);
+      }
+      filesRead.mutate({ ...currentFiles, files: [...next].sort() });
+    }
+    scheduleGitRefresh();
+  };
   const onFileEvent = (ev: SourceChange) => {
     if (ev.kind === "resync") {
       pendingTreeTargets.clear();
@@ -852,17 +888,15 @@ function WorkspaceIDESession(
         refreshFilesAndGit();
       });
     } else if (ev.kind === "added" || ev.kind === "deleted") {
-      pendingTreeTargets.add({ path: ev.path, isDir: Boolean(ev.isDir) && ev.kind === "deleted" });
+      pendingTreeTargets.set(ev.path, {
+        path: ev.path,
+        kind: ev.kind,
+        isDir: Boolean(ev.isDir),
+      });
       debounce("sse-tree", 250, () => {
-        const batch = [...pendingTreeTargets];
+        const batch = [...pendingTreeTargets.values()];
         pendingTreeTargets.clear();
-        if (batch.length > 24) {
-          refreshFilesAndGit();
-          return;
-        }
-        for (const item of batch) invalidateDirectory(item.path, item.isDir);
-        void filesRead.reload();
-        scheduleGitRefresh();
+        applyTreeDeltaBatch(batch);
       });
     } else scheduleGitRefresh();
     syncTabForFileEvent(ev);
@@ -1921,6 +1955,11 @@ function WorkspaceIDESession(
                           }),
                         );
                     }}
+                    onStep={(delta) =>
+                      patchState({
+                        splitRatio: Math.min(75, Math.max(25, state.splitRatio + delta * 5)),
+                      })
+                    }
                     onDblClick={() => patchState({ splitRatio: 50 })}
                   />
                   <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">

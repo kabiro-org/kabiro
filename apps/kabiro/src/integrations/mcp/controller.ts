@@ -158,6 +158,30 @@ async function publicEndpoint(endpoint: string) {
   return { url, address: addresses[0] as { address: string; family: number } };
 }
 const validateMCPEndpoint = async (endpoint: string) => (await publicEndpoint(endpoint)).url;
+const MAX_MCP_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+function limitReadableStream(
+  source: ReadableStream<Uint8Array<ArrayBuffer>>,
+  maxBytes: number,
+  onExceeded: () => void,
+): ReadableStream<Uint8Array<ArrayBuffer>> {
+  let seen = 0;
+  return source.pipeThrough(
+    new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+      transform(chunk, controller) {
+        seen += chunk.byteLength;
+        if (seen > maxBytes) {
+          onExceeded();
+          controller.error(
+            new CommandError("unavailable", "MCP endpoint response exceeded the 8 MiB size limit."),
+          );
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+}
 
 /** Every transport request is checked; redirects cannot carry credentials elsewhere. */
 export const mcpFetch = async (request: string | URL | Request, init?: RequestInit) => {
@@ -195,11 +219,23 @@ export const mcpFetch = async (request: string | URL | Request, init?: RequestIn
             headers.set(key, Array.isArray(value) ? value.join(", ") : value);
         }
         const empty = incoming.method === "HEAD" || status === 204 || status === 304;
+        const contentLength = Number(headers.get("content-length"));
+        if (Number.isFinite(contentLength) && contentLength > MAX_MCP_RESPONSE_BYTES) {
+          res.destroy();
+          reject(
+            new CommandError("unavailable", "MCP endpoint response exceeded the 8 MiB size limit."),
+          );
+          return;
+        }
         resolve(
           new Response(
             empty
               ? null
-              : (Readable.toWeb(res) as unknown as ReadableStream<Uint8Array<ArrayBuffer>>),
+              : limitReadableStream(
+                  Readable.toWeb(res) as unknown as ReadableStream<Uint8Array<ArrayBuffer>>,
+                  MAX_MCP_RESPONSE_BYTES,
+                  () => res.destroy(),
+                ),
             {
               status,
               headers,

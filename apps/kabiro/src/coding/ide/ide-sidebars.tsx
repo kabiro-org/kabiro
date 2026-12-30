@@ -70,6 +70,7 @@ export function IDESearchSidebar() {
   createChangeEffect(
     () => ide.state.searchFocusNonce,
     (nonce, prev) => {
+      if (nonce <= 0) return;
       if (prev !== undefined && nonce !== prev && ide.state.searchSeed.trim()) {
         setQuery(ide.state.searchSeed.trim());
         void runSearch();
@@ -79,6 +80,7 @@ export function IDESearchSidebar() {
         inputEl?.select();
       });
     },
+    { defer: true },
   );
 
   const scheduleSearch = () => {
@@ -208,7 +210,6 @@ export function IDESearchSidebar() {
           <Input
             ref={(el: HTMLInputElement) => {
               inputEl = el;
-              queueMicrotask(() => el.focus());
             }}
             type="text"
             aria-label="Search workspace"

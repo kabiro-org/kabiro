@@ -1,6 +1,6 @@
 import { and, asc, eq, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import { type DbExecutor, runSerializableTransaction } from "#db/client";
-import { upsertInboxItemsIn } from "#db/inbox";
+import { notifyTicketInboxSubscribersIn, upsertInboxItemsIn } from "#db/inbox";
 import { notifyChangeById, notifyUserInboxInvalidation } from "#db/invalidation";
 import { ticket as T, verification as V, workspace } from "#db/schema";
 import { verificationRepairInstructions } from "#domain/agent-execution";
@@ -356,6 +356,7 @@ async function finishDeliveredTicket(
     }
     if (!updated) return false;
     await notifyTicketAndChange(tx, state.projectID, state.id, true);
+    await notifyTicketInboxSubscribersIn(tx, state.id);
     return true;
   });
   if (!finalized) return;

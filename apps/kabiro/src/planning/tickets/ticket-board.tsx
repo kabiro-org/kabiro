@@ -1,5 +1,15 @@
 import { Portal } from "@solidjs/web";
-import { createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  onCleanup,
+  onSettled,
+  Show,
+  Switch,
+  untrack,
+} from "solid-js";
 import {
   type BoardStage,
   boardGroups,
@@ -87,70 +97,76 @@ function initialsOf(name: string): string {
 }
 
 function StageGlyph(props: { stage: BoardStage | "done" }) {
-  if (props.stage === "ideas")
-    return (
-      <svg
-        viewBox="0 0 14 14"
-        class="size-3 flex-none text-ink-faint"
-        fill="none"
-        aria-hidden="true"
-      >
-        <circle
-          cx="7"
-          cy="7"
-          r="5"
-          stroke="currentColor"
-          stroke-width="1.35"
-          stroke-dasharray="2.4 2.2"
-        />
-      </svg>
-    );
-  if (props.stage === "requirements")
-    return (
-      <svg
-        viewBox="0 0 14 14"
-        class="size-3 flex-none text-ink-muted"
-        fill="none"
-        aria-hidden="true"
-      >
-        <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.35" />
-      </svg>
-    );
-  if (props.stage === "implementation")
-    return (
-      <svg
-        viewBox="0 0 14 14"
-        class="size-3 flex-none text-ink-muted"
-        fill="none"
-        aria-hidden="true"
-      >
-        <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.35" />
-        <path d="M7 2a5 5 0 0 1 0 10Z" fill="currentColor" />
-      </svg>
-    );
-  if (props.stage === "review")
-    return (
-      <svg
-        viewBox="0 0 14 14"
-        class="size-3 flex-none text-ink-muted"
-        fill="none"
-        aria-hidden="true"
-      >
-        <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.35" />
-        <circle cx="7" cy="7" r="2.1" fill="currentColor" />
-      </svg>
-    );
   return (
-    <svg viewBox="0 0 14 14" class="size-3 flex-none text-ink-muted" fill="none" aria-hidden="true">
-      <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.35" />
-      <path
-        d="M4.8 7.1 6.3 8.6 9.3 5.5"
-        stroke="currentColor"
-        stroke-width="1.35"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      />
-    </svg>
+    <Switch
+      fallback={
+        <svg
+          viewBox="0 0 14 14"
+          class="size-3 flex-none text-ink-muted"
+          fill="none"
+          aria-hidden="true"
+        >
+          <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.35" />
+          <path
+            d="M4.8 7.1 6.3 8.6 9.3 5.5"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+      }
+    >
+      <Match when={props.stage === "ideas"}>
+        <svg
+          viewBox="0 0 14 14"
+          class="size-3 flex-none text-ink-faint"
+          fill="none"
+          aria-hidden="true"
+        >
+          <circle
+            cx="7"
+            cy="7"
+            r="5"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-dasharray="2.4 2.2"
+          />
+        </svg>
+      </Match>
+      <Match when={props.stage === "requirements"}>
+        <svg
+          viewBox="0 0 14 14"
+          class="size-3 flex-none text-ink-muted"
+          fill="none"
+          aria-hidden="true"
+        >
+          <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.35" />
+        </svg>
+      </Match>
+      <Match when={props.stage === "implementation"}>
+        <svg
+          viewBox="0 0 14 14"
+          class="size-3 flex-none text-ink-muted"
+          fill="none"
+          aria-hidden="true"
+        >
+          <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.35" />
+          <path d="M7 2a5 5 0 0 1 0 10Z" fill="currentColor" />
+        </svg>
+      </Match>
+      <Match when={props.stage === "review"}>
+        <svg
+          viewBox="0 0 14 14"
+          class="size-3 flex-none text-ink-muted"
+          fill="none"
+          aria-hidden="true"
+        >
+          <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.35" />
+          <circle cx="7" cy="7" r="2.1" fill="currentColor" />
+        </svg>
+      </Match>
+    </Switch>
   );
 }
 
@@ -194,7 +210,7 @@ function EvidenceHoverBadge(props: {
           return (
             <Portal>
               <div
-                class="glass-chrome pointer-events-none fixed z-40 w-[248px] overflow-hidden rounded-md border border-glass-border-strong p-1 shadow-float animate-[voice-bar-in_160ms_ease-out]"
+                class="glass-chrome pointer-events-none fixed z-[var(--layer-menu)] w-[248px] overflow-hidden rounded-md border border-glass-border-strong p-1 shadow-float animate-[voice-bar-in_160ms_ease-out]"
                 style={{ left: `${pos().x}px`, top: `${pos().y}px` }}
               >
                 <img

@@ -327,6 +327,7 @@ export function MCPLibrary(p: {
     | { kind: "detail"; id: string }
     | { kind: "editor"; initial: MCPDefinition; entry?: MCPLibraryEntry };
   const [screen, setScreen] = createSignal<Screen>({ kind: "gallery" });
+  const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | undefined>();
   const [preview, setPreview] = createSignal<{ id: string; tools: string[] } | undefined>();
   const action = createSettingsAction({ fallbackError: t("mcpLibrary.failure") });
   const query = createAsyncRead<MCPLibraryView, string | null>({
@@ -560,23 +561,50 @@ export function MCPLibrary(p: {
                       >
                         {t("common.edit")}
                       </Button>
-                      <Button
-                        variant="quiet"
-                        size="sm"
-                        disabled={action.busy()}
-                        onClick={() => {
-                          if (!window.confirm(t("mcpLibrary.confirmDelete"))) return;
-                          void mutate(async () => {
-                            await rpc.deleteMCPDefinition({
-                              libraryId: entry().id,
-                              ...(p.projectId ? { projectId: p.projectId } : {}),
-                            });
-                            setScreen({ kind: "gallery" });
-                          });
-                        }}
+                      <Show
+                        when={confirmDeleteId() === entry().id}
+                        fallback={
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            disabled={action.busy()}
+                            onClick={() => setConfirmDeleteId(entry().id)}
+                          >
+                            {t("mcpLibrary.delete")}
+                          </Button>
+                        }
                       >
-                        {t("mcpLibrary.delete")}
-                      </Button>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <span class="text-xs text-ink-muted">
+                            {t("mcpLibrary.confirmDelete")}
+                          </span>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            disabled={action.busy()}
+                            onClick={() => {
+                              setConfirmDeleteId(undefined);
+                              void mutate(async () => {
+                                await rpc.deleteMCPDefinition({
+                                  libraryId: entry().id,
+                                  ...(p.projectId ? { projectId: p.projectId } : {}),
+                                });
+                                setScreen({ kind: "gallery" });
+                              });
+                            }}
+                          >
+                            {t("mcpLibrary.delete")}
+                          </Button>
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            disabled={action.busy()}
+                            onClick={() => setConfirmDeleteId(undefined)}
+                          >
+                            {t("common.cancel")}
+                          </Button>
+                        </div>
+                      </Show>
                     </div>
                   </Show>
                 </div>

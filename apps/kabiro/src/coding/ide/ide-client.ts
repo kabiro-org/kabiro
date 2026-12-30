@@ -448,7 +448,12 @@ export function createWorkspaceIDEClient(workspaceID: string) {
             } catch {}
           });
       }),
-    gitStatus: (signal?: AbortSignal) => post<WorkspaceGitStatus>("/git/status", {}, signal),
+    gitStatus: (signal?: AbortSignal, options?: { skipEnrich?: boolean }) =>
+      post<WorkspaceGitStatus>(
+        "/git/status",
+        options?.skipEnrich ? { skipEnrich: true } : {},
+        signal,
+      ),
     gitShow: (path: string, ref = "HEAD") =>
       post<{ path: string; ref: string; content: string; exists?: boolean }>("/git/show", {
         path: normalizePath(path),

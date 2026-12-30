@@ -128,7 +128,7 @@ export default defineConfig(() => ({
             },
             {
               name: "framework-vendor",
-              test: /node_modules\/(?:@tanstack\/[^/]+|solid-js|@solidjs\/[^/]+|zod)\//,
+              test: /node_modules\/(?:@tanstack\/[^/]+|solid-js|@solidjs\/[^/]+)\//,
               minSize: 0,
             },
           ],

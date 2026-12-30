@@ -17,6 +17,18 @@ export const runtimeSourceCapability = (attemptID: string) =>
 export const validRuntimeSourceCapability = (attemptID: string, candidate: string) =>
   timingSafeEqualString(candidate, runtimeSourceCapability(attemptID));
 
+export type GitPushPolicy =
+  | {
+      readonly kind: "ticket";
+      readonly allowedBranch: string;
+      readonly expectedCommitSha?: string | undefined;
+    }
+  | {
+      readonly kind: "personal";
+      readonly defaultBranch?: string | undefined;
+      readonly allowDefaultBranch?: boolean | undefined;
+    };
+
 export type ScopedGitGrant =
   | {
       kind: "personal";
@@ -25,6 +37,7 @@ export type ScopedGitGrant =
       userID: string;
       repository: string;
       allowPush: boolean;
+      pushPolicy?: GitPushPolicy | undefined;
     }
   | {
       kind: "ticket";
@@ -32,6 +45,7 @@ export type ScopedGitGrant =
       attemptID: string;
       repository: string;
       allowPush: boolean;
+      pushPolicy?: GitPushPolicy | undefined;
     };
 
 const activeGitGrants = new Map<string, ScopedGitGrant>();
@@ -95,19 +109,159 @@ const matchesGitService = (
   (suffix === "/info/refs" && method === "GET" && search === `?service=${service}`) ||
   (suffix === `/${service}` && method === "POST" && search === "");
 
+const MAX_RECEIVE_PACK_HEADER_BYTES = 64 * 1024;
+const ZERO_OID_RE = /^0+$/;
+const PROTECTED_TICKET_BRANCH_PREFIX = "refs/heads/kabiro/change-";
+
+function parseGitReceivePackCommands(
+  bytes: Uint8Array,
+):
+  | { complete: true; commands: Array<{ oldOid: string; newOid: string; refname: string }> }
+  | { complete: false }
+  | null {
+  const commands: Array<{ oldOid: string; newOid: string; refname: string }> = [];
+  const decoder = new TextDecoder();
+  let offset = 0;
+  while (offset + 4 <= bytes.byteLength) {
+    const lenHex = decoder.decode(bytes.subarray(offset, offset + 4));
+    if (!/^[0-9a-f]{4}$/.test(lenHex)) return null;
+    const pktLen = Number.parseInt(lenHex, 16);
+    if (pktLen === 0) return { complete: true, commands };
+    if (pktLen < 5 || pktLen > 65520) return null;
+    if (offset + pktLen > bytes.byteLength) return { complete: false };
+    let line = decoder.decode(bytes.subarray(offset + 4, offset + pktLen));
+    const nul = line.indexOf("\0");
+    if (nul >= 0) line = line.slice(0, nul);
+    line = line.replace(/\r?\n$/, "");
+    const parts = line.split(" ");
+    if (parts.length !== 3) return null;
+    const [oldOid, newOid, refname] = parts as [string, string, string];
+    if (!COMMIT_SHA_RE.test(oldOid) || !COMMIT_SHA_RE.test(newOid) || !refname) return null;
+    commands.push({ oldOid, newOid, refname });
+    offset += pktLen;
+  }
+  return { complete: false };
+}
+
+function isAllowedGitReceivePackCommands(
+  commands: ReadonlyArray<{ oldOid: string; newOid: string; refname: string }>,
+  policy: GitPushPolicy,
+): boolean {
+  if (commands.length === 0) return false;
+  for (const cmd of commands) {
+    if (ZERO_OID_RE.test(cmd.newOid)) return false;
+  }
+  if (policy.kind === "ticket") {
+    if (commands.length !== 1) return false;
+    const [cmd] = commands as [{ oldOid: string; newOid: string; refname: string }];
+    if (cmd.refname !== `refs/heads/${policy.allowedBranch}`) return false;
+    if (policy.expectedCommitSha && cmd.newOid !== policy.expectedCommitSha) return false;
+    return true;
+  }
+  for (const cmd of commands) {
+    if (!cmd.refname.startsWith("refs/heads/")) return false;
+    if (cmd.refname.startsWith(PROTECTED_TICKET_BRANCH_PREFIX)) return false;
+    if (
+      !policy.allowDefaultBranch &&
+      policy.defaultBranch &&
+      cmd.refname === `refs/heads/${policy.defaultBranch}`
+    )
+      return false;
+  }
+  return true;
+}
+
+async function inspectReceivePackBody(
+  body: ReadableStream<Uint8Array<ArrayBuffer>>,
+  contentEncoding: string | null,
+  policy: GitPushPolicy,
+): Promise<{ allowed: true; body: ReadableStream<Uint8Array<ArrayBuffer>> } | { allowed: false }> {
+  const encoding = contentEncoding?.trim().toLowerCase() ?? "";
+  if (encoding && encoding !== "gzip" && encoding !== "identity") {
+    await body.cancel().catch(() => {});
+    return { allowed: false };
+  }
+  const [inspectBranch, forwardBranch] = body.tee();
+  const decoded =
+    encoding === "gzip"
+      ? inspectBranch.pipeThrough(
+          new DecompressionStream("gzip") as unknown as TransformStream<
+            Uint8Array<ArrayBuffer>,
+            Uint8Array<ArrayBuffer>
+          >,
+        )
+      : inspectBranch;
+  const reader = decoded.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total <= MAX_RECEIVE_PACK_HEADER_BYTES) {
+      const { value, done } = await reader.read();
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        total += value.byteLength;
+        const merged = new Uint8Array(total);
+        let pos = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, pos);
+          pos += chunk.byteLength;
+        }
+        const parsed = parseGitReceivePackCommands(merged);
+        if (parsed === null) break;
+        if (parsed.complete) {
+          await reader.cancel().catch(() => {});
+          if (!isAllowedGitReceivePackCommands(parsed.commands, policy)) {
+            await forwardBranch.cancel().catch(() => {});
+            return { allowed: false };
+          }
+          return { allowed: true, body: forwardBranch };
+        }
+      }
+      if (done) break;
+    }
+  } catch {
+    // Malformed gzip or stream error — deny push.
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  await forwardBranch.cancel().catch(() => {});
+  return { allowed: false };
+}
+
 export async function serveRuntimeRepository(
   request: Request,
   repositoryURL: string,
   prefix: string,
-  options?: { allowPush?: boolean; forgeConfig?: RuntimeForgeConfig },
+  options?: {
+    allowPush?: boolean;
+    pushPolicy?: GitPushPolicy | undefined;
+    forgeConfig?: RuntimeForgeConfig;
+  },
 ) {
   const requestURL = new URL(request.url);
   const suffix = requestURL.pathname.slice(prefix.length);
+  const isReceivePackPost =
+    Boolean(options?.allowPush) &&
+    request.method === "POST" &&
+    suffix === "/git-receive-pack" &&
+    requestURL.search === "";
   const allowed =
     matchesGitService(request.method, suffix, requestURL.search, "git-upload-pack") ||
     (Boolean(options?.allowPush) &&
       matchesGitService(request.method, suffix, requestURL.search, "git-receive-pack"));
   if (!allowed) return new Response(null, { status: 403 });
+
+  let forwardBody: ReadableStream<Uint8Array<ArrayBuffer>> | null = request.body;
+  if (isReceivePackPost && options?.pushPolicy) {
+    if (!request.body) return new Response(null, { status: 403 });
+    const inspected = await inspectReceivePackBody(
+      request.body,
+      request.headers.get("content-encoding"),
+      options.pushPolicy,
+    );
+    if (!inspected.allowed) return new Response(null, { status: 403 });
+    forwardBody = inspected.body;
+  }
 
   const cfg = configuredRepository(repositoryURL, options?.forgeConfig);
   const target = new URL(
@@ -125,7 +279,7 @@ export async function serveRuntimeRepository(
   const response = await fetch(target, {
     method: request.method,
     headers,
-    ...(request.method === "POST" ? { body: request.body } : {}),
+    ...(request.method === "POST" ? { body: forwardBody } : {}),
     redirect: "manual",
     signal: AbortSignal.any([request.signal, AbortSignal.timeout(60_000)]),
   });
@@ -186,6 +340,11 @@ export async function pushLocalChangeCommits(
     attemptID: input.attemptID,
     repository: input.repositoryURL,
     allowPush: true,
+    pushPolicy: {
+      kind: "ticket",
+      allowedBranch: input.branch,
+      expectedCommitSha: input.commitSha,
+    },
   });
   try {
     const pushed = await transport(input.attemptID, {
@@ -254,7 +413,7 @@ export async function prepareAndPushChangeCommit(
     workspaceID: input.attemptID,
     attemptID: input.attemptID,
     repository: input.repositoryURL,
-    allowPush: true,
+    allowPush: false,
   });
   try {
     const prepared = await transport(input.attemptID, {
@@ -268,6 +427,18 @@ export async function prepareAndPushChangeCommit(
     const commitSHA = prepared.commitSHA;
     if (input.beforePush && (await input.beforePush(commitSHA)) === "already-pushed")
       return commitSHA;
+    registerRuntimeGitGrant(grantID, {
+      kind: "ticket",
+      workspaceID: input.attemptID,
+      attemptID: input.attemptID,
+      repository: input.repositoryURL,
+      allowPush: true,
+      pushPolicy: {
+        kind: "ticket",
+        allowedBranch: input.branch,
+        expectedCommitSha: commitSHA,
+      },
+    });
     const pushed = await transport(input.attemptID, {
       ...common,
       ...remote,

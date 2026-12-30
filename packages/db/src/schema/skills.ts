@@ -16,7 +16,6 @@ export const libraryItem = kabiroSchema.table(
     currentContent: jsonb("current_content").$type<Record<string, unknown>>(),
   },
   (t) => [
-    index("library_item_scope_idx").on(t.scope),
     index("library_item_kind_scope_idx").on(t.kind, t.scope),
     index("library_item_project_idx").on(t.projectId),
     index("library_item_owner_idx").on(t.ownerId),

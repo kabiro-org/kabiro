@@ -317,7 +317,10 @@ export function EmptyIDEState(props: {
         <div class="flex flex-wrap items-center justify-center gap-2">
           <Show
             when={
-              props.onConfigureRuntime && /actor-template\.json|workspace start/i.test(props.error)
+              props.onConfigureRuntime &&
+              /system\.json|actor-template\.json|workspace start|workspace could not start/i.test(
+                props.error,
+              )
             }
           >
             <Button variant="primary" size="md" onClick={() => props.onConfigureRuntime?.()}>

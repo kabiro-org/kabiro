@@ -219,6 +219,11 @@ describe("runtime Git HTTP and repository bindings", () => {
             attemptID: "attempt-1",
             repository: "https://git.kabiro.test/owned/demo.git",
             allowPush: true,
+            pushPolicy: {
+              kind: "ticket",
+              allowedBranch: "kabiro/change",
+              expectedCommitSha: next,
+            },
           });
           return { remoteSHA: next };
         }
@@ -281,6 +286,102 @@ describe("runtime Git HTTP and repository bindings", () => {
       else await expect(run()).rejects.toThrow("fast-forwarded");
       expect(seenGrantID).not.toBe("");
       expect(getRuntimeGitGrant(seenGrantID)).toBeUndefined();
+    },
+  );
+
+  test.each([
+    [
+      "ticket allows exact branch and commit",
+      { kind: "ticket", allowedBranch: "kabiro/change-1", expectedCommitSha: "b".repeat(40) },
+      [["a".repeat(40), "b".repeat(40), "refs/heads/kabiro/change-1"]],
+      200,
+    ],
+    [
+      "ticket rejects mismatched commit SHA",
+      { kind: "ticket", allowedBranch: "kabiro/change-1", expectedCommitSha: "b".repeat(40) },
+      [["a".repeat(40), "c".repeat(40), "refs/heads/kabiro/change-1"]],
+      403,
+    ],
+    [
+      "ticket rejects foreign branch or release tag",
+      { kind: "ticket", allowedBranch: "kabiro/change-1", expectedCommitSha: "b".repeat(40) },
+      [["0".repeat(40), "b".repeat(40), "refs/tags/v1.0.0"]],
+      403,
+    ],
+    [
+      "personal allows feature branch",
+      { kind: "personal", defaultBranch: "main", allowDefaultBranch: false },
+      [["a".repeat(40), "b".repeat(40), "refs/heads/feat/demo"]],
+      200,
+    ],
+    [
+      "personal blocks Ticket branch hijacking",
+      { kind: "personal", defaultBranch: "main", allowDefaultBranch: false },
+      [["a".repeat(40), "b".repeat(40), "refs/heads/kabiro/change-secret"]],
+      403,
+    ],
+    [
+      "personal blocks immutable release tags",
+      { kind: "personal", defaultBranch: "main", allowDefaultBranch: false },
+      [["0".repeat(40), "b".repeat(40), "refs/tags/v1.2.3"]],
+      403,
+    ],
+    [
+      "personal blocks default branch unless explicitly confirmed",
+      { kind: "personal", defaultBranch: "main", allowDefaultBranch: false },
+      [["a".repeat(40), "b".repeat(40), "refs/heads/main"]],
+      403,
+    ],
+    [
+      "personal blocks branch deletion",
+      { kind: "personal", defaultBranch: "main", allowDefaultBranch: false },
+      [["a".repeat(40), "0".repeat(40), "refs/heads/feat/demo"]],
+      403,
+    ],
+  ] as const)(
+    "serveRuntimeRepository enforces git-receive-pack pkt-line push policy: %s",
+    async (_label, pushPolicy, commands, expectedStatus) => {
+      let forwarded = 0;
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(req) {
+          forwarded++;
+          const text = await req.text();
+          expect(text).toContain("PACK");
+          return new Response("ok");
+        },
+      });
+      const pktLine = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+      const payload = `${commands
+        .map(([oldOid, newOid, ref], idx) =>
+          pktLine(`${oldOid} ${newOid} ${ref}${idx === 0 ? "\0report-status\n" : "\n"}`),
+        )
+        .join("")}0000PACK-payload`;
+      try {
+        const res = await serveRuntimeRepository(
+          new Request("https://kabiro.test/source/git-receive-pack", {
+            method: "POST",
+            headers: { "content-type": "application/x-git-receive-pack-request" },
+            body: payload,
+          }),
+          "https://git.kabiro.test/owned/demo.git",
+          "/source",
+          {
+            allowPush: true,
+            pushPolicy,
+            forgeConfig: {
+              apiURL: `${server.url}api/v1/`,
+              token: "tok",
+              owner: "owned",
+            },
+          },
+        );
+        expect(res.status).toBe(expectedStatus);
+        expect(forwarded).toBe(expectedStatus === 200 ? 1 : 0);
+      } finally {
+        await server.stop(true);
+      }
     },
   );
 });

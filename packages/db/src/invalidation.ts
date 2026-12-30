@@ -192,7 +192,7 @@ export async function notifyRuntimeAttemptById(target: Target, workspaceId: stri
       ? [ev(r.p, "system"), ev(r.p, "releases")]
       : r.t
         ? changeInvalidationEvents({ projectId: r.p, changeId: r.t, ticketId: r.t })
-        : [ev(r.p, "inbox"), ev(r.p, "lifecycle")]),
+        : [ev(r.p, "lifecycle")]),
     r.k === "personal" && r.u && ev(r.p, "personal-coding", workspaceId, r.u),
   ]);
 }
@@ -200,11 +200,12 @@ export async function notifyRuntimeAttemptById(target: Target, workspaceId: stri
 export const membershipInvalidationEvents = (projectId: string, userId: string) => [
   { kind: "auth" as const, userId },
   ev(SYSTEM_PROJECT_ID, "projects", projectId, userId),
-  ...(["inbox", "system", "releases", "inputs"] as const).map((s) => ev(projectId, s)),
+  ev(SYSTEM_PROJECT_ID, "inbox", undefined, userId),
+  ...(["system", "releases", "inputs"] as const).map((s) => ev(projectId, s)),
 ];
 
 export const projectCreatedInvalidationEvents = (projectId: string, createdBy: string) => [
-  ...(["inbox", "lifecycle", "projects"] as const).map((s) => ev(projectId, s)),
+  ...(["lifecycle", "projects"] as const).map((s) => ev(projectId, s)),
   ev(SYSTEM_PROJECT_ID, "projects", projectId, createdBy),
 ];
 
@@ -217,7 +218,6 @@ export const ticketInvalidationEvents = (i: {
 }) => {
   const aud = i.audience ?? "shared";
   return compact([
-    ev(i.projectId, "inbox", undefined, aud),
     ev(i.projectId, "ticket", i.ticketId, aud),
     i.planning && ev(i.projectId, "planning"),
     i.conversation && ev(i.projectId, "conversation", i.ticketId, aud),
@@ -234,7 +234,6 @@ export const changeInvalidationEvents = (i: {
 }) => {
   const aud = i.audience ?? "shared";
   return compact([
-    ev(i.projectId, "inbox", undefined, aud),
     ev(i.projectId, "review", i.changeId, aud),
     ev(i.projectId, "agent", i.changeId, aud),
     i.ticketId && ev(i.projectId, "ticket", i.ticketId, aud),
@@ -251,7 +250,6 @@ export const conversationInvalidationEvents = (i: {
   readonly lifecycle?: boolean;
 }) =>
   compact([
-    ev(i.projectId, "inbox", undefined, i.audience),
     ev(i.projectId, "conversation", i.ticketId ?? i.projectId, i.audience),
     i.ticketId && ev(i.projectId, "ticket", i.ticketId, i.audience),
     i.changeId && ev(i.projectId, "review", i.changeId, i.audience),

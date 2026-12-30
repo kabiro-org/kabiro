@@ -1,3 +1,5 @@
+import { inArray, lt, sql } from "drizzle-orm";
+import { authSession, authVerification } from "#db/schema";
 import { drainNativeOperations } from "../../coding/runtime/substrate-config";
 import { closePersistentSubstrateBridges } from "../../coding/runtime/substrate-control";
 import { createTaskSupervisor } from "../../shared/supervisor";
@@ -7,6 +9,24 @@ import { reportFailure } from "./failure-log";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+
+async function pruneExpiredAuthRows(app: KabiroApplication) {
+  if (typeof app.database?.db?.select !== "function") return;
+  const expiredSessions = app.database.db
+    .select({ id: authSession.id })
+    .from(authSession)
+    .where(lt(authSession.expiresAt, sql`now()`))
+    .limit(5000);
+  await app.database.db.delete(authSession).where(inArray(authSession.id, expiredSessions));
+  const expiredVerifications = app.database.db
+    .select({ id: authVerification.id })
+    .from(authVerification)
+    .where(lt(authVerification.expiresAt, sql`now()`))
+    .limit(5000);
+  await app.database.db
+    .delete(authVerification)
+    .where(inArray(authVerification.id, expiredVerifications));
+}
 
 export function startKabiroLifecycle(app: KabiroApplication) {
   app.observeRecoveredRuntimes();
@@ -31,6 +51,7 @@ export function startKabiroLifecycle(app: KabiroApplication) {
     ["Repository hook reconciliation failed", () => app.wikiSourceUpdates.repair(), HOUR],
     ["Environment secret store renewal failed", async () => app.environmentSecrets.renew?.(), HOUR],
     ["Usage journal retention cleanup failed", () => pruneUsageOperations(app.database), 6 * HOUR],
+    ["Expired auth cleanup failed", () => pruneExpiredAuthRows(app), 6 * HOUR],
   ];
   for (const [failure, run, everyMs] of periodic) {
     const tick = () => {

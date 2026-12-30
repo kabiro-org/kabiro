@@ -38,11 +38,11 @@ import {
   createSubstrateBrowsers,
 } from "../../coding/runtime/api";
 import { createRuntimeController } from "../../coding/runtime/controller";
-import { executeKanikoWorkImageBuild } from "../../coding/runtime/work-image-executor";
 import { createEnsureWorkspaceReady, createRuntimeDemand } from "../../coding/runtime/demand";
 import { RuntimeHub } from "../../coding/runtime/hub";
 import { createIdleCompute } from "../../coding/runtime/idle";
 import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-config";
+import { executeKanikoWorkImageBuild } from "../../coding/runtime/work-image-executor";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
 import { createDeveloperIDERuntime } from "../../coding/workspace/developer-ide-runtime";
 import { createPersonalCoding } from "../../coding/workspace/personal-coding";
@@ -515,20 +515,6 @@ async function createKabiroCore() {
       buildBrowserController,
       createCandidateReviewController(database, {
         media: reviewMedia,
-        runProbe: async ({ attemptID, commitSha, command }) => {
-          const op = await runtimeHub.parentOperation(attemptID, {
-            operationId: crypto.randomUUID(),
-            action: "review-probe",
-            data: JSON.stringify({ command, commitSha }),
-          });
-          const parsed = op.data
-            ? (JSON.parse(op.data) as { exitCode?: unknown; output?: unknown })
-            : {};
-          return {
-            exitCode: typeof parsed.exitCode === "number" ? parsed.exitCode : 1,
-            output: typeof parsed.output === "string" ? parsed.output : "",
-          };
-        },
       }),
       createAttachmentTools(database, attachmentStore),
       createVerificationTools(database, forgeClient),

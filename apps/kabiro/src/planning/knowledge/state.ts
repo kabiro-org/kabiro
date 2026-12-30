@@ -165,7 +165,6 @@ export function createKnowledgeState(options: {
         body,
         ...(parentId ? { parentId } : {}),
       });
-      await outlineQuery.reload();
       return created;
     },
     save: (pageId: string, expectedVersion: number, title: string, body: string) =>

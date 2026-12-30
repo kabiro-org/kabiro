@@ -28,6 +28,7 @@ export function createWorkspaceDispatch(
     signal: AbortSignal;
     authorized: () => boolean;
     personal?: boolean;
+    isReview?: boolean;
     mode?: "plan" | "build";
     subagentModelID?: string;
     session: Parameters<typeof sessions.ensure>[1];
@@ -90,7 +91,7 @@ export function createWorkspaceDispatch(
           "http://127.0.0.1:3000",
       };
       const external =
-        input.mode === "plan" || !input.usage.userID
+        input.isReview || input.mode === "plan" || !input.usage.userID
           ? []
           : await mcp
               .resolveAssignment("build", database.db, {
@@ -104,23 +105,27 @@ export function createWorkspaceDispatch(
                 })(new Error("Connection choices could not be resolved"));
                 return [];
               });
-      const servers = [
-        {
-          server: "kabiro",
-          url: substrateKabiroURL(`/internal/kabiro-mcp/${workspaceID}`, native),
-        },
-        ...external.map((e) => ({
-          server: `mcp_${e.content.key}`,
-          url: substrateKabiroURL(`/internal/mcp-proxy/${workspaceID}/${e.id}`, native),
-        })),
-      ];
+      const servers = input.isReview
+        ? []
+        : [
+            {
+              server: "kabiro",
+              url: substrateKabiroURL(`/internal/kabiro-mcp/${workspaceID}`, native),
+            },
+            ...external.map((e) => ({
+              server: `mcp_${e.content.key}`,
+              url: substrateKabiroURL(`/internal/mcp-proxy/${workspaceID}/${e.id}`, native),
+            })),
+          ];
       const enabled = new Set(servers.map((s) => s.server));
       const current = await client.mcp.list(undefined, { signal }).catch((cause) => {
         reportFailure("Workspace MCP list unavailable", { workspaceId: workspaceID })(cause);
         return null;
       });
       await runBounded(
-        (current?.data ?? []).filter((s) => s.name.startsWith("mcp_") && !enabled.has(s.name)),
+        (current?.data ?? []).filter(
+          (s) => (s.name === "kabiro" || s.name.startsWith("mcp_")) && !enabled.has(s.name),
+        ),
         MCP_LIMITS.concurrency,
         async (server) => {
           try {

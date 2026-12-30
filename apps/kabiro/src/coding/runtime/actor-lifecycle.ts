@@ -2,12 +2,7 @@ import { and, eq, sql as expression } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { workspace } from "#db/schema";
-import {
-  hashConnectorToken,
-  resolveActorEgressRules,
-  runtimeConnectorToken,
-} from "#domain/runtime";
-import { activeRuns } from "../../agents/active-runs";
+import { resolveActorEgressRules, runtimeConnectorToken } from "#domain/runtime";
 import { requireStoppedAgentInputsIn } from "../../agents/agent/api";
 import { reserveComputeSlot } from "../../platform/usage/policy";
 import { CommandError } from "../../shared/command-error";
@@ -339,7 +334,7 @@ export function createActorLifecycle(deps: {
     withRuntimeSingleflight(`runtime:${id}`, op);
   const allow = (row: WorkspaceActorRow, actor: NativeActor) => {
     const token = runtimeConnectorToken(secret, row.id);
-    hub.allow(row.id, hashConnectorToken(token), actor.metadata.uid, {
+    hub.allow(row.id, actor.metadata.uid, {
       token,
       atespace: row.atespace,
       actorName: row.actorName,
@@ -372,8 +367,14 @@ export function createActorLifecycle(deps: {
     allow(row, activated);
     return { row: await rememberActor(db, row, activated), actor: activated };
   }
+  const suspendIn = async (db: DbExecutor, row: WorkspaceActorRow) => {
+    if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
+    const paused = await native.suspend(refOfActor(row));
+    hub.revoke(row.id);
+    await notifyRuntimeAttemptById(db, row.id);
+    return toRuntimeAttempt(row, paused, undefined, false);
+  };
   return {
-    native,
     readActor,
     attach: allow,
     async get(id: string) {
@@ -400,9 +401,6 @@ export function createActorLifecycle(deps: {
       const row = await selectWorkspace(db, id);
       if (!row) throw new CommandError("not-found", "Workspace not found.");
       return row;
-    },
-    async resumeObserved(db: DbExecutor, row: WorkspaceActorRow, actor: NativeActor | null) {
-      return (await activateRow(db, row, actor)).row;
     },
     async ensureRunningRow(
       db: DbExecutor,
@@ -445,60 +443,13 @@ export function createActorLifecycle(deps: {
       });
     },
     stopIn,
-    async suspendIn(db: DbExecutor, row: WorkspaceActorRow) {
-      if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
-      const paused = await native.suspend(refOfActor(row));
-      hub.revoke(row.id);
-      await notifyRuntimeAttemptById(db, row.id);
-      return toRuntimeAttempt(row, paused, undefined, false);
-    },
+    suspendIn,
     pause(id: string) {
       return single(id, async () => {
         const row = await selectWorkspace(database.db, id);
         if (!row) throw new CommandError("not-found", "Workspace not found.");
-        if (row.ticketID) await requireStoppedAgentInputsIn(database.db, row.id);
-        const actor = await native.suspend(refOfActor(row));
-        hub.revoke(id);
-        await notifyRuntimeAttemptById(database.db, id);
-        return toRuntimeAttempt(row, actor, undefined, false);
+        return suspendIn(database.db, row);
       });
-    },
-    stop(id: string) {
-      return single(id, async () => {
-        const row = await selectWorkspace(database.db, id);
-        if (!row) return false;
-        await stopIn(database.db, row);
-        return true;
-      });
-    },
-    suspend(id: string) {
-      return single(id, async () => {
-        const row = await selectWorkspace(database.db, id);
-        if (!row) return false;
-        if (row.ticketID) {
-          if (activeRuns.hasActiveChange(row.ticketID))
-            throw new CommandError("conflict", "Stop Coding before pausing this Workspace.");
-          await requireStoppedAgentInputsIn(database.db, row.id);
-        }
-        const actor = await readActor(row);
-        if (!actor) return false;
-        if (actor.status?.state !== "ACTOR_STATE_SUSPENDED") await native.suspend(refOfActor(row));
-        hub.revoke(id);
-        await notifyRuntimeAttemptById(database.db, id);
-        return true;
-      });
-    },
-    async observeStopped(row: WorkspaceActorRow) {
-      const actor = await readActor(row);
-      return (
-        !actor ||
-        [
-          "ACTOR_STATE_SUSPENDED",
-          "ACTOR_STATE_STOPPED",
-          "ACTOR_STATE_SUCCEEDED",
-          "ACTOR_STATE_FAILED",
-        ].includes(actor.status?.state ?? "")
-      );
     },
   };
 }

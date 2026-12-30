@@ -315,7 +315,7 @@ export async function listProjectConversations(
     .limit(40);
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
-  const ranked = database.db
+  const lateralEntries = database.db
     .select({
       id: conversationEntry.id,
       conversationId: conversationEntry.conversationId,
@@ -323,25 +323,25 @@ export async function listProjectConversations(
       kind: conversationEntry.kind,
       body: sql<string>`left(${conversationEntry.body}, 240)`.as("body"),
       inReplyToEntryId: conversationEntry.inReplyToEntryId,
-      rn: sql<number>`ROW_NUMBER() OVER (PARTITION BY ${conversationEntry.conversationId} ORDER BY ${conversationEntry.ordinal} DESC)`.as(
-        "rn",
-      ),
     })
     .from(conversationEntry)
-    .where(inArray(conversationEntry.conversationId, ids))
-    .as("ranked");
+    .where(eq(conversationEntry.conversationId, ticketConversation.id))
+    .orderBy(desc(conversationEntry.ordinal))
+    .limit(16)
+    .as("recent_entry");
   const recentEntries = await database.db
     .select({
-      id: ranked.id,
-      conversationId: ranked.conversationId,
-      ordinal: ranked.ordinal,
-      kind: ranked.kind,
-      body: ranked.body,
-      inReplyToEntryId: ranked.inReplyToEntryId,
+      id: lateralEntries.id,
+      conversationId: lateralEntries.conversationId,
+      ordinal: lateralEntries.ordinal,
+      kind: lateralEntries.kind,
+      body: lateralEntries.body,
+      inReplyToEntryId: lateralEntries.inReplyToEntryId,
     })
-    .from(ranked)
-    .where(sql`${ranked.rn} <= 16`)
-    .orderBy(desc(ranked.ordinal));
+    .from(ticketConversation)
+    .innerJoinLateral(lateralEntries, sql`true`)
+    .where(inArray(ticketConversation.id, ids))
+    .orderBy(desc(lateralEntries.ordinal));
   const byConv = new Map<string, typeof recentEntries>();
   for (const entry of recentEntries) {
     const list = byConv.get(entry.conversationId);

@@ -284,7 +284,6 @@ export class RuntimeHub {
 
   allow(
     id: string,
-    _tokenHash: string,
     actorUID: string,
     route?: { token?: string; atespace?: string; actorName?: string; listenURL?: string },
   ) {
@@ -462,9 +461,6 @@ export class RuntimeHub {
         /^[a-z][a-z0-9-]{0,31}$/.test(lang),
       );
     if (msg.type === "hello") {
-      r.availableLanguages = msg.availableLanguages?.filter((lang) =>
-        /^[a-z][a-z0-9-]{0,31}$/.test(lang),
-      );
       r.languageServerExtensions = msg.languageServerExtensions ?? {};
       const reconnecting = r.processes.size > 0;
       for (const proc of r.processes.values()) proc.output = "";

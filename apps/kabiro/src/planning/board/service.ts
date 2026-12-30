@@ -8,10 +8,12 @@ import {
   isNotNull,
   isNull,
   notInArray,
+  or,
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DbExecutor, runSerializableTransaction } from "#db/client";
+import { notifyTicketInboxSubscribersIn } from "#db/inbox";
 import { notifyInvalidation } from "#db/invalidation";
 import {
   authUser,
@@ -179,7 +181,18 @@ async function updateTicketMeta(
     )
     .returning(ticketFields);
   if (!updated) {
-    const cur = await tx.query.ticket.findFirst({ where: { id: ticketId } });
+    const [cur] = await tx
+      .select({
+        trashedAt: ticket.trashedAt,
+        projectId: ticket.projectId,
+        state: ticket.state,
+        mergeSha: ticket.mergeSha,
+        deliveryApproval: ticket.deliveryApproval,
+        branchName: ticket.branchName,
+      })
+      .from(ticket)
+      .where(eq(ticket.id, ticketId))
+      .limit(1);
     if (cur?.trashedAt) throw new CommandError("conflict", "Restore the Ticket before editing");
     if (
       targetState &&
@@ -194,6 +207,7 @@ async function updateTicketMeta(
     throw new CommandError("not-found", "Ticket not found");
   }
   await notifyTicketIn(tx, projectId, ticketId);
+  if (targetState) await notifyTicketInboxSubscribersIn(tx, ticketId);
   return mapTicket(updated);
 }
 
@@ -313,47 +327,45 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
             .orderBy(desc(ticket.updatedAt))
             .limit(limit)
             .then((r) => r.map(mapTicket));
-        const [activeTickets, historyTickets, prereqRows, epicRows, depRows] = await Promise.all([
+        const [activeTickets, historyTickets, epicRows] = await Promise.all([
           queryTickets(and(live, notInArray(ticket.state, ["done", "cancelled"])), activeLimit),
           queryTickets(and(live, inArray(ticket.state, ["done", "cancelled"])), historyLimit),
-          db
-            .select(boardTicketFields)
-            .from(ticket)
-            .leftJoin(authUser, eq(authUser.id, ticket.responsibleUserId))
-            .where(
-              and(
-                eq(ticket.projectId, projectID),
-                exists(
-                  db
-                    .select({ one: sql`1` })
-                    .from(ticketDependency)
-                    .where(
-                      and(
-                        eq(ticketDependency.projectId, projectID),
-                        eq(ticketDependency.prerequisiteId, ticket.id),
-                      ),
-                    ),
-                ),
-              ),
-            ),
           db
             .select(epicFields)
             .from(epic)
             .where(eq(epic.projectId, projectID))
             .orderBy(asc(epic.title)),
-          db
-            .select(dependencyFields)
-            .from(ticketDependency)
-            .where(eq(ticketDependency.projectId, projectID)),
         ]);
-        const seen = new Set([
-          ...activeTickets.map((t) => t.id),
-          ...historyTickets.map((t) => t.id),
-        ]);
+        const boardIds = [...activeTickets.map((t) => t.id), ...historyTickets.map((t) => t.id)];
+        const seen = new Set(boardIds);
+        const depRows = boardIds.length
+          ? await db
+              .select(dependencyFields)
+              .from(ticketDependency)
+              .where(
+                and(
+                  eq(ticketDependency.projectId, projectID),
+                  or(
+                    inArray(ticketDependency.ticketId, boardIds),
+                    inArray(ticketDependency.prerequisiteId, boardIds),
+                  ),
+                ),
+              )
+          : [];
+        const missingPrereqIds = [
+          ...new Set(depRows.map((d) => d.prerequisiteId).filter((id) => !seen.has(id))),
+        ];
+        const prereqRows = missingPrereqIds.length
+          ? await db
+              .select(boardTicketFields)
+              .from(ticket)
+              .leftJoin(authUser, eq(authUser.id, ticket.responsibleUserId))
+              .where(and(eq(ticket.projectId, projectID), inArray(ticket.id, missingPrereqIds)))
+          : [];
         return {
           activeTickets,
           historyTickets,
-          prerequisiteTickets: prereqRows.filter((r) => !seen.has(r.id)).map(mapTicket),
+          prerequisiteTickets: prereqRows.map(mapTicket),
           epics: epicRows.map(withMs),
           dependencies: depRows.map((r) => ({ ...r, createdAt: r.createdAt.getTime() })),
         };

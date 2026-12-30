@@ -270,11 +270,14 @@ export function createInternalProtocol(app: KabiroApplication) {
             ? await personalGitRepository(database, id)
             : await database.db
                 .transaction((tx) => authorizeRuntimeSourceIn(tx, id))
-                .then((repository) => (repository ? { repository, allowPush: false } : null))
+                .then((repository) =>
+                  repository ? { repository, allowPush: false, pushPolicy: undefined } : null,
+                )
                 .catch(() => null);
         return target
           ? serveRuntimeRepository(req, target.repository, `/internal/${kind}/${id}/${cap}`, {
               ...(target.allowPush ? { allowPush: true } : {}),
+              ...(target.pushPolicy ? { pushPolicy: target.pushPolicy } : {}),
               ...(forgeConfig ? { forgeConfig } : {}),
             })
           : notFound();

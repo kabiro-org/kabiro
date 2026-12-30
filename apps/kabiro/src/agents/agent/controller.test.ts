@@ -355,103 +355,92 @@ describe("agent turn classification, projection, path/error invariants & paginat
     },
   );
 
-  test.each([
-    "rename",
-    "revert",
-    "unrevert",
-    "list",
-    "reject",
-    "remove",
-    "compact",
-    "queue",
-    "steer",
-  ] as const)("shared native %s command never invents a second lifecycle", async (command) => {
-    const calls: { path: string; body: unknown }[] = [];
-    const client = oc(async (req, url) => {
-      const path = new URL(`http://native${url}`).pathname;
-      calls.push({ path, body: req.body ? await req.json() : null });
-      if (path.endsWith("/message"))
-        return Response.json({ data: [{ id: pid, type: "user" }], cursor: {} });
-      if (path === "/api/session")
-        return Response.json({ data: [{ id: sid, title: "Native title" }], cursor: {} });
-      if (path.endsWith("/stage")) return Response.json({ data: { messageID: pid } });
-      if (path === `/api/session/${sid}` && req.method === "GET")
-        return Response.json({
-          data: { id: sid, model: { providerID: "kabiro", id: "old", variant: "high" } },
-        });
-      if (path === "/api/session/active") return Response.json({ data: {} });
-      if (path.endsWith("/inbox") || path.includes("/job")) return Response.json({ data: [] });
-      if (path.endsWith("/prompt") || path.endsWith("/compact"))
-        return Response.json({ data: { id: pid } });
-      if (path.endsWith("/interrupt")) return Response.json({ interrupted: true });
-      return new Response(null, { status: 204 });
-    });
-    const sessions = createOpenCodeSessions(() => client);
-    let released = 0;
-    try {
-      if (command === "rename") {
-        await sessions.rename("workspace", sid, "Renamed");
-        expect(calls[0]?.body).toEqual({ title: "Renamed" });
+  test.each(["rename", "revert", "list", "reject", "remove", "compact", "queue", "steer"] as const)(
+    "shared native %s command never invents a second lifecycle",
+    async (command) => {
+      const calls: { path: string; body: unknown }[] = [];
+      const client = oc(async (req, url) => {
+        const path = new URL(`http://native${url}`).pathname;
+        calls.push({ path, body: req.body ? await req.json() : null });
+        if (path.endsWith("/message"))
+          return Response.json({ data: [{ id: pid, type: "user" }], cursor: {} });
+        if (path === "/api/session")
+          return Response.json({ data: [{ id: sid, title: "Native title" }], cursor: {} });
+        if (path.endsWith("/stage")) return Response.json({ data: { messageID: pid } });
+        if (path === `/api/session/${sid}` && req.method === "GET")
+          return Response.json({
+            data: { id: sid, model: { providerID: "kabiro", id: "old", variant: "high" } },
+          });
+        if (path === "/api/session/active") return Response.json({ data: {} });
+        if (path.endsWith("/inbox") || path.includes("/job")) return Response.json({ data: [] });
+        if (path.endsWith("/prompt") || path.endsWith("/compact"))
+          return Response.json({ data: { id: pid } });
+        if (path.endsWith("/interrupt")) return Response.json({ interrupted: true });
+        return new Response(null, { status: 204 });
+      });
+      const sessions = createOpenCodeSessions(() => client);
+      let released = 0;
+      try {
+        if (command === "rename") {
+          await sessions.rename("workspace", sid, "Renamed");
+          expect(calls[0]?.body).toEqual({ title: "Renamed" });
+        }
+        if (command === "revert") {
+          await sessions.revert("workspace", sid);
+          expect(calls.map((c) => c.path)).toEqual([
+            `/api/session/${sid}/message`,
+            `/api/session/${sid}/revert/stage`,
+            `/api/session/${sid}/revert/commit`,
+          ]);
+        }
+        if (command === "list")
+          expect((await sessions.list("workspace"))[0]?.title).toBe("Native title");
+        if (command === "reject") {
+          await expect(
+            sessions.execute("workspace", sid, pid, {
+              signal: new AbortController().signal,
+              dispatch: async () => {
+                throw new Error("Rejected");
+              },
+              onNotify: () => {},
+              onSettled: async () => {},
+              release: async () => {
+                released++;
+              },
+              onError: () => {},
+            }),
+          ).rejects.toThrow("Rejected");
+          expect(released).toBe(1);
+        }
+        if (command === "remove") {
+          await sessions.remove("workspace", sid);
+          expect(calls.at(-1)?.path).toBe(`/api/session/${sid}`);
+        }
+        if (command === "compact") {
+          await sessions.compact("workspace", sid, pid, "chosen");
+          expect(calls.find((c) => c.path.endsWith("/model"))?.body).toEqual({
+            model: { providerID: "kabiro", id: "chosen", variant: "high" },
+          });
+        }
+        if (command === "queue" || command === "steer") {
+          await sessions.prompt("workspace", {
+            sessionID: sid,
+            id: pid,
+            text: "Build",
+            delivery: command,
+            resume: true,
+          });
+          expect(calls[0]?.body).toMatchObject({ delivery: command });
+        }
+        expect(calls.some((c) => c.path === "/api/event")).toBe(false);
+        expect(calls.some((c) => c.path.endsWith("/prompt"))).toBe(
+          command === "queue" || command === "steer",
+        );
+      } finally {
+        await sessions.shutdown();
       }
-      if (command === "revert") {
-        await sessions.revert("workspace", sid);
-        expect(calls.map((c) => c.path)).toEqual([
-          `/api/session/${sid}/message`,
-          `/api/session/${sid}/revert/stage`,
-          `/api/session/${sid}/revert/commit`,
-        ]);
-      }
-      if (command === "unrevert") {
-        await sessions.unrevert("workspace", sid);
-        expect(calls[0]?.path).toBe(`/api/session/${sid}/revert`);
-      }
-      if (command === "list")
-        expect((await sessions.list("workspace"))[0]?.title).toBe("Native title");
-      if (command === "reject") {
-        await expect(
-          sessions.execute("workspace", sid, pid, {
-            signal: new AbortController().signal,
-            dispatch: async () => {
-              throw new Error("Rejected");
-            },
-            onNotify: () => {},
-            onSettled: async () => {},
-            release: async () => {
-              released++;
-            },
-            onError: () => {},
-          }),
-        ).rejects.toThrow("Rejected");
-        expect(released).toBe(1);
-      }
-      if (command === "remove") {
-        await sessions.remove("workspace", sid);
-        expect(calls.at(-1)?.path).toBe(`/api/session/${sid}`);
-      }
-      if (command === "compact") {
-        await sessions.compact("workspace", sid, pid, "chosen");
-        expect(calls.find((c) => c.path.endsWith("/model"))?.body).toEqual({
-          model: { providerID: "kabiro", id: "chosen", variant: "high" },
-        });
-      }
-      if (command === "queue" || command === "steer") {
-        await sessions.prompt("workspace", {
-          sessionID: sid,
-          id: pid,
-          text: "Build",
-          delivery: command,
-          resume: true,
-        });
-        expect(calls[0]?.body).toMatchObject({ delivery: command });
-      }
-      expect(calls.some((c) => c.path === "/api/event")).toBe(false);
-      expect(calls.some((c) => c.path.endsWith("/prompt"))).toBe(
-        command === "queue" || command === "steer",
-      );
-    } finally {
-      await sessions.shutdown();
-    }
-  });
+    },
+  );
   test.each([400, 401, 403, 404, 422, 408, 429, 502, 503, 504])(
     "native prompt acknowledgement classifies HTTP %s without re-prompting",
     async (status) => {

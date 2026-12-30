@@ -13,7 +13,6 @@ export type RuntimeAttempt = {
   revision?: string | undefined;
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
-  readyAt?: string | undefined;
   native?:
     | {
         engine: "substrate";

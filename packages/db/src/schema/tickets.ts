@@ -45,6 +45,7 @@ export const epic = kabiroSchema.table(
   (t): PgTableExtraConfigValue[] => [
     index("epic_project_parent_idx").on(t.projectId, t.parentId),
     index("epic_research_idx").using("gin", sql`research_vector(title, description) tsvector_ops`),
+    index("epic_title_trgm_idx").using("gin", sql`lower(title) kabiro.gin_trgm_ops`),
     foreignKey({
       columns: [t.parentId],
       foreignColumns: [epic.id],
@@ -115,6 +116,12 @@ export const ticket = kabiroSchema.table(
       .on(t.sourceTicketId)
       .where(sql`${t.sourceTicketId} IS NOT NULL`),
     index("ticket_project_updated_idx").on(t.projectId, t.updatedAt, t.id),
+    index("ticket_board_active_idx")
+      .on(t.projectId, t.updatedAt, t.id)
+      .where(sql`${t.trashedAt} IS NULL AND ${t.state} NOT IN ('done','cancelled')`),
+    index("ticket_project_pr_idx")
+      .on(t.projectId, t.prNumber)
+      .where(sql`${t.prNumber} IS NOT NULL`),
     uniqueIndex("ticket_project_branch_uidx")
       .on(t.projectId, t.branchName)
       .where(sql`${t.branchName} IS NOT NULL`),
@@ -158,6 +165,7 @@ export const ticket = kabiroSchema.table(
       "gin",
       sql`research_vector(title, description || ' ' || coalesce(current_content, '')) tsvector_ops`,
     ),
+    index("ticket_title_trgm_idx").using("gin", sql`lower(title) kabiro.gin_trgm_ops`),
     foreignKey({
       columns: [t.sourceTicketId],
       foreignColumns: [ticket.id],

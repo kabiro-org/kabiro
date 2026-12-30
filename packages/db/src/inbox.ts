@@ -1,6 +1,6 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
-import { notifyInvalidation } from "#db/invalidation";
+import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { inboxItem } from "#db/schema";
 
 type InboxItemWrite = {
@@ -58,17 +58,28 @@ export async function upsertInboxItemsIn(db: DbExecutor, input: InboxItemWrite):
         updatedAt: sql`now()`,
       },
     });
-  if (input.needsAction && typeof db.execute === "function") {
-    await notifyInvalidation(db, {
-      kind: "push",
-      userIds,
-      itemKey: input.itemKey,
-      projectId: input.projectId,
-      ticketId: input.ticketId ?? null,
-      title,
-      preview,
-      target: input.target,
-    });
+  if (typeof db.execute === "function") {
+    await notifyInvalidation(db, [
+      ...userIds.map((userId) => ({
+        projectId: SYSTEM_PROJECT_ID,
+        scope: "inbox" as const,
+        audience: userId,
+      })),
+      ...(input.needsAction
+        ? [
+            {
+              kind: "push" as const,
+              userIds,
+              itemKey: input.itemKey,
+              projectId: input.projectId,
+              ticketId: input.ticketId ?? null,
+              title,
+              preview,
+              target: input.target,
+            },
+          ]
+        : []),
+    ]);
   }
 }
 
@@ -88,5 +99,36 @@ export async function resolveInboxItemsIn(
             ...(target.kind ? [eq(inboxItem.kind, target.kind)] : []),
           )
         : and(eq(inboxItem.targetId, target.targetId), eq(inboxItem.kind, target.kind));
-  await db.delete(inboxItem).where(where);
+  const deleted = await db.delete(inboxItem).where(where).returning({ userId: inboxItem.userId });
+  if (deleted.length && typeof db.execute === "function") {
+    const affected = [...new Set(deleted.map((row) => row.userId))];
+    await notifyInvalidation(
+      db,
+      affected.map((userId) => ({
+        projectId: SYSTEM_PROJECT_ID,
+        scope: "inbox" as const,
+        audience: userId,
+      })),
+    );
+  }
+}
+
+export async function notifyTicketInboxSubscribersIn(
+  db: DbExecutor,
+  ticketId: string,
+): Promise<void> {
+  if (!ticketId || typeof db.execute !== "function") return;
+  const rows = await db
+    .selectDistinct({ userId: inboxItem.userId })
+    .from(inboxItem)
+    .where(eq(inboxItem.ticketId, ticketId));
+  if (!rows.length) return;
+  await notifyInvalidation(
+    db,
+    rows.map((row) => ({
+      projectId: SYSTEM_PROJECT_ID,
+      scope: "inbox" as const,
+      audience: row.userId,
+    })),
+  );
 }

@@ -324,14 +324,8 @@
     @apply relative flex h-full min-h-0 min-w-0 flex-1 flex-col;
   }
 
-  :is(.icon-button, .bare-icon) {
-    @apply grid aspect-square min-h-0 min-w-0 flex-none place-items-center rounded-full p-0 pointer-coarse:size-[var(--touch-target)];
-  }
-  .icon-button {
-    @apply glass-chrome relative size-[2.45rem] [-webkit-tap-highlight-color:transparent];
-  }
   .bare-icon {
-    @apply size-8;
+    @apply grid aspect-square size-8 min-h-0 min-w-0 flex-none place-items-center rounded-full p-0 pointer-coarse:size-[var(--touch-target)];
   }
 
   .floating-menu {
@@ -345,9 +339,6 @@
   }
   .runtime-workspace {
     @apply flex min-h-0 min-w-0 flex-1 flex-col;
-  }
-  .danger-link {
-    @apply text-sm text-danger underline-offset-[0.18rem];
   }
   :is(.model-settings-note, .model-settings-error) {
     @apply m-0 leading-[var(--leading-body)] [overflow-wrap:anywhere];

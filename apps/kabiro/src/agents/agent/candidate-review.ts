@@ -24,13 +24,6 @@ type ReviewScope = {
 };
 type ReviewCall = ReturnType<typeof candidateReviewCallInput.parse>;
 type ReviewMediaStore = Pick<ReturnType<typeof createReviewMedia>, "saveScenarioStill">;
-type ProbeRunner = (input: {
-  ticketID: string;
-  reviewID: string;
-  attemptID: string;
-  commitSha: string;
-  command: string;
-}) => Promise<{ exitCode: number; output: string }>;
 
 const AUTH_CHANGED = "Independent review authority changed";
 const reviewUpdates = createKeyedQueue();
@@ -94,7 +87,6 @@ export function createCandidateReviewController(
   database: ReturnType<typeof createDatabase>,
   options?: {
     media?: ReviewMediaStore | undefined;
-    runProbe?: ProbeRunner | undefined;
   },
 ) {
   function requireActiveReview(turnID: string) {
@@ -271,27 +263,11 @@ export function createCandidateReviewController(
               ),
             })
             .where(eq(verification.reviewId, current.id));
-          await notifyChangeById(tx, current.ticketID);
+          await notifyChangeById(tx, current.ticketID, { reviewOnly: true });
         });
         return formatText(
           "Scenario recorded. Continue with the actual observations; capture a browser_screenshot to attach visual evidence.",
         );
-      }
-      if (call.name === "review_probe") {
-        const run = requireActiveReview(turnID);
-        if (!options?.runProbe) {
-          return formatText(
-            "Ephemeral probe runner is not attached in this environment. Cite passed CI test coverage for level 4 or honestly report level 2/3 (unproven).",
-          );
-        }
-        const out = await options.runProbe({
-          ticketID: run.ticketId,
-          reviewID: run.reviewId,
-          attemptID: run.attemptId,
-          commitSha: run.commitSha,
-          command: call.arguments.command,
-        });
-        return formatText(`Exit code: ${out.exitCode}\n${out.output}`);
       }
       await authorized(turnID, (tx, current) => saveReportIn(tx, current, call.arguments));
       return formatText(

@@ -884,7 +884,6 @@ describe("Candidate review, visual review, integration, delivery & verification 
         expect((await reviewCtl.tools(turn.id)).map((t) => t.name)).toEqual([
           "review_scenario",
           "review_scenario_result",
-          "review_probe",
           "review_report",
         ]);
         await expect(

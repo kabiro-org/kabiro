@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { hashConnectorToken } from "#domain/runtime";
 import { appRuntimeHeaders } from "./app-headers";
 import { RuntimeHub, scopeAppCookies } from "./hub";
 
@@ -19,7 +18,7 @@ test.each([undefined, "allowed"])("workspace sockets revoke except %s", async (e
   });
   try {
     for (const id of ["workspace", "other"]) {
-      hub.allow(id, "hash", "actor", {
+      hub.allow(id, "actor", {
         token: "token",
         listenURL: `http://127.0.0.1:${actor.port}`,
       });
@@ -82,7 +81,7 @@ test.each(["ready", "failed"])("RuntimeHub drains %s status on close", async (ph
     },
   });
   try {
-    hub.allow("workspace", "hash", "actor", {
+    hub.allow("workspace", "actor", {
       token: "token",
       listenURL: `http://127.0.0.1:${actor.port}`,
     });
@@ -98,7 +97,7 @@ test.each(["ready", "failed"])("RuntimeHub drains %s status on close", async (ph
     expect(settled).toBe(false);
     status.resolve();
     await close;
-    hub.allow("workspace", "hash", "actor", {
+    hub.allow("workspace", "actor", {
       token: "token",
       listenURL: `http://127.0.0.1:${actor.port}`,
     });
@@ -164,7 +163,7 @@ test("RuntimeHub updates ad-hoc channels only on set changes via live SSE", asyn
       ),
   });
   try {
-    hub.allow(id, hashConnectorToken("token"), id, {
+    hub.allow(id, id, {
       token: "token",
       listenURL: `http://127.0.0.1:${actor.port}`,
     });
@@ -228,7 +227,7 @@ test.each([
         ),
     });
     try {
-      hub.allow(id, hashConnectorToken("token"), id, {
+      hub.allow(id, id, {
         token: "token",
         listenURL: `http://127.0.0.1:${actor.port}`,
       });
@@ -301,7 +300,7 @@ test("RuntimeHub streams actor SSE events, proxies direct HTTP/operations, and t
   });
 
   try {
-    hub.allow(attemptID, hashConnectorToken(token), uid, {
+    hub.allow(attemptID, uid, {
       token,
       listenURL: `http://127.0.0.1:${actor.port}`,
     });

@@ -2,6 +2,7 @@ import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { onSettled, Repeat, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
+import { createChangeEffect } from "../../shared/change-effect";
 import { formatVoiceDuration, useVoiceDictation, type VoicePhase } from "./voice-recorder";
 
 export function insertDictatedText(textarea: HTMLTextAreaElement, transcript: string): string {
@@ -86,6 +87,13 @@ function barTarget(
 
 function VoiceCanvasWaveform(props: { levels: readonly number[]; phase: VoicePhase }) {
   let canvasRef: HTMLCanvasElement | undefined;
+  let wakeDraw: (() => void) | undefined;
+
+  createChangeEffect(
+    () => props.phase,
+    () => wakeDraw?.(),
+    { defer: true },
+  );
 
   onSettled(() => {
     const canvas = canvasRef;
@@ -122,6 +130,18 @@ function VoiceCanvasWaveform(props: { levels: readonly number[]; phase: VoicePha
         : undefined;
     ro?.observe(canvas);
 
+    let cachedColor = getComputedStyle(canvas).color || "currentColor";
+    const colorObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            cachedColor = getComputedStyle(canvas).color || "currentColor";
+          })
+        : undefined;
+    colorObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "class"],
+    });
+
     const draw = (now: number) => {
       const phase = untrack(() => props.phase);
       const levels = untrack(() => props.levels);
@@ -130,7 +150,7 @@ function VoiceCanvasWaveform(props: { levels: readonly number[]; phase: VoicePha
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cssW, cssH);
-      ctx.fillStyle = getComputedStyle(canvas).color || "currentColor";
+      ctx.fillStyle = cachedColor;
 
       const totalW = count * step - gap;
       const startX = cssW - totalW;
@@ -150,11 +170,17 @@ function VoiceCanvasWaveform(props: { levels: readonly number[]; phase: VoicePha
         drawCapsule(ctx, startX + i * step, midY - barH / 2, barW, barH, barW / 2);
       }
       ctx.globalAlpha = 1;
-      rafID = requestAnimationFrame(draw);
+      if (!reducedMotion || phase === "recording") rafID = requestAnimationFrame(draw);
+      else rafID = 0;
     };
 
+    wakeDraw = () => {
+      if (!rafID) rafID = requestAnimationFrame(draw);
+    };
     rafID = requestAnimationFrame(draw);
     return () => {
+      wakeDraw = undefined;
+      colorObserver?.disconnect();
       ro?.disconnect();
       if (rafID) cancelAnimationFrame(rafID);
     };

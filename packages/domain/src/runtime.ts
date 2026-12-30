@@ -1,4 +1,4 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { deterministicUuid } from "./digests";
 
 export const runtimeKabiroMcpToken = (secret: string, workspaceID: string) =>
@@ -75,8 +75,6 @@ export const runtimeIdentity = (projectID: string, generation = 1) => ({
   attemptID: deterministicUuid(`${projectID}:${generation}`),
 });
 
-export const hashConnectorToken = (token: string) =>
-  createHash("sha256").update(token).digest("hex");
 export const runtimePublicationToken = (secret: string, publicationID: string) =>
   hmacToken(secret, `kabiro-publication:${publicationID}`);
 export const runtimeConnectorToken = (secret: string, attemptID: string, generation = 1) =>

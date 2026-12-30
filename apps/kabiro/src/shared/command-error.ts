@@ -104,9 +104,14 @@ export const plainErrorMessage = (message: string, reason?: CommandErrorReason) 
   reasonText(reason) ??
   plainRules.find(([re]) => re.test(message))?.[1] ??
   redactSecrets(
-    message.replace(/\bruntime attempts?\b/gi, (m) =>
-      m.toLowerCase().endsWith("s") ? "workspaces" : "workspace",
-    ),
+    message
+      .replace(/\bruntime attempts?\b/gi, (m) =>
+        m.toLowerCase().endsWith("s") ? "workspaces" : "workspace",
+      )
+      .replace(/\bopenbao\b/gi, "the secret store")
+      .replace(/\bsubstrate\b/gi, "the workspace service")
+      .replace(/\bforgejo\b/gi, "the source repository")
+      .replace(/\bkaniko\b/gi, "the image builder"),
   );
 
 export function plainFailureMessage(message: string, reason?: CommandErrorReason) {

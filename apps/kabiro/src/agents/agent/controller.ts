@@ -293,6 +293,7 @@ export function createAgentController(
     return dispatchWorkspace({
       workspaceID,
       workspaceActorUID: current.workspaceActorUID,
+      isReview: intent.isReview,
       ...(run.subagentModelId && { subagentModelID: run.subagentModelId }),
       signal,
       authorized: () => !closed && !signal.aborted && activeRuns.get(run.id) === run,

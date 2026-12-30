@@ -401,11 +401,6 @@ export function createModelsController(
       preloaded ? Promise.resolve(preloaded.snapshot) : loadModelSnapshot(db),
     ]);
     const system = preloaded?.settings ?? buildSystemFromSnapshot(snapshot).settings;
-    const decodeAllowed = (settings: Record<string, unknown> | undefined) => {
-      const raw = settings?.["allowedConnectionIds"];
-      if (!Array.isArray(raw)) return null;
-      return raw.filter((v): v is string => typeof v === "string");
-    };
     const decode = (
       r: { version: number; settings: Record<string, unknown> } | undefined,
       includeAllowed = false,
@@ -416,7 +411,7 @@ export function createModelsController(
             planningModelId: (r.settings["planningModelId"] as string | null | undefined) ?? null,
             buildModelId: (r.settings["buildModelId"] as string | null | undefined) ?? null,
             subagentModelId: (r.settings["subagentModelId"] as string | null | undefined) ?? null,
-            ...(includeAllowed ? { allowedConnectionIds: decodeAllowed(r.settings) } : {}),
+            ...(includeAllowed ? { allowedConnectionIds: decodeAllowedIds(r.settings) } : {}),
           }
         : includeAllowed
           ? emptyOverrides
@@ -435,17 +430,12 @@ export function createModelsController(
       endpoint: row.endpoint,
       models: connectionModelsFor(row, snapshot.preferences),
     }));
-    const allowedIds = project.allowedConnectionIds ?? null;
-    const allowedModels =
-      allowedIds === null
-        ? system.models
-        : [
-            ...new Set(
-              connections
-                .filter((c) => allowedIds.includes(c.connectionID))
-                .flatMap((c) => c.models),
-            ),
-          ];
+    const allowedModels = approvedModelsForAllowed(
+      system.models,
+      snapshot.rows,
+      snapshot.preferences,
+      project.allowedConnectionIds ?? null,
+    );
     const resolve = (role: ModelRole, includePersonal = true): EffectiveModel => {
       const personalId = includePersonal ? roleIdOf(personal, role) : null;
       const projectId = roleIdOf(project, role);

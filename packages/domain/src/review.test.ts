@@ -20,13 +20,10 @@ test("candidate review permission allowlist, path/ref injection rejection, safet
       ),
   ).toBe(true);
 
-  for (const n of "review_execution shell subagent edit write eval review_read review_diff".split(
+  for (const n of "review_execution review_probe shell subagent edit write eval review_read review_diff".split(
     " ",
   ))
     expect(cOk(n, {})).toBe(false);
-  expect(cOk("review_probe", { command: "bun test packages/domain/src/review.test.ts" })).toBe(
-    true,
-  );
 
   const validProof: R.ReviewSafetyProof = {
     fact: "Export streams rows without buffering full table in memory.",

@@ -1,4 +1,4 @@
-import { and, asc, eq, sql as expression, getTableColumns, lt } from "drizzle-orm";
+import { and, asc, eq, sql as expression, getTableColumns, inArray, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { attachment, installationSetting } from "#db/schema";
@@ -16,7 +16,7 @@ import {
 } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
-import { convertAttachment, type ConvertedAttachment } from "./conversion";
+import { type ConvertedAttachment, convertAttachment } from "./conversion";
 
 type AttachmentDatabase = ReturnType<typeof createDatabase>;
 type AttachmentObjects = Pick<PrivateObjects, "put" | "read" | "remove"> &
@@ -136,18 +136,30 @@ export async function assertMessageAttachmentsIn(
   userID: string,
   content: string,
 ) {
+  const ids = [...new Set(attachmentIDs(content))];
+  if (!ids.length) return;
+  const parsedIds = ids.map((id) => z.uuid().parse(id));
+  await projectAuthorityIn(db, userID, projectID);
+  const rows = await db
+    .select({
+      id: attachment.id,
+      projectId: attachment.projectId,
+      ownerId: attachment.ownerId,
+      shared: attachment.shared,
+      bytes: attachment.byteLength,
+    })
+    .from(attachment)
+    .where(inArray(attachment.id, parsedIds));
+  const byId = new Map(rows.map((r) => [r.id, r]));
   let bytes = 0;
-  for (const id of attachmentIDs(content))
-    bytes += (
-      await requireReadyProjectAttachmentIn(
-        db,
-        userID,
-        projectID,
-        id,
-        "conflict",
-        "A message attachment is not ready in this Project.",
-      )
-    ).bytes;
+  for (const id of parsedIds) {
+    const asset = byId.get(id);
+    if (!asset || (asset.ownerId !== userID && !asset.shared))
+      throw new CommandError("not-found", "Attachment not found");
+    if (asset.projectId !== projectID)
+      throw new CommandError("conflict", "A message attachment is not ready in this Project.");
+    bytes += asset.bytes;
+  }
   if (bytes > configuredAttachmentLimits().messageBytes)
     throw new CommandError(
       "conflict",

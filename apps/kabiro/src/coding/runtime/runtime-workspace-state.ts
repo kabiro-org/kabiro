@@ -72,11 +72,7 @@ export const retryableMainPreview = (attempt: RuntimeAttempt | undefined, projec
   );
 
 export const runtimeReconnecting = (attempt: RuntimeAttempt | undefined) =>
-  Boolean(
-    attempt &&
-      (attempt.state === "reconnecting" ||
-        (attempt.state === "starting" && Boolean(attempt.readyAt) && !attempt.failure)),
-  );
+  attempt?.state === "reconnecting";
 
 export type IframeBridge = {
   post(payload: Record<string, unknown>, targetOrigin?: string): void;

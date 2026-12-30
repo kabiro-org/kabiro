@@ -18,7 +18,6 @@ import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
-import { Switch } from "../../app/ui/switch";
 import {
   SETTINGS_BODY_CLASS,
   SettingsAuthorityBadge,
@@ -29,6 +28,7 @@ import {
   type SettingsScopeOption,
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
+import { Switch } from "../../app/ui/switch";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -336,10 +336,15 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
                           const ids = currentAllowedIds();
                           return ids === null || ids.includes(conn().connectionID);
                         };
-                        const host = () =>
-                          conn().endpoint
-                            ? new URL(conn().endpoint as string).host
-                            : conn().provider;
+                        const host = () => {
+                          const ep = conn().endpoint;
+                          if (!ep) return conn().provider;
+                          try {
+                            return new URL(ep).host;
+                          } catch {
+                            return ep;
+                          }
+                        };
                         const primaryTitle = () => conn().label?.trim() || host();
                         return (
                           <div class="flex items-center justify-between gap-4 px-3.5 py-2.5">

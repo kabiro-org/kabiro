@@ -19,6 +19,10 @@ export function isUuid(value: unknown): value is string {
   return typeof value === "string" && UUID_PATTERN.test(value);
 }
 
+export function ticketReference(ticketID: string) {
+  return `TCK-${ticketID.replaceAll("-", "").slice(0, 6).toUpperCase()}`;
+}
+
 const PROJECT_PATH_PATTERN = /^\/projects\/([^/?#]+)/;
 
 export function parseProjectIDFromPath(pathname: string, requireUuid = false): string | undefined {

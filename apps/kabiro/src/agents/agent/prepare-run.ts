@@ -74,7 +74,6 @@ async function makePreparedRun(
   intent: Omit<BuildIntent, "sessionID" | "promptID">,
 ): Promise<PreparedRun> {
   const promptId = openCodePromptId(run.id);
-  await admitTokenUsageIn(tx, run.projectId);
   const admitted = await tx
     .update(ticket)
     .set({
@@ -117,7 +116,7 @@ async function makePreparedRun(
 export async function buildKnowledgeContext(db: DbExecutor, projectID: string, queryText: string) {
   const text = searchExpression(queryText);
   const title = query<string>`left(${knowledgePage.title},200)`;
-  const vector = query`to_tsvector('simple',${knowledgePage.title}||' '||${knowledgePage.currentBody})`;
+  const vector = query`kabiro.research_vector(${knowledgePage.title}, ${knowledgePage.currentBody})`;
   const terms = query`to_tsquery('simple',${text})`;
   const pages = text
     ? await db
@@ -334,16 +333,26 @@ export async function prepareBuildRunIn(
   );
 }
 
-export const prepareBuildRun = (
+export async function prepareBuildRun(
   database: Database,
   ticketID: string,
   userID: string,
   input: BuildRunInput,
   options: BuildRunOptions,
-) =>
-  database.db.transaction((tx) =>
+) {
+  const [target] = await database.db
+    .select({ projectId: ticket.projectId })
+    .from(ticket)
+    .where(eq(ticket.id, ticketID))
+    .limit(1);
+  if (target) {
+    await projectAuthorityIn(database.db, userID, target.projectId);
+    await admitTokenUsageIn(database.db, target.projectId);
+  }
+  return database.db.transaction((tx) =>
     prepareBuildRunIn(database, tx, ticketID, userID, input, options),
   );
+}
 
 function formatVerificationJobs(
   jobs:
@@ -404,7 +413,7 @@ function buildReviewPromptText(input: {
       specification: input.specification,
       ...(input.verificationJobs ? { verificationJobs: input.verificationJobs } : {}),
     }),
-    "Inspect the verified clean workspace checkout directly using OpenCode's native read-only file and search tools (read, glob, grep, list). Use review_scenario, review_scenario_result, review_probe (when available), and review_report for Evidence Deck cards, safetyProof, and your final verdict.",
+    "Inspect the verified clean workspace checkout directly using OpenCode's native read-only file and search tools (read, glob, grep, list). Use review_scenario, review_scenario_result, and review_report for Evidence Deck cards, safetyProof, and your final verdict.",
     ...(input.changedFiles ? [input.changedFiles] : []),
     ...(input.prev?.reviewId && parsedPrev?.success
       ? [
@@ -490,6 +499,7 @@ export async function prepareReviewRun(
       "Review needs passed CI checks for the current verified candidate",
     );
 
+  await admitTokenUsageIn(database.db, row.projectID);
   return database.db.transaction(async (tx) => {
     await projectAuthorityIn(tx, userID, row.projectID);
     const [current] = await tx

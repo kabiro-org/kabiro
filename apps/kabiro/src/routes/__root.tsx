@@ -11,10 +11,9 @@ import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/latin-500.css";
 import { Kabiro, OpeningFallback } from "../app/desktop/kabiro-entry";
 import { t } from "../app/i18n/client";
-import { isUuid, rootSearchSchema } from "../app/navigation/params";
+import { isUuid, rootSearchSchema, ticketReference } from "../app/navigation/params";
 import { initPwaRuntime, resolveKabiroProtocolPath } from "../app/ui/pwa";
 import { notify } from "../app/ui/toast";
-import { ticketReference } from "../planning/projects/contracts";
 import { rpc } from "../platform/rpc/client";
 import { createChangeEffect } from "../shared/change-effect";
 import "../app/styles/tokens.css";
@@ -93,7 +92,8 @@ export const Route = createRootRoute({
   validateSearch: (search) => rootSearchSchema.parse(search),
   loader: async ({ location }) => {
     const bootstrap = await rpc.getBootstrap({ pathname: location.pathname });
-    if (bootstrap.session) void import("../app/desktop/kabiro").catch(() => {});
+    if (bootstrap.session && !/^\/projects\/[^/]+\/(?:ide|preview)(?:\/|$)/.test(location.pathname))
+      void import("../app/desktop/kabiro").catch(() => {});
     return bootstrap;
   },
   staleTime: Number.POSITIVE_INFINITY,

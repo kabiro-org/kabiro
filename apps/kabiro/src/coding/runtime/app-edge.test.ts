@@ -81,7 +81,7 @@ describe("runtime workspace state, demand, origins, and embedding", () => {
     ];
     const formsTab = { ...preview, appChannel: "app-forms" };
     const paused = { ...ready, state: "paused" };
-    const reconn = { ...ready, state: "starting", readyAt: "2026-01-01T00:00:00Z" };
+    const reconn = { ...ready, state: "reconnecting" };
     const stTab: PreviewPaneTarget = {
       id: "preview:staging",
       attemptID: ready.id,
@@ -382,26 +382,15 @@ describe("runtime workspace state, demand, origins, and embedding", () => {
   });
 
   test.each([
-    [undefined, undefined, undefined, false],
-    ["starting", undefined, undefined, false],
-    ["starting", "2026-01-01T00:00:00Z", undefined, true],
-    ["reconnecting", undefined, undefined, true],
-    ["ready", "2026-01-01T00:00:00Z", undefined, false],
-    ["starting", "2026-01-01T00:00:00Z", "crashed", false],
-    ["failed", "2026-01-01T00:00:00Z", undefined, false],
-    ["paused", "2026-01-01T00:00:00Z", undefined, false],
-  ] as const)(
-    "runtimeReconnecting state=%s readyAt=%s failure=%s -> %s",
-    (state, readyAt, failure, expected) => {
-      expect(
-        runtimeReconnecting(
-          state
-            ? { ...ready, state, ...(readyAt ? { readyAt } : {}), ...(failure ? { failure } : {}) }
-            : undefined,
-        ),
-      ).toBe(expected);
-    },
-  );
+    [undefined, false],
+    ["starting", false],
+    ["reconnecting", true],
+    ["ready", false],
+    ["failed", false],
+    ["paused", false],
+  ] as const)("runtimeReconnecting state=%s -> %s", (state, expected) => {
+    expect(runtimeReconnecting(state ? { ...ready, state } : undefined)).toBe(expected);
+  });
 
   test("resolvePreviewReloadTarget avoids double-redirect replay once origin is redeemed", () => {
     const accessURL =

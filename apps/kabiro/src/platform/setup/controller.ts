@@ -57,7 +57,6 @@ import {
   loadPersonalSandboxPolicy,
   personalSandboxSlug,
   savePersonalSandboxPolicy,
-  saveUserPersonalSandbox,
 } from "./sandbox";
 import { starterFiles } from "./starter";
 import {
@@ -847,7 +846,6 @@ export function createProjectSetupController(options: {
                       updatedAt: new Date().toISOString(),
                     },
                   });
-                  await saveUserPersonalSandbox(tx, userID, projectID);
                   await notifyInvalidation(tx, projectCreatedInvalidationEvents(projectID, userID));
                 },
               },

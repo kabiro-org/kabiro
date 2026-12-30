@@ -59,6 +59,9 @@ export async function runSerializableTransaction<T>(
         current = "cause" in current ? current.cause : undefined;
       }
       if (!serializationFailure || attempt >= 4) throw cause;
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(250, 10 * 2 ** attempt) + Math.floor(Math.random() * 15)),
+      );
     }
   }
 }
@@ -69,7 +72,12 @@ export function createDatabase(options?: number | { max?: number | undefined }) 
     idle_timeout: 30,
     max_lifetime: 1800,
     connect_timeout: 10,
-    connection: { lock_timeout: 10_000 },
+    connection: {
+      application_name: "kabiro",
+      lock_timeout: 10_000,
+      statement_timeout: 30_000,
+      idle_in_transaction_session_timeout: 30_000,
+    },
   });
   return { client, db: drizzle({ client, relations }) };
 }

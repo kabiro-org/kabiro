@@ -44,6 +44,7 @@ async function readWavUpload(request: Request): Promise<Uint8Array<ArrayBuffer> 
     return voiceErr("voice.invalid_audio", "Unsupported audio format.", 415);
   const bounded = await readBoundedRequestBody(request, {
     maxBytes: MAX_VOICE_BYTES,
+    timeoutMs: 15_000,
     signal: request.signal,
   });
   if (!bounded.ok)
@@ -110,8 +111,9 @@ export function createVoiceRoutes(options: {
   const timeoutMS = options.timeoutMS ?? 30_000;
   const maxConcurrent = options.maxConcurrent ?? 2;
   let active = 0;
+  const activeUsers = new Set<string>();
 
-  return async (request: Request, _userID: string): Promise<Response | undefined> => {
+  return async (request: Request, userID: string): Promise<Response | undefined> => {
     const { pathname } = new URL(request.url);
     if (pathname === "/api/voice/status" && request.method === "GET")
       return json({
@@ -127,7 +129,7 @@ export function createVoiceRoutes(options: {
         "Cluster voice transcription is not enabled on this installation. Configure voice in Helm or use browser dictation.",
         503,
       );
-    if (active >= maxConcurrent)
+    if (active >= maxConcurrent || activeUsers.has(userID))
       return voiceErr(
         "voice.queue_full",
         "Voice transcription queue is full. Wait a moment and try again.",
@@ -135,11 +137,13 @@ export function createVoiceRoutes(options: {
         { "retry-after": "2" },
       );
     active++;
+    activeUsers.add(userID);
     try {
       const wav = await readWavUpload(request);
       if (wav instanceof Response) return wav;
       return await forwardWav(fetcher, options.url, wav, request.signal, timeoutMS);
     } finally {
+      activeUsers.delete(userID);
       active--;
     }
   };

@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { emergencyAdministratorID } from "#auth/policy";
 import { workspace, workspaceCodingSession } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
-import { hashConnectorToken, runtimeConnectorToken } from "#domain/runtime";
+import { runtimeConnectorToken } from "#domain/runtime";
 import { workspaceSSHUsername } from "#domain/workspace";
 import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
 import { RuntimeHub, RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
@@ -230,7 +230,7 @@ test(
         },
       });
       const tok = runtimeConnectorToken(f.secret, f.attemptID, 1);
-      f.hub.allow(f.attemptID, hashConnectorToken(tok), actor.metadata.uid, {
+      f.hub.allow(f.attemptID, actor.metadata.uid, {
         token: tok,
         listenURL: `http://127.0.0.1:${fakeActor.port}`,
       });

@@ -509,12 +509,12 @@ export function createForgejoClient(options: ForgeClientOptions) {
           push_whitelist_usernames: [...writers].sort(),
           push_whitelist_teams: [],
           push_whitelist_deploy_keys: false,
+          apply_to_admins: true,
           ...(input.merger !== undefined
             ? {
                 enable_merge_whitelist: true,
                 merge_whitelist_usernames: [input.merger],
                 merge_whitelist_teams: [],
-                apply_to_admins: true,
               }
             : {}),
           ...(input.protectedFiles !== undefined

@@ -26,7 +26,7 @@ export const usageOperation = kabiroSchema.table(
   },
   (t) => [
     index("usage_operation_scope_time_idx").on(t.projectId, t.createdAt),
-    index("usage_operation_ticket_idx").on(t.ticketId),
+    index("usage_operation_ticket_idx").on(t.ticketId).where(sql`${t.ticketId} IS NOT NULL`),
     index("usage_operation_user_time_idx").on(t.userId, t.createdAt),
     index("usage_operation_created_at_idx").on(t.createdAt),
     index("usage_operation_run_idx").on(t.runId).where(sql`${t.runId} IS NOT NULL`),

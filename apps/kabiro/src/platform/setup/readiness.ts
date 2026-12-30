@@ -447,12 +447,17 @@ export async function inspectDirectFactoryFiles(
   };
 }
 
-export async function buildReadinessViewFromSnapshot(
+async function assembleReadinessView(
   db: DbExecutor,
   projectID: string,
-  snapshot: CachedReadinessSnapshot,
-  workImageBuildAvailable = false,
-  workImageBuilding = false,
+  input: {
+    report: RepositoryAdoptionReport;
+    configErrors: readonly { path: string; message: string }[];
+    templateVarNames: readonly string[];
+    hasWorkDockerfile?: boolean | undefined;
+    workImageBuildAvailable?: boolean | undefined;
+    workImageBuilding?: boolean | undefined;
+  },
 ): Promise<ProjectReadinessView> {
   const [[projRow], storedSetup] = await Promise.all([
     db
@@ -462,7 +467,6 @@ export async function buildReadinessViewFromSnapshot(
       .limit(1),
     loadStoredSetupTicket(db, projectID),
   ]);
-
   const [setupRow] = storedSetup
     ? await db
         .select({
@@ -482,7 +486,6 @@ export async function buildReadinessViewFromSnapshot(
         )
         .limit(1)
     : [];
-
   const devEnv = projRow?.environments?.development;
   const manifestVars = Array.isArray(devEnv?.manifest?.["variables"])
     ? (devEnv.manifest["variables"] as Array<{ name?: unknown }>)
@@ -490,34 +493,21 @@ export async function buildReadinessViewFromSnapshot(
   const configuredNames = new Set(
     manifestVars.map((v) => (typeof v?.name === "string" ? v.name : "")).filter(Boolean),
   );
-  const missingSecretNames = snapshot.templateVarNames.filter((name) => !configuredNames.has(name));
-  const stage = readinessStageFor(
-    {
-      detectedLanguages: snapshot.detectedLanguages,
-      recommendedLanguageServers: [],
-      ready: snapshot.missing.length === 0,
-      factoryFiles: { present: snapshot.present, missing: snapshot.missing },
-      runtimes: snapshot.runtimes,
-      deliveryArtifacts: [],
-      envTemplates: snapshot.envTemplates,
-      recommendations: snapshot.recommendations,
-    },
-    snapshot.configErrors,
-  );
+  const missingSecretNames = input.templateVarNames.filter((name) => !configuredNames.has(name));
+  const stage = readinessStageFor(input.report, input.configErrors);
   const active = Boolean(setupRow?.branchName);
-
   return {
     ready: stage === "factory-native",
     stage,
-    detectedLanguages: snapshot.detectedLanguages,
-    runtimes: snapshot.runtimes,
-    factoryFiles: { present: snapshot.present, missing: snapshot.missing },
-    configErrors: snapshot.configErrors,
-    envTemplates: snapshot.envTemplates,
+    detectedLanguages: input.report.detectedLanguages,
+    runtimes: input.report.runtimes,
+    factoryFiles: input.report.factoryFiles,
+    configErrors: [...input.configErrors],
+    envTemplates: input.report.envTemplates,
     missingSecretNames,
-    ...(snapshot.hasWorkDockerfile ? { hasWorkDockerfile: true } : {}),
-    ...(workImageBuildAvailable ? { workImageBuildAvailable: true } : {}),
-    ...(workImageBuilding ? { workImageBuilding: true } : {}),
+    ...(input.hasWorkDockerfile ? { hasWorkDockerfile: true } : {}),
+    ...(input.workImageBuildAvailable ? { workImageBuildAvailable: true } : {}),
+    ...(input.workImageBuilding ? { workImageBuilding: true } : {}),
     setupTicket:
       setupRow && !setupRow.mergeSha
         ? {
@@ -528,8 +518,34 @@ export async function buildReadinessViewFromSnapshot(
             ...(!active && storedSetup?.startError ? { startError: storedSetup.startError } : {}),
           }
         : null,
-    recommendations: snapshot.recommendations,
+    recommendations: input.report.recommendations,
   };
+}
+
+export async function buildReadinessViewFromSnapshot(
+  db: DbExecutor,
+  projectID: string,
+  snapshot: CachedReadinessSnapshot,
+  workImageBuildAvailable = false,
+  workImageBuilding = false,
+): Promise<ProjectReadinessView> {
+  return assembleReadinessView(db, projectID, {
+    report: {
+      detectedLanguages: snapshot.detectedLanguages,
+      recommendedLanguageServers: [],
+      ready: snapshot.missing.length === 0,
+      factoryFiles: { present: snapshot.present, missing: snapshot.missing },
+      runtimes: snapshot.runtimes,
+      deliveryArtifacts: [],
+      envTemplates: snapshot.envTemplates,
+      recommendations: snapshot.recommendations,
+    },
+    configErrors: snapshot.configErrors,
+    templateVarNames: snapshot.templateVarNames,
+    hasWorkDockerfile: snapshot.hasWorkDockerfile,
+    workImageBuildAvailable,
+    workImageBuilding,
+  });
 }
 
 export async function buildProjectReadinessView(
@@ -538,13 +554,7 @@ export async function buildProjectReadinessView(
   report: RepositoryAdoptionReport,
   readOptionalFile?: (path: string) => Promise<string | null>,
 ): Promise<ProjectReadinessView> {
-  const [[projRow], storedSetup, factoryFileContents, envTemplateContents] = await Promise.all([
-    db
-      .select({ environments: project.environments })
-      .from(project)
-      .where(eq(project.id, projectID))
-      .limit(1),
-    loadStoredSetupTicket(db, projectID),
+  const [factoryFileContents, envTemplateContents] = await Promise.all([
     readOptionalFile
       ? Promise.all(
           report.factoryFiles.present
@@ -558,68 +568,16 @@ export async function buildProjectReadinessView(
         )
       : Promise.resolve([]),
   ]);
-
   const filesToValidate = factoryFileContents.filter(
     (item): item is { path: string; content: string } => typeof item.content === "string",
   );
-  const configErrors = filesToValidate.length ? validateAdoptionFiles(filesToValidate).errors : [];
-
-  const [setupRow] = storedSetup
-    ? await db
-        .select({
-          id: ticket.id,
-          title: ticket.title,
-          state: ticket.state,
-          branchName: ticket.branchName,
-          mergeSha: ticket.mergeSha,
-        })
-        .from(ticket)
-        .where(
-          and(
-            eq(ticket.id, storedSetup.ticketID),
-            eq(ticket.projectId, projectID),
-            isNull(ticket.trashedAt),
-          ),
-        )
-        .limit(1)
-    : [];
-
-  const devEnv = projRow?.environments?.development;
-  const manifestVars = Array.isArray(devEnv?.manifest?.["variables"])
-    ? (devEnv.manifest["variables"] as Array<{ name?: unknown }>)
-    : [];
-  const configuredNames = new Set(
-    manifestVars.map((v) => (typeof v?.name === "string" ? v.name : "")).filter(Boolean),
-  );
-  const templateNames = collectEnvTemplateNames(
-    envTemplateContents.filter((c): c is string => typeof c === "string"),
-  );
-  const missingSecretNames = templateNames.filter((name) => !configuredNames.has(name));
-
-  const stage = readinessStageFor(report, configErrors);
-  const active = Boolean(setupRow?.branchName);
-
-  return {
-    ready: stage === "factory-native",
-    stage,
-    detectedLanguages: report.detectedLanguages,
-    runtimes: report.runtimes,
-    factoryFiles: report.factoryFiles,
-    configErrors,
-    envTemplates: report.envTemplates,
-    missingSecretNames,
-    setupTicket:
-      setupRow && !setupRow.mergeSha
-        ? {
-            id: setupRow.id,
-            title: setupRow.title,
-            state: setupRow.state,
-            active,
-            ...(!active && storedSetup?.startError ? { startError: storedSetup.startError } : {}),
-          }
-        : null,
-    recommendations: report.recommendations,
-  };
+  return assembleReadinessView(db, projectID, {
+    report,
+    configErrors: filesToValidate.length ? validateAdoptionFiles(filesToValidate).errors : [],
+    templateVarNames: collectEnvTemplateNames(
+      envTemplateContents.filter((c): c is string => typeof c === "string"),
+    ),
+  });
 }
 
 export async function ensureFactorySetupTicket(

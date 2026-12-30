@@ -264,17 +264,20 @@ export function createMonitoringController(
               .from(project)
               .where(eq(project.id, preview.projectId))
               .limit(1);
-            await db
-              .update(project)
-              .set({
-                otelTopology: mergeObservedOtelTopology(
-                  (existing?.otelTopology ?? undefined) as OtelServiceTopologyDelta | undefined,
-                  parsed.serviceTelemetry,
-                ),
-                updatedAt: new Date(),
-              })
-              .where(eq(project.id, preview.projectId));
-            await notifyInvalidation(db, monitoringScopes(preview.projectId, ["system", "inputs"]));
+            const merged = mergeObservedOtelTopology(
+              (existing?.otelTopology ?? undefined) as OtelServiceTopologyDelta | undefined,
+              parsed.serviceTelemetry,
+            );
+            if (JSON.stringify(existing?.otelTopology ?? null) !== JSON.stringify(merged)) {
+              await db
+                .update(project)
+                .set({ otelTopology: merged })
+                .where(eq(project.id, preview.projectId));
+              await notifyInvalidation(
+                db,
+                monitoringScopes(preview.projectId, ["system", "inputs"]),
+              );
+            }
           }
           return {
             projectId: preview.projectId,
