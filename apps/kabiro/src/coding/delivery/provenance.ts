@@ -4,6 +4,7 @@ import type { DbExecutor } from "#db/client";
 import { modelConnection, ticket as T, verification as V } from "#db/schema";
 import type { DeliveryRecord, ExecutionProvenance } from "#domain/provenance";
 import type { DeliveryPolicy } from "#domain/usage";
+import { readModelEnv } from "../../agents/models/api";
 import { policyIn } from "../../platform/usage/api";
 
 export const sha256Hex = (value: string): string =>
@@ -39,7 +40,7 @@ export async function buildExecutionProvenanceIn(
     commitSha: input.commitSha,
     userId: input.userId,
     modelId: input.modelId,
-    provider: conn?.provider ?? process.env["KABIRO_MODEL_PROVIDER"]?.trim() ?? "openai",
+    provider: conn?.provider ?? readModelEnv().provider,
     connectionId: input.connectionId ?? null,
     connectionLabel: conn?.label ?? null,
     skillRevisionIds: [...input.skillRevisionIds],

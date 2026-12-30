@@ -54,8 +54,6 @@ test(
       try {
         await withEnv(
           {
-            KABIRO_PLANNING_MODEL_BASE_URL: "",
-            KABIRO_PLANNING_MODEL_API_KEY: "",
             KABIRO_MODEL_BASE_URL: model.baseURL,
             KABIRO_MODEL_API_KEY: "owned-test-model",
             KABIRO_PROJECT_AGENT_MODEL: "kabiro-turn-regression",

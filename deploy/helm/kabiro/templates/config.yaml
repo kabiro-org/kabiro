@@ -21,6 +21,21 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- $auth := default (dict) .Values.auth }}
+{{- $sessionDays := int (default 7 (get $auth "sessionDays")) }}
+{{- if or (lt $sessionDays 1) (gt $sessionDays 30) }}
+{{- fail "auth.sessionDays must be an integer between 1 and 30" }}
+{{- end }}
+{{- $oidc := default (dict) (get $auth "oidc") }}
+{{- $oidcIssuer := trim (default "" (get $oidc "issuer")) }}
+{{- $oidcClientId := trim (default "" (get $oidc "clientId")) }}
+{{- $oidcDomain := trim (default "" (get $oidc "domain")) }}
+{{- $oidcSecret := trim (default "" (get $oidc "existingSecret")) }}
+{{- if or $oidcIssuer $oidcClientId $oidcDomain $oidcSecret }}
+{{- if not (and $oidcIssuer $oidcClientId $oidcDomain $oidcSecret) }}
+{{- fail "auth.oidc requires issuer, clientId, domain, and existingSecret" }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -29,7 +44,7 @@ metadata:
     {{- include "kabiro.labels" . | nindent 4 }}
 data:
   HOME: "/tmp/kabiro-home"
-  NODE_ENV: {{ ternary "development" "production" .Values.development | quote }}
+  NODE_ENV: "production"
   KABIRO_HOST: "0.0.0.0"
   KABIRO_PORT: "3000"
   KABIRO_BASE_URL: {{ include "kabiro.publicURL" . | quote }}
@@ -64,6 +79,12 @@ data:
   KABIRO_ATTACHMENT_FILE_BYTES: {{ .Values.attachments.fileBytes | quote }}
   KABIRO_ATTACHMENT_MESSAGE_BYTES: {{ .Values.attachments.messageBytes | quote }}
   KABIRO_ADMIN_EMAIL: {{ .Values.adminEmail | quote }}
+  KABIRO_SESSION_DAYS: {{ $sessionDays | quote }}
+  {{- if $oidcIssuer }}
+  KABIRO_OIDC_ISSUER: {{ $oidcIssuer | quote }}
+  KABIRO_OIDC_CLIENT_ID: {{ $oidcClientId | quote }}
+  KABIRO_OIDC_DOMAIN: {{ $oidcDomain | quote }}
+  {{- end }}
   KABIRO_MODEL_ALLOWED_ORIGINS: {{ join "," .Values.modelAllowedOrigins | quote }}
   KABIRO_FORGEJO_OWNER: "kabiro-mutation"
   {{- if include "kabiro.sshEnabled" . }}

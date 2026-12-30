@@ -4,6 +4,7 @@ import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { modelConnection, usageOperation } from "#db/schema";
 import { estimateCostMicroUsd, type ModelPriceMap } from "#domain/pricing";
 import { type UsageCounters, type UsagePurpose, unknownCounters } from "#domain/usage";
+import { readModelEnv } from "../../agents/models/api";
 import { liveModelPriceCatalog, loadPriceOverridesIn } from "./pricing";
 
 type UsageOperation = {
@@ -335,7 +336,7 @@ export async function prepareOpenCodeUsage(
     modelConnection?: { connectionID: string } | undefined;
   },
 ) {
-  const fallback = process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai";
+  const fallback = readModelEnv().provider;
   const provider = input.modelConnection
     ? (
         await db

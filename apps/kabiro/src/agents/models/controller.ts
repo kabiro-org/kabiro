@@ -72,11 +72,8 @@ const roleIdOf = (
       ? (record.subagentModelId ?? null)
       : record.buildModelId;
 
-export function readModelEnv(role?: ModelRole) {
-  const pick = (key: string) =>
-    (role === "planning" ? process.env[`KABIRO_PLANNING_${key}`]?.trim() : undefined) ||
-    process.env[`KABIRO_${key}`]?.trim() ||
-    undefined;
+export function readModelEnv() {
+  const pick = (key: string) => process.env[`KABIRO_${key}`]?.trim() || undefined;
   return {
     provider: modelProvider.parse(pick("MODEL_PROVIDER") || "openai"),
     baseURL: pick("MODEL_BASE_URL")?.replace(/\/$/, ""),
@@ -104,7 +101,7 @@ export function modelEnvironment() {
 }
 
 export function installationPlanningConnection(): ResolvedModelConnection {
-  const env = readModelEnv("planning");
+  const env = readModelEnv();
   if (!env.apiKey)
     throw new CommandError(
       "unavailable",
@@ -755,7 +752,7 @@ export function createModelsController(
         modelConnection: connection,
         provider:
           data.connections.find((c) => c.connectionID === connection?.connectionID)?.provider ??
-          readModelEnv(role).provider,
+          readModelEnv().provider,
         reasoning: settings.reasoning,
         subagentReasoning: settings.reasoning.subagent,
         ...subagent,

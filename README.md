@@ -1,186 +1,37 @@
 <p align="center">
   <a href="https://kabiro.org">
-    <img src="assets/brand/kabiro-banner.png" alt="Kabiro — The Sovereign Open Software Factory" width="100%" />
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/brand/kabiro-banner-dark.jpg" />
+      <img src="assets/brand/kabiro-banner-light.jpg" alt="Kabiro — The Sovereign Open Software Factory" width="100%" />
+    </picture>
   </a>
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache_2.0-3f5e63.svg" /></a>
-  <a href="https://github.com/kabiro-org/kabiro/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/kabiro-org/kabiro?include_prereleases&color=3f5e63" /></a>
-  <a href="https://github.com/kabiro-org/kabiro/discussions"><img alt="Discussions" src="https://img.shields.io/badge/Community-Discussions-3f5e63.svg" /></a>
-  <a href="https://kabiro.org"><img alt="Website" src="https://img.shields.io/badge/Website-kabiro.org-1d211d.svg" /></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache_2.0-2d4c51.svg" /></a>
+  <a href="https://github.com/kabiro-org/kabiro/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/kabiro-org/kabiro?include_prereleases&color=2d4c51" /></a>
+  <a href="https://github.com/kabiro-org/kabiro/discussions"><img alt="Discussions" src="https://img.shields.io/badge/Community-Discussions-2d4c51.svg" /></a>
+  <a href="https://kabiro.org"><img alt="Website" src="https://img.shields.io/badge/Website-kabiro.org-18211e.svg" /></a>
 </p>
 
 # Kabiro — The Sovereign Open Software Factory
 
-**Self-hosted, requirements-first software development with autonomous coding agents.**
-Import your repository (any Git repo boots immediately in a default Workspace; customize `.kabiro/system.json` for custom containers, apps, architecture, and releases), define and approve requirements, and let coding agents implement changes inside isolated Kubernetes Workspaces. Exact-commit verification and independent QA review gate every change before you explicitly approve delivery.
+**Self-hosted, requirements-first software engineering with autonomous coding agents, isolated Kubernetes Workspaces, independent verification, and DORA-ready provenance.**
 
-Built on Kubernetes for Linux `arm64` and `amd64`, using **pinned official Substrate** (gVisor + native ActorTemplates) as its sole execution runtime. See [qualification scope](deploy/substrate/README.md#qualification-scope) for the live ARM product path versus component and packaging checks. **Apache-2.0. No telemetry.**
+Import any private or public Git repository, approve exact requirement revisions, and let coding agents implement changes inside isolated Kubernetes Workspaces powered by **pinned official Substrate** (`microVM` / `gVisor`, Linux `arm64` & `amd64`). Independent sandbox verification, visual Evidence Decks, and configurable approval policies gate every delivery before merge. **Apache-2.0. Zero telemetry.**
 
-> **Why “Kabiro”?** Named after *Kabeirô* (sea nymph and consort of Hephaestus, god of the forge) and the *Kabeiroi* of Greek antiquity — divine master smiths and protectors of seafarers. Kabiro unites both principles for software engineering: **disciplined craft** inside isolated build environments and **safe navigation** through clear governance and human approval gates.
-
-[Quickstart](#quickstart) · [Features](#features) · [Local agents & IDEs via MCP and SSH](#local-agents--ides-via-mcp-and-ssh) · [Architecture](#architecture) · [Commands and test lanes](#commands-and-test-lanes) · [Install](#install)
+[Quickstart](#quickstart) · [Product Tour](#product-tour) · [Capabilities](#capabilities) · [MCP & SSH](#local-agents--ides-via-mcp-and-ssh) · [Architecture](#architecture) · [Contributing](CONTRIBUTING.md)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/lifecycle-dark.svg">
-  <img alt="Idea, Interview, Requirements, Design, Build, Review, Deliver and Learn. People approve requirements and delivery." src="assets/lifecycle-light.svg" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/board-dark.jpg" />
+  <img alt="Kabiro project board with Ideas, Specs, Building, Review, and Completed lanes alongside the floating Single Companion and Liquid Glass Satellite Pill" src="assets/screens/board-light.jpg" width="100%" />
 </picture>
 
 ## Quickstart
 
-### Point your coding agent here
+### Deploy on Kubernetes (Production Appliance)
 
-Paste this into your coding agent (OpenCode, Claude Code, Codex, Cursor, etc.) from a clone of this repo:
-
-> Set up Kabiro locally using [mise](https://mise.jdx.dev): run `mise install` and `mise exec -- bun install --frozen-lockfile`, then check `README.md` and `deploy/helm/kabiro/README.md`. Inspect the local cluster with `mise exec -- bun run status`, deploy changes with `mise exec -- bun run deploy` (or `mise exec -- bun run upgrade` for Helm + `runtimeArtifacts` updates), and verify `/health/ready`.
-
-### Run it yourself
-
-**Prerequisites:** [mise](https://mise.jdx.dev) (installs pinned Bun, Node, Go, Python, `kubectl`, `helm`, `kubeconform`, `mkcert`), Docker/OrbStack, and a Kubernetes cluster with official Substrate commissioned (see [deploy/helm/kabiro/README.md](deploy/helm/kabiro/README.md) and [deploy/substrate/worker-pool.yaml](deploy/substrate/worker-pool.yaml)).
-
-```sh
-# 1. Install pinned toolchain and dependencies
-mise install
-mise exec -- bun install --frozen-lockfile
-
-# 2. Check live cluster health, pods, DB migrations & metrics
-mise exec -- bun run status
-
-# 3. Build & fast Recreate deploy to your local Kubernetes cluster
-mise exec -- bun run deploy
-
-# 4. Run a full Helm upgrade + helm test, or reset to a clean Greenfield DB
-mise exec -- bun run upgrade
-mise exec -- bun run reset
-```
-
-For production deployment (including Azure AKS, built-in Traefik v3 edge, public Let's Encrypt DNS-01 wildcard TLS, external Postgres/S3 overrides, backups, and operations), see the [Helm chart guide](deploy/helm/kabiro/README.md).
-
-## Features
-
-| Capability | What Kabiro does |
-| --- | --- |
-| **Requirements-first Tickets** | Manual editing by default — reading or saving never starts inference. Request an optional AI Interview or technical design when needed. Full revision history; **Implement** pins and approves the exact saved revision. |
-| **Isolated Substrate Workspaces & IDE** | Direct native Project containers defined in `.kabiro/system.json` (`runtime`, or automatic default Workspace image fallback) with a single `work` connector (no sidecar proxy or nested Docker). Native Solid 2 + Monaco + xterm.js Developer IDE, live App Previews (`*.runtime.<domain>`), and durable **Suspend / Resume** (`MEMORY` preferred with `ROOTFS` fallback; retained Actor and canonical files stay authoritative). |
-| **Autonomous Coding, Verification & Review** | Coding agents implement approved specs in isolated Workspaces. Exact-commit verification and independent QA review (with real App QA recording, element bounding-box **Focus Review Video** camera, and zoomed click-to-pin feedback) gate explicit human Delivery approval. |
-| **Wiki, Skills, MCP & Operations** | Project Wiki with direct editing plus Orchestrator and MCP authoring; 3-scope Skills & Model governance (System / Project / Personal); remote `/api/mcp` server with PAT auth; OpenBao Environments; monthly token & cache-read usage tracking; System Studio, OTLP Signals, Monitoring & Releases; and Personal Inbox. |
-| **Enterprise Security Boundaries** | gVisor / microVM sandbox isolation and restricted TLS egress, OpenBao secret encryption, fail-closed private OCI image pull trust, private-by-default Workspaces, and strict role separation across Contributors, Developers, Project Managers, and Administrators. |
-
-### From requirements to verified delivery
-
-<details open>
-<summary><strong>1. Project Board &amp; Orchestrator</strong> — govern Epics, Tickets, dependencies, and attention queues across humans and AI</summary>
-<br>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/board-dark.jpg">
-  <img alt="Kabiro Liquid Glass project board with Epics, Tickets, and attention indicators" src="assets/screens/board-light.jpg" width="100%">
-</picture>
-</details>
-
-<details>
-<summary><strong>2. Requirements, Spec Approval &amp; Technical Design</strong> — manual-first authoring with optional AI refinement before implementation</summary>
-<br>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/spec-dark.jpg">
-  <img alt="Kabiro specification, acceptance criteria, and technical design awaiting build approval" src="assets/screens/spec-light.jpg" width="100%">
-</picture>
-</details>
-
-<details>
-<summary><strong>3. Isolated Workspace, Native Browser IDE &amp; Services</strong> — inspect code with Monaco + LSP, manage live services &amp; terminals, and pause/resume durably</summary>
-<br>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/ide-dark.jpg">
-  <img alt="Kabiro isolated Kubernetes Workspace with native browser IDE, terminal, and running services" src="assets/screens/ide-light.jpg" width="100%">
-</picture>
-</details>
-
-<details>
-<summary><strong>4. Exact-commit Verification, QA Recording &amp; Delivery</strong> — inspect checks, live preview, and App QA recording before publishing</summary>
-<br>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/review-dark.jpg">
-  <img alt="Kabiro review screen with passed CI checks and live preview before publishing" src="assets/screens/review-light.jpg" width="100%">
-</picture>
-</details>
-
-## Local agents & IDEs via MCP and SSH
-
-Use your own local IDE (VS Code, Cursor, Zed, Neovim) or coding agent (`t3code`, OpenCode, Claude Code, Codex) directly against Kabiro's Requirements, Wiki, Verification, Review, and isolated Substrate compute. Kabiro authenticates clients via user OAuth with PKCE or your registered SSH public keys and never copies source files, browser sessions, or secrets to your laptop.
-
-```sh
-# Connect your local coding agent via MCP (other MCP clients use the same URL and OAuth PKCE flow)
-opencode mcp add kabiro --url https://YOUR_KABIRO/api/mcp
-# Then sign in via /mcps
-# To open a Workspace in VS Code, Cursor, or Zed over SSH, add your SSH public key in Security
-# settings and copy the generated Remote-SSH config from the Workspace "Connect Local IDE" dialog.
-```
-
-- **Factory context & feedback**: `listTickets`, `getTicket` (approved spec revisions, technical design, active Change), `listWikiPages`, `readWikiPage`, `searchWiki`, `getChangeDelivery` (exact-commit Verification, independent Review findings, App QA evidence, PR status), and `getWorkspaceSsh` — all read-only without waking compute or starting inference.
-- **Workspace lifecycle**: `listProjects`, `listWorkspaces`, `listTicketWorkspaces`, `openWorkspace`, `startWorkspace`, `pauseWorkspace`. Commands, container-file access, and SSH tunnels wake paused compute automatically without restarting explicitly stopped/failed compute or starting AI inference.
-- **Native Remote-SSH gateway**: Direct OpenSSH access on TCP port `2222` (fronted automatically by the built-in Traefik edge LoadBalancer, no CLI required) authenticates via your registered SSH public keys and tunnels into an embedded pure-Go SSH server in `runtime-connector` (no `sshd` in Project images, loopback-only port forwarding, zero listening TCP port inside the sandbox).
-- **Files, transfers & terminals**: Checkout-relative or absolute container file tools with optimistic version checks; `beginFileTransfer` / `commitFileTransfer` for SHA-256-verified binary transfers up to 128 MiB; remote commands survive laptop disconnects.
-
-## Architecture
-
-Kabiro owns product authority, approvals, and execution intent; pinned official **Substrate** owns Actor lifecycle and snapshots through Kabiro's adapters. See [deploy/substrate/README.md](deploy/substrate/README.md) for the runtime contract, gVisor profile, and [Project images and native preparation](deploy/substrate/README.md#project-images-and-native-preparation).
-
-| Path | Responsibility |
-| --- | --- |
-| `apps/kabiro/` | Solid 2 + TanStack Start web application, authenticated server functions, SSE live reads, native `@opencode/ai` orchestration, OpenCode V2 client, and domain slices (`agents`, `app`, `coding`, `integrations`, `planning`, `platform`, `routes`, `shared`). |
-| `packages/` | Consolidated pure domain module (`domain`), Drizzle PostgreSQL schema & sealed baseline (`db`), Better Auth (`auth`), and Forgejo adapter (`forge`). |
-| `services/` | Go runtime services: `runtime-connector` (in-Actor connector) and `substrate-control` (Substrate API/router bridge). |
-| `deploy/` | Production [Helm chart](deploy/helm/kabiro/README.md) (with built-in Traefik v3 edge + public ACME DNS-01 TLS + TCP SSH), [Substrate operator profile](deploy/substrate/README.md), and container images (`kabiro`, `runtime-host`, `browser-tools`, `language-tools`, `opencode-server`). |
-| `test/` | Playwright browser journeys (`test/browser/`), controller/database/native integration suites (`test/integration/`), and shared fixtures (`test/fixtures/`). |
-| `scripts/` & `templates/` | Local launcher, test lane runners, release qualification gates, and starter/release templates. |
-
-## Commands and test lanes
-
-Always invoke commands via `mise exec --` to use the pinned toolchain.
-
-### Local lifecycle & schema checks
-
-| Command | Purpose |
-| --- | --- |
-| `mise exec -- bun run deploy` | Build with BuildKit caches and fast `Recreate` deploy to the local Kubernetes cluster. |
-| `mise exec -- bun run upgrade` | Build, run `helm upgrade --reset-then-reuse-values --wait` (with forward DB migrations), and execute `helm test`. |
-| `mise exec -- bun run reset` | Reset stateful application PVCs for a fresh Greenfield install while preserving voice model cache and TLS/Substrate Secrets. |
-| `mise exec -- bun run status` | Print live Helm revision, Pods, `/health/ready`, DB migration status, and internal `/metrics`. |
-| `mise exec -- bun run dev` / `build` | Run Vite dev server or build production client + SSR bundles. |
-| `mise exec -- bun run check` | Fast full source gate: `check:docs`, `db:check`, `format:check`, `lint` (incl. `knip --production`, architecture & hygiene rules), `typecheck`, `test:unit`, `connector:check`, and `substrate:check`. |
-| `mise exec -- bun run check:docs` | Validate Markdown fences, local images, links, and heading anchors across all docs. |
-| `mise exec -- bun run db:check` / `db:generate` / `db:migrate` | Verify, regenerate, or apply the Drizzle + PostgreSQL baseline (`packages/db/`). |
-| `mise exec -- bun run connector:check` / `substrate:check` | Run Go race tests, `go vet`, and `golangci-lint` for `runtime-connector` (host + Linux Docker) and `substrate-control`. |
-
-### Test lanes & release qualification
-
-| Command | Scope & notes |
-| --- | --- |
-| `mise exec -- bun run test:unit` | Fast unit and domain tests (no external services). |
-| `mise exec -- bun run test:controllers [path]` | Database & controller integration tests. Pass an exact file/filter (e.g. `test/integration/tickets.test.ts`), or shard in parallel with `--shard=1/2` and `--shard=2/2`. |
-| `mise exec -- bun run test:browser [spec]` | Playwright UI journeys against an owned fixture (real PostgreSQL, native Solid 2 IDE, and compiled Go connector). Supports Playwright `--shard` args. |
-| `mise exec -- bun run test:native [filter]` | Native service/runtime integration tests (`runtime:conformance` runs Substrate adapter & Workspace conformance). See [deploy/substrate/README.md](deploy/substrate/README.md). |
-| `mise exec -- bun run check:integration` | Runs `check` plus the full controller suite. |
-
-### Feature check index
-
-Map user actions directly to their owning code and focused regression checks (controlled fixtures complement, but do not replace, native product acceptance):
-
-| User action | Code owner | Focused check |
-| --- | --- | --- |
-| Manage access or create a Project | [Access](apps/kabiro/src/platform/access/authority.ts), [Projects](apps/kabiro/src/platform/setup/controller.ts) | `bun run test:controllers identity-and-access project-setup`; `bun run test:browser -- test/browser/01-auth-sso-security.spec.ts` |
-| Save requirements & Implement exact revision | [Ticket service](apps/kabiro/src/planning/tickets/service.ts), [Delivery](apps/kabiro/src/coding/delivery/controller.ts) | `bun run test:controllers tickets technical-planning` |
-| Create Ticket, switch Projects, retain edits | [Desktop commands](apps/kabiro/src/app/desktop/kabiro-workspace-commands.ts), [Ticket editor](apps/kabiro/src/planning/tickets/ticket-workspace.tsx) | `bun run test:browser -- test/browser/03-planning-tickets-inbox.spec.ts` |
-| Open Source, IDE, or Workspace | [Workspace](apps/kabiro/src/coding/workspace/api.ts), [Substrate runtime](apps/kabiro/src/coding/runtime/substrate-template.ts) | `bun run test:controllers substrate-workspaces workspace-commands`; `bun run test:browser -- test/browser/05-ide-and-personal-coding.spec.ts` |
-| Start Coding or Stop admitted work | [Coding](apps/kabiro/src/agents/agent/controller.ts) | `bun run test:controllers agent-outcomes project-agent-turns` |
-| Verify, review & deliver a candidate | [Delivery](apps/kabiro/src/coding/delivery/controller.ts), [Review](apps/kabiro/src/agents/agent/candidate-review.ts), [Evidence Deck](apps/kabiro/src/coding/review/evidence-deck.tsx) | `bun run test:controllers candidate-review-delivery`; `bun run test:browser -- test/browser/06-coding-delivery-and-visual-review.spec.ts` |
-| Author or edit the Wiki | [Knowledge](apps/kabiro/src/planning/knowledge/controller.ts) | `bun run test:controllers wiki`; `bun run test:browser -- test/browser/02-project-setup-and-wiki.spec.ts` |
-| Qualify installation, backup & isolation | [Chart](deploy/helm/kabiro/README.md), [Substrate](deploy/substrate/README.md) | `bun run test:unit scripts/kubernetes/`; `bun run connector:check` |
-
-## Install
-
-Install official Substrate v1.0.1 on a dedicated **microVM** runtime worker node pool (or **gVisor** on non-KVM / local Kind clusters; see [deploy/substrate/worker-pool.yaml](deploy/substrate/worker-pool.yaml); on Azure AKS use **Kubernetes >= 1.37** for native `PodCertificateRequest` and `ClusterTrustBundle` APIs), then deploy Kabiro with a single `domain` and Substrate credentials in `private-values.yaml`:
+Install [official Substrate v1.0.1](deploy/substrate/README.md) on a dedicated `microVM` or `gVisor` worker node pool ([worker-pool.yaml](deploy/substrate/worker-pool.yaml); on Azure AKS use Kubernetes >= 1.37), then deploy Kabiro as one self-contained appliance:
 
 ```sh
 mise exec -- kubectl create namespace kabiro
@@ -188,12 +39,98 @@ mise exec -- kubectl label namespace kabiro ate.dev/api-access=true
 mise exec -- helm install kabiro ./deploy/helm/kabiro \
   --namespace kabiro --values private-values.yaml \
   --wait --timeout 10m
-mise exec -- helm test kabiro --namespace kabiro
 ```
 
-The chart ships as one self-contained, provider-agnostic appliance (PostgreSQL, Forgejo, OpenBao, Garage S3, Voice, and a namespace-scoped **Traefik v3** edge proxy) exposing HTTP (`80`), HTTPS + wildcard `*.runtime.<domain>` (`443`), and TCP Workspace SSH (`2222`) over a **single LoadBalancer** — with built-in Let's Encrypt DNS-01 wildcard TLS (`tls.mode=acme`, no separate Ingress Controller or `cert-manager` required), RWO-safe `Recreate` upgrades with transactional forward DB migrations, internal Prometheus `/metrics`, and optional overrides for managed PostgreSQL (`postgres.enabled=false`) and S3 (`objectStorage.enabled=false`). See [deploy/helm/kabiro/README.md](deploy/helm/kabiro/README.md) for the AKS checklist, Router identity commissioning, backups, and recovery.
+The Helm chart bundles PostgreSQL, Forgejo, OpenBao, Garage S3, offline Voice, and a namespace-scoped **Traefik v3** edge proxy exposing HTTPS, wildcard `*.runtime.<domain>` App Previews, and TCP Workspace SSH (`2222`) over a **single LoadBalancer** — with built-in Let's Encrypt DNS-01 wildcard TLS (`tls.mode=acme`), no extra Ingress Controller or `cert-manager`, and optional overrides for managed PostgreSQL and S3. See the [Helm chart guide](deploy/helm/kabiro/README.md) for AKS, production values, backups, and upgrades.
+
+### Point your coding agent here (Local Dev & Evaluation)
+
+Paste this into your coding agent (OpenCode, Claude Code, Codex, Cursor, etc.) from a clone of this repository:
+
+```text
+Set up Kabiro locally with mise: run `mise install` and `mise exec -- bun install --frozen-lockfile`,
+then read `CONTRIBUTING.md` and `deploy/helm/kabiro/README.md`. Inspect the local Kubernetes cluster
+with `mise exec -- bun run status`, deploy with `mise exec -- bun run deploy`, and verify `/health/ready`.
+```
+
+**First run:** Sign in to import any private Git repository from GitHub, GitLab, Azure DevOps, Bitbucket, or self-hosted Git with a single URL + scoped PAT deep-link (zero OAuth-app setup), or launch **My Sandbox** — a live full-stack starter app pre-seeded with three buildable tickets.
+
+## Product Tour
+
+### 1. Evidence Deck, Independent Safety Proof & Run Receipt
+
+Every candidate commit runs exact-commit CI and an **independent Review Agent** inside an ephemeral Verification Sandbox (no git push credentials, no production secrets). Reviewers scan a screenshot-first **Evidence Deck** (`Expected` vs. `Observed` filmstrip + click-to-pin feedback), an honest **Blast-Radius Safety Proof (Level 1–5)**, and a quiet **Run Receipt** (`~$0.47 · 3m 15s`) — then ship with 1-click **Publish** or **Fix & auto-deliver** (Carried Approval).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/review-dark.jpg" />
+  <img alt="Kabiro Review Evidence Deck with CI verification, screenshot filmstrip, Expected vs Observed evidence, Run Receipt, and Publish approval chrome" src="assets/screens/review-light.jpg" width="100%" />
+</picture>
+
+### 2. Isolated Kubernetes Workspaces, Native Browser IDE & Live Steering
+
+Open any Project or Ticket Workspace in the browser-only **Solid 2 + Monaco + LSP + xterm.js IDE** (zero per-user IDE pods) with live App Previews (`*.runtime.<domain>`) and durable **Memory Suspend / Resume**. The left-docked **Single Companion** binds directly to the active Workspace: inject **Live Steering** notes without hard aborts, rewind linearly to any checkpoint without force-pushes, or **Take over** / **Hand back** with clean per-author `git blame` attribution.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/ide-dark.jpg" />
+  <img alt="Kabiro native Solid 2 browser IDE with Monaco LSP editor, file explorer, live services, and left-docked Single Companion" src="assets/screens/ide-light.jpg" width="100%" />
+</picture>
+
+### 3. FinOps, Budget Caps & DORA Enterprise Governance
+
+Track observed spend, **Cost / delivered ticket**, **First-pass rate**, cache-hit efficiency, and live compute sandboxes per Project or across the installation. Enforce **hard monthly and per-run USD/token circuit breakers**, fail-closed **Model Connection Allowlists** (e.g. EU-only Azure or on-prem vLLM), a 3-way **Delivery Policy** (`Standard`, `Human approval`, or technical **Four-eyes** separation of duties), and 1-click **SLSA / in-toto Provenance Bundles (`.json`)** per Release and delivered Ticket.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/governance-dark.jpg" />
+  <img alt="Kabiro Usage and FinOps governance view showing Est. spend, Cost per delivered ticket, First-pass rate, active sandboxes, and model breakdown" src="assets/screens/governance-light.jpg" width="100%" />
+</picture>
+
+## Capabilities
+
+| Pillar | What Kabiro provides |
+| --- | --- |
+| **Requirements-First Planning & Single Companion** | Manual-first Tickets, Specs, and Wiki — reading or saving never triggers unsolicited inference. One unified Companion follows you from Board to IDE with a deterministic attention & live-activity Satellite Pill (P1–P4). |
+| **Isolated Substrate Workspaces & Auto-Setup** | Native containers defined in `.kabiro/system.json` (or instant default fallback), automatic Factory Readiness onboarding, digest-pinned **Kaniko Work-Image Builder** into internal Forgejo OCI registry, and durable Suspend/Resume. |
+| **Parallel Delivery & Merge Queue** | Persistent serial **FIFO Merge Queue** (clean integrations re-verify CI without redundant human re-approval; conflicts evict cleanly with 1x repair), dependency-ordered **Epic Runs** in Waves, and passive **Scope Overlap** warnings. |
+| **Independent Verification & Visual Review** | Exact-commit CI, ephemeral Verification Sandbox with Blast-Radius **Safety Proof (Levels 1–5)**, screenshot-first **Evidence Deck** + Live Preview Demo-Login, Carried Approval, and quiet Run Receipts. |
+| **Enterprise Security & DORA Compliance** | `microVM` / `gVisor` isolation, restricted TLS egress, OpenBao secret encryption, fail-closed **Model Connection Allowlists**, hard monthly & per-run **Budget Caps**, **Four-eyes Delivery Policy**, immutable **Delivery Records**, and **Provenance Bundles**. |
+
+## Local agents & IDEs via MCP and SSH
+
+Connect VS Code, Cursor, Zed, Neovim, or local coding agents (`opencode`, Claude Code, Codex) directly to Kabiro's requirements, Wiki, Verification, Review, and isolated Substrate compute. Authentication uses OAuth PKCE, PATs, or registered SSH public keys — source trees, browser sessions, and secrets stay inside your cluster.
+
+```sh
+# Connect your local coding agent via remote MCP (OAuth PKCE or PAT)
+opencode mcp add kabiro --url https://YOUR_KABIRO/api/mcp
+```
+
+- **Read-only factory context & Workspace control**: `listTickets`, `getTicket`, `listWikiPages`, `searchWiki`, `getChangeDelivery`, and `getWorkspaceSsh` never wake paused compute or start inference. Workspace lifecycle, file tools, SHA-256 transfers (up to 128 MiB), and persistent remote terminals wake paused compute on demand.
+- **Native Remote-SSH gateway (`:2222`)**: Direct OpenSSH access fronted by the built-in Traefik LoadBalancer tunnels into an embedded pure-Go SSH server in `runtime-connector` (no `sshd` in Project images, loopback-only forwarding, zero listening TCP port inside the sandbox).
+
+## Architecture
+
+Kabiro owns product authority, approvals, governance, and execution intent; pinned official **Substrate** owns Actor lifecycle and snapshots through Kabiro's adapters. See [qualification scope](deploy/substrate/README.md#qualification-scope) for runtime profiles and native preparation.
+
+| Path | Responsibility |
+| --- | --- |
+| `apps/kabiro/` | Static Solid 2 + TanStack Router SPA, typed Bun AOT RPC (`/_rpc/*`) with SSE live reads, Orchestrator, native browser IDE, System Studio, and domain slices. |
+| `packages/` | Pure domain rules (`domain`), Drizzle PostgreSQL schema & sealed baseline (`db`), Better Auth + SSO (`auth`), and Forgejo adapter (`forge`). |
+| `services/` | Static Go runtime binaries (`CGO_ENABLED=0`): `runtime-connector` (in-Actor connector & SSH gateway), `substrate-control` (Substrate router bridge), and `doc-convert`. |
+| `deploy/` | Self-contained [Helm chart](deploy/helm/kabiro/README.md), [Substrate operator profile](deploy/substrate/README.md), and pinned container images. |
+| `test/` | Full-stack Playwright journeys (`test/browser/`), controller/database/native integration suites (`test/integration/`), and shared fixtures. |
+| `docs/adr/` | Accepted Architecture Decision Records covering the core design contracts below. |
+
+### Architecture Decision Records
+
+- [ADR-0001](docs/adr/0001-single-companion-across-planning-and-ade.md) — Single Companion across Planning and ADE (Three-Layer Model & Satellite Pill)
+- [ADR-0002](docs/adr/0002-review-evidence-deck-and-safety-proof.md) — Review Evidence Deck, Independent Safety Proof (L1–5), Carried Approval & Run Receipt
+- [ADR-0003](docs/adr/0003-onboarding-and-distribution-model.md) — Self-Hosted Onboarding, Personal Sandbox (`My Sandbox`), Repo Import & Kaniko Work-Image Builder
+- [ADR-0004](docs/adr/0004-parallel-delivery-and-merge-queue.md) — Parallel Delivery, Serial FIFO Merge Queue, Epic Runs & Scope Overlap
+- [ADR-0005](docs/adr/0005-live-steering-and-human-handover.md) — Live Steering, Linear Checkpoints & Zero-Friction Human Handover
+- [ADR-0006](docs/adr/0006-dora-compliance-and-enterprise-governance.md) — DORA Provenance Bundles, Model Connection Allowlists, Budget Caps & Delivery Policies
 
 ---
 
-Built with Solid 2, TanStack Start, Bun, PostgreSQL, `@opencode/ai`, OpenCode V2, Forgejo, and OpenBao.
-Contributor policy: [AGENTS.md](AGENTS.md) · Bugs: GitHub Issues · Security: [SECURITY.md](SECURITY.md) · License: [Apache-2.0](LICENSE)
+*Named after **Kabeirô** and the **Kabeiroi** of Greek antiquity — divine master smiths and protectors of seafarers: disciplined craft inside isolated build environments, safe navigation through clear governance.*
+
+Built with Solid 2, TanStack Router, Bun, PostgreSQL, Go, Substrate, Forgejo, and OpenBao.  
+[Contributing & Test Lanes](CONTRIBUTING.md) · [Agent Policy](AGENTS.md) · [Governance](GOVERNANCE.md) · [Security](SECURITY.md) · [License](LICENSE)

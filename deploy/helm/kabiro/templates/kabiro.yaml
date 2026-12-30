@@ -41,7 +41,8 @@ spec:
         app.kubernetes.io/component: kabiro
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
-        {{- $existing := include "kabiro.existingSecretChecksum" (dict "root" . "names" (list .Values.existingSecrets.credentials .Values.existingSecrets.objects .Values.existingSecrets.openbaoTLS .Values.substrate.workspaceConfigurationSecret .Values.registryCASecret .Values.substrate.provisionerTokenSecret .Values.externalDatabase.existingSecret .Values.externalObjectStorage.existingSecret)) }}
+        {{- $oidc := default (dict) (default (dict) .Values.auth).oidc }}
+        {{- $existing := include "kabiro.existingSecretChecksum" (dict "root" . "names" (list .Values.existingSecrets.credentials .Values.existingSecrets.objects .Values.existingSecrets.openbaoTLS .Values.substrate.workspaceConfigurationSecret .Values.registryCASecret .Values.substrate.provisionerTokenSecret .Values.externalDatabase.existingSecret .Values.externalObjectStorage.existingSecret (default "" (get $oidc "existingSecret")))) }}
         {{- if $existing }}
         checksum/existing-secrets: {{ $existing }}
         {{- end }}
@@ -106,6 +107,13 @@ spec:
             - name: KABIRO_FORGEJO_BOOTSTRAP_PASSWORD
               valueFrom:
                 secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: forgejo-bootstrap-password}
+            {{- if (default "" (get $oidc "existingSecret")) }}
+            - name: KABIRO_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ get $oidc "existingSecret" | quote }}
+                  key: {{ default "client-secret" (get $oidc "clientSecretKey") | quote }}
+            {{- end }}
           lifecycle:
             preStop:
               exec:

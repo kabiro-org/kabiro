@@ -13,13 +13,13 @@ const setStr = (s: string) => split(s).flatMap((p) => ["--set-string", p]);
 const imgArgs = setStr(`image=${appImg}`);
 const nativeSpec =
   "substrate.workspaceConfigurationSecret=native-ws substrate.provisionerTokenSecret=native-prov";
-const localVals = set(
-  `image=${appImg} publicURL=http://127.0.0.1:58000 forgejoPublicURL=https://git.example.com development=true`,
+const baseVals = set(
+  `image=${appImg} publicURL=https://kabiro.example.com forgejoPublicURL=https://git.example.com edge.enabled=false`,
 );
 const edgeSpec =
-  "development=false publicURL=https://kabiro.example.com forgejoPublicURL=https://git.example.com edge.enabled=true";
+  "publicURL=https://kabiro.example.com forgejoPublicURL=https://git.example.com edge.enabled=true";
 const acmeSpec =
-  "development=false publicURL= forgejoPublicURL= domain=factory.example.com tls.mode=acme tls.acme.email=ops@factory.example.com tls.acme.dnsProvider=azuredns tls.acme.credentialsSecret=dns-creds";
+  "publicURL= forgejoPublicURL= domain=factory.example.com edge.enabled=true tls.mode=acme tls.acme.email=ops@factory.example.com tls.acme.dnsProvider=azuredns tls.acme.credentialsSecret=dns-creds";
 const extSec =
   "existingSecrets.credentials=c existingSecrets.objects=o existingSecrets.openbaoTLS=t";
 const extPgS3 = [
@@ -56,7 +56,7 @@ async function render(extra: string | string[] = [], opts: RenderOpts = {}) {
   const ns = opts.namespace ? ["--namespace", opts.namespace] : [];
   const ex = Array.isArray(extra) ? extra : set(extra);
   const res = await helm(
-    ["template", opts.release ?? "portable", chart, ...ns, ...(opts.base ?? localVals), ...ex],
+    ["template", opts.release ?? "portable", chart, ...ns, ...(opts.base ?? baseVals), ...ex],
     true,
     opts.cache ?? true,
   );
@@ -105,7 +105,7 @@ const edgeCfg = (all: Doc[]) => {
 
 test.concurrent("helm lint and workload security, digest pins, probes, and scheduling", async () => {
   const [lint, all, airgapV, noV] = await Promise.all([
-    helm(["lint", chart, ...localVals, ...set(nativeSpec)], false),
+    helm(["lint", chart, ...baseVals, ...set(nativeSpec)], false),
     docs(
       `${edgeSpec} nodeSelector.kabiro\\.dev/pool=ctrl tolerations[0].key=kabiro.dev/pool tolerations[0].operator=Equal tolerations[0].value=ctrl tolerations[0].effect=NoSchedule`,
     ),
@@ -442,9 +442,12 @@ test.concurrent.each<[string, string | string[], string]>([
   ],
   ["offline upgrade", ["--is-upgrade"], "retained Kabiro credentials are missing"],
   ["no publicURL", `raw:image=${appImg}`, "publicURL"],
-  ["prod HTTP", "development=false", "HTTPS"],
-  ["non-loopback dev", "publicURL=http://public.example", "loopback"],
+  ["HTTP publicURL", "publicURL=http://kabiro.example.com", "HTTPS"],
+  ["IP publicURL", "publicURL=https://127.0.0.1:58000", "DNS hostname"],
   ["empty image", "str:image=", "image is required"],
+  ["unpinned image", "str:image=registry.example/kabiro:latest", "@sha256 digest"],
+  ["bad auth.sessionDays", "auth.sessionDays=31", "auth.sessionDays"],
+  ["partial auth.oidc", "auth.oidc.issuer=https://idp.example.com", "auth.oidc requires"],
   ["old Kubernetes", ["--kube-version", "1.34.0"], "kubeVersion"],
   ["unpinned edge", "edge:edge.image=reg/edge:latest", "edge.image pinned by @sha256 digest"],
   [
@@ -455,7 +458,7 @@ test.concurrent.each<[string, string | string[], string]>([
   ["bad voice.model", "str:voice.model=../bad.gguf", "voice.model"],
   ["multiple voice replicas", "voice.replicas=2", "voice.replicas must not exceed 1"],
   ["non-gguf voice.model", "str:voice.model=model.bin", "voice.model"],
-  ["bad domain", `raw:image=${appImg} development=false domain=https://bad.example`, "domain"],
+  ["bad domain", `raw:image=${appImg} domain=https://bad.example`, "domain"],
   ["bad tls.mode", "edge:tls.mode=bogus", "tls.mode"],
   ["acme no email", "edge:tls.mode=acme tls.acme.dnsProvider=azuredns", "tls.acme.email"],
   ["acme no prov", "edge:tls.mode=acme tls.acme.email=a@b.com", "tls.acme.dnsProvider"],
@@ -471,7 +474,7 @@ test.concurrent.each<[string, string | string[], string]>([
       "template",
       "portable",
       chart,
-      ...(mode === "raw" ? [] : localVals),
+      ...(mode === "raw" ? [] : baseVals),
       ...(mode === "noNative" ? [] : set(nativeSpec)),
       ...(mode === "edge" ? set(edgeSpec) : []),
       ...extra,
@@ -490,6 +493,12 @@ test.each<[string, string, string, string]>([
     "existingSecrets.credentials=operator-creds",
   ],
   ["registry CA", "Deployment", "portable", "registryCASecret=operator-ca"],
+  [
+    "OIDC client secret",
+    "Deployment",
+    "portable",
+    "auth.oidc.issuer=https://idp.example.com auth.oidc.clientId=kabiro auth.oidc.domain=example.com auth.oidc.existingSecret=operator-oidc",
+  ],
   [
     "Substrate provisioner",
     "Deployment",
@@ -530,14 +539,13 @@ test.each<[string, string, string, string]>([
   expect(checksum(renamed)).not.toBe(checksum(first));
 });
 
-test.concurrent("external services, existingSecrets, and values.local.yaml overrides", async () => {
-  const [extAll, owned, local] = await Promise.all([
+test.concurrent("external services, existingSecrets, and OIDC auth configuration", async () => {
+  const [extAll, owned, oidc] = await Promise.all([
     docs(extPgS3),
     docs(`${extSec} existingSecrets.revision=7`),
-    docs(["--values", `${chart}/values.local.yaml`, ...setStr("image=k:u")], {
-      release: "kabiro",
-      base: [],
-    }),
+    docs(
+      "auth.sessionDays=14 auth.oidc.issuer=https://idp.example.com auth.oidc.clientId=kabiro-app auth.oidc.domain=example.com auth.oidc.existingSecret=oidc-secret auth.oidc.clientSecretKey=secret",
+    ),
   ]);
   expect([
     find(extAll, "StatefulSet", "portable-postgres"),
@@ -549,9 +557,21 @@ test.concurrent("external services, existingSecrets, and values.local.yaml overr
       "checksum/existing-secrets"
     ],
   ).toMatch(/^[a-f0-9]{64}$/);
-  expect(at<Dict>(find(local, "ConfigMap", "kabiro-config"), "data")).toMatchObject({
-    NODE_ENV: "development",
-    KABIRO_BASE_URL: "http://127.0.0.1:58000",
+  expect(at<Dict>(find(oidc, "ConfigMap", "portable-config"), "data")).toMatchObject({
+    NODE_ENV: "production",
+    KABIRO_SESSION_DAYS: "14",
+    KABIRO_OIDC_ISSUER: "https://idp.example.com",
+    KABIRO_OIDC_CLIENT_ID: "kabiro-app",
+    KABIRO_OIDC_DOMAIN: "example.com",
   });
-  expect(find(local, "Deployment", "kabiro-edge")).toBeUndefined();
+  expect(
+    at<Array<{ name: string; valueFrom?: unknown }>>(
+      c0(find(oidc, "Deployment", "portable")),
+      "env",
+    )?.find((e) => e.name === "KABIRO_OIDC_CLIENT_SECRET"),
+  ).toEqual({
+    name: "KABIRO_OIDC_CLIENT_SECRET",
+    valueFrom: { secretKeyRef: { name: "oidc-secret", key: "secret" } },
+  });
+  expect(find(oidc, "Deployment", "portable-edge")).toBeUndefined();
 }, 15_000);

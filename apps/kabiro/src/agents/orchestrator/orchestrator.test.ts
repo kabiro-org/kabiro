@@ -455,9 +455,8 @@ describe("orchestrator citations, context bounds, schemas, and resolution", () =
       resolveResponseLocale(msg, [mkEntry(1, { payload: { locale: "de" } })]),
     ]).toEqual([false, true, true, false, "de"]);
 
-    await withEnv(
-      { KABIRO_MODEL_API_KEY: undefined, KABIRO_PLANNING_MODEL_API_KEY: undefined },
-      () => expect(installationPlanningConnection).toThrow("not configured"),
+    await withEnv({ KABIRO_MODEL_API_KEY: undefined }, () =>
+      expect(installationPlanningConnection).toThrow("not configured"),
     );
   });
 });

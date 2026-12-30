@@ -8,8 +8,16 @@ imagePullPolicy: IfNotPresent
 domain: ""
 publicURL: ""
 forgejoPublicURL: ""
-development: false
 adminEmail: admin@kabiro.local
+auth:
+  sessionDays: 7
+  # Optional company OIDC SSO. When enabled, set issuer, clientId, domain and an existing Secret holding clientSecretKey.
+  oidc:
+    issuer: ""
+    clientId: ""
+    domain: ""
+    existingSecret: ""
+    clientSecretKey: "client-secret"
 # Optional override of the prepared Starter images in the release's complete artifact bundle.
 # Set platform (linux/arm64 or linux/amd64), development and postgres (@sha256 references).
 # Installation selects existing images; it never builds or invents them.
@@ -103,8 +111,7 @@ networkPolicy:
 
 # Built-in Traefik v3 edge proxy (HTTP->HTTPS redirect, HTTPS + WebSockets for Kabiro/Forgejo/
 # *.runtime.<domain>, and TCP passthrough on port 2222 for Workspace SSH) via one single Service.
-# Provider-agnostic (AKS, EKS, GKE, Hetzner, bare metal, local Kind). Automatically skipped when
-# development=true (loopback port-forward mode).
+# Provider-agnostic (AKS, EKS, GKE, Hetzner, bare metal, local Kind).
 edge:
   enabled: true
   # Optional digest-pinned Traefik image override; empty uses image-pins.json.

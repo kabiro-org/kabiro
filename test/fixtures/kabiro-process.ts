@@ -171,8 +171,6 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       KABIRO_FORGEJO_OWNER: "owned-process-fixture",
       KABIRO_MODEL_BASE_URL: "http://127.0.0.1:9/v1",
       KABIRO_MODEL_API_KEY: "owned-unused-model-token",
-      KABIRO_PLANNING_MODEL_BASE_URL: "",
-      KABIRO_PLANNING_MODEL_API_KEY: "",
       ...runtimeForgeOverrides,
       ...envOverrides,
       ...(enableLocalRuntime && { KABIRO_ALLOW_LOOPBACK_ACTORS: "1" }),

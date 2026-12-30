@@ -316,8 +316,7 @@ async function admitAndResolveRelay(
   projectID: string,
   googleModel: string | null,
 ) {
-  const fallbackProvider = (process.env["KABIRO_MODEL_PROVIDER"]?.trim() ||
-    "openai") as ModelProvider;
+  const fallbackProvider = readModelEnv().provider;
   const connectionID = target.modelConnection
     ? modelConnectionReference.parse(target.modelConnection).connectionID
     : null;

@@ -29,14 +29,11 @@ app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- if or (not (has $url.scheme (list "http" "https"))) (not $url.host) $url.userinfo $url.query $url.fragment (and $url.path (ne $url.path "/")) -}}
 {{- fail "publicURL must be an HTTP(S) origin without credentials, query or path" -}}
 {{- end -}}
-{{- if and (not .Values.development) (ne $url.scheme "https") -}}
-{{- fail "Non-development Kabiro requires an HTTPS publicURL" -}}
+{{- if ne $url.scheme "https" -}}
+{{- fail "Kabiro requires an HTTPS publicURL" -}}
 {{- end -}}
-{{- if and (not .Values.development) (or (regexMatch "^[0-9.]+(:[0-9]+)?$" $url.host) (hasPrefix "[" $url.host)) -}}
+{{- if or (regexMatch "^[0-9.]+(:[0-9]+)?$" $url.host) (hasPrefix "[" $url.host) -}}
 {{- fail "Use a DNS hostname for publicURL so isolated runtime wildcard hosts can be routed" -}}
-{{- end -}}
-{{- if and .Values.development (not (regexMatch "^(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?$" $url.host)) -}}
-{{- fail "development is limited to a loopback publicURL" -}}
 {{- end -}}
 {{- trimSuffix "/" $value -}}
 {{- end -}}
@@ -72,9 +69,9 @@ resources:
 {{- end -}}
 
 {{- define "kabiro.image" -}}
-{{- $value := required "image is required: set it to Kabiro application image reference (an @sha256 digest outside local acceptance)" .Values.image -}}
-{{- if and (not .Values.development) (not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $value)) -}}
-{{- fail "Non-development Kabiro requires an image pinned by @sha256 digest" -}}
+{{- $value := required "image is required: set it to a Kabiro application image pinned by @sha256 digest" .Values.image -}}
+{{- if not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $value) -}}
+{{- fail "Kabiro requires an image pinned by @sha256 digest" -}}
 {{- end -}}
 {{- $value | quote -}}
 {{- end -}}
@@ -92,8 +89,8 @@ resources:
 {{- $edge := default (dict) .Values.edge -}}
 {{- $override := default "" (get $edge "image") -}}
 {{- if $override -}}
-{{- if and (not .Values.development) (not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $override)) -}}
-{{- fail "Non-development Kabiro requires edge.image pinned by @sha256 digest" -}}
+{{- if not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $override) -}}
+{{- fail "Kabiro requires edge.image pinned by @sha256 digest" -}}
 {{- end -}}
 {{- $override -}}
 {{- else -}}
@@ -105,8 +102,8 @@ resources:
 {{- $voice := default (dict) .Values.voice -}}
 {{- $override := default "" (get $voice "image") -}}
 {{- if $override -}}
-{{- if and (not .Values.development) (not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $override)) -}}
-{{- fail "Non-development Kabiro requires voice.image pinned by @sha256 digest" -}}
+{{- if not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $override) -}}
+{{- fail "Kabiro requires voice.image pinned by @sha256 digest" -}}
 {{- end -}}
 {{- $override -}}
 {{- else -}}
@@ -157,7 +154,7 @@ tolerations:
 
 {{- define "kabiro.edgeEnabled" -}}
 {{- $edge := default (dict) .Values.edge -}}
-{{- if and (not .Values.development) (or (not (hasKey $edge "enabled")) (ne (toString (get $edge "enabled")) "false")) -}}true{{- end -}}
+{{- if or (not (hasKey $edge "enabled")) (ne (toString (get $edge "enabled")) "false") -}}true{{- end -}}
 {{- end -}}
 
 {{- define "kabiro.sshEnabled" -}}

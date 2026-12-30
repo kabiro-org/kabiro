@@ -140,10 +140,7 @@ export async function workspaceAgentConfigIn(
           provider: r.provider,
           reasoningEffort: r.reasoning.build,
         }));
-  const modelID =
-    activeRun?.modelId ??
-    fallback?.modelID ??
-    (process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model");
+  const modelID = activeRun?.modelId ?? fallback?.modelID ?? readModelEnv().buildModelId;
   const reasoningEffort = activeRun?.codingReasoning ?? fallback?.reasoningEffort;
   // Model-specific packages keep Personal selections native even when the installation
   // default uses another provider. These are identities only; credentials stay in the relay.
