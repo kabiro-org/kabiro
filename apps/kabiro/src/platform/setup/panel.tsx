@@ -238,6 +238,13 @@ export function ProjectSetupPanel(props: {
     setProbe(undefined);
     setProbeCheckedWithToken(false);
     setTokenValue(nextToken);
+    const parsed = parsedURL();
+    if (parsed && nextToken.trim()) {
+      probeTimer = setTimeout(() => {
+        probeTimer = undefined;
+        void runProbe(parsed.normalizedURL, nextToken);
+      }, 350);
+    }
   };
 
   const showAuthError = () =>
@@ -414,26 +421,16 @@ export function ProjectSetupPanel(props: {
                     )}
                   </Show>
                 </div>
-                <div class="flex items-center gap-2">
-                  <Input
-                    aria-label={t("settingsCore.setupAccessTokenLabel")}
-                    class={`${FIELD_CLS} flex-1 py-1.5`}
-                    type="password"
-                    autocomplete="off"
-                    placeholder={t("settingsCore.setupAccessTokenPlaceholder")}
-                    disabled={props.setup.pending()}
-                    value={tokenValue()}
-                    onValueChange={handleTokenChange}
-                  />
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    disabled={probing() || !parsedURL() || !tokenValue().trim()}
-                    onClick={() => void runProbe()}
-                  >
-                    {t("settingsCore.setupProbeVerify")}
-                  </Button>
-                </div>
+                <Input
+                  aria-label={t("settingsCore.setupAccessTokenLabel")}
+                  class={`${FIELD_CLS} py-1.5`}
+                  type="password"
+                  autocomplete="off"
+                  placeholder={t("settingsCore.setupAccessTokenPlaceholder")}
+                  disabled={props.setup.pending()}
+                  value={tokenValue()}
+                  onValueChange={handleTokenChange}
+                />
                 <Show
                   when={probe()?.status === "authenticated"}
                   fallback={

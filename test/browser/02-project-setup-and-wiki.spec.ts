@@ -135,7 +135,6 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
       await expect(panel.getByLabel("Project name")).toHaveValue("Shop Portal");
       await expect(panel.getByLabel("Repository name")).toHaveValue("shop-portal");
       await panel.getByLabel("Access token").fill("ado-pat-token");
-      await panel.getByRole("button", { name: "Verify token", exact: true }).click();
       await expect(panel.getByText(/Authenticated/)).toBeVisible();
       await panel.getByRole("button", { name: "Import", exact: true }).click();
       await expect(page).toHaveURL(new RegExp(`/projects/${projectID}$`));

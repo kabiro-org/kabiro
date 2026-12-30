@@ -931,7 +931,6 @@
   "settingsCore.setupProbeAuthenticated": "Authenticated",
   "settingsCore.setupProbeChecking": "Checking…",
   "settingsCore.setupProbePublic": "Public",
-  "settingsCore.setupProbeVerify": "Verify token",
   "settingsCore.setupProjectNameLabel": "Project name",
   "settingsCore.setupProjectSourceAria": "Project source",
   "settingsCore.setupRepoNameLabel": "Repository name",
