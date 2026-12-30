@@ -9,7 +9,6 @@ export {
   recordUsageDuration,
 } from "./journal";
 export {
-  admitComputeIn,
   admitTokenUsageIn,
   ComputeCapacityError,
   TokenQuotaError,

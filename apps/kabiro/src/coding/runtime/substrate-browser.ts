@@ -332,18 +332,10 @@ export function createSubstrateBrowsers(
     return substrateBrowserInstallationSchema.parse(
       options.browser ?? {
         image: e["KABIRO_BROWSER_TOOLS_IMAGE"] ?? installation.router?.browserImage,
-        routerURL:
-          e["KABIRO_SUBSTRATE_ROUTER_URL"] ??
-          installation.router?.url ??
-          SUBSTRATE_CONTROL_DEFAULTS.routerURL,
-        caFile:
-          e["KABIRO_SUBSTRATE_ROUTER_CA_FILE"] ??
-          installation.router?.caFile ??
-          installation.connection.caFile,
+        routerURL: installation.router?.url ?? SUBSTRATE_CONTROL_DEFAULTS.routerURL,
+        caFile: installation.router?.caFile ?? installation.connection.caFile,
         credentialFile:
-          e["KABIRO_SUBSTRATE_ROUTER_CREDENTIAL_FILE"] ??
-          installation.router?.credentialFile ??
-          SUBSTRATE_CONTROL_DEFAULTS.routerCredentialFile,
+          installation.router?.credentialFile ?? SUBSTRATE_CONTROL_DEFAULTS.routerCredentialFile,
       },
     );
   };

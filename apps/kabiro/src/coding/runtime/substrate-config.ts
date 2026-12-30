@@ -119,19 +119,18 @@ export function applyActorEdgeConfiguration(
     > | null;
     if (typeof parsed?.["runtime-host"] === "string") derivedWorkloadImage = parsed["runtime-host"];
   } catch {}
-  const { deployment: _d, database: _db, ...rest } = raw;
   return {
-    ...rest,
+    ...raw,
     connection,
     provisioner: {
       ...connection,
       tokenFile: SUBSTRATE_CONTROL_DEFAULTS.provisionerTokenFile,
       ...objectRecord(raw["provisioner"]),
     },
-    ...(rest["editorPrincipal"] === undefined && derivedPrincipal
+    ...(raw["editorPrincipal"] === undefined && derivedPrincipal
       ? { editorPrincipal: derivedPrincipal }
       : {}),
-    ...(rest["workloadImage"] === undefined && derivedWorkloadImage
+    ...(raw["workloadImage"] === undefined && derivedWorkloadImage
       ? { workloadImage: derivedWorkloadImage }
       : {}),
     ...(conn ? { connectorURL: conn } : {}),

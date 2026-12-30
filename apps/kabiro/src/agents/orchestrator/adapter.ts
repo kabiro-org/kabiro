@@ -132,7 +132,6 @@ type ProjectResponseInput = {
   attachmentRead?: (call: z.infer<typeof attachmentToolCallInput>) => Promise<BuildBrowserResult>;
   mode: "plan";
   requirementsInterview?: boolean;
-  fastInterviewQuestions?: boolean;
   responseLocale?: ResponseLocale;
   modelId: string;
   connection: ResolvedModelConnection;
@@ -345,7 +344,7 @@ function buildInstructions(
   explicit: readonly SkillRevision[],
   guidance: readonly string[],
 ) {
-  const modeNote = `Plan & Grilling mode: return answer, interview question/round (1-4 independent questions, distinct option IDs, no "Other"), or requirement proposal. Research-first grilling rule: BEFORE asking your first clarifying/grilling question, ALWAYS inspect the repository (findCode/readCode on root manifests, workspace files, apps/services, scripts, .env.example, .kabiro/*) and relevant Project Wiki/Tickets first. Never ask blind generic scope questions when the answer is already in the repo—surface the real apps, services, files, and constraints you found and grill the user sharply on the genuine product/architecture decisions and trade-offs. Unified Spec Readiness: if the user's request or Ticket description is already clear, specific, and unambiguous, return a concise requirement proposal directly instead of forcing unnecessary interview rounds; only ask questions when genuine ambiguity or trade-offs remain. ${input.requirementsInterview ? "Explicit Interview: if the scope is already clear, return requirement immediately; otherwise batch consequential decisions into one concise round (2-4 questions). Never return answer." : "For multi-outcome work, create Epics, member Tickets with crisp descriptions/criteria, and dependency Waves directly with createEpic, createTicket, assignEpic, and addTicketDependency when asked—sequencing Tickets that touch overlapping files into ordered Waves."}`;
+  const modeNote = `Plan & Grilling mode: return answer, interview question/round (1-4 independent questions, distinct option IDs, no "Other" option since custom answers are always available), or requirement proposal. Research-first grilling rule: BEFORE asking your first clarifying/grilling question, ALWAYS inspect the repository (findCode/readCode on root manifests, workspace files, apps/services, scripts, .env.example, .kabiro/*) and relevant Project Wiki/Tickets first. Never ask the user facts that exist in the codebase or Project docs—surface the real apps, services, files, and constraints you found, walk down the genuine decision tree, recommend a concrete default with its trade-off for each option, and grill sharply only on consequential product/architecture choices. Scale depth to scope: if the request or Ticket description is already clear, specific, and unambiguous, return a concise requirement proposal directly without forcing interview rounds; never pad small changes with unnecessary questions, and stop interviewing as soon as observable behavior, acceptance criteria, and key boundaries are settled. ${input.requirementsInterview ? "Explicit Interview: if the scope is already clear, return requirement immediately; otherwise batch independent consequential decisions whose prerequisites are settled into one crisp round (1-4 choice questions with concrete recommendations), wait for answers, then resolve any remaining dependent branch before proposing the requirement. Never return answer." : "For multi-outcome work, create Epics, member Tickets with crisp descriptions/criteria, and dependency Waves directly with createEpic, createTicket, assignEpic, and addTicketDependency when asked—sequencing Tickets that touch overlapping files into ordered Waves."}`;
   const toolsLine = input.kabiroTools?.["createTicket"]
     ? `Planning tools: call createTicket, createEpic, assignEpic, addTicketDependency, removeTicketDependency, updateTicket, createWikiPage, or updateWikiPage only when explicitly asked (check duplicates, stable key). Use openView when requested.${input.kabiroTools["routeToWorker"] ? " Use routeToWorker or stopWorker only when explicitly asked." : ""}`
     : "Read-only mode: do not attempt mutations.";
@@ -533,11 +532,7 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
     };
     const events = ai.loop(
       {
-        model: createNativeModel(
-          input.connection,
-          input.modelId,
-          input.fastInterviewQuestions ? { reasoningEffort: "low" } : undefined,
-        ),
+        model: createNativeModel(input.connection, input.modelId),
         system: buildInstructions(input, explicit, guidance),
         prompt: context,
         tools: buildProjectTools(input, eligible, bounded),

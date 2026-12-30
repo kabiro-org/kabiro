@@ -212,17 +212,12 @@ export function createWorkspaceSSHGateway(services: {
             throw new Error("SSH gateway is already starting or running");
           const binary =
             options.binaryPath ??
-            env["KABIRO_RUNTIME_CONNECTOR_BINARY"] ??
             (existsSync("/usr/local/bin/kabiro-runtime-connector")
               ? "/usr/local/bin/kabiro-runtime-connector"
               : "kabiro-runtime-connector");
           const baseMs = Math.max(10, options.restartBackoffBaseMs ?? 1_000);
           const maxMs = Math.max(baseMs, options.restartBackoffMaxMs ?? 30_000);
-          const seed =
-            services.hostKeySecret ??
-            env["KABIRO_SSH_HOST_KEY"] ??
-            env["KABIRO_AUTH_SECRET"] ??
-            gatewaySecret;
+          const seed = services.hostKeySecret ?? env["KABIRO_AUTH_SECRET"] ?? gatewaySecret;
           const configJSON = JSON.stringify({
             listenAddr: `${options.listenHost ?? "0.0.0.0"}:${options.listenPort}`,
             authorizeURL: `http://127.0.0.1:${options.httpPort}/internal/ssh-gateway/authorize`,

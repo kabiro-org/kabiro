@@ -25,10 +25,7 @@ export const endSentence = (text: string): string => {
 export const readLocalDraft = readStorageJSON;
 export const writeLocalDraft = writeStorageJSON;
 export const removeLocalDraft = removeStorageKey;
-export const readSessionText = readDraftText;
-export const writeSessionText = writeDraftText;
-export const removeSessionText = removeDraftText;
-export { subscribeDraftText };
+export { readDraftText, removeDraftText, subscribeDraftText, writeDraftText };
 
 const EDITABLE_RE =
   "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']";

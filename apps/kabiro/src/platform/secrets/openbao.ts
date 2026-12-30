@@ -68,7 +68,6 @@ export function createTypedOpenBaoStore<T>(
   const input: OpenBaoOptions = options ?? {
     address: env["KABIRO_OPENBAO_URL"],
     tokenFile: env["KABIRO_OPENBAO_TOKEN_FILE"],
-    loginFile: env["KABIRO_OPENBAO_LOGIN_FILE"],
     mount: env["KABIRO_OPENBAO_MOUNT"],
     caFile: env["KABIRO_OPENBAO_CA_FILE"],
   };

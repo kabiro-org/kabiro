@@ -106,10 +106,9 @@ export function createSessionAccessHelpers(deps: {
   auth: KabiroBetterAuth;
   policy: IdentityPolicy;
   adminEmail: string | undefined;
-  adminName: string | undefined;
   adminPassword: string | undefined;
 }) {
-  const { auth, policy, adminEmail, adminName, adminPassword } = deps;
+  const { auth, policy, adminEmail, adminPassword } = deps;
   const { db } = deps.database;
 
   return {
@@ -125,7 +124,7 @@ export function createSessionAccessHelpers(deps: {
     },
     async bootstrap() {
       const email = (adminEmail ?? "admin@kabiro.local").toLowerCase();
-      const name = adminName ?? "Local administrator";
+      const name = "Local administrator";
       const password = adminPassword ?? developmentAdministratorPassword;
       const context = await auth.$context;
       const existing = await context.internalAdapter.findUserByEmail(email, {

@@ -34,7 +34,6 @@ import {
   type BlastRadius,
   detectScopeOverlaps,
   mergeBlastRadius,
-  readReportedBlastRadius,
   type ScopeOverlapPeer,
 } from "#domain/review";
 import type { createForgejoClient } from "#forge/forge";
@@ -248,7 +247,6 @@ type DiagnosisMeta =
 type ReviewResultShape = {
   summary?: string | null;
   blastRadius?: BlastRadius | null;
-  delivery?: "ordinary" | "human-required" | "unverified" | null;
   criteria?: DeliveryView["reviewCriteria"] | null;
   findings?: DeliveryView["reviewFindings"] | null;
   safetyProof?: DeliveryView["reviewSafetyProof"] | null;
@@ -297,7 +295,7 @@ const verificationSummaryColumns = {
   reviewId: V.reviewId,
   reviewState: V.reviewState,
   reviewResult:
-    query<unknown>`CASE WHEN ${V.reviewResult} IS NULL THEN NULL ELSE jsonb_build_object('delivery', ${V.reviewResult}->>'delivery', 'blastRadius', ${V.reviewResult}->>'blastRadius') END`.as(
+    query<unknown>`CASE WHEN ${V.reviewResult} IS NULL THEN NULL ELSE jsonb_build_object('blastRadius', ${V.reviewResult}->>'blastRadius') END`.as(
       "ver_review_summary",
     ),
   reviewScenarios: query<Array<Record<string, unknown>>>`'[]'::jsonb`.as("ver_review_scenarios"),
@@ -665,9 +663,7 @@ async function loadDeliveryStates(
     deterministic: BlastRadius | null | undefined,
     latestReview: ReturnType<typeof makeReviewSummary> | null,
   ): BlastRadius | undefined => {
-    const reported = latestReview?.result
-      ? readReportedBlastRadius(latestReview.result)
-      : undefined;
+    const reported = latestReview?.result?.blastRadius ?? undefined;
     return deterministic ? mergeBlastRadius(deterministic, reported) : reported;
   };
   const loadChecks = (r: (typeof rows)[number]) =>
@@ -929,7 +925,6 @@ export function buildDeliveryView(s: DeliveryState): DeliveryView {
     actionRunUrl: opt(v?.actionRunUrl),
     reviewId: opt(r?.id),
     reviewState: opt(r?.state),
-    reviewDelivery: opt(r?.result?.delivery),
     reviewSummary: opt(r?.result?.summary),
     reviewCriteria: opt(r?.result?.criteria),
     reviewFindings: opt(r?.result?.findings),

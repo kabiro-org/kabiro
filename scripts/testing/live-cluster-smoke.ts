@@ -1,9 +1,10 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { kubectl, run } from "../kabiro/local-kube";
+import { kubectl, localBaseURL, run } from "../kabiro/local-kube";
 
-const BASE_URL = process.env["KABIRO_URL"]?.trim() || "https://kabiro.localhost";
+const BASE_URL = localBaseURL;
+const BASE_HOST = new URL(BASE_URL).hostname;
 const SKIP_LLM = process.env["KABIRO_SMOKE_SKIP_LLM"] === "1";
 
 async function kexec(args: string[]): Promise<string> {
@@ -321,7 +322,7 @@ async function ensureCompanionProject(client: KabiroClient): Promise<{ id: strin
       ? forgeTokens.mutation
       : (forgeTokens.mutation?.token ?? "");
   assert(forgeToken, "Could not locate Forgejo mutation token in bootstrap state");
-  const repoApi = `https://git.kabiro.localhost/api/v1/repos/kabiro-mutation/${proj.slug}`;
+  const repoApi = `https://git.${BASE_HOST}/api/v1/repos/kabiro-mutation/${proj.slug}`;
   const sysUrl = `${repoApi}/contents/.kabiro/system.json`;
   const forgeHdr = { Authorization: `token ${forgeToken}`, "Content-Type": "application/json" };
   const getRes = await fetch(sysUrl, { headers: forgeHdr });
@@ -609,7 +610,10 @@ async function main() {
   const overallStart = performance.now();
   const client = new KabiroClient();
   const adminPassword = await getSecretField("kabiro-credentials", "admin-password");
-  await client.signIn("admin@kabiro.localhost", adminPassword);
+  await client.signIn(
+    process.env["KABIRO_ADMIN_EMAIL"]?.trim() || `admin@${BASE_HOST}`,
+    adminPassword,
+  );
   console.log(`✓ Signed in to live cluster ${BASE_URL}`);
 
   const startedAt = new Date().toISOString();
@@ -624,7 +628,6 @@ async function main() {
   const cp: ControlPlaneHandles = { sshKey: await generateTempSSHKey() };
   let wsID: string | undefined;
   try {
-    // Phase 1: Parallel control-plane checks + ensure companion-enabled smoke project (both inside outer cleanup!)
     const phase1 = await Promise.allSettled([
       verifyControlPlane(client, cp),
       ensureCompanionProject(client),
@@ -632,7 +635,6 @@ async function main() {
     if (phase1[0].status === "rejected") throw phase1[0].reason;
     if (phase1[1].status === "rejected") throw phase1[1].reason;
     const project = phase1[1].value;
-    // Wake ONE Substrate Actor for all runtime checks
     const runtimeCtx = await timed(`Wake Substrate Actor for ${project.slug}`, async () => {
       const src = await client.rpc<{ workspaceID: string }>("ensurePersonalSource", project.id);
       wsID = src.workspaceID;
@@ -662,9 +664,7 @@ async function main() {
       assert(runtimeCtx.availableLanguages?.includes(lang), `Missing bundled LSP: ${lang}`);
     }
 
-    // Phase 2A: Parallel live workspace checks (LSPs + Companion Source API + Ad-hoc Ports + SSH E2E + Git Numstat)
     await Promise.all([
-      // All 10 bundled LSP WS handshakes + workspace/symbol on TypeScript (bounded concurrency 3 for Lean 1.5 GiB Actors)
       timed("Runtime: All 10 bundled LSP WS handshakes + workspace/symbol", async () => {
         const filesRes = await client.api(`/api/workspaces/${activeWsID}/source/files`, {
           method: "POST",
@@ -891,7 +891,6 @@ async function main() {
       }),
     ]);
 
-    // Phase 2B: Real Personal Git numstat check (restores exact captured bytes via source/write, never wipes user edits)
     await timed("Runtime: Personal Git diff numstat (+additions / -deletions)", async () => {
       const readRes = await client.api(`/api/workspaces/${activeWsID}/source/read`, {
         method: "POST",
@@ -944,7 +943,6 @@ async function main() {
       }
     });
 
-    // Phase 2C: Unified OpenCode Dispatch (Plan + Build + Model Switch + Companion + Quota)
     if (!SKIP_LLM) {
       await timed(
         "Runtime: Unified OpenCode Plan/Build, Model Switch, Companion Repo & Quota",
@@ -1037,7 +1035,6 @@ async function main() {
       );
     }
 
-    // Phase 3: Check Kabiro pod logs for errors since test start
     const logs = await kexec(["logs", "deployment/kabiro", `--since-time=${startedAt}`]);
     const errorLines = logs
       .split("\n")

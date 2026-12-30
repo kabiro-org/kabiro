@@ -474,10 +474,6 @@ function buildLiveTrayItems(
   return items;
 }
 
-/**
- * Deterministic, state-driven Companion Attention & Live-Activity list (Schnitt 2):
- * P1 Needs You (all waiting Interviews & Reviews) -> P2 Live Execution -> P3 Readiness -> P4 Onboarding.
- */
 export function useCompanionTrayItems(
   s: DesktopShellContextValue,
   onOpenChat: () => void,
@@ -640,13 +636,6 @@ function SheetRow(props: {
   );
 }
 
-/**
- * Apple Liquid Glass Option A built strictly on Kabiro's tokens (`glass-sheet`, `glass-lift`,
- * `rounded-pill`, `rounded-window`, `rounded-popover-item`, `bindLayer`):
- * - Floating collapsed: crisp `glass-sheet` full-pill + detached circular glass counter bubble.
- * - Floating expanded: morphs symmetrically to Composer width (`540px`/`640px`), zero extra close chrome.
- * - Docked Sidebar: renders the exact same deterministic items at the top of the Sidebar.
- */
 export function CompanionTrayStack(props: {
   items: readonly CompanionTrayItem[];
   variant: "floating" | "docked";
@@ -666,7 +655,6 @@ export function CompanionTrayStack(props: {
     !props.compact &&
     (expanded() || (props.items.length === 1 && openChecklistID() === front()?.id));
 
-  // Keep expansion & checklist state strictly synchronized with live item membership.
   createChangeEffect(
     () => props.items.map((item) => item.id).join("\0"),
     () => {
@@ -683,7 +671,6 @@ export function CompanionTrayStack(props: {
     },
   );
 
-  // Collapse floating tray sheet whenever Island enters Peek mode.
   createChangeEffect(
     () => Boolean(props.compact),
     (isCompact) => {

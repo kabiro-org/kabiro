@@ -26,7 +26,6 @@ export type DeliveryView = {
   checksRetryAttemptId?: string | undefined;
   reviewId?: string | undefined;
   reviewState?: string | undefined;
-  reviewDelivery?: "ordinary" | "human-required" | "unverified" | undefined;
   reviewSummary?: string | undefined;
   reviewCriteria?: CandidateReviewResult["criteria"] | undefined;
   reviewFindings?: CandidateReviewResult["findings"] | undefined;

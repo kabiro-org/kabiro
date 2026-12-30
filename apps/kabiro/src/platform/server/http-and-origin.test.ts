@@ -93,7 +93,7 @@ describe("command-error & failure-log", () => {
     expect(plainErrorFor("   ")).toBe(genericFailure);
   });
 
-  test("logFailure redacts secrets/SQLSTATE in human and JSON output", () => {
+  test("logFailure redacts secrets and SQLSTATE", () => {
     const spy = spyOn(console, "error").mockImplementation(() => {});
     const cap = (cause: unknown) => {
       spy.mockClear();
@@ -122,33 +122,24 @@ describe("command-error & failure-log", () => {
       expect(hdrOut).not.toMatch(/sk-1|c1|c2/);
 
       spy.mockClear();
-      withEnvSync({ KABIRO_LOG_FORMAT: undefined }, () => {
-        reportFailure("sync")(new Error("boom"));
-        logFailure("resume", new Error("down"), {
-          requestId: "r1",
-          component: "a b",
-          actorId: undefined,
-        });
+      reportFailure("sync")(new Error("boom"));
+      logFailure("resume", new Error("down"), {
+        requestId: "r1",
+        component: "a b",
+        actorId: undefined,
+      });
+      logFailure("GET /hook?token=sec1", undefined, {
+        requestId: "rj",
+        cookie: "sec2",
+        longField: "z".repeat(500),
+        level: "spoof",
       });
       expect(String(spy.mock.calls[0]?.[0])).toContain("sync: Error: boom");
       expect(String(spy.mock.calls[1]?.[0])).toContain('component="a b"');
-
-      spy.mockClear();
-      withEnvSync({ KABIRO_LOG_FORMAT: "json" }, () => {
-        logFailure("GET /hook?token=sec1", undefined, {
-          requestId: "rj",
-          cookie: "sec2",
-          longField: "z".repeat(500),
-          level: "spoof",
-        });
-      });
-      const line = String(spy.mock.calls[0]?.[0]);
-      expect(line).not.toMatch(/\n|sec1|sec2/);
-      expect(JSON.parse(line)).toMatchObject({
-        level: "error",
-        requestId: "rj",
-        cookie: "[redacted]",
-      });
+      const line = String(spy.mock.calls[2]?.[0]);
+      expect(line).not.toMatch(/\n|sec1|sec2|level=spoof/);
+      expect(line).toContain("requestId=rj");
+      expect(line).toContain("cookie=[redacted]");
     } finally {
       spy.mockRestore();
     }

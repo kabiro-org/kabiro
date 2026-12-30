@@ -54,7 +54,6 @@ func installSkillsToRoot(data, root string) error {
 		return errors.New("invalid admitted skill manifest")
 	}
 	oldTarget := ""
-	legacyDirectory := false
 	if info, err := os.Stat(root); err == nil {
 		if !info.Mode().IsDir() {
 			return errors.New("admitted skill root is not a directory")
@@ -70,14 +69,11 @@ func installSkillsToRoot(data, root string) error {
 		if !manifest.Replace {
 			return errors.New("runtime is already bound to another admitted skill set")
 		}
-		if target, err := os.Readlink(root); err == nil {
-			if filepath.Base(target) != target || !strings.HasPrefix(target, filepath.Base(root)+".v-") {
-				return errors.New("admitted skill root has an unmanaged target")
-			}
-			oldTarget = filepath.Join(filepath.Dir(root), target)
-		} else {
-			legacyDirectory = true
+		target, err := os.Readlink(root)
+		if err != nil || filepath.Base(target) != target || !strings.HasPrefix(target, filepath.Base(root)+".v-") {
+			return errors.New("admitted skill root has an unmanaged target")
 		}
+		oldTarget = filepath.Join(filepath.Dir(root), target)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -129,24 +125,7 @@ func installSkillsToRoot(data, root string) error {
 	if err := os.Symlink(filepath.Base(tempDir), tmpLink); err != nil {
 		return err
 	}
-	// New installs always use a symlink. A legacy real directory needs a one-time
-	// migration because POSIX rename cannot replace a directory with a symlink.
-	if legacyDirectory {
-		oldTarget, err = os.MkdirTemp(filepath.Dir(root), filepath.Base(root)+".legacy-")
-		if err != nil {
-			return err
-		}
-		if err := os.Remove(oldTarget); err != nil {
-			return err
-		}
-		if err := os.Rename(root, oldTarget); err != nil {
-			return err
-		}
-	}
 	if err := os.Rename(tmpLink, root); err != nil {
-		if legacyDirectory {
-			return errors.Join(err, os.Rename(oldTarget, root))
-		}
 		return err
 	}
 	committed = true

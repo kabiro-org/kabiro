@@ -433,16 +433,6 @@ export async function activeSandboxesIn(
   return count;
 }
 
-export async function admitComputeIn(
-  sql: DbExecutor,
-  projectID: string | null,
-  control?: Pick<ReturnType<typeof cachedPersistentControl>, "listActors">,
-): Promise<void> {
-  await admission.queue.run("global", async () => {
-    await checkComputeSlot(sql, projectID, control);
-  });
-}
-
 async function checkComputeSlot(
   sql: DbExecutor,
   projectID: string | null,

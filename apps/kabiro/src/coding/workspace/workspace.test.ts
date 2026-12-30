@@ -102,7 +102,7 @@ test.each([
     import { createRoot, flush } from "solid-js";
     import { createPersonalCodingController } from ${JSON.stringify(new URL("./personal-coding-state.ts", import.meta.url).pathname)};
     const gate = Promise.withResolvers(); let controller, failed = 0;
-    const drafts = new Map(); globalThis.sessionStorage = { getItem: key => drafts.get(key) ?? null, setItem: (key, value) => drafts.set(key, value), removeItem: key => drafts.delete(key) };
+    const drafts = new Map(); globalThis.localStorage = { getItem: key => drafts.get(key) ?? null, setItem: (key, value) => drafts.set(key, value), removeItem: key => drafts.delete(key) };
     const view = sessionId => ({ sessionId, sessionTitle: sessionId, available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] });
     globalThis.fetch = async (url, init) => {
       if (url.endsWith("getPersonalCodingView")) return Response.json({ result: view(JSON.parse(init.body).options.sessionId ?? "default") });

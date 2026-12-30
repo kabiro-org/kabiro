@@ -2,12 +2,7 @@ import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import { installationSetting, project as projectTable, ticket as ticketTable } from "#db/schema";
 import { createForgejoClient } from "#forge/forge";
-import {
-  assessBlastRadius,
-  detectScopeOverlaps,
-  mergeBlastRadius,
-  readReportedBlastRadius,
-} from "#domain/review";
+import { assessBlastRadius, detectScopeOverlaps, mergeBlastRadius } from "#domain/review";
 import { CommandError } from "../../shared/command-error";
 import type { VerificationJobView } from "./contracts";
 import { createDeliveryController } from "./controller";
@@ -433,15 +428,12 @@ test("assessBlastRadius elevates truncated PR diffs to at least medium", () => {
   ).toBe("medium");
 });
 
-test("mergeBlastRadius elevates risk monotonically and bridges legacy delivery flags", () => {
+test("mergeBlastRadius elevates risk monotonically", () => {
   expect([
     mergeBlastRadius("low", "high"),
     mergeBlastRadius("high", "low"),
     mergeBlastRadius("medium", undefined),
-    readReportedBlastRadius({ delivery: "human-required" }),
-    readReportedBlastRadius({ delivery: "ordinary" }),
-    readReportedBlastRadius({ blastRadius: "medium", delivery: "human-required" }),
-  ]).toEqual(["high", "high", "medium", "high", "low", "medium"]);
+  ]).toEqual(["high", "high", "medium"]);
 });
 
 test("detectScopeOverlaps reports shared files between active parallel Changes", () => {

@@ -235,8 +235,7 @@ function TicketDocument(props: { current: TicketDetail }) {
   const reviewActions = createMemo<ReviewActions | undefined>(() => {
     if (!reviewEligible()) return undefined;
     const pending = pendingReviewThreads(review.feedback());
-    const humanRequired =
-      s.delivery()?.blastRadius === "high" || s.delivery()?.reviewDelivery === "human-required";
+    const humanRequired = s.delivery()?.blastRadius === "high";
     const canCarryApproval = Boolean(canDevelop() && !humanRequired);
     return {
       revision:
@@ -415,9 +414,7 @@ function TicketDocument(props: { current: TicketDetail }) {
   );
   const needsDeliveryGuard = createMemo(() => {
     const d = s.delivery();
-    return Boolean(
-      d && (d.reviewDelivery === "human-required" || isSafetyProofUnproven(d.reviewSafetyProof)),
-    );
+    return Boolean(d && (d.blastRadius === "high" || isSafetyProofUnproven(d.reviewSafetyProof)));
   });
 
   const triggerDeliver = () => {

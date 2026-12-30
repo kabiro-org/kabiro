@@ -1,4 +1,3 @@
-/* Loaded once by style.css, including in isolated feature fixtures. */
 @layer base {
   :where(button, input, textarea, select, .workspace-action) {
     font: 400 var(--text-sm) / var(--leading-label) var(--font-interface);

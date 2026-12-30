@@ -35,16 +35,17 @@ export function resolveActorEgressRules(options: {
       ];
 }
 
-// Thin origin helpers kept compatible for agents/** callers (no Byzantine URI-suffix/mTLS distrust).
-export function substrateKabiroURL(path: string, binding: unknown): string {
-  const connectorURL = (binding as { connectorURL?: unknown } | null)?.connectorURL;
+export function substrateKabiroURL(
+  path: string,
+  binding: { connectorURL?: string | undefined } | null | undefined,
+): string {
+  const connectorURL = binding?.connectorURL;
   if (typeof connectorURL !== "string") throw new Error("Kabiro connector URL is required");
   return new URL(path, new URL(connectorURL).origin).href;
 }
 
 export function substrateRepositoryCloneURL(
   repositoryURL: string,
-  _binding?: unknown,
   environment: Record<string, string | undefined> = process.env,
 ): string {
   const origin =

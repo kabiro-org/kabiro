@@ -291,7 +291,6 @@
         calc(var(--desktop-gutter) + env(safe-area-inset-bottom, 0))
         calc(var(--desktop-gutter) + env(safe-area-inset-left, 0));
     }
-    /* Apple macOS Tahoe sidebarAdaptable: ONE single floating translucent Liquid Glass Sidebar */
     & .stage-pane-chat[data-slot="primary"] {
       transform-origin: left center;
       animation: dock-panel-expand 240ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -323,7 +322,6 @@
     @apply relative flex h-full min-h-0 min-w-0 flex-1 flex-col;
   }
 
-  /* Shared shell & isolated component-fixture chrome */
   :is(.icon-button, .bare-icon) {
     @apply grid aspect-square min-h-0 min-w-0 flex-none place-items-center rounded-full p-0 pointer-coarse:size-[var(--touch-target)];
   }

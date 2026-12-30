@@ -100,7 +100,7 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
       ${reviewID}, 'passed',
       ${JSON.stringify({
         verdict: "passed",
-        delivery: "ordinary",
+        blastRadius: "low",
         summary: "Idempotency check verified across unit and UI checkout flows.",
         ui: "checked",
         criteria: [

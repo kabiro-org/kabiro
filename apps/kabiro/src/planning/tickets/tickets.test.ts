@@ -104,17 +104,6 @@ test.each(["pending", "dispatching", "completed", "failed", "stopped", undefined
   (turn) => expect(state.isActiveTurnState(turn)).toBe(false),
 );
 
-test.each(["starting", "working", "verifying"])(
-  "legacy change state %s does not create build activity",
-  (legacy) => {
-    const m = modelOf({
-      change: ch({ state: legacy, headSha: SHA }),
-      delivery: { verificationState: "succeeded", reviewState: "passed" },
-    });
-    expect(m.status.buildStatus).toBeUndefined();
-  },
-);
-
 test.each([
   [{ verificationState: "pending" }, "checks"],
   [{ verificationState: "runner-starting" }, "checks"],

@@ -13,7 +13,6 @@ import (
 )
 
 func main() {
-	_ = os.Unsetenv("KABIRO_CONNECTOR_TOKEN")
 	if err := procutil.ProtectProcess(); err != nil {
 		fail("protect Connector process: " + err.Error())
 	}

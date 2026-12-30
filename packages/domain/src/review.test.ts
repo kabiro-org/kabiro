@@ -125,7 +125,7 @@ const baseCarried: R.CarriedApprovalRecord = {
 };
 const passedResult: R.CandidateReviewResult = {
   verdict: "passed",
-  delivery: "ordinary",
+  blastRadius: "low",
   summary: "Verified.",
   criteria: [{ criterion: 1, status: "passed", evidence: "ok" }],
   findings: [],
@@ -145,11 +145,6 @@ test.each([
   ["spec changed rejected", { requirementApprovedAt: "2026-12-30T11:00:00Z" }, false],
   ["CI not succeeded rejected", { verificationState: "failed" }, false],
   [
-    "human-required rejected",
-    { reviewResult: { ...passedResult, delivery: "human-required" as const } },
-    false,
-  ],
-  [
     "safety level regressed rejected",
     {
       reviewResult: {
@@ -161,8 +156,8 @@ test.each([
   ],
   ["new unapproved feedback rejected", { openFeedbackIds: ["fb-1", "fb-2"] }, false],
   [
-    "high blastRadius on review result rejected even without legacy delivery flag",
-    { reviewResult: { ...passedResult, delivery: undefined, blastRadius: "high" as const } },
+    "high blastRadius on review result rejected",
+    { reviewResult: { ...passedResult, blastRadius: "high" as const } },
     false,
   ],
   [

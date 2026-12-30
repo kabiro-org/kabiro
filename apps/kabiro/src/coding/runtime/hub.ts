@@ -127,11 +127,7 @@ const trimProcessOutput = (text: string) => {
     : buf.subarray(buf.byteLength - (32 << 10)).toString("utf8");
 };
 const defaultRouterConfig = (): ActorRouteConfig | undefined => {
-  const e = process.env;
-  const routerURL = e["KABIRO_SUBSTRATE_ROUTER_URL"] ?? SUBSTRATE_CONTROL_DEFAULTS.routerURL;
-  const caFile = e["KABIRO_SUBSTRATE_ROUTER_CA_FILE"] ?? SUBSTRATE_CONTROL_DEFAULTS.caFile;
-  const credentialFile =
-    e["KABIRO_SUBSTRATE_ROUTER_CREDENTIAL_FILE"] ?? SUBSTRATE_CONTROL_DEFAULTS.routerCredentialFile;
+  const { routerURL, caFile, routerCredentialFile: credentialFile } = SUBSTRATE_CONTROL_DEFAULTS;
   return routerURL && caFile && credentialFile ? { routerURL, caFile, credentialFile } : undefined;
 };
 
@@ -202,8 +198,7 @@ export class RuntimeHub {
 
   #localLoopbackAllowed() {
     return Boolean(
-      !process.env["KABIRO_SUBSTRATE_ROUTER_URL"] &&
-        !existsSync(SUBSTRATE_CONTROL_DEFAULTS.routerCredentialFile) &&
+      !existsSync(SUBSTRATE_CONTROL_DEFAULTS.routerCredentialFile) &&
         (process.env["KABIRO_ALLOW_LOOPBACK_ACTORS"] === "1" || process.env["NODE_ENV"] === "test"),
     );
   }

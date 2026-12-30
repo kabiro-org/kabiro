@@ -44,7 +44,7 @@ export const contextItemInput = z.strictObject({
 });
 export type ContextItem = z.infer<typeof contextItemInput>;
 
-const planningIntentInput = z.enum(["requirements-interview", "technical-planning"]);
+const planningIntentInput = z.enum(["requirements-interview"]);
 export type PlanningIntent = z.infer<typeof planningIntentInput>;
 export type ConversationMode = "plan" | "build";
 

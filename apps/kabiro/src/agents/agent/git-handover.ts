@@ -200,7 +200,7 @@ export function createGitHandover(
       prepareAction: "git-prepare-commit",
       mergeParentSha: "",
       branch: row.branchName as string,
-      repositoryURL: substrateRepositoryCloneURL(row.repositoryURL, row.workspaceSpec),
+      repositoryURL: substrateRepositoryCloneURL(row.repositoryURL),
       binding: row.workspaceSpec,
     });
 
@@ -290,7 +290,7 @@ export function createGitHandover(
         authorName: author.name,
         authorEmail: author.email,
         branch,
-        repositoryURL: substrateRepositoryCloneURL(row.repositoryURL, row.workspaceSpec),
+        repositoryURL: substrateRepositoryCloneURL(row.repositoryURL),
         binding: row.workspaceSpec,
       },
       status,

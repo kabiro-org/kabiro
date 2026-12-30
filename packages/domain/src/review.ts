@@ -124,18 +124,6 @@ export function mergeBlastRadius(
   return BLAST_RADIUS_RANK[reported] > BLAST_RADIUS_RANK[deterministic] ? reported : deterministic;
 }
 
-/** Backwards-compatible reader for historical review results that still carry `delivery`. */
-export function readReportedBlastRadius(result: {
-  blastRadius?: BlastRadius | null | undefined;
-  delivery?: "ordinary" | "human-required" | "unverified" | null | undefined;
-}): BlastRadius | undefined {
-  if (result.blastRadius) return result.blastRadius;
-  if (result.delivery === "human-required") return "high";
-  if (result.delivery === "unverified") return "medium";
-  if (result.delivery === "ordinary") return "low";
-  return undefined;
-}
-
 export type ScopeOverlapPeer = {
   readonly ticketId: string;
   readonly title: string;
@@ -211,7 +199,6 @@ export function detectScopeOverlaps(
 export const candidateReviewResultInput = z
   .strictObject({
     verdict: z.enum(["passed", "changes-requested", "incomplete"]),
-    delivery: z.enum(["ordinary", "human-required", "unverified"]).optional(),
     blastRadius: blastRadiusSchema.optional(),
     summary: evidence,
     criteria: z
@@ -442,12 +429,11 @@ export function evaluateCarriedApproval(input: {
     return { eligible: false, reason: "Independent review has not passed" };
   if (input.reviewResult.findings.some((f) => f.severity === "blocking"))
     return { eligible: false, reason: "Blocking findings remain" };
-  const reportedBlast = readReportedBlastRadius(input.reviewResult);
+  const reportedBlast = input.reviewResult.blastRadius;
   const effectiveBlast = input.blastRadius
     ? mergeBlastRadius(input.blastRadius, reportedBlast)
     : reportedBlast;
-  if (effectiveBlast === "high" || input.reviewResult.delivery === "human-required")
-    return { eligible: false, reason: "Fix requires human review" };
+  if (effectiveBlast === "high") return { eligible: false, reason: "Fix requires human review" };
   const newLevel = input.reviewResult.safetyProof?.level ?? null;
   if (c.minSafetyLevel !== null && (newLevel === null || newLevel < c.minSafetyLevel))
     return { eligible: false, reason: "Safety proof level regressed" };

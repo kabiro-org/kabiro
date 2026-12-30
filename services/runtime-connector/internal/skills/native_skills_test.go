@@ -99,20 +99,6 @@ func TestNativeSkillsReplacement(t *testing.T) {
 	}
 }
 
-func TestNativeSkillsLegacyDirectoryMigration(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "admitted")
-	testutil.Must(t, os.Mkdir(root, 0o755))
-	testutil.Must(t, os.WriteFile(filepath.Join(root, ".manifest.json"), []byte(`{"digest":"`+strings.Repeat("a", 64)+`"}`), 0o644))
-	payload, err := json.Marshal(skillManifest{Digest: strings.Repeat("b", 64), Replace: true, Files: []skillFileSpec{}})
-	testutil.Must(t, err)
-	testutil.Must(t, installSkillsToRoot(string(payload), root))
-	_, err = os.Readlink(root)
-	testutil.Must(t, err)
-	entries, err := os.ReadDir(filepath.Dir(root))
-	testutil.Must(t, err)
-	testutil.Check(t, len(entries) == 2, "legacy directory removed after migration")
-}
-
 func TestNativeSkillsAtomicSymlinkSwap(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "admitted")
 	install := func(digest string) {

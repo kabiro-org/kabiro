@@ -81,7 +81,6 @@ const OPEN_VIEW_TARGETS = new Set([
   "settings",
 ]);
 const PLANNING_PROMPTS: Record<PlanningIntent, string> = {
-  "technical-planning": "Prepare the technical design for the saved product specification.",
   "requirements-interview": "Start a requirements interview for this Ticket.",
 };
 
@@ -739,11 +738,7 @@ export function createChatCommands(deps: {
           });
           await reads.refreshConversation(projectID, ticketID).catch(() => undefined);
         }
-        if (
-          !c.assistantTicketID() ||
-          c.assistantPending() ||
-          (presentation.pendingInterview() && intent !== "technical-planning")
-        )
+        if (!c.assistantTicketID() || c.assistantPending() || presentation.pendingInterview())
           return;
         const current = matchedDetail();
         if (current && current.ticket.state !== "ready" && !presentation.threadChange()) {

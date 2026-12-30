@@ -6,7 +6,7 @@ import {
   settledMessageCursor,
 } from "../../agents/agent/contracts";
 import { createAsyncRead } from "../../app/realtime/reads";
-import { readSessionText, subscribeDraftText, writeSessionText } from "../../planning/local-draft";
+import { readDraftText, subscribeDraftText, writeDraftText } from "../../planning/local-draft";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -115,10 +115,10 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
   const [reasoning, setReasoning] = createSignal<CodingReasoningLevel | undefined>(undefined);
   const draftStorageKey = () =>
     `coding:workspace:${wsID() ?? "none"}${selectedSessionID() ? `:session:${selectedSessionID()}` : ""}`;
-  const [draft, setDraftRaw] = createSignal(() => readSessionText(draftStorageKey()));
+  const [draft, setDraftRaw] = createSignal(() => readDraftText(draftStorageKey()));
   const setDraft = (next: string) => {
     setDraftRaw(next);
-    writeSessionText(untrack(draftStorageKey), next);
+    writeDraftText(untrack(draftStorageKey), next);
   };
   onCleanup(
     subscribeDraftText((scope, value) => {
@@ -188,7 +188,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
       if (next.sessionId && !scope.sessionID) {
         const key = `coding:workspace:${scope.workspaceID}:session:${next.sessionId}`;
         const previousDraft = untrack(draft);
-        if (previousDraft && !readSessionText(key)) writeSessionText(key, previousDraft);
+        if (previousDraft && !readDraftText(key)) writeDraftText(key, previousDraft);
         setSelectedSessionID(next.sessionId);
         viewQuery.mutate(next);
       }

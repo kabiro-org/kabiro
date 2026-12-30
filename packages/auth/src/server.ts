@@ -130,13 +130,8 @@ export function createKabiroAuth(
     onSessionsInvalidated?: (userId?: string) => void | Promise<void>;
   } = {},
 ) {
-  const {
-    KABIRO_ADMIN_EMAIL,
-    KABIRO_ADMIN_NAME,
-    KABIRO_ADMIN_PASSWORD,
-    KABIRO_BASE_URL,
-    KABIRO_AUTH_COOKIE_PREFIX,
-  } = process.env;
+  const { KABIRO_ADMIN_EMAIL, KABIRO_ADMIN_PASSWORD, KABIRO_BASE_URL, KABIRO_AUTH_COOKIE_PREFIX } =
+    process.env;
   const baseURL = KABIRO_BASE_URL ?? "http://127.0.0.1:3000";
   const secret = kabiroSigningSecret();
   const development = isDevelopmentOrigin(baseURL);
@@ -162,7 +157,6 @@ export function createKabiroAuth(
     auth,
     policy,
     adminEmail: KABIRO_ADMIN_EMAIL,
-    adminName: KABIRO_ADMIN_NAME,
     adminPassword: KABIRO_ADMIN_PASSWORD,
   });
   const policyStatus: IdentityPolicyStatus = {

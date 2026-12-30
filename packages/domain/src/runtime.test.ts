@@ -10,12 +10,12 @@ test("actor URL helpers resolve configured Kabiro callback and Forge clone origi
   expect(() => RT.substrateKabiroURL("/internal/model/attempt/v1", {})).toThrow();
 
   expect(
-    RT.substrateRepositoryCloneURL("http://forgejo.cluster.svc:3000/team/project.git", undefined, {
+    RT.substrateRepositoryCloneURL("http://forgejo.cluster.svc:3000/team/project.git", {
       KABIRO_FORGEJO_PUBLIC_URL: "https://git.example",
     }),
   ).toBe("https://git.example/team/project.git");
   expect(
-    RT.substrateRepositoryCloneURL("http://forgejo.cluster.svc:3000/team/demo.git", undefined, {
+    RT.substrateRepositoryCloneURL("http://forgejo.cluster.svc:3000/team/demo.git", {
       KABIRO_FORGEJO_PUBLIC_URL: "https://git.kabiro.localhost",
       KABIRO_FORGEJO_ACTOR_URL: "https://kabiro-git-edge.kabiro-local.svc.cluster.local",
     }),

@@ -18,7 +18,6 @@ import {
   feedbackUpdateInput,
   mergeBlastRadius,
   pendingReviewThreads,
-  readReportedBlastRadius,
   type ReviewFeedback,
   type VisualReview,
 } from "#domain/review";
@@ -285,11 +284,11 @@ async function saveCarriedApprovalIn(
     .orderBy(desc(V.createdAt))
     .limit(1);
   const parsed = rev?.reviewResult ? candidateReviewResultInput.safeParse(rev.reviewResult) : null;
-  const reportedBlast = parsed?.success ? readReportedBlastRadius(parsed.data) : undefined;
+  const reportedBlast = parsed?.success ? parsed.data.blastRadius : undefined;
   const effectiveBlast = rev?.blastRadius
     ? mergeBlastRadius(rev.blastRadius, reportedBlast)
     : reportedBlast;
-  if (effectiveBlast === "high" || (parsed?.success && parsed.data.delivery === "human-required"))
+  if (effectiveBlast === "high")
     throw new CommandError(
       "conflict",
       "Changes requiring human review cannot use Fix & auto-deliver.",

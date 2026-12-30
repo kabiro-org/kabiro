@@ -90,18 +90,6 @@ export function logFailure(context: string, cause: unknown, meta?: LogContext) {
   const event = sanitize(context);
   const sanitized = sanitizeFields(meta);
   const causeText = cause !== undefined ? describeFailure(cause) : undefined;
-  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
-    ?.env;
-  if (env?.["KABIRO_LOG_FORMAT"]?.trim().toLowerCase() === "json")
-    return console.error(
-      JSON.stringify({
-        timestamp: new Date().toISOString(),
-        level: "error",
-        event,
-        ...sanitized,
-        ...(causeText !== undefined ? { cause: causeText } : {}),
-      }),
-    );
   const pairs = Object.entries(sanitized).map(
     ([k, v]) =>
       `${k}=${typeof v === "string" && (!v.length || /[\s="]/.test(v)) ? JSON.stringify(v) : String(v)}`,

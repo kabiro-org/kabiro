@@ -118,7 +118,6 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
       ...ownedRuntimeConfiguration,
       DATABASE_URL: target.url,
       KUBECONFIG: live.kubeconfig,
-      KABIRO_KUBERNETES_CONTEXT: live.context,
       KABIRO_HOST: "127.0.0.1",
       KABIRO_PORT: String(port),
       KABIRO_BASE_URL: base,

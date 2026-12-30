@@ -143,7 +143,6 @@
     }
   }
 
-  /* M3 Expressive tactile shape-morphing on pill buttons */
   :is(.primary-button, .quiet-button, .danger-button) {
     transition:
       transform 220ms var(--ease-spatial),

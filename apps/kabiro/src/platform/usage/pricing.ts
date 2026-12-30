@@ -136,7 +136,7 @@ export async function loadTicketRunReceipt(
     durationMs += Number(r.durationMs) || 0;
     totalMicroUsd += BigInt(r.frozenCostMicroUsd || "0");
     if (Number(r.missingCostCount) > 0) {
-      const legacyCost = estimateCostMicroUsd(
+      const estimatedCost = estimateCostMicroUsd(
         r.provider,
         r.model,
         {
@@ -147,8 +147,8 @@ export async function loadTicketRunReceipt(
         overrides,
         liveCatalog,
       );
-      if (legacyCost === null) allPriced = false;
-      else totalMicroUsd += legacyCost;
+      if (estimatedCost === null) allPriced = false;
+      else totalMicroUsd += estimatedCost;
     }
   }
   if (inputTokens === 0 && outputTokens === 0 && durationMs === 0) return null;

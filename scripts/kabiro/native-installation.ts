@@ -34,12 +34,11 @@ export function requireNativeInstallation(
   return cfg;
 }
 
-export function requireNativeForgeOrigin(env: Env, cfg: Cfg) {
+export function requireNativeForgeOrigin(env: Env) {
   const origin = env["KABIRO_FORGEJO_PUBLIC_URL"];
   if (!origin) throw new Error("Native installation requires the Forge HTTPS origin");
-  return new URL(
-    substrateRepositoryCloneURL(new URL("/kabiro/bootstrap.git", origin).href, cfg, env),
-  ).origin;
+  return new URL(substrateRepositoryCloneURL(new URL("/kabiro/bootstrap.git", origin).href, env))
+    .origin;
 }
 
 export function requireNativeRuntimeArtifact(cfg: Cfg, artifacts: RuntimeArtifacts) {

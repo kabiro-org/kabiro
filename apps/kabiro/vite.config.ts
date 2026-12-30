@@ -17,8 +17,6 @@ function latinWoff2Fonts(): Plugin {
       }
       const blocks = code.match(/(?:\/\*[^*]*\*\/\s*)?@font-face\s*\{[^}]*\}/g);
       if (!blocks) return null;
-      // Keep only the Latin subset (covers Basic Latin + Latin-1, including en/de glyphs)
-      // and drop legacy .woff fallbacks (Kabiro targets esnext browsers with universal woff2).
       const latinOnly = blocks
         .filter((block) => /-latin-(?!ext-)/.test(block))
         .map((block) => block.replace(/,\s*url\([^)]+\.woff\)\s*format\(['"]woff['"]\)/g, ""));

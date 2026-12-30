@@ -95,56 +95,6 @@ test.each([
   });
 });
 
-test("existing installations reconcile column, backfill drafts and repair indexes idempotently", async () => {
-  if (!sharedServer) throw new Error("Owned test PostgreSQL server is not initialized");
-  const target = await ownedTestDatabase(sharedServer.identity, uid(), "template0");
-  const client = postgres(target.url, { max: 1 });
-  try {
-    expect((await runMigrate(target.url)).exitCode).toBe(0);
-    const { userId: user, projectId: project } = await seedProjectGraph(client);
-    const ids = await Promise.all([0, 1, 2].map(() => seedTicket(client, project, user)));
-    const [validID, malformedID, emptyID] = ids;
-    if (!validID || !malformedID || !emptyID) throw new Error("Ticket fixtures were not created");
-    const checks =
-      await client`SELECT conname FROM pg_constraint WHERE conrelid='kabiro.ticket'::regclass AND contype='c'`;
-    for (const row of checks)
-      await client.unsafe(`ALTER TABLE kabiro.ticket DROP CONSTRAINT "${row["conname"]}"`);
-    await client`ALTER TABLE kabiro.ticket DROP COLUMN criteria_count`;
-    await client`UPDATE kabiro.ticket SET current_content='{"acceptanceCriteria":["a","b"]}' WHERE id=${validID}`;
-    await client`UPDATE kabiro.ticket SET current_content='malformed' WHERE id=${malformedID}`;
-    // A pre-invariant installation may contain impossible historical rows. Upgrades preserve
-    // these while enforcing constraints on all subsequent writes.
-    await client`UPDATE kabiro.ticket SET merge_sha='legacy-merge', delivered_at=now(), state='done' WHERE id=${malformedID}`;
-    await client`UPDATE kabiro.ticket SET current_content='{"acceptanceCriteria":null}' WHERE id=${emptyID}`;
-    await client`DROP INDEX kabiro.ticket_merge_queue_idx`;
-    await client`CREATE INDEX ticket_merge_queue_idx ON kabiro.ticket (project_id, delivery_queued_at, id) WHERE delivery_queued_at IS NOT NULL AND merge_sha IS NULL`;
-    for (const _ of [0, 1]) {
-      const result = await runMigrate(target.url);
-      expect(result.exitCode, result.stderr).toBe(0);
-    }
-    const counts = await client`SELECT id, criteria_count FROM kabiro.ticket`;
-    expect(ids.map((id) => counts.find((r) => r["id"] === id)?.["criteria_count"])).toEqual([
-      2, 0, 0,
-    ]);
-    const [index] =
-      await client`SELECT indexdef FROM pg_indexes WHERE schemaname='kabiro' AND indexname='ticket_merge_queue_idx'`;
-    expect(index?.["indexdef"]).toContain("delivery_queued_at, created_at, id");
-    expect(index?.["indexdef"]).toContain("delivery_approval IS NOT NULL");
-    await expect(
-      client`UPDATE kabiro.ticket SET criteria_count=-1 WHERE id=${validID}`,
-    ).rejects.toMatchObject({ code: "23514", constraint_name: "ticket_criteria_count_check" });
-    await expect(
-      client`UPDATE kabiro.ticket SET delivery_approval='{}'::jsonb WHERE id=${validID}`,
-    ).rejects.toMatchObject({ code: "23514", constraint_name: "ticket_queue_pair_check" });
-    const installed =
-      await client`SELECT conname FROM pg_constraint WHERE conrelid='kabiro.ticket'::regclass AND contype='c'`;
-    expect(installed).toHaveLength(7);
-  } finally {
-    await client.end({ timeout: 2 });
-    await target.dispose();
-  }
-}, 60_000);
-
 const runMigrate = (url: string) =>
   spawnText([process.execPath, "--no-env-file", "packages/db/src/migrate.ts"], {
     env: { ...verificationEnvironment(process.env), DATABASE_URL: url },
@@ -165,6 +115,10 @@ test("baseline schema applies cleanly and is idempotent", async () => {
       SELECT key FROM kabiro.installation_setting ORDER BY key
     `;
     expect(rows.map((r) => r.key)).toEqual(["attachment_storage"]);
+
+    const installed =
+      await client`SELECT conname FROM pg_constraint WHERE conrelid='kabiro.ticket'::regclass AND contype='c'`;
+    expect(installed).toHaveLength(7);
 
     const db = withEnvSync({ DATABASE_URL: target.url }, () => createDatabase({ max: 1 }));
     try {

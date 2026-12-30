@@ -10,10 +10,10 @@ import {
 import type { ProjectAgentProgress } from "#domain/conversation";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import {
-  readSessionText,
-  removeSessionText,
+  readDraftText,
+  removeDraftText,
   subscribeDraftText,
-  writeSessionText,
+  writeDraftText,
 } from "../../planning/local-draft";
 import { isActiveTurnState } from "../../planning/tickets/client";
 
@@ -40,7 +40,7 @@ const ensureDraftSync = () => {
   });
 };
 export const draftTextSnapshot = (k: string) => ({
-  text: draftStore[k]?.text ?? readSessionText(`chat-draft:${k}`) ?? "",
+  text: draftStore[k]?.text ?? readDraftText(`chat-draft:${k}`) ?? "",
   id: draftStore[k]?.id,
 });
 export const clearDraftText = (
@@ -54,7 +54,7 @@ export const clearDraftText = (
       (typeof expected !== "string" && current.id !== expected.id))
   )
     return false;
-  removeSessionText(`chat-draft:${k}`);
+  removeDraftText(`chat-draft:${k}`);
   setDraftStore((d) => {
     delete d[k];
   });
@@ -66,12 +66,12 @@ export const useDraftText = (scopeKey: Accessor<string>) => {
     () => {
       const k = scopeKey();
       const cached = draftStore[k];
-      return cached !== undefined ? cached.text : (readSessionText(`chat-draft:${k}`) ?? "");
+      return cached !== undefined ? cached.text : (readDraftText(`chat-draft:${k}`) ?? "");
     },
     (next: string) => {
       const k = untrack(scopeKey);
-      if (next) writeSessionText(`chat-draft:${k}`, next);
-      else removeSessionText(`chat-draft:${k}`);
+      if (next) writeDraftText(`chat-draft:${k}`, next);
+      else removeDraftText(`chat-draft:${k}`);
       setDraftStore((d) => {
         if (next) d[k] = { text: next, id: crypto.randomUUID() };
         else delete d[k];

@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { admitComputeIn } from "./api";
 import { createModelUsage, extractRelayUsage, recordRelayUsage, type UsageEntry } from "./journal";
 import {
   activeSandboxesIn,
@@ -154,26 +153,6 @@ test.each(["kaniko", "first-workspace"])(
     } finally {
       lease.release();
     }
-  },
-);
-
-test.each(["global", "project"] as const)(
-  "legacy %s compute admission also respects active leases",
-  async (scope) => {
-    const db = admissionDatabase(
-      scope === "global" ? { sandboxes: 1 } : {},
-      scope === "project" ? { sandboxes: 1 } : {},
-    );
-    const control = { listActors: async () => [] };
-    const lease = await reserveComputeSlot(db, "project", control);
-    try {
-      await expect(admitComputeIn(db, "project", control)).rejects.toBeInstanceOf(
-        ComputeCapacityError,
-      );
-    } finally {
-      lease.release();
-    }
-    await admitComputeIn(db, "project", control);
   },
 );
 

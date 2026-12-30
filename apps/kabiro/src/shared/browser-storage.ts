@@ -99,7 +99,6 @@ export function subscribeStorageKey(
       return;
     }
     if (matches(event.key)) {
-      // Re-read authoritative current value from localStorage so queued stale events cannot clobber newer local writes.
       onChange(event.key, readStorageText(event.key));
     }
   };
@@ -107,7 +106,6 @@ export function subscribeStorageKey(
   return () => window.removeEventListener("storage", onStorage);
 }
 
-const LEGACY_DRAFT_PREFIXES = ["coding:", "chat-draft:"] as const;
 const lastLocalDraftWrite = new Map<string, number>();
 const recordLocalDraftWrite = (scope: string) => {
   lastLocalDraftWrite.delete(scope);
@@ -118,49 +116,25 @@ const recordLocalDraftWrite = (scope: string) => {
   }
 };
 
-/**
- * Shared composer draft storage (localStorage-backed so drafts sync live across
- * Desktop and Ejected IDE tabs and survive accidental tab closes, and clear on submit/sign-out).
- */
-export const readDraftText = (scope: string): string | null => {
-  const local = readStorageText(draftStorageKey(scope));
-  if (local !== null) return local;
-  return tryStorage(() => defaultSession()?.getItem(scope) ?? null, null);
-};
+export const readDraftText = (scope: string): string | null =>
+  readStorageText(draftStorageKey(scope));
 
 export const writeDraftText = (scope: string, value: string): void => {
   recordLocalDraftWrite(scope);
   if (value) {
-    // Prefer localStorage for cross-tab sync; fall back to sessionStorage if localStorage is unavailable/full.
-    if (writeStorageText(draftStorageKey(scope), value)) {
-      tryStorage(() => defaultSession()?.removeItem(scope), undefined);
-    } else {
-      tryStorage(() => defaultSession()?.setItem(scope, value), undefined);
-    }
+    writeStorageText(draftStorageKey(scope), value);
     return;
   }
   removeStorageKey(draftStorageKey(scope));
-  tryStorage(() => defaultSession()?.removeItem(scope), undefined);
 };
 
 export const removeDraftText = (scope: string): void => {
   recordLocalDraftWrite(scope);
   removeStorageKey(draftStorageKey(scope));
-  tryStorage(() => defaultSession()?.removeItem(scope), undefined);
 };
 
 export const clearAllDrafts = (): void => {
   clearStoragePrefix(DRAFT_STORAGE_PREFIX);
-  tryStorage(() => {
-    const sess = globalThis.sessionStorage;
-    if (!sess) return;
-    const keys: string[] = [];
-    for (let i = 0; i < sess.length; i++) {
-      const k = sess.key(i);
-      if (k && LEGACY_DRAFT_PREFIXES.some((p) => k.startsWith(p))) keys.push(k);
-    }
-    for (const k of keys) sess.removeItem(k);
-  }, undefined);
 };
 
 export const subscribeDraftText = (
@@ -177,10 +151,6 @@ export const subscribeDraftText = (
     },
   );
 
-/**
- * Cross-tab timestamp claim (e.g. deduplicating notification chimes when
- * Desktop, Ejected IDE, and Ejected Preview tabs are open simultaneously).
- */
 export function claimCrossTabCooldown(
   key: string,
   cooldownMs: number,
@@ -324,7 +294,6 @@ export function createWorkspaceTabChannel(workspaceID: string) {
     if (parsed.workspaceId !== workspaceID || handlers.size === 0 || seenAcks.has(parsed.requestId))
       return;
     if (role === "desktop") {
-      // Yield briefly so an open Ejected IDE tab on Monitor 1 wins cleanly without double-handling.
       const timer = setTimeout(() => {
         deferredTimers.delete(parsed.requestId);
         if (!seenAcks.has(parsed.requestId)) dispatchToHandlers(parsed);

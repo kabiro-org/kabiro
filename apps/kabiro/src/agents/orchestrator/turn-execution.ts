@@ -172,7 +172,6 @@ async function assembleTurnTools(ctx: {
   const { command } = owner;
   const authorize = async () => signal.throwIfAborted();
   const attachmentTools = createAttachmentTools(database);
-  const canInspectStudio = !requirementsInterview && canDevelop;
   const kabiroTools = requirementsInterview
     ? {}
     : createKabiroTools({
@@ -189,7 +188,7 @@ async function assembleTurnTools(ctx: {
         },
         signal,
         authorize,
-        inspectStudio: canInspectStudio,
+        inspectStudio: canDevelop,
         developmentAccess: canDevelop,
         ...(deps.listRepoPaths && { listRepoPaths: deps.listRepoPaths }),
         canDevelop: () => Promise.resolve(canDevelop),
@@ -229,7 +228,7 @@ async function assembleTurnTools(ctx: {
         return result;
       },
       ...(knowledge &&
-        canInspectStudio && {
+        canDevelop && {
           code: {
             projectID: command.projectId,
             paths: async (query: string) => {
@@ -432,7 +431,6 @@ export async function executeProjectTurn(
       orchestratorMode:
         command.ticketId === null && (command.kind !== "project-message" || !command.intent),
       requirementsInterview,
-      fastInterviewQuestions: requirementsInterview && command.kind === "project-message",
       ...(responseLocale && { responseLocale }),
       mode: authority.mode,
       modelId: authority.modelId,

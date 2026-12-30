@@ -200,7 +200,6 @@ export function KabiroDesktopShell(props: {
       top.preview.trim() ||
       t(isReview ? "desktop.notificationReadyForReview" : "desktop.notificationNeedsInput");
     playNotificationSound("attention");
-    // When the Companion (Island or Sidebar) is visible, the Satellite Pill surfaces Needs You live without duplicating a toast.
     if (
       !untrack(s.windowState.agentOpen) &&
       ["settings", "trash", "ide"].includes(untrack(s.windowState.desktopSpace))
