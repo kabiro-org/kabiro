@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
@@ -98,12 +99,12 @@ async function persistTicketDocumentIn(
     throw new CommandError("conflict", "The document changed elsewhere. Your draft is retained.");
   if (ticket.state === "cancelled")
     throw new CommandError("conflict", "Restore the Ticket before editing");
+  if (ticket.state === "done")
+    throw new CommandError("conflict", "Completed Tickets are read-only.");
   const contentChanged =
     canonical !== null &&
     (ticket.currentContent == null ||
       requirementFormattingKey(ticket.currentContent) !== requirementFormattingKey(canonical));
-  if (ticket.requirementApprovedAt != null && contentChanged)
-    throw new CommandError("conflict", "Requirements are locked after implementation starts.");
   const referenced = `${input.description}\n${canonical ?? ""}`;
   if (attachmentIDs(referenced).length)
     await bindAttachmentReferencesIn(tx, {
@@ -112,13 +113,24 @@ async function persistTicketDocumentIn(
       content: referenced,
       shared: true,
     });
-  const unlocked = ticket.requirementApprovedAt == null;
+  const refreshApproval =
+    ticket.requirementApprovedAt != null && contentChanged && canonical !== null;
   const [updated] = await tx
     .update(ticketTable)
     .set({
       title: input.title,
       description: input.description,
-      ...(canonical !== null && unlocked ? { currentContent: canonical } : {}),
+      ...(canonical !== null ? { currentContent: canonical } : {}),
+      ...(refreshApproval
+        ? {
+            requirementApprovedAt: sql`now()`,
+            requirementApprovedBy: userID,
+            requirementDigest: createHash("sha256").update(canonical).digest("hex"),
+            deliveryApproval: null,
+            carriedApproval: null,
+            deliveryQueuedAt: null,
+          }
+        : {}),
       state: complete
         ? sql`CASE WHEN ${inArray(ticketTable.state, ["inbox", "backlog"])} THEN 'ready'::text ELSE ${ticketTable.state} END`
         : ticketTable.state,

@@ -236,6 +236,23 @@ export function TicketDocumentHeader(props: {
           </Button>
         )}
       </For>
+      <Show when={!canEditTicketSpecification(tk())}>
+        <span
+          class="ticket-readonly-badge inline-flex h-6 flex-none items-center gap-1 rounded-pill border border-line-subtle bg-subpane px-2.5 text-[11px] font-medium text-ink-muted whitespace-nowrap [&_svg]:size-3"
+          role="status"
+        >
+          <Icon name="lock" />
+          <span>
+            {t(
+              tk().trashedAt
+                ? "tickets.readOnlyTrashed"
+                : tk().state === "cancelled"
+                  ? "tickets.readOnlyCancelled"
+                  : "tickets.readOnlyDone",
+            )}
+          </span>
+        </span>
+      </Show>
       <Show when={s.presentation.selectedChange()?.state === "delivered"}>
         <Button
           variant="pill"

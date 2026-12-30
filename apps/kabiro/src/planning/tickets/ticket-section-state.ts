@@ -125,7 +125,7 @@ const firstMatch = <T>(rules: readonly (readonly [boolean, T])[]): T | undefined
   rules.find(([ok]) => ok)?.[1];
 
 export const canEditTicketSpecification = (tk: TicketView) =>
-  !tk.trashedAt && tk.state !== "cancelled" && !tk.requirementApprovedAt;
+  !tk.trashedAt && tk.state !== "cancelled" && tk.state !== "done";
 export const normalizedRequirement = (c: RequirementContent): RequirementContent => ({
   summary: c.summary.trim(),
   acceptanceCriteria: c.acceptanceCriteria.map((v) => v.trim()).filter(Boolean),
