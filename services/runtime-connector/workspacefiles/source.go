@@ -9,8 +9,12 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -23,6 +27,7 @@ const (
 
 var (
 	ErrPath          = errors.New("source path is not accessible")
+	ErrReadOnly      = errors.New("companion repository is read-only")
 	ErrConflict      = errors.New("source changed; keep the editor buffer and reload or resolve the conflict")
 	ErrTooLarge      = errors.New("source operation exceeds its size limit")
 	excludedDirNames = []string{"node_modules", ".next", ".turbo", "dist", "build", "target", ".venv", "__pycache__", ".cache", "coverage"}
@@ -43,13 +48,23 @@ type File struct {
 }
 
 type Source struct {
-	dir      string
-	root     *os.Root
-	writes   sync.Mutex
-	ctx      context.Context
-	cancel   context.CancelFunc
-	watchers sync.WaitGroup
+	dir         string
+	root        *os.Root
+	parent      *os.Root
+	writes      sync.Mutex
+	ctx         context.Context
+	cancel      context.CancelFunc
+	watchers    sync.WaitGroup
+	companionMu sync.Mutex
+	companions  map[string]companionRoot
 }
+
+type companionRoot struct {
+	root *os.Root
+	info fs.FileInfo
+}
+
+func IsCompanionPath(name string) bool { return name == "@repos" || strings.HasPrefix(name, "@repos/") }
 
 func Open(checkout string) (*Source, error) {
 	var st unix.Stat_t
@@ -59,15 +74,166 @@ func Open(checkout string) (*Source, error) {
 	if uint32(st.Mode)&unix.S_IFMT != unix.S_IFDIR {
 		return nil, ErrPath
 	}
-	root, err := os.OpenRoot(checkout)
+	parent, err := os.OpenRoot(filepath.Dir(checkout))
 	if err != nil {
 		return nil, err
 	}
+	root, err := parent.OpenRoot(filepath.Base(checkout))
+	if err != nil {
+		_ = parent.Close()
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Source{dir: checkout, root: root, ctx: ctx, cancel: cancel}, nil
+	return &Source{dir: checkout, root: root, parent: parent, ctx: ctx, cancel: cancel}, nil
 }
 
-func (s *Source) Close() error { s.cancel(); err := s.root.Close(); s.watchers.Wait(); return err }
+func (s *Source) Close() error {
+	s.cancel()
+	s.companionMu.Lock()
+	for alias, c := range s.companions {
+		_ = c.root.Close()
+		delete(s.companions, alias)
+	}
+	s.companionMu.Unlock()
+	err := s.root.Close()
+	err = errors.Join(err, s.parent.Close())
+	s.watchers.Wait()
+	return err
+}
+
+// Open through the parent root as well as checking Lstat: alias replacement must
+// never turn the virtual namespace into a symlink outside the Actor's repos.
+func (s *Source) companionDescriptor(name string) (*os.File, unix.Stat_t, error) {
+	s.companionMu.Lock()
+	defer s.companionMu.Unlock()
+	if s.ctx.Err() != nil {
+		return nil, unix.Stat_t{}, os.ErrClosed
+	}
+	parts := strings.Split(name, "/")
+	if len(parts) < 2 || !companionAlias.MatchString(parts[1]) {
+		return nil, unix.Stat_t{}, ErrPath
+	}
+	alias := parts[1]
+	parent := s.parent
+	info, err := parent.Lstat("repos")
+	if err == nil && !info.IsDir() {
+		err = ErrPath
+	}
+	if err == nil {
+		info, err = parent.Lstat("repos/" + alias)
+	}
+	if err == nil && !info.IsDir() {
+		err = ErrPath
+	}
+	c, cached := s.companions[alias]
+	if cached && (err != nil || !os.SameFile(c.info, info)) {
+		_ = c.root.Close()
+		delete(s.companions, alias)
+		cached = false
+	}
+	if err != nil {
+		return nil, unix.Stat_t{}, mapRootErr(err)
+	}
+	if !cached {
+		root, openErr := parent.OpenRoot("repos/" + alias)
+		if openErr != nil {
+			return nil, unix.Stat_t{}, mapRootErr(openErr)
+		}
+		opened, statErr := root.Stat(".")
+		if statErr != nil || !os.SameFile(info, opened) {
+			_ = root.Close()
+			return nil, unix.Stat_t{}, ErrPath
+		}
+		c = companionRoot{root: root, info: info}
+		if s.companions == nil {
+			s.companions = make(map[string]companionRoot)
+		}
+		s.companions[alias] = c
+	}
+	rel := strings.Join(parts[2:], "/")
+	// Reject intermediate symlinks (even ones pointing inside the repository).
+	for i := 3; i <= len(parts); i++ {
+		st, e := c.root.Lstat(strings.Join(parts[2:i], "/"))
+		if e != nil {
+			return nil, unix.Stat_t{}, mapRootErr(e)
+		}
+		if st.Mode()&fs.ModeSymlink != 0 {
+			return nil, unix.Stat_t{}, ErrPath
+		}
+	}
+	if rel == "" {
+		rel = "."
+	}
+	f, err := c.root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, unix.Stat_t{}, mapRootErr(err)
+	}
+	var st unix.Stat_t
+	if err = unix.Fstat(int(f.Fd()), &st); err != nil || !isPlainMode(uint32(st.Mode)) {
+		_ = f.Close()
+		return nil, st, ErrPath
+	}
+	return f, st, nil
+}
+
+func (s *Source) listCompanions() ([]Metadata, error) {
+	s.companionMu.Lock()
+	defer s.companionMu.Unlock()
+	if s.ctx.Err() != nil {
+		return nil, os.ErrClosed
+	}
+	// Reconcile all cached handles even when an alias is never requested again.
+	defer func() {
+		for alias, c := range s.companions {
+			st, err := s.parent.Lstat("repos")
+			if err == nil && st.IsDir() {
+				st, err = s.parent.Lstat("repos/" + alias)
+			} else {
+				err = ErrPath
+			}
+			if err != nil || !st.IsDir() || !os.SameFile(st, c.info) {
+				_ = c.root.Close()
+				delete(s.companions, alias)
+			}
+		}
+	}()
+	res := []Metadata{}
+	parent := s.parent
+	st, err := parent.Lstat("repos")
+	if errors.Is(err, os.ErrNotExist) {
+		return res, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !st.IsDir() {
+		return nil, ErrPath
+	}
+	repos, err := parent.OpenRoot("repos")
+	if err != nil {
+		return nil, mapRootErr(err)
+	}
+	defer repos.Close()
+	f, err := repos.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(maxDirectoryEntries + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if len(entries) > maxDirectoryEntries {
+		return nil, ErrTooLarge
+	}
+	for _, e := range entries {
+		if e.IsDir() && companionAlias.MatchString(e.Name()) {
+			res = append(res, Metadata{Name: e.Name(), Kind: "directory"})
+		}
+	}
+	sort.Slice(res, func(i, j int) bool { return res[i].Name < res[j].Name })
+	return res, nil
+}
 
 func validPath(name string) bool {
 	if len(name) > 4096 || strings.ContainsAny(name, "\x00\\") || strings.HasPrefix(name, "/") {
@@ -127,6 +293,9 @@ func (s *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 	if !validPath(name) {
 		return nil, unix.Stat_t{}, ErrPath
 	}
+	if IsCompanionPath(name) {
+		return s.companionDescriptor(name)
+	}
 	rel := name
 	if rel == "" {
 		rel = "."
@@ -155,6 +324,10 @@ func (s *Source) statPath(name string) (unix.Stat_t, error) {
 }
 
 func (s *Source) Stat(name string) (Metadata, error) {
+	if name == "@repos" {
+		_, err := s.listCompanions()
+		return Metadata{Kind: "directory"}, err
+	}
 	st, err := s.statPath(name)
 	return metadata(st), err
 }
@@ -176,6 +349,9 @@ func (s *Source) OpenRead(name string) (*os.File, Metadata, string, error) {
 }
 
 func (s *Source) List(name string) ([]Metadata, error) {
+	if name == "@repos" {
+		return s.listCompanions()
+	}
 	f, st, err := s.descriptor(name)
 	if err != nil {
 		return nil, err
@@ -206,6 +382,9 @@ func (s *Source) List(name string) ([]Metadata, error) {
 }
 
 func (s *Source) WriteStream(name string, body io.Reader, observed string) (File, error) {
+	if IsCompanionPath(name) {
+		return File{}, ErrReadOnly
+	}
 	if name == "" || !validPath(name) {
 		return File{}, ErrPath
 	}
@@ -268,6 +447,9 @@ func (s *Source) WriteStream(name string, body io.Reader, observed string) (File
 }
 
 func (s *Source) Mkdir(name string) error {
+	if IsCompanionPath(name) {
+		return ErrReadOnly
+	}
 	s.writes.Lock()
 	defer s.writes.Unlock()
 	if name == "" || !validPath(name) {
@@ -288,6 +470,9 @@ func (s *Source) Mkdir(name string) error {
 }
 
 func (s *Source) Rename(name, dst string, overwrite bool) error {
+	if IsCompanionPath(name) || IsCompanionPath(dst) {
+		return ErrReadOnly
+	}
 	s.writes.Lock()
 	defer s.writes.Unlock()
 	if name == "" || dst == "" || !validPath(name) || !validPath(dst) {
@@ -307,6 +492,9 @@ func (s *Source) Rename(name, dst string, overwrite bool) error {
 }
 
 func (s *Source) Delete(name string, recursive bool) error {
+	if IsCompanionPath(name) {
+		return ErrReadOnly
+	}
 	s.writes.Lock()
 	defer s.writes.Unlock()
 	if name == "" || !validPath(name) {
@@ -319,4 +507,167 @@ func (s *Source) Delete(name string, recursive bool) error {
 		return mapRootErr(s.root.RemoveAll(name))
 	}
 	return mapRootErr(s.root.Remove(name))
+}
+
+// FilesAt keeps companion indexing explicit; Files still indexes only project.
+func (s *Source) FilesAt(ctx context.Context, name string) (FilesResult, error) {
+	if name == "" {
+		return s.Files(ctx)
+	}
+	res := FilesResult{Files: []string{}}
+	if !IsCompanionPath(name) || !validPath(name) {
+		return res, ErrPath
+	}
+	visited := 0
+	var walk func(string, int) error
+	walk = func(dir string, depth int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if depth > 64 || visited >= 10_000 || len(res.Files) >= 5_000 {
+			res.Truncated = true
+			return nil
+		}
+		entries, err := s.List(dir)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			child := path.Join(dir, e.Name)
+			if excludedWatchPath(child) {
+				continue
+			}
+			visited++
+			if e.Kind == "directory" {
+				if err := walk(child, depth+1); err != nil {
+					return err
+				}
+			} else {
+				res.Files = append(res.Files, child)
+			}
+			if res.Truncated || visited >= 10_000 || len(res.Files) >= 5_000 {
+				res.Truncated = true
+				break
+			}
+		}
+		return nil
+	}
+	err := walk(name, 0)
+	return res, err
+}
+
+// SearchAt reads through confined descriptors, never an external process whose
+// working directory could be replaced during companion reinitialization.
+func (s *Source) SearchAt(ctx context.Context, name string, in Search) (SearchResult, error) {
+	if name == "" {
+		return s.Search(ctx, in)
+	}
+	res := SearchResult{Results: []SearchFile{}}
+	if len(in.Query) == 0 || len(in.Query) > 256 || len(in.Include)+len(in.Exclude) > 16 {
+		return res, ErrPath
+	}
+	for _, patterns := range [][]string{in.Include, in.Exclude} {
+		for _, pat := range patterns {
+			if _, err := path.Match(pat, ""); err != nil || len(pat) > 256 || strings.ContainsRune(pat, 0) {
+				return res, ErrPath
+			}
+		}
+	}
+	q := in.Query
+	if !in.Regex {
+		q = regexp.QuoteMeta(q)
+	}
+	if in.WholeWord {
+		q = `\b(?:` + q + `)\b`
+	}
+	if !in.MatchCase {
+		q = "(?i)" + q
+	}
+	matcher, err := regexp.Compile(q)
+	if err != nil {
+		return res, ErrPath
+	}
+	files, err := s.FilesAt(ctx, name)
+	if err != nil {
+		return res, err
+	}
+	res.Truncated = files.Truncated
+	limit := in.MaxResults
+	if limit <= 0 || limit > 500 {
+		limit = 500
+	}
+	count := 0
+	matchesGlob := func(pat, file string) bool {
+		if !strings.Contains(pat, "/") {
+			ok, _ := path.Match(pat, path.Base(file))
+			return ok
+		}
+		for {
+			if ok, _ := path.Match(strings.TrimPrefix(pat, "**/"), file); ok {
+				return true
+			}
+			if !strings.HasPrefix(pat, "**/") || !strings.Contains(file, "/") {
+				return false
+			}
+			file = strings.SplitN(file, "/", 2)[1]
+		}
+	}
+	for _, file := range files.Files {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		rel := strings.TrimPrefix(file, name+"/")
+		include := len(in.Include) == 0
+		for _, pat := range in.Include {
+			include = include || matchesGlob(pat, rel)
+		}
+		for _, pat := range in.Exclude {
+			if matchesGlob(pat, rel) {
+				include = false
+				break
+			}
+		}
+		if !include {
+			continue
+		}
+		f, _, _, err := s.OpenRead(file)
+		if err != nil {
+			if errors.Is(err, ErrTooLarge) {
+				res.Truncated = true
+				continue
+			}
+			return res, err
+		}
+		data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+		_ = f.Close()
+		if err != nil {
+			return res, err
+		}
+		if !utf8.Valid(data) || strings.ContainsRune(string(data), 0) {
+			continue
+		}
+		item := SearchFile{Path: file}
+		for row, line := range strings.Split(string(data), "\n") {
+			if len(line) > 8192 {
+				res.Truncated = true
+				continue
+			}
+			for _, span := range matcher.FindAllStringIndex(line, -1) {
+				if span[0] == span[1] {
+					continue
+				}
+				item.Matches = append(item.Matches, SearchMatch{Line: row + 1, Character: utf8.RuneCountInString(line[:span[0]]) + 1, Length: utf8.RuneCountInString(line[span[0]:span[1]]), LineText: line})
+				count++
+				if count >= limit {
+					res.Truncated = true
+					res.Results = append(res.Results, item)
+					return res, nil
+				}
+			}
+		}
+		if len(item.Matches) > 0 {
+			res.Results = append(res.Results, item)
+		}
+	}
+	return res, nil
 }

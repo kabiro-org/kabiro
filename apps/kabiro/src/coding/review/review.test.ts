@@ -1,9 +1,59 @@
 import { describe, expect, test } from "bun:test";
 import { createRoot, createSignal, flush } from "solid-js";
+import {
+  formatPreviewElementPrompt,
+  type PreviewPickedElement,
+} from "../runtime/runtime-workspace-state";
 import * as FC from "./focus-camera";
 import * as PS from "./panel-state";
 
 const sha = "a".repeat(40);
+
+describe("preview element prompts", () => {
+  test.each<[string, PreviewPickedElement, string]>([
+    [
+      "selector",
+      { page: "/settings", element: "Save changes", selector: "button.save" },
+      'Update the selected UI element on `/settings` (`button.save`, "Save changes"): ',
+    ],
+    [
+      "no selector",
+      { page: "/", element: "Welcome", selector: "   ", channel: "app" },
+      'Update the selected UI element on `/` ("Welcome"): ',
+    ],
+    [
+      "long label",
+      { page: "/settings", element: "x".repeat(200) },
+      `Update the selected UI element on \`/settings\` ("${"x".repeat(119)}…"): `,
+    ],
+    [
+      "special characters and whitespace",
+      {
+        page: "/search?q=`name`",
+        element: '  Save "draft" \\ copy\n now  ',
+        selector: 'button[data-label="Save"]',
+      },
+      'Update the selected UI element on `` /search?q=`name` `` (`button[data-label="Save"]`, "Save \\"draft\\" \\\\ copy now"): ',
+    ],
+    [
+      "ad-hoc port channel",
+      { page: "/dashboard", element: "Chart", channel: "app-port-5173" },
+      'Update the selected UI element on `/dashboard` in preview channel `app-port-5173` ("Chart"): ',
+    ],
+    [
+      "preserves exact selector whitespace",
+      { page: "/settings", element: "Save changes", selector: '[data-label="Save  changes"]' },
+      'Update the selected UI element on `/settings` (`[data-label="Save  changes"]`, "Save changes"): ',
+    ],
+    [
+      "empty label and page",
+      { page: "  ", element: "\n\t" },
+      'Update the selected UI element on `/` ("Selected element"): ',
+    ],
+  ])("formats %s", (_label, picked, expected) => {
+    expect(formatPreviewElementPrompt(picked)).toBe(expected);
+  });
+});
 const mkRec = (
   ov: Partial<
     NonNullable<Parameters<typeof PS.resolveReviewStagePresentation>[0]["recording"]>

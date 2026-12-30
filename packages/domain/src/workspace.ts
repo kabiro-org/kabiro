@@ -7,7 +7,12 @@ export const DEFAULT_SSH_PORT = 2222;
 
 const UUID_RE = new RegExp(`^${UUID_PATTERN}$`, "i");
 
-const gitFileEntry = z.strictObject({ path: z.string(), status: z.string().length(2) });
+const gitFileEntry = z.strictObject({
+  path: z.string(),
+  status: z.string().length(2),
+  additions: z.int().nonnegative().optional(),
+  deletions: z.int().nonnegative().optional(),
+});
 export const personalGitStatus = z.strictObject({
   head: z.union([gitCommitSha, z.literal("")]),
   branch: z.string(),

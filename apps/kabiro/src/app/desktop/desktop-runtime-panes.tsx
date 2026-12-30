@@ -8,6 +8,7 @@ import {
 } from "../../coding/ide/ide-chrome";
 import {
   closedPreviewPort,
+  formatPreviewElementPrompt,
   type PreviewPaneTarget,
   previewRuntimeURL,
   retryableMainPreview,
@@ -575,7 +576,11 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
               next === undefined && expected && cur !== expected ? cur : next,
             )
           }
-          onFocusCompanion={() => dockCoding(true)}
+          onFocusCompanion={() => {
+            const stale = s.codingDraftRequest();
+            if (stale) s.consumeCodingDraft(stale.seq);
+            dockCoding(true);
+          }}
         />
       </RuntimePaneShell>
 
@@ -615,6 +620,16 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           userID={s.bootstrap.session.user.id}
           canDevelop={s.permissions.canDevelopProject()}
           onRetryMainPreview={s.commands.runtime.retryMainPreview}
+          onPickElementForAgent={
+            s.permissions.canDevelopProject()
+              ? (picked) => {
+                  const stale = s.ideBridge()?.draftRequest();
+                  if (stale) s.ideBridge()?.consumeDraftRequest(stale.seq);
+                  dockCoding(true);
+                  s.requestCodingDraft(formatPreviewElementPrompt(picked));
+                }
+              : undefined
+          }
           onViewLogsInIDE={
             s.permissions.canDevelopProject()
               ? (process?: string) => {

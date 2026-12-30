@@ -45,6 +45,7 @@
     "test:unit": "bun scripts/testing/lanes.ts unit",
     "test:controllers": "bun scripts/testing/lanes.ts controllers",
     "test:browser": "mise exec -- bun --no-env-file scripts/testing/browser.ts",
+    "test:cluster": "NODE_TLS_REJECT_UNAUTHORIZED=0 bun scripts/testing/live-cluster-smoke.ts",
     "test:native": "bun scripts/testing/lanes.ts native",
     "runtime:conformance": "bun run test:native substrate-adapter.native substrate-workspaces.native"
   },

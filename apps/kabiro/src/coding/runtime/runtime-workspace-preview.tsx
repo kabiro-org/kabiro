@@ -9,6 +9,7 @@ import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
+import { parseReviewBridgeMessage } from "../review/panel-state";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
 import {
   appProcessCause,
@@ -19,6 +20,7 @@ import {
   type PreviewFrameEvent,
   type PreviewFrameState,
   type PreviewPaneTarget,
+  type PreviewPickedElement,
   parsePreviewBridgeMessage,
   previewStatus,
   reducePreviewFrame,
@@ -45,6 +47,7 @@ export type PreviewPaneProps = {
   onOpenTicket?: ((changeID: string) => void) | undefined;
   onRetryMainPreview?: ((preview: PreviewPaneTarget) => Promise<void>) | undefined;
   onViewLogsInIDE?: ((process?: string) => void) | undefined;
+  onPickElementForAgent?: ((picked: PreviewPickedElement) => void) | undefined;
 };
 
 const VIEWPORT_CLS: Record<PreviewViewport, string> = {
@@ -117,6 +120,9 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
   const [viewport, setViewport] = createSignal<PreviewViewport>("desktop");
   const [retrying, setRetrying] = createSignal(false);
   const [retryError, setRetryError] = createSignal("");
+  const [pickMode, setPickMode] = createSignal<"idle" | "connecting" | "selecting">("idle");
+  let pickToken = crypto.randomUUID();
+  let pickReadiness: ReturnType<typeof setTimeout> | undefined;
 
   let frame: HTMLIFrameElement | undefined;
   const dispatchFrame = (event: PreviewFrameEvent) =>
@@ -168,14 +174,49 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
   const phase = createMemo<"idle" | "starting" | "loading" | "ready" | "failed">(() =>
     !props.preview ? "idle" : !url() ? "starting" : frameState().phase,
   );
+  const canPickElement = () =>
+    Boolean(
+      props.onPickElementForAgent &&
+        props.active &&
+        phase() === "ready" &&
+        frameState().attached &&
+        !attempt()?.changeId,
+    );
+  const stopPicking = (targetOrigin?: string) => {
+    clearTimeout(pickReadiness);
+    pickReadiness = undefined;
+    if (untrack(pickMode) !== "idle")
+      bridge.post({ type: "kabiro-review-select", mode: "", token: pickToken }, targetOrigin);
+    setPickMode("idle");
+  };
+  const togglePicking = () => {
+    if (pickMode() !== "idle") return stopPicking();
+    if (!canPickElement() || document.visibilityState === "hidden") return;
+    pickToken = crypto.randomUUID();
+    setPickMode("connecting");
+    pickReadiness = setTimeout(() => stopPicking(), 3_000);
+    bridge.post({ type: "kabiro-review-select", mode: "element", token: pickToken });
+    frame?.focus();
+  };
+
+  createChangeEffect(canPickElement, (allowed) => {
+    if (!allowed) stopPicking();
+  });
+  createChangeEffect(
+    () => frameState().routePath,
+    () => stopPicking(),
+  );
 
   createChangeEffect(
     () => `${props.projectID}:${props.preview?.id ?? ""}:${workspaceID() ?? ""}|${url() ?? ""}`,
     () => {
+      stopPicking();
       dispatchFrame({ type: "reset" });
       setRouteDraft(undefined);
       setRetrying(false);
       setRetryError("");
+      const origin = untrack(previewOrigin);
+      return () => stopPicking(origin);
     },
   );
 
@@ -204,10 +245,13 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
   };
   const notifyUse = (targetID = props.active !== false ? workspaceID() : undefined) =>
     postToFrame({ type: "kabiro-runtime-use" }, targetID);
-  const navigateFrame = (action: "back" | "forward" | "goto", path?: string) =>
+  const navigateFrame = (action: "back" | "forward" | "goto", path?: string) => {
+    stopPicking();
     postToFrame({ type: "kabiro-preview-navigate", action, ...(path ? { path } : {}) });
+  };
 
   function reload(resetGen = true) {
+    stopPicking();
     const u = untrack(url);
     if (!frame || !u) return;
     const cur = untrack(frameState);
@@ -231,6 +275,36 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
 
   onSettled(() => {
     const detach = bridge.attach();
+    const hidden = () => {
+      if (document.visibilityState === "hidden") stopPicking();
+    };
+    document.addEventListener("visibilitychange", hidden);
+    const unsubPicker = bridge.subscribe((data) => {
+      if (!data || typeof data !== "object" || !("token" in data) || data.token !== pickToken)
+        return;
+      if (
+        untrack(pickMode) === "idle" ||
+        !canPickElement() ||
+        document.visibilityState === "hidden"
+      )
+        return;
+      const msg = parseReviewBridgeMessage(data);
+      if (!msg) return;
+      if (msg.type === "ready") {
+        clearTimeout(pickReadiness);
+        pickReadiness = undefined;
+        setPickMode("selecting");
+      } else if (msg.type === "cancel") stopPicking();
+      else if (msg.type === "selection" && untrack(pickMode) === "selecting") {
+        stopPicking();
+        props.onPickElementForAgent?.({
+          page: msg.payload.page,
+          element: msg.payload.element ?? "",
+          selector: msg.payload.selector,
+          channel: props.preview?.appChannel,
+        });
+      }
+    });
     const unsub = bridge.subscribe((data) => {
       const parsed = parsePreviewBridgeMessage(data);
       if (!parsed) return;
@@ -242,8 +316,11 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
       notifyUse();
     });
     return () => {
+      stopPicking();
+      unsubPicker();
       unsub();
       detach();
+      document.removeEventListener("visibilitychange", hidden);
     };
   });
 
@@ -475,6 +552,33 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                     </button>
                   )}
                 </Show>
+                <Show when={props.onPickElementForAgent && !attempt()?.changeId}>
+                  <button
+                    type="button"
+                    class={[
+                      "inline-flex h-6 min-h-0 flex-none items-center gap-1.5 rounded-pill border px-2 py-0 text-2xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 [&_svg]:size-3.5",
+                      pickMode() !== "idle"
+                        ? "border-line-accent bg-accent text-river-deep"
+                        : "border-line-subtle bg-transparent text-ink-muted hover:bg-row-hover hover:text-ink",
+                    ]}
+                    disabled={!canPickElement()}
+                    aria-pressed={pickMode() !== "idle" ? "true" : "false"}
+                    aria-label={t(
+                      pickMode() === "idle"
+                        ? "workspace.runtimePickElement"
+                        : "workspace.runtimePickElementCancel",
+                    )}
+                    title={t(
+                      pickMode() === "idle"
+                        ? "workspace.runtimePickElementTip"
+                        : "workspace.runtimePickElementCancel",
+                    )}
+                    onClick={togglePicking}
+                  >
+                    <Icon name="arrow-up-right" />
+                    {t("workspace.runtimePickElement")}
+                  </button>
+                </Show>
                 <fieldset
                   class="m-0 flex flex-none items-center gap-0.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_40%,transparent)] p-0.5"
                   aria-label={t("workspace.runtimeViewportSizeAria")}
@@ -527,6 +631,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                   inert={frameInert()}
                   aria-hidden={frameInert() ? "true" : undefined}
                   onLoad={() => {
+                    stopPicking();
                     const src = frameSrc();
                     if (!src || src === "about:blank" || frameState().phase === "failed") return;
                     dispatchFrame({ type: "dom-load" });

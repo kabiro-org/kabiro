@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import type * as MonacoNS from "monaco-editor";
 import { createContext, For, Show, useContext } from "solid-js";
+import type { ContextItem } from "#domain/conversation";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
@@ -91,7 +92,13 @@ export type IDEWorkspaceState = {
   themeRevision: number;
   refreshToken: number;
   revealRequest: { readonly seq: number; readonly path: string } | undefined;
-  agentDraftRequest: { readonly seq: number; readonly text: string } | undefined;
+  agentDraftRequest:
+    | {
+        readonly seq: number;
+        readonly text: string;
+        readonly contextItem?: ContextItem | undefined;
+      }
+    | undefined;
 };
 
 export type IDEContextValue = {

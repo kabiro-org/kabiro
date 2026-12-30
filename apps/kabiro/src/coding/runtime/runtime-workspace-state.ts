@@ -8,6 +8,34 @@ export type PreviewPaneTarget = {
   readonly preparationFailure?: string | undefined;
 };
 
+export type PreviewPickedElement = {
+  readonly page: string;
+  readonly element: string;
+  readonly selector?: string | undefined;
+  readonly channel?: string | undefined;
+};
+
+export function formatPreviewElementPrompt(picked: PreviewPickedElement): string {
+  const clean = (value: string, limit: number) => {
+    const text = value.replace(/\s+/g, " ").trim();
+    return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+  };
+  const code = (value: string) => {
+    const ticks = value.match(/`+/g) ?? [];
+    const fence = "`".repeat(Math.max(0, ...ticks.map((tick) => tick.length)) + 1);
+    return ticks.length ? `${fence} ${value} ${fence}` : `${fence}${value}${fence}`;
+  };
+  const page = picked.page.trim() || "/";
+  const selector = picked.selector?.trim() ?? "";
+  const element = clean(picked.element, 120) || "Selected element";
+  const channel = picked.channel?.trim() ?? "";
+  const context = [selector ? code(selector) : undefined, JSON.stringify(element)]
+    .filter(Boolean)
+    .join(", ");
+  const preview = channel && channel !== "app" ? ` in preview channel ${code(channel)}` : "";
+  return `Update the selected UI element on ${code(page)}${preview} (${context}): `;
+}
+
 export function closedPreviewPort(
   target: PreviewPaneTarget | undefined,
   previews: readonly Pick<AppPreview, "attemptID" | "channel">[],

@@ -89,6 +89,43 @@ func mustPersonalStatus(t *testing.T, ws string, in personalGitRequest) (st pers
 	return st
 }
 
+func TestPersonalGitNumstat(t *testing.T) {
+	for _, initial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("initial=%v", initial), func(t *testing.T) {
+			var ws string
+			if initial {
+				ws = ownedTempDir(t, "kabiro-numstat-")
+				commitGit(t, ws, "init", "--initial-branch=main")
+				commitFile(t, ws, "app.txt", "base\n")
+			} else {
+				ws, _ = commitRepository(t)
+			}
+			commitFile(t, ws, "app.txt", "staged\nextra\n")
+			commitGit(t, ws, "add", "app.txt")
+			commitFile(t, ws, "app.txt", "staged\nextra\nunstaged\n")
+			commitFile(t, ws, "binary.bin", "\x00binary")
+			commitGit(t, ws, "add", "binary.bin")
+			status, err := ReadPorcelainStatus(context.Background(), ws)
+			testutil.Must(t, err)
+			for _, file := range status.Files {
+				if file.Path == "app.txt" {
+					wantDeleted := 1
+					if initial {
+						wantDeleted = 0
+					}
+					testutil.Check(t, file.Additions == 3 && file.Deletions == wantDeleted, file)
+				} else {
+					testutil.Check(t, file.Additions == 0 && file.Deletions == 0, file)
+				}
+			}
+			testutil.Check(t, len(status.Files) == 2, status)
+		})
+	}
+	files := []PersonalGitFile{{Path: "new\tname.txt"}, {Path: "binary.bin"}}
+	mergePersonalGitNumstat(files, "2\t1\t\x00old.txt\x00new\tname.txt\x00-\t-\tbinary.bin\x00invalid\x00-1\t2\tnew\tname.txt\x00")
+	testutil.Check(t, files[0].Additions == 2 && files[0].Deletions == 1 && files[1].Additions == 0, files)
+}
+
 func TestPersonalAndParentGitSecurityLifecycleAndIntegration(t *testing.T) {
 	ws, base := commitRepository(t)
 	initial := base.ExpectedSHA

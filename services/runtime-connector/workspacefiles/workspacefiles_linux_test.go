@@ -32,6 +32,92 @@ func testSource(t *testing.T) (*Source, string) {
 	return s, checkout
 }
 
+func TestCompanionSourceConfinementAndReadOnly(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "actor")
+	testutil.Must(t, os.Mkdir(parent, 0755))
+	checkout := filepath.Join(parent, "project")
+	testutil.Must(t, os.Mkdir(checkout, 0755))
+	s, err := Open(checkout)
+	testutil.Must(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	entries, err := s.List("@repos")
+	testutil.Check(t, err == nil && len(entries) == 0, entries, err)
+	for _, alias := range []string{"zeta", "alpha", "INVALID"} {
+		testutil.Must(t, os.MkdirAll(filepath.Join(parent, "repos", alias, "src"), 0755))
+		testutil.Must(t, os.WriteFile(filepath.Join(parent, "repos", alias, "src", "read.txt"), []byte("companion marker"), 0644))
+	}
+	outside := t.TempDir()
+	testutil.Must(t, os.WriteFile(filepath.Join(outside, "secret"), []byte("secret"), 0644))
+	testutil.Must(t, os.Symlink(outside, filepath.Join(parent, "repos", "escape")))
+	testutil.Must(t, os.Symlink(outside, filepath.Join(parent, "repos", "alpha", "link")))
+	entries, err = s.List("@repos")
+	testutil.Check(t, err == nil && len(entries) == 2 && entries[0].Name == "alpha" && entries[1].Name == "zeta", entries, err)
+	entries, err = s.List("@repos/alpha")
+	testutil.Check(t, err == nil && len(entries) == 1 && entries[0].Name == "src", entries, err)
+	f, _, _, err := s.OpenRead("@repos/alpha/src/read.txt")
+	testutil.Must(t, err)
+	data, err := io.ReadAll(f)
+	_ = f.Close()
+	testutil.Check(t, err == nil && string(data) == "companion marker", string(data), err)
+	for _, name := range []string{"@repos/../project", "@repos/alpha/../zeta/src/read.txt", "@repos/alpha/.git/config", "@repos/escape/secret", "@repos/alpha/link/secret", "@repos/INVALID/src/read.txt"} {
+		t.Run(name, func(t *testing.T) {
+			f, _, _, err := s.OpenRead(name)
+			if f != nil {
+				_ = f.Close()
+			}
+			testutil.Check(t, err != nil, name)
+		})
+	}
+	for _, name := range []string{"@repos", "@repos/alpha", "@repos/alpha/src/read.txt", "@repos/../project"} {
+		t.Run("read-only:"+name, func(t *testing.T) {
+			_, writeErr := s.WriteStream(name, bytes.NewReader(nil), "")
+			for _, err := range []error{writeErr, s.Mkdir(name), s.Rename(name, "target", false), s.Rename("target", name, false), s.Delete(name, true)} {
+				testutil.Check(t, errors.Is(err, ErrReadOnly), err)
+			}
+		})
+	}
+	files, err := s.Files(context.Background())
+	testutil.Check(t, err == nil && len(files.Files) == 0, files, err)
+	entries, err = s.List("")
+	testutil.Check(t, err == nil && len(entries) == 0, entries, err)
+	primarySearch, err := s.Search(context.Background(), Search{Query: "marker"})
+	testutil.Check(t, err == nil && len(primarySearch.Results) == 0, primarySearch, err)
+	files, err = s.FilesAt(context.Background(), "@repos/alpha")
+	testutil.Check(t, err == nil && len(files.Files) == 1 && files.Files[0] == "@repos/alpha/src/read.txt", files, err)
+	search, err := s.SearchAt(context.Background(), "@repos/alpha", Search{Query: "marker", Include: []string{"**/*.txt"}})
+	testutil.Check(t, err == nil && len(search.Results) == 1, search, err)
+	// The repos parent itself is not an allowed symlink, either.
+	testutil.Must(t, os.Rename(filepath.Join(parent, "repos"), filepath.Join(parent, "repos-pinned")))
+	testutil.Must(t, os.Symlink(outside, filepath.Join(parent, "repos")))
+	_, err = s.List("@repos")
+	testutil.Check(t, errors.Is(err, ErrPath), err)
+	_, err = s.Stat("@repos/alpha/src/read.txt")
+	testutil.Check(t, errors.Is(err, ErrPath), err)
+	testutil.Must(t, os.Remove(filepath.Join(parent, "repos")))
+	testutil.Must(t, os.Rename(filepath.Join(parent, "repos-pinned"), filepath.Join(parent, "repos")))
+	_, err = s.Stat("@repos/alpha/src/read.txt")
+	testutil.Must(t, err)
+	// A cached root must not keep exposing a pruned or replaced checkout.
+	testutil.Must(t, os.Rename(filepath.Join(parent, "repos", "alpha"), filepath.Join(parent, "old-alpha")))
+	_, err = s.List("@repos")
+	testutil.Must(t, err)
+	_, cached := s.companions["alpha"]
+	testutil.Check(t, !cached, "pruned companion handle retained")
+	_, err = s.Stat("@repos/alpha/src/read.txt")
+	testutil.Check(t, errors.Is(err, os.ErrNotExist), err)
+	testutil.Must(t, os.MkdirAll(filepath.Join(parent, "repos", "alpha"), 0755))
+	testutil.Must(t, os.WriteFile(filepath.Join(parent, "repos", "alpha", "new.txt"), []byte("new"), 0644))
+	entries, err = s.List("@repos/alpha")
+	testutil.Check(t, err == nil && len(entries) == 1 && entries[0].Name == "new.txt", entries, err)
+	// Replacing the absolute Actor directory must not replace its pinned root.
+	testutil.Must(t, os.MkdirAll(filepath.Join(outside, "repos", "alpha"), 0755))
+	testutil.Must(t, os.WriteFile(filepath.Join(outside, "repos", "alpha", "secret"), []byte("secret"), 0644))
+	testutil.Must(t, os.Rename(parent, parent+"-pinned"))
+	testutil.Must(t, os.Symlink(outside, parent))
+	entries, err = s.List("@repos/alpha")
+	testutil.Check(t, err == nil && len(entries) == 1 && entries[0].Name == "new.txt", entries, err)
+}
+
 func awaitChange(t *testing.T, stream <-chan Change, name string, forbidResync bool) {
 	t.Helper()
 	timer := time.NewTimer(2 * time.Second)

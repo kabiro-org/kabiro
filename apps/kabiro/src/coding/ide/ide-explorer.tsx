@@ -11,6 +11,7 @@ import {
   baseName,
   downloadWorkspaceFile,
   joinPath,
+  isCompanionRepoPath,
   normalizePath,
   parentDir,
   type SourceEntry,
@@ -18,6 +19,8 @@ import {
 import { detectLanguage } from "./ide-languages";
 
 const DRAG_MIME = "application/x-kabiro-ide-path";
+const companionSectionClass = (path: string) =>
+  path === "@repos" ? "mt-2 border-t border-line-subtle" : "";
 const gitColor = (c: string) =>
   c === "D" ? "text-danger" : c === "A" || c === "U" ? "text-success" : "text-warning";
 
@@ -38,6 +41,18 @@ export function IDEExplorer() {
   const ide = useIDE();
   const dirs = () => ide.state.directoryEntries;
   const [expanded, setExpanded] = createSignal<Record<string, boolean>>({ "": true });
+  const [companions, setCompanions] = createSignal<SourceEntry[]>([]);
+  let companionReqID = 0;
+  onCleanup(() => companionReqID++);
+  const loadCompanions = async () => {
+    const id = ++companionReqID;
+    const entries = ide.runtimeReady() ? await ide.client.listCompanionRepos() : [];
+    if (id === companionReqID) setCompanions(entries);
+  };
+  createChangeEffect(
+    () => ide.runtimeReady(),
+    () => void loadCompanions(),
+  );
   const [loadingRoot, setLoadingRoot] = createSignal(false);
   const [selected, setSelected] = createSignal<{ path: string; isDir: boolean } | undefined>();
   const [dropTarget, setDropTarget] = createSignal<string | null>(null);
@@ -58,12 +73,14 @@ export function IDEExplorer() {
   let fileInputEl: HTMLInputElement | undefined;
   let inlineOpenedAt = 0;
   const rowRefs = new Map<string, HTMLElement>();
+  const canWritePath = (path: string) => ide.canWrite() && !isCompanionRepoPath(path);
 
   const targetCreateDir = () => {
     const sel = selected();
+    if (sel && isCompanionRepoPath(sel.path)) return "@repos";
     if (sel) return sel.isDir ? sel.path : parentDir(sel.path);
     const active = ide.activePath();
-    return active ? parentDir(active) : "";
+    return active ? (isCompanionRepoPath(active) ? "@repos" : parentDir(active)) : "";
   };
 
   const gitInfo = createMemo(() => {
@@ -82,7 +99,7 @@ export function IDEExplorer() {
     const [map, open, needle] = [dirs(), expanded(), treeFilter().trim().toLowerCase()];
     const out: VisibleRow[] = [];
     const walk = (dirPath: string, depth: number) => {
-      for (const entry of map[dirPath] ?? []) {
+      for (const entry of (dirPath === "@repos" ? companions() : map[dirPath]) ?? []) {
         if (needle && entry.kind !== "directory" && !entry.name.toLowerCase().includes(needle))
           continue;
         const fullPath = joinPath(dirPath, entry.name);
@@ -91,6 +108,21 @@ export function IDEExplorer() {
       }
     };
     walk("", 0);
+    if (companions().length) {
+      out.push({
+        entry: {
+          name: t("workspace.ideCompanionRepos"),
+          kind: "directory",
+          size: 0,
+          mtime: 0,
+          ctime: 0,
+        },
+        dirPath: "",
+        fullPath: "@repos",
+        depth: 0,
+      });
+      if (open["@repos"]) walk("@repos", 0);
+    }
     return out;
   });
 
@@ -109,11 +141,12 @@ export function IDEExplorer() {
   }
 
   const refreshAll = () =>
-    Promise.all(
-      Object.entries(expanded())
+    Promise.all([
+      loadCompanions(),
+      ...Object.entries(expanded())
         .filter(([, open]) => open)
         .map(([k]) => loadDir(k)),
-    );
+    ]);
 
   async function revealPath(rawTarget: string, isDirectory = false) {
     const target = normalizePath(rawTarget);
@@ -155,7 +188,8 @@ export function IDEExplorer() {
   }
 
   function startInline(edit: InlineEdit, initial = "") {
-    if (!ide.canWrite()) return;
+    if (!ide.canWrite() || isCompanionRepoPath(edit.kind === "rename" ? edit.path : edit.dir))
+      return;
     setRowMenu(null);
     setConfirmDelete(null);
     if (edit.kind !== "rename" && edit.dir) {
@@ -204,6 +238,7 @@ export function IDEExplorer() {
   }
 
   async function uploadFiles(files: readonly File[], targetDir: string) {
+    if (isCompanionRepoPath(normalizePath(targetDir))) return;
     const [cleanTarget, batch] = [normalizePath(targetDir), files.slice(0, 100)];
     if (!batch.length) return;
     const existing = new Set(
@@ -246,6 +281,7 @@ export function IDEExplorer() {
     setDraggingPath(null);
     if (!ide.canWrite() || !dt) return;
     const [cleanTarget, moved] = [normalizePath(targetDir), dt.getData(DRAG_MIME)];
+    if (isCompanionRepoPath(cleanTarget) || isCompanionRepoPath(normalizePath(moved))) return;
     if (moved) {
       const from = normalizePath(moved);
       const dest = joinPath(cleanTarget, baseName(from));
@@ -263,6 +299,13 @@ export function IDEExplorer() {
     }
     const dropped = Array.from(dt.files ?? []);
     if (dropped.length) await uploadFiles(dropped, cleanTarget);
+  }
+
+  function startDrag(path: string, event: DragEvent) {
+    if (!ide.canWrite() || !event.dataTransfer || isCompanionRepoPath(path)) return;
+    event.dataTransfer.setData(DRAG_MIME, path);
+    event.dataTransfer.effectAllowed = "move";
+    setDraggingPath(path);
   }
 
   const focusPath = (path: string, isDir: boolean) => {
@@ -295,10 +338,14 @@ export function IDEExplorer() {
     } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
       e.preventDefault();
       handleArrowX(e.key, row, isDir);
-    } else if (e.key === "F2" && ide.canWrite()) {
+    } else if (e.key === "F2" && ide.canWrite() && !isCompanionRepoPath(row.fullPath)) {
       e.preventDefault();
       startInline({ kind: "rename", path: row.fullPath, isDir }, row.entry.name);
-    } else if ((e.key === "Delete" || (e.key === "Backspace" && e.metaKey)) && ide.canWrite()) {
+    } else if (
+      (e.key === "Delete" || (e.key === "Backspace" && e.metaKey)) &&
+      ide.canWrite() &&
+      !isCompanionRepoPath(row.fullPath)
+    ) {
       e.preventDefault();
       setConfirmDelete(row.fullPath);
     }
@@ -347,7 +394,7 @@ export function IDEExplorer() {
               : "hidden group-hover/row:inline-flex group-focus-within/row:inline-flex",
           ]}
         >
-          <Show when={ide.canWrite() && isDir}>
+          <Show when={ide.canWrite() && isDir && !isCompanionRepoPath(row.fullPath)}>
             <IDEIconBtn
               icon="file-plus"
               label={`New file in ${row.entry.name}`}
@@ -364,7 +411,7 @@ export function IDEExplorer() {
             aria-label={`More actions for ${row.entry.name}`}
             aria-haspopup="menu"
             aria-expanded={rowMenu()?.row.fullPath === row.fullPath ? "true" : "false"}
-            class="inline-grid size-5 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-muted hover:bg-code hover:text-ink [&_svg]:size-3"
+            class="inline-grid size-5 min-h-0 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-muted hover:bg-code hover:text-ink [&_svg]:size-3"
             onPointerDown={(e) => {
               if (rowMenu()?.row.fullPath === row.fullPath) e.stopPropagation();
             }}
@@ -412,7 +459,7 @@ export function IDEExplorer() {
         title={t("workspace.ideExplorer")}
         actions={
           <>
-            <Show when={ide.canWrite()}>
+            <Show when={ide.canWrite() && !isCompanionRepoPath(targetCreateDir())}>
               <IDEIconBtn
                 icon="file-plus"
                 label={t("workspace.ideNewFile")}
@@ -552,6 +599,7 @@ export function IDEExplorer() {
             const rowKey = row().fullPath;
             onCleanup(() => rowRefs.delete(rowKey));
             const isDir = () => row().entry.kind === "directory";
+            const canMutate = () => canWritePath(row().fullPath);
             const isOpen = () => Boolean(expanded()[row().fullPath]);
             const isActive = () => ide.activePath() === row().fullPath;
             const isSelected = () => selected()?.path === row().fullPath;
@@ -582,9 +630,10 @@ export function IDEExplorer() {
                     aria-expanded={isDir() ? (isOpen() ? "true" : "false") : undefined}
                     data-ide-path={row().fullPath}
                     data-ide-kind={row().entry.kind}
-                    draggable={ide.canWrite() ? "true" : "false"}
+                    draggable={canMutate() ? "true" : "false"}
                     class={[
                       "group/row flex h-[26px] cursor-pointer select-none items-center gap-1.5 pe-1.5 text-[12px] transition-colors focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-focus",
+                      companionSectionClass(row().fullPath),
                       isActive()
                         ? "bg-accent/70 font-medium text-ink"
                         : isSelected()
@@ -607,18 +656,17 @@ export function IDEExplorer() {
                       setRowMenu({ row: row(), anchor: { x: e.clientX, y: e.clientY } });
                     }}
                     onKeyDown={(e) => handleRowKey(e, row())}
-                    onDragStart={(e) => {
-                      if (!ide.canWrite() || !e.dataTransfer) return;
-                      e.dataTransfer.setData(DRAG_MIME, row().fullPath);
-                      e.dataTransfer.effectAllowed = "move";
-                      setDraggingPath(row().fullPath);
-                    }}
+                    onDragStart={(e) => startDrag(row().fullPath, e)}
                     onDragEnd={() => {
                       setDraggingPath(null);
                       setDropTarget(null);
                     }}
                     onDragOver={(e) => {
-                      if (!ide.canWrite()) return;
+                      if (!canMutate()) {
+                        e.stopPropagation();
+                        setDropTarget(null);
+                        return;
+                      }
                       e.preventDefault();
                       e.stopPropagation();
                       if (dropTarget() !== dropDir()) setDropTarget(dropDir());
@@ -656,6 +704,11 @@ export function IDEExplorer() {
                         <span class="ms-1 text-[10px] text-ink-faint">↗</span>
                       </Show>
                     </span>
+                    <Show when={row().fullPath === "@repos"}>
+                      <span class="flex-none text-2xs text-ink-faint">
+                        {t("workspace.ideReadOnlyBadge")}
+                      </span>
+                    </Show>
                     <Show when={gitCode()}>
                       {(code) => (
                         <span
@@ -668,7 +721,9 @@ export function IDEExplorer() {
                     <Show when={isDir() && gitInfo().dirtyDirs.has(row().fullPath) && !isOpen()}>
                       <span class="size-1.5 flex-none rounded-full bg-warning" aria-hidden="true" />
                     </Show>
-                    {renderRowActions(row(), isDir())}
+                    <Show when={row().fullPath !== "@repos"}>
+                      {renderRowActions(row(), isDir())}
+                    </Show>
                   </div>
                 </Show>
                 <Show when={createHere()}>
@@ -719,7 +774,7 @@ export function IDEExplorer() {
                       <span>{t("workspace.ideDownloadFile")}</span>
                     </MenuItem>
                   </Show>
-                  <Show when={ide.canWrite() && isDir()}>
+                  <Show when={ide.canWrite() && isDir() && !isCompanionRepoPath(r().fullPath)}>
                     <MenuItem onSelect={() => startInline({ kind: "new-file", dir: r().fullPath })}>
                       <Icon name="file-plus" />
                       <span>{t("workspace.ideNewFile")}</span>
@@ -735,7 +790,7 @@ export function IDEExplorer() {
                     <Icon name="copy" />
                     <span>{t("workspace.ideCopyPath")}</span>
                   </MenuItem>
-                  <Show when={ide.canWrite()}>
+                  <Show when={ide.canWrite() && !isCompanionRepoPath(r().fullPath)}>
                     <MenuSeparator />
                     <MenuItem
                       onSelect={() =>

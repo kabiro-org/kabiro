@@ -178,6 +178,17 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
   const modelId = () => modelSelections()[modelSelectionKey()] ?? view()?.modelId ?? undefined;
   const setModelId = (id: string) =>
     setModelSelections((current) => ({ ...current, [modelSelectionKey()]: id }));
+  const pinnedKey = () => `${wsID() ?? "none"}:${selectedSessionID() ?? "default"}`;
+  const [pinnedBySession, setPinnedBySession] = createSignal<Record<string, ContextItem[]>>({});
+  const pinnedContext = (): ContextItem[] => pinnedBySession()[pinnedKey()] ?? [];
+  const setPinnedContext = (next: ContextItem[] | ((prev: ContextItem[]) => ContextItem[])) => {
+    const key = pinnedKey();
+    setPinnedBySession((current) => {
+      const prev = current[key] ?? [];
+      const updated = typeof next === "function" ? next(prev) : next;
+      return { ...current, [key]: updated };
+    });
+  };
   const error = () => cmd.error() || viewQuery.error();
   const sessionOpts = () => {
     const id = selectedSessionID() ?? view()?.sessionId;
@@ -295,6 +306,8 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
     availableModels: () => view()?.availableModels ?? [],
     draft,
     setDraft,
+    pinnedContext,
+    setPinnedContext,
     busyAction,
     selectSession(sessionId: string) {
       setSelectedSessionID(sessionId);

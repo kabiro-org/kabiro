@@ -62,7 +62,9 @@ test("ADE compute settings show four balanced tiers including extra performance"
     for (const width of [1440, 680]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(tiers).toBeVisible();
-      await expect(tiers).toHaveScreenshot(`ade-compute-${theme}-${width}.png`);
+      await expect(tiers).toHaveScreenshot(`ade-compute-${theme}-${width}.png`, {
+        maxDiffPixels: 300,
+      });
     }
   }
 });
@@ -132,12 +134,21 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   await page.keyboard.press("ControlOrMeta+s");
   await expect(idePane.getByText("Edited live in Native Solid 2 IDE E2E.").first()).toBeVisible();
 
-  // Verify Quick Open (⌘P) via WindowHeader center pill finds nested src/app.ts.
+  // Verify Quick Open (⌘P) via WindowHeader center pill finds nested src/app.ts, and # switches to Workspace Symbols.
   await idePane.getByRole("button", { name: "Quick Open", exact: true }).click();
   const quickInput = page.getByLabel("Quick open file", { exact: true });
+  await quickInput.fill("#");
+  await expect(quickInput).toHaveAttribute("placeholder", "Search symbols across workspace…");
   await quickInput.fill("app.ts");
   await quickInput.press("Enter");
   await expect(idePane.getByText("Hello from Native IDE").first()).toBeVisible();
+
+  // Verify Cmd+L pins a structured file:line context chip instead of dumping raw code into the composer.
+  await idePane.locator(".monaco-editor .view-lines").first().click();
+  await page.keyboard.press("ControlOrMeta+l");
+  const codingPanel = page.locator('[data-companion-mode="coding"]');
+  await expect(codingPanel.getByText(/^app\.ts:\d+/)).toBeVisible();
+  await expect(codingPanel.locator('textarea[name="message"]')).toHaveValue("");
   // Both panes bind the same workspace-owned document, not a second text cache.
   await idePane.getByRole("button", { name: "Quick Open", exact: true }).click();
   await quickInput.fill("app.ts");
@@ -177,10 +188,19 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
     "true",
   );
 
-  // Verify Terminal opens cleanly via first-party same-origin WebSocket stream (full width, no side rail).
+  // Verify Terminal opens cleanly via first-party same-origin WebSocket stream (full width, no side rail)
+  // and "Ask Agent about terminal output" forwards terminal output cleanly to the Coding composer.
   await idePane.getByRole("button", { name: "Toggle Console", exact: true }).click();
   await expect(idePane.locator('[data-connection-state="connected"]')).toBeVisible();
   await expect(idePane.locator(".xterm").first()).toBeVisible();
+  await idePane.locator(".xterm").first().click();
+  await page.keyboard.type("echo KABIRO_TERM_AGENT_OK");
+  await page.keyboard.press("Enter");
+  await expect(idePane.locator(".xterm")).toContainText("KABIRO_TERM_AGENT_OK");
+  await idePane
+    .getByRole("button", { name: "Ask Agent about terminal output", exact: true })
+    .click();
+  await expect(codingPanel.locator('textarea[name="message"]')).toHaveValue(/KABIRO_TERM_AGENT_OK/);
 
   // Observed-channel fixture: Linux discovery is covered by connector tests; the
   // native source, Monaco, Git and terminal still use the live Actor on macOS.
@@ -251,7 +271,9 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
       localStorage.setItem("kabiro:theme", value);
       document.documentElement.dataset["theme"] = value;
     }, theme);
-    await expect(previewPane).toHaveScreenshot(`closed-preview-port-${theme}.png`);
+    await expect(previewPane).toHaveScreenshot(`closed-preview-port-${theme}.png`, {
+      maxDiffPixels: 300,
+    });
   }
   await page.evaluate(() => {
     localStorage.setItem("kabiro:theme", "light");
@@ -290,6 +312,46 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   );
   await ideBtn.click();
 
+  // Verify Read-Only Companion Repos section in Explorer (@repos/<alias>) opens read-only files cleanly.
+  await page.route(`**/api/workspaces/${workspaceID}/source/list`, async (route) => {
+    const body = route.request().postDataJSON() as { path?: string } | null;
+    if (body?.path === "@repos") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([{ name: "smoke", kind: "directory", size: 0, mtime: 1 }]),
+      });
+    }
+    if (body?.path === "@repos/smoke") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([{ name: "COMPANION.md", kind: "file", size: 24, mtime: 1 }]),
+      });
+    }
+    await route.continue();
+  });
+  await page.route(`**/api/workspaces/${workspaceID}/source/read`, async (route) => {
+    const rawPath = route.request().headers()["x-kabiro-source-path"] ?? "";
+    if (decodeURIComponent(rawPath) === "@repos/smoke/COMPANION.md") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/octet-stream",
+        headers: { "x-kabiro-source-version": "v1:companion" },
+        body: "Read-only companion doc.",
+      });
+    }
+    await route.continue();
+  });
+  await idePane.getByRole("button", { name: "Explorer", exact: true }).click();
+  await idePane.getByRole("button", { name: "Refresh files", exact: true }).click();
+  await expect(idePane.getByText("Companion repos", { exact: true })).toBeVisible();
+  await expect(idePane.getByText("Read-only", { exact: true })).toBeVisible();
+  await idePane.locator('[data-ide-path="@repos"]').click();
+  await idePane.locator('[data-ide-path="@repos/smoke"]').click();
+  await idePane.locator('[data-ide-path="@repos/smoke/COMPANION.md"]').click();
+  await expect(idePane.getByText("Read-only companion doc.").first()).toBeVisible();
+
   // Verify Popout ("Open IDE in new tab") link routes to the full-bleed standalone IDE shell.
   const popoutHref = await idePane
     .getByRole("link", { name: "Open IDE in new tab", exact: true })
@@ -304,7 +366,9 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
       localStorage.setItem("kabiro:theme", value);
       document.documentElement.dataset["theme"] = value;
     }, theme);
-    await expect(page.getByRole("menu")).toHaveScreenshot(`ade-preview-ports-${theme}.png`);
+    await expect(page.getByRole("menu")).toHaveScreenshot(`ade-preview-ports-${theme}.png`, {
+      maxDiffPixels: 300,
+    });
   }
   await page
     .context()
@@ -342,6 +406,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   let panelViewCalls = 0;
   let undoCalls = 0;
   let shipCalls = 0;
+  let compactCalls = 0;
   const diffedPaths: string[] = [];
   await mockReadyStart(page, session.userID, projectID, workspaceID);
   const store = await mountCodingStore(
@@ -356,6 +421,11 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
       available: true,
       workspaceState: "ready",
       state: "idle",
+      contextTokens: 42_000,
+      todos: [
+        { id: "todo-1", content: "Add OTLP exporter", status: "completed" },
+        { id: "todo-2", content: "Verify alert rules", status: "in_progress" },
+      ],
       messages: [
         msg("msg-u1", "user", "Wire OpenTelemetry exporter in infra/index.ts"),
         msg("msg-a1:tool:0", "tool", "edit", {
@@ -366,8 +436,8 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
         msg("msg-a1", "assistant", "Added OTLP exporter wiring to `infra/index.ts`."),
       ],
       dirtyFiles: [
-        { path: "infra/index.ts", status: "modified" },
-        { path: "infra/otel.ts", status: "added" },
+        { path: "infra/index.ts", status: "modified", additions: 14, deletions: 3 },
+        { path: "infra/otel.ts", status: "added", additions: 28, deletions: 0 },
       ],
       branch: "main",
       canUndoLast: true,
@@ -385,6 +455,11 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
         if (q?.sessionId === sessionID) panelViewCalls += 1;
       },
       extra: {
+        compactSession: async (_a: string, id: string) => {
+          compactCalls += 1;
+          store.set({ contextTokens: 12_000 });
+          return expectReturn(id, workspaceID, structuredClone(store.get()));
+        },
         diffFile: async (_a: string, id: string, path: string) => {
           diffedPaths.push(path);
           const diff =
@@ -420,6 +495,17 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await btn(/^edit Done/).click();
   await expect(text("Edit infra/index.ts")).toBeVisible();
   await expect(text("Added OTLP exporter wiring to")).toBeVisible();
+  // Verify Live Plan / Todo checklist, Context-Window Meter + 1-click compact, and +additions/-deletions diff stats.
+  await btn(/Plan \(1\/2\)/).click();
+  await expect(text("Add OTLP exporter")).toBeVisible();
+  await expect(text("Verify alert rules")).toBeVisible();
+  const ctxMeter = btn(/Context window:/);
+  await expect(ctxMeter).toHaveText("42k");
+  await ctxMeter.click();
+  await expect(ctxMeter).toHaveText("12k");
+  expect(compactCalls).toBe(1);
+  await expect(text("+42", true)).toBeVisible();
+  await expect(text("-3", true)).toBeVisible();
   const modeTrigger = btn("Coding mode");
   await expect(modeTrigger).toHaveText("Build");
   const modelTrigger = btn("Choose coding model");

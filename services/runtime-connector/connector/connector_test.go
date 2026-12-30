@@ -26,6 +26,40 @@ import (
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
+func TestCompanionSourceServiceRevocation(t *testing.T) {
+	parent := t.TempDir()
+	checkout := filepath.Join(parent, "project")
+	testutil.Must(t, os.Mkdir(checkout, 0755))
+	testutil.Must(t, os.MkdirAll(filepath.Join(parent, "repos", "lib"), 0755))
+	testutil.Must(t, os.WriteFile(filepath.Join(parent, "repos", "lib", "file.txt"), []byte("marker"), 0644))
+	src, err := workspacefiles.Open(checkout)
+	testutil.Must(t, err)
+	defer src.Close()
+	svc, err := workspacefiles.NewService(src, "w")
+	testutil.Must(t, err)
+	handler := companionSourceHandler(src, svc, "w")
+	for _, revoked := range []bool{false, true} {
+		if revoked {
+			svc.Revoke()
+		}
+		for _, op := range []string{"files", "search"} {
+			t.Run(fmt.Sprintf("%s/revoked=%v", op, revoked), func(t *testing.T) {
+				body := `{"path":"@repos/lib"}`
+				if op == "search" {
+					body = `{"path":"@repos/lib","search":{"query":"marker"}}`
+				}
+				r := httptest.NewRecorder()
+				handler.ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/v1/workspaces/w/"+op, strings.NewReader(body)))
+				want := http.StatusOK
+				if revoked {
+					want = http.StatusForbidden
+				}
+				testutil.Check(t, r.Code == want && r.Header().Get("Cache-Control") == "no-store", r.Code, r.Body.String())
+			})
+		}
+	}
+}
+
 func TestDynamicAppChannels(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if websocket.IsWebSocketUpgrade(r) {
@@ -222,7 +256,7 @@ func TestActorServerHTTPChannelsSourceSSEOperationsAndTerminal(t *testing.T) {
 	a.Channels = []protocol.Channel{
 		{Name: "app", Kind: "app", Target: appSrv.URL},
 	}
-	a.SetNativeSource(svc)
+	a.SetNativeSource(companionSourceHandler(src, svc, wsID))
 
 	const tok = "actor-secret-token"
 	handler, cleanup := NewActorHandler(ctx, a, tok)
@@ -276,6 +310,18 @@ func TestActorServerHTTPChannelsSourceSSEOperationsAndTerminal(t *testing.T) {
 	sBody, _ := io.ReadAll(sResp.Body)
 	sResp.Body.Close()
 	testutil.Check(t, sResp.StatusCode == 200 && string(sBody) == "hello-actor", string(sBody))
+	for _, op := range []string{"write", "mkdir", "rename", "delete"} {
+		t.Run("companion-403-"+op, func(t *testing.T) {
+			r := authReq("POST", "/source/v1/workspaces/"+wsID+"/"+op, strings.NewReader(`{"path":"@repos/lib/file","destination":"target"}`))
+			r.Header.Set("x-kabiro-source-raw", "1")
+			r.Header.Set("x-kabiro-source-path", "@repos/lib/file")
+			resp, err := http.DefaultClient.Do(r)
+			testutil.Must(t, err)
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			testutil.Check(t, resp.StatusCode == http.StatusForbidden && strings.Contains(string(body), workspacefiles.ErrReadOnly.Error()), resp.StatusCode, string(body))
+		})
+	}
 
 	// 5. SSE /events emits hello + status.
 	evResp, err := http.DefaultClient.Do(authReq("GET", "/events", nil))

@@ -102,6 +102,8 @@ const enc = new TextEncoder();
 
 export const normalizePath = (raw: string) =>
   raw.replaceAll("\\", "/").replace(/^\/+/, "").replace(/\/+$/, "");
+export const isCompanionRepoPath = (path: string): boolean =>
+  path === "@repos" || path.startsWith("@repos/");
 export const parentDir = (path: string) => {
   const clean = normalizePath(path);
   const idx = clean.lastIndexOf("/");
@@ -340,23 +342,26 @@ export function createWorkspaceIDEClient(workspaceID: string) {
     };
   };
 
+  const list = async (path: string, signal?: AbortSignal): Promise<SourceEntry[]> => {
+    const entries = await post<SourceEntry[]>(
+      "/source/list",
+      { path: normalizePath(path) },
+      signal,
+    );
+    return (Array.isArray(entries) ? entries : [])
+      .filter((e) => !e.name.startsWith(".kabiro-save-"))
+      .sort(
+        (a, b) =>
+          (a.kind === "directory" ? 0 : 1) - (b.kind === "directory" ? 0 : 1) ||
+          a.name.localeCompare(b.name),
+      );
+  };
   return {
     workspaceID,
     readFileBytes,
-    list: async (path: string, signal?: AbortSignal): Promise<SourceEntry[]> => {
-      const entries = await post<SourceEntry[]>(
-        "/source/list",
-        { path: normalizePath(path) },
-        signal,
-      );
-      return (Array.isArray(entries) ? entries : [])
-        .filter((e) => !e.name.startsWith(".kabiro-save-"))
-        .sort(
-          (a, b) =>
-            (a.kind === "directory" ? 0 : 1) - (b.kind === "directory" ? 0 : 1) ||
-            a.name.localeCompare(b.name),
-        );
-    },
+    list,
+    listCompanionRepos: (signal?: AbortSignal): Promise<SourceEntry[]> =>
+      list("@repos", signal).catch(() => []),
     listAllFiles: async (signal?: AbortSignal) => {
       const res = await post<{ files?: string[]; truncated?: boolean }>(
         "/source/files",

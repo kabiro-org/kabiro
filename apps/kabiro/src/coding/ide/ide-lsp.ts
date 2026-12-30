@@ -19,6 +19,7 @@ export type IDESymbolItem = {
   readonly column: number;
   readonly container?: string | undefined;
 };
+export type IDEWorkspaceSymbolItem = IDESymbolItem & { readonly path: string };
 
 type LspPos = { line: number; character: number };
 type LspRange = { start: LspPos; end: LspPos };
@@ -41,6 +42,7 @@ type LspComp = {
   sortText?: string;
   filterText?: string;
   insertText?: string;
+  insertTextFormat?: number;
   textEdit?: LspEdit;
   additionalTextEdits?: LspEdit[];
 };
@@ -49,7 +51,7 @@ type RawSym = {
   kind?: number;
   selectionRange?: LspRange;
   range?: LspRange;
-  location?: { range?: LspRange };
+  location?: { uri?: string; range?: LspRange };
   containerName?: string;
   children?: RawSym[];
 };
@@ -101,7 +103,7 @@ const CAPS = {
   textDocument: {
     synchronization: { didSave: true },
     completion: {
-      completionItem: { snippetSupport: false, documentationFormat: ["markdown", "plaintext"] },
+      completionItem: { snippetSupport: true, documentationFormat: ["markdown", "plaintext"] },
     },
     hover: { contentFormat: ["markdown", "plaintext"] },
     signatureHelp: { signatureInformation: { documentationFormat: ["markdown", "plaintext"] } },
@@ -120,6 +122,7 @@ const CAPS = {
     },
     publishDiagnostics: {},
   },
+  workspace: { symbol: {} },
 };
 
 export const toWorkspaceURI = (wsID: string, path: string) =>
@@ -179,7 +182,8 @@ const mapLocs = (m: typeof monaco, prefix: string, res: LspLoc | LspLoc[] | null
     return uri?.startsWith(prefix) && rng ? [{ uri: m.Uri.parse(uri), range: toRange(rng) }] : [];
   });
 
-const mapCompItems = (
+export const mapCompItems = (
+  m: Pick<typeof monaco, "languages">,
   items: readonly LspComp[],
   defRange: monaco.IRange,
 ): monaco.languages.CompletionList => ({
@@ -192,6 +196,9 @@ const mapCompItems = (
         label: it.label,
         kind: (COMP_KINDS[it.kind ?? 0] ?? 18) as monaco.languages.CompletionItemKind,
         insertText: it.textEdit?.newText ?? it.insertText ?? it.label,
+        ...(it.insertTextFormat === 2
+          ? { insertTextRules: m.languages.CompletionItemInsertTextRule.InsertAsSnippet }
+          : {}),
         range: it.textEdit ? toRange(it.textEdit.range) : defRange,
         ...(it.detail !== undefined ? { detail: it.detail } : {}),
         ...(doc ? { documentation: { value: doc } } : {}),
@@ -626,7 +633,7 @@ export function createIDELspManager(options: {
             "textDocument/completion",
           );
           const w = model.getWordUntilPosition(pos);
-          return mapCompItems(!res ? [] : Array.isArray(res) ? res : (res.items ?? []), {
+          return mapCompItems(m, !res ? [] : Array.isArray(res) ? res : (res.items ?? []), {
             startLineNumber: pos.lineNumber,
             endLineNumber: pos.lineNumber,
             startColumn: w.startColumn,
@@ -855,6 +862,17 @@ export function createIDELspManager(options: {
       if (Array.isArray(raw)) flattenSymbols(raw, out);
       return out;
     },
+    async workspaceSymbols(query: string): Promise<IDEWorkspaceSymbolItem[]> {
+      const results = await Promise.all(
+        Array.from(connections.entries())
+          .filter(([id, conn]) => statuses[id] === "ready" && !conn.unavailable)
+          .map(([, conn]) => conn.request("workspace/symbol", { query }).catch(() => [])),
+      );
+      return mapWorkspaceSymbols(
+        client.workspaceID,
+        results.flatMap((r) => (Array.isArray(r) ? r : [])),
+      );
+    },
     restart: (lspId?: string) => closeConns(lspId),
     dispose() {
       documentServers.clear();
@@ -866,3 +884,35 @@ export function createIDELspManager(options: {
 }
 
 export type IDELspManager = ReturnType<typeof createIDELspManager>;
+
+export function mapWorkspaceSymbols(
+  wsID: string,
+  raw: readonly RawSym[],
+): IDEWorkspaceSymbolItem[] {
+  const out: IDEWorkspaceSymbolItem[] = [];
+  const seen = new Set<string>();
+  for (const symbol of raw) {
+    const path = symbol.location?.uri ? fromWorkspaceURI(wsID, symbol.location.uri) : undefined;
+    if (
+      !path ||
+      !symbol.name?.trim() ||
+      path.split("/").some((part) => part === ".." || part === ".git")
+    )
+      continue;
+    const start = symbol.location?.range?.start;
+    const item: IDEWorkspaceSymbolItem = {
+      name: symbol.name,
+      path,
+      kind: SYM_KINDS[symbol.kind ?? 0] ?? "sym",
+      line: (start?.line ?? 0) + 1,
+      column: (start?.character ?? 0) + 1,
+      ...(symbol.containerName ? { container: symbol.containerName } : {}),
+    };
+    const key = JSON.stringify([item.path, item.name, item.kind, item.line, item.column]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+    if (out.length === 80) break;
+  }
+  return out;
+}

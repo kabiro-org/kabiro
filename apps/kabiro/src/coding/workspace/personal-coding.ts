@@ -19,7 +19,8 @@ import {
   createWorkspaceDispatch,
   projectOpenCodeSession,
 } from "../../agents/agent/api";
-import type { AgentMessage } from "../../agents/agent/contracts";
+import type { AgentMessage, AgentTodoItem } from "../../agents/agent/contracts";
+import { extractOpenCodeTodos } from "../../agents/agent/message-projection";
 import type { createModelsController } from "../../agents/models/api";
 import {
   createSkillController,
@@ -137,11 +138,13 @@ const errMsg = (e: unknown, fallback: string) => (e instanceof Error ? e.message
 const allow = (action: string) => ({ action, resource: "*", effect: "allow" as const });
 const stripInjectedContext = (raw: string) => raw.replace(INJECTED_CONTEXT_RE, "").trim() || raw;
 type NativeSessionView = Awaited<ReturnType<ReturnType<typeof createOpenCodeSessions>["read"]>>;
+const nonEmptyTodos = (todos: AgentTodoItem[]) => (todos.length ? todos : undefined);
 function projectPersonalSession(snapshot: NativeSessionView | null | undefined) {
   if (!snapshot)
     return {
       state: "unavailable" as const,
       messages: [] as AgentMessage[],
+      todos: [] as AgentTodoItem[],
       checkpoint: null,
       contextTokens: null as number | null,
       pendingForm: null,
@@ -154,6 +157,7 @@ function projectPersonalSession(snapshot: NativeSessionView | null | undefined) 
   });
   return {
     ...projected,
+    todos: extractOpenCodeTodos(snapshot.page),
     state: snapshot.state,
     checkpoint: snapshot.page.data.find((m) => m.type === "user")?.id ?? null,
     pendingForm: projectPendingForm(snapshot.forms),
@@ -180,10 +184,17 @@ export const offlineWorkspaceState = (state: string | null) =>
       : ("stopped" as const);
 
 export const parseDirtyFiles = (
-  files: ReadonlyArray<{ path: string; status: string }>,
+  files: ReadonlyArray<{
+    path: string;
+    status: string;
+    additions?: number | undefined;
+    deletions?: number | undefined;
+  }>,
 ): PersonalCodingDirtyFile[] =>
-  files.slice(0, 80).map(({ path, status: s }) => ({
+  files.slice(0, 80).map(({ path, status: s, additions, deletions }) => ({
     path,
+    ...(additions !== undefined ? { additions } : {}),
+    ...(deletions !== undefined ? { deletions } : {}),
     status: s.includes("?")
       ? "untracked"
       : s.includes("A")
@@ -356,7 +367,16 @@ function composeCodingPromptText(input: z.output<typeof personalCodingPromptInpu
   const otherContext = (input.contextItems ?? []).filter((c) => c.kind !== "file");
   const sections: string[] = [];
   if (uniqueFiles.length)
-    sections.push(`Context files:\n${uniqueFiles.map((f) => `- @${f}`).join("\n")}`);
+    sections.push(
+      `Context files:\n${uniqueFiles
+        .map((f) => {
+          const lines = input.contextItems?.find((c) => c.kind === "file" && c.id === f)?.meta?.[
+            "lines"
+          ];
+          return `- @${f}${lines ? ` (lines ${lines})` : ""}`;
+        })
+        .join("\n")}`,
+    );
   if (otherContext.length)
     sections.push(
       `Referenced project context:\n${otherContext
@@ -686,6 +706,7 @@ export function createPersonalCoding(
       workspaceState: client ? "ready" : offlineWorkspaceState(t.computeState),
       state: client && !snapshot && !active?.admission ? "idle" : live.state,
       messages: live.messages,
+      todos: nonEmptyTodos(live.todos),
       pendingForm: live.pendingForm,
       dirtyFiles: gitStatus ? parseDirtyFiles(gitStatus.files) : [],
       branch: gitStatus?.branch ?? null,

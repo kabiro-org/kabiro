@@ -17,6 +17,7 @@ import { requirementContentInput } from "#domain/requirement";
 import { runtimeBuildBrowserToken } from "#domain/runtime";
 import { type createOpenCodeSessions, createWorkspaceDispatch } from "../../agents/agent/api";
 import { createBuildBrowserController } from "../../agents/agent/browser-controller";
+import type { AgentTodoItem } from "../../agents/agent/contracts";
 import type { createModelsController } from "../../agents/models/api";
 import { nativeSkillManifest } from "../../agents/skills/api";
 import { MCP_LIMITS } from "../../integrations/mcp/controller";
@@ -443,6 +444,9 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
       let quotaReached = false;
       let fastModelId = "switched-model";
       let nativeModelId: string | undefined;
+      let observedSnapshot:
+        | Awaited<ReturnType<ReturnType<typeof createOpenCodeSessions>["read"]>>
+        | undefined;
       const compactedModels: string[] = [];
       let revokeBeforeConfigure = false;
       const skillID = "01994a7d-0000-7000-8000-000000000040";
@@ -649,6 +653,7 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
         invalidate: () => {},
         recoverOnReady: () => () => {},
         read: async () => {
+          if (observedSnapshot) return observedSnapshot;
           throw new Error("No observation yet");
         },
         active: async () => ({}),
@@ -868,8 +873,68 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
         await coding.prompt(
           USER_ID,
           WORKSPACE_ID,
-          personalCodingPromptInput.parse({ text: "/inspect Continue" }),
+          personalCodingPromptInput.parse({
+            text: "/inspect Continue",
+            contextItems: [
+              { kind: "file", id: "src/app.ts", label: "app.ts:42-68", meta: { lines: "42-68" } },
+            ],
+          }),
         );
+        expect(prompts.at(-1)?.text).toBe(
+          "Context files:\n- @src/app.ts (lines 42-68)\n\n/inspect Continue",
+        );
+        for (const todos of [
+          [],
+          [
+            { id: "inspect", content: "Inspect", status: "completed" },
+            { id: "build", content: "Build", status: "in_progress" },
+            { id: "verify", content: "Verify", status: "pending" },
+            { id: "skip", content: "Skip", status: "cancelled" },
+          ],
+        ] satisfies AgentTodoItem[][]) {
+          observedSnapshot = {
+            state: "idle",
+            forms: [],
+            work: { session: { title: "Inspect" } },
+            outcome: { state: "succeeded" },
+            page: {
+              data: [
+                {
+                  id: "user-context",
+                  type: "user",
+                  time: { created: 1 },
+                  text: prompts.at(-1)?.text,
+                },
+                {
+                  id: "assistant-plan",
+                  type: "assistant",
+                  agent: "build",
+                  model: { providerID: "kabiro", id: "personal-model" },
+                  time: { created: 2 },
+                  content: [
+                    {
+                      type: "tool",
+                      id: "plan-tool",
+                      callID: "plan-call",
+                      name: "todowrite",
+                      time: { created: 2 },
+                      state: {
+                        status: "completed",
+                        input: { todos },
+                        output: "Updated plan",
+                        time: { start: 2, end: 3 },
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          } as unknown as NonNullable<typeof observedSnapshot>;
+          const projected = await coding.view(USER_ID, WORKSPACE_ID, { sessionId: rows[0]?.id });
+          expect(projected.todos).toEqual(todos.length ? todos : undefined);
+          expect(projected.messages.find((m) => m.role === "user")?.text).toBe("/inspect Continue");
+        }
+        observedSnapshot = undefined;
         const configurations = nativeCalls.filter((path) => path.includes("config")).length;
         revokeBeforeConfigure = true;
         await expect(
@@ -953,6 +1018,17 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
     };
     expect(projectPendingForm([form])?.fields.map((f) => f.key)).toEqual(["retries"]);
     expect(projectPendingForm([])).toBeNull();
+  });
+
+  test.each([
+    { additions: 12, deletions: 3 },
+    { additions: 0, deletions: 0 },
+    { additions: 4 },
+    {},
+  ])("dirty files preserve optional numstat %j", (stats) => {
+    expect(parseDirtyFiles([{ path: "app.ts", status: " M", ...stats }])).toEqual([
+      { path: "app.ts", status: "modified", ...stats },
+    ]);
   });
 
   test.each([

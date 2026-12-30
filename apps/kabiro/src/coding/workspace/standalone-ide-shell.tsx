@@ -152,7 +152,7 @@ export function StandaloneIDEShell(props: {
       <Show when={props.allowed && companionOpen()}>
         <aside
           data-companion-mode={target().kind === "coding" ? "coding" : "plan"}
-          class="stage-pane-chat flex h-full w-[min(380px,36vw)] min-w-[320px] flex-none flex-col overflow-hidden rounded-window border border-glass-border bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)]"
+          class="stage-pane-chat glass-window flex h-full w-[min(380px,36vw)] min-w-[320px] flex-none flex-col overflow-hidden bg-panel"
         >
           <WindowChromeBar
             start={

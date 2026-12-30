@@ -17,9 +17,9 @@ import type {
 
 export type PersonalCodingFormAnswer = Record<string, string | number | boolean | string[]>;
 const LINK_BTN =
-  "cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink disabled:opacity-45";
+  "min-h-0 cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink disabled:opacity-45";
 const DANGER_LINK =
-  "cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] text-ink-faint hover:text-danger disabled:opacity-45";
+  "min-h-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] text-ink-faint hover:text-danger disabled:opacity-45";
 
 function parseScalarField(type: PersonalCodingFormField["type"], raw: unknown) {
   const trimmed = typeof raw === "string" ? raw.trim() : "";
@@ -294,12 +294,20 @@ export function PersonalCodingChangeReceipt(props: {
   onOpenFileDiff: (path: string) => void;
   onShipToReview: () => void;
 }) {
+  const totals = () =>
+    props.dirtyFiles.reduce(
+      (sum, file) => ({
+        additions: sum.additions + (file.additions ?? 0),
+        deletions: sum.deletions + (file.deletions ?? 0),
+      }),
+      { additions: 0, deletions: 0 },
+    );
   return (
     <div class="border-b border-line-subtle bg-subpane text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
         <button
           type="button"
-          class="inline-flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-xs font-medium text-ink hover:text-river-deep"
+          class="inline-flex min-h-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-xs font-medium text-ink hover:text-river-deep"
           aria-expanded={props.diffOpen ? "true" : "false"}
           onClick={() => props.onToggleDiff()}
         >
@@ -310,6 +318,12 @@ export function PersonalCodingChangeReceipt(props: {
               other: "common.attachmentFileOther",
             })}
           </span>
+          <Show when={totals().additions > 0 || totals().deletions > 0}>
+            <span class="inline-flex gap-1.5 text-[11px] tabular-nums">
+              <span class="text-success">+{totals().additions}</span>
+              <span class="text-danger">-{totals().deletions}</span>
+            </span>
+          </Show>
         </button>
         <div class="flex items-center gap-2">
           <button type="button" class={LINK_BTN} onClick={() => props.onToggleDiff()}>
@@ -328,7 +342,7 @@ export function PersonalCodingChangeReceipt(props: {
           <button
             type="button"
             disabled={props.shipping || props.actionBusy}
-            class="inline-flex h-6 cursor-pointer items-center rounded-pill border border-line-accent bg-river-deep px-2.5 text-[11px] font-medium text-ink-inverse disabled:opacity-45"
+            class="inline-flex h-6 min-h-0 cursor-pointer items-center rounded-pill border border-line-accent bg-river-deep px-2.5 text-[11px] font-medium text-ink-inverse disabled:opacity-45"
             onClick={() => props.onShipToReview()}
           >
             {t(props.shipping ? "desktop.workspaceShipping" : "desktop.workspaceShipToReview")}
@@ -353,7 +367,7 @@ export function PersonalCodingChangeReceipt(props: {
                 <div class="flex items-center justify-between gap-2 rounded-[5px] px-2 py-1 font-mono text-[11px] hover:bg-code/70">
                   <button
                     type="button"
-                    class="min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-ink"
+                    class="min-h-0 min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-ink"
                     onClick={() => props.onOpenFileDiff(file().path)}
                   >
                     <span class="mr-1.5 text-ink-faint">
@@ -365,6 +379,12 @@ export function PersonalCodingChangeReceipt(props: {
                     </span>
                     {file().path}
                   </button>
+                  <Show when={file().additions !== undefined || file().deletions !== undefined}>
+                    <span class="inline-flex flex-none gap-1.5 tabular-nums">
+                      <span class="text-success">+{file().additions ?? 0}</span>
+                      <span class="text-danger">-{file().deletions ?? 0}</span>
+                    </span>
+                  </Show>
                   <button
                     type="button"
                     disabled={props.actionBusy}
@@ -398,9 +418,9 @@ export function PersonalCodingChangeReceipt(props: {
                                 : file().status === "modified"
                                   ? "modified"
                                   : "added",
-                            additions: 0,
-                            deletions: 0,
-                            changes: 0,
+                            additions: file().additions ?? 0,
+                            deletions: file().deletions ?? 0,
+                            changes: (file().additions ?? 0) + (file().deletions ?? 0),
                             truncated: false,
                             patch: diff(),
                           }}

@@ -502,8 +502,11 @@ export function AssistantPanel(p: {
             activeFile={s.ideBridge()?.activeFile()}
             workspaceFiles={s.ideBridge()?.workspaceFiles()}
             extraMentionItems={surface.mentionItems()}
-            draftRequest={s.ideBridge()?.draftRequest()}
-            onConsumeDraftRequest={(seq) => s.ideBridge()?.consumeDraftRequest(seq)}
+            draftRequest={s.codingDraftRequest() ?? s.ideBridge()?.draftRequest()}
+            onConsumeDraftRequest={(seq) => {
+              if (s.codingDraftRequest()?.seq === seq) s.consumeCodingDraft(seq);
+              else s.ideBridge()?.consumeDraftRequest(seq);
+            }}
             onOpenFile={
               s.ideBridge()
                 ? (path, line, opts) => s.ideBridge()?.openFile(path, line, opts)
