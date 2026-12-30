@@ -137,9 +137,9 @@ describe("access profile and runtime grant lifecycle", () => {
       now: () => nowMs,
       cookieTtlMs: 30_000,
     });
-    const req = (tok: string) =>
+    const req = (tok: string, name = "kabiro_runtime_access") =>
       new Request("https://runtime.test/api/session", {
-        headers: { cookie: `kabiro_runtime_access=${tok}` },
+        headers: { cookie: `${name}=${tok}` },
       });
     const issue = (sid: string, expires = nowMs + 60_000) =>
       access.issue({
@@ -167,7 +167,11 @@ describe("access profile and runtime grant lifecycle", () => {
     const cookieTok =
       (redeemed?.headers.get("set-cookie") ?? "").match(/kabiro_runtime_access=([^;]+)/)?.[1] ?? "";
     expect([redeemed?.status, access.has(t1), Boolean(cookieTok)]).toEqual([302, false, true]);
-    expect(await access.authorize(req(cookieTok), ATTEMPT_ID, "app")).toBe(cookieTok);
+    expect(redeemed?.headers.get("set-cookie")).toStartWith("__Host-kabiro_runtime_access=");
+    expect(await access.authorize(req(cookieTok), ATTEMPT_ID, "app")).toBeUndefined();
+    expect(
+      await access.authorize(req(cookieTok, "__Host-kabiro_runtime_access"), ATTEMPT_ID, "app"),
+    ).toBe(cookieTok);
 
     nowMs += 30_000;
     expect(access.has(cookieTok)).toBe(false);
@@ -194,5 +198,53 @@ describe("access profile and runtime grant lifecycle", () => {
         mode: "embedded",
       }),
     ).rejects.toThrow("Runtime access required");
+  });
+  test.each([
+    ["https:", "/", "__Host-kabiro_runtime_access"],
+    ["http:", "/", "kabiro_runtime_access"],
+    ["https:", `/runtime/${ATTEMPT_ID}/app/`, "kabiro_runtime_access"],
+  ])("runtime cookie name and session TTL (%s %s)", async (protocol, path, name) => {
+    let nowMs = 10_000;
+    const access = createRuntimeAccess({} as never, () => {}, { now: () => nowMs });
+    const grant = await access.issue({
+      attemptID: ATTEMPT_ID,
+      channel: "app",
+      userID: USER_A,
+      sessionID: "session",
+      authorizedProjectID: PROJECT_ID,
+      expires: nowMs + 60_000,
+      mode: "top-level",
+    });
+    const response = await access.redeem(
+      new URL(`${protocol}//runtime.test/?kabiro-grant=${grant}`),
+      ATTEMPT_ID,
+      "app",
+      path ?? "/",
+    );
+    const cookie = response?.headers.getSetCookie()[0] ?? "";
+    expect(cookie).toStartWith(`${name}=`);
+    expect(cookie).toContain("Max-Age=900");
+    expect(cookie).not.toContain("Domain=");
+    const pair = cookie.split(";")[0] ?? "";
+    const token = pair.slice(pair.indexOf("=") + 1);
+    nowMs += 60_000;
+    expect(access.has(grant)).toBe(false);
+    expect(
+      await access.authorize(
+        new Request(`${protocol}//runtime.test/`, { headers: { cookie: pair } }),
+        ATTEMPT_ID,
+        "app",
+      ),
+    ).toBe(token);
+    expect(
+      await access.redeem(
+        new URL(`${protocol}//runtime.test/?kabiro-grant=${token}`),
+        ATTEMPT_ID,
+        "app",
+        path ?? "/",
+      ),
+    ).toBeUndefined();
+    nowMs += 14 * 60_000;
+    expect(access.has(token)).toBe(false);
   });
 });

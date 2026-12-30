@@ -20,12 +20,19 @@ type StoredGrant = Pick<Grant, "attemptID" | "channel" | "userID" | "mode" | "ex
   readonly appChannel: string | undefined;
   readonly ownerToken: string | undefined;
   readonly sshKeyID: string | undefined;
+  readonly cookieName?: string;
 };
 export type RuntimeIdentityPolicyReader = () => { readonly companySignIn: boolean };
 
 const DEFAULT_COOKIE_TTL_MS = 15 * 60 * 1_000;
 const MAX_GRANTS = 8_192;
 const COOKIE_NAME = "kabiro_runtime_access";
+const HOST_COOKIE_NAME = "__Host-kabiro_runtime_access";
+
+const cookieAttributes = (mode: Grant["mode"], secure: boolean) =>
+  mode === "embedded"
+    ? "HttpOnly; SameSite=None; Secure; Partitioned"
+    : `HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
 
 export function createRuntimeAccess(
   database: ReturnType<typeof createDatabase>,
@@ -118,12 +125,19 @@ export function createRuntimeAccess(
       channel: "app" | "ide",
       appChannel = "app",
     ) {
-      const prefix = `${COOKIE_NAME}=`;
       for (const raw of (request.headers.get("cookie") ?? "").split(";")) {
         const part = raw.trim();
+        const name = part.slice(0, part.indexOf("="));
+        if (name !== COOKIE_NAME && name !== HOST_COOKIE_NAME) continue;
+        const prefix = `${name}=`;
         if (!part.startsWith(prefix) || part.length <= prefix.length) continue;
         const token = part.slice(prefix.length);
-        if (matches(get(token), attemptID, channel, appChannel)) return token;
+        const entry = get(token);
+        if (
+          matches(entry, attemptID, channel, appChannel) &&
+          name === (entry.cookieName ?? COOKIE_NAME)
+        )
+          return token;
       }
       return undefined;
     },
@@ -136,11 +150,15 @@ export function createRuntimeAccess(
     ) {
       const token = url.searchParams.get("kabiro-grant");
       const entry = token ? get(token) : undefined;
-      if (!token || !matches(entry, attemptID, channel, appChannel)) return undefined;
+      if (!token || !matches(entry, attemptID, channel, appChannel) || entry.cookieName)
+        return undefined;
       map.delete(token);
       const t = now();
-      const cookieExp = Math.min(entry.expires, t + cookieTtlMs);
-      const accessToken = mint({ ...entry, expires: cookieExp });
+      // Bootstrap grants expire quickly; redemption starts the normal session lifetime.
+      const cookieExp = t + cookieTtlMs;
+      const cookieName =
+        url.protocol === "https:" && cookiePath === "/" ? HOST_COOKIE_NAME : COOKIE_NAME;
+      const accessToken = mint({ ...entry, expires: cookieExp, cookieName });
       url.searchParams.delete("kabiro-grant");
       const isRootApp = channel === "app" && cookiePath === "/";
       if (isRootApp) {
@@ -150,16 +168,13 @@ export function createRuntimeAccess(
         ].find((p) => url.pathname === p || url.pathname.startsWith(`${p}/`));
         if (hit) url.pathname = url.pathname.slice(hit.length) || "/";
       }
-      const attrs =
-        entry.mode === "embedded"
-          ? "HttpOnly; SameSite=None; Secure; Partitioned"
-          : `HttpOnly; SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`;
+      const attrs = cookieAttributes(entry.mode, url.protocol === "https:");
       const maxAge = Math.max(1, Math.floor((cookieExp - t) / 1_000));
       const headers = new Headers({
         location: url.toString(),
         "referrer-policy": "no-referrer",
         "cache-control": "no-store",
-        "set-cookie": `${COOKIE_NAME}=${accessToken}; Path=${cookiePath}; ${attrs}; Max-Age=${maxAge}`,
+        "set-cookie": `${cookieName}=${accessToken}; Path=${cookiePath}; ${attrs}; Max-Age=${maxAge}`,
       });
       if (isRootApp) {
         for (const p of [

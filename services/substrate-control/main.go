@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -182,6 +183,17 @@ func newHandler(cache *connCache) http.Handler {
 }
 
 func serveUnix(ctx context.Context, sockPath string, readyOut io.Writer) error {
+	dir := filepath.Dir(sockPath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Perm()&0077 != 0 {
+		return errors.New("substrate control socket directory must be private (0700)")
+	}
 	_ = os.Remove(sockPath)
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {

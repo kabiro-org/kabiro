@@ -108,6 +108,7 @@
     "vite": "8.4.4"
   },
   "overrides": {
+    "dompurify": ">=3.5.0",
     "@solidjs/compiler": "2.0.4",
     "@solidjs/signals": "2.0.5",
     "solid-js": "2.0.5",

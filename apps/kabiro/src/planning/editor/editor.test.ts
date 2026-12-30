@@ -23,6 +23,7 @@ import {
   highlightedCode,
   markdownHTML,
   streamingMarkdownBlocks,
+  streamingMarkdownHTML,
 } from "./markdown";
 
 function withEditor<T>(content: string, fn: (editor: Editor) => T): T {
@@ -53,6 +54,16 @@ const codeDecorations = (editor: Editor) => {
 };
 
 describe("document editor, markdown, and highlighting", () => {
+  test.each(["a <pre> <img/src=x/onerror=1>", "a <script> <svg/onload=1>"])(
+    "raw-block text cannot inject HTML: %s",
+    (source) => {
+      for (const render of [markdownHTML, streamingMarkdownHTML]) {
+        expect(render(source)).not.toMatch(/<(?:img|svg)\b/i);
+        for (let end = 1; end <= source.length; end++)
+          expect(render(source.slice(0, end))).not.toMatch(/<(?:img|svg)\b/i);
+      }
+    },
+  );
   test("code bounds, rich markdown round-trip, attachments, selection, undo, and marks", () => {
     const oversized = 'const ready = "<script>&";\n'.padEnd(80_001, " ");
     withEditor(`\`\`\`ts\n${oversized}\n\`\`\``, (ed) => {

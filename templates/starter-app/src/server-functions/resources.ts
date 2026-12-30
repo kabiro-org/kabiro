@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/solid-start";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { teamResource } from "../db/schema.ts";
 import {
@@ -7,13 +7,13 @@ import {
   type ResourceCategory,
   type TeamResourceItem,
 } from "../lib/resources.ts";
-import { requireAuthMiddleware, safeError, sessionMiddleware } from "./middleware.ts";
+import { database } from "../services.server.ts";
+import { requireAuthMiddleware, safeError } from "./middleware.ts";
 
 const categorySchema = z.enum(RESOURCE_CATEGORIES);
 const httpUrlSchema = z
-  .string()
-  .trim()
   .url("Enter a valid URL starting with http:// or https://.")
+  .max(2048)
   .refine((v) => /^https?:\/\//i.test(v), "Only http:// and https:// URLs are supported.");
 
 const createResourceSchema = z.strictObject({
@@ -34,10 +34,9 @@ function normalizeCategory(raw: string): ResourceCategory {
 }
 
 export const listResources = createServerFn({ method: "POST" })
-  .middleware([sessionMiddleware])
   .validator(emptyInputSchema)
-  .handler(async ({ context }): Promise<TeamResourceItem[]> => {
-    const rows = await context.db
+  .handler(async (): Promise<TeamResourceItem[]> => {
+    const rows = await database.db
       .select({
         id: teamResource.id,
         title: teamResource.title,
@@ -73,7 +72,15 @@ export const createResource = createServerFn({ method: "POST" })
         pinned: data.pinned,
         createdBy: context.session.user.id,
       })
-      .returning();
+      .returning({
+        id: teamResource.id,
+        title: teamResource.title,
+        url: teamResource.url,
+        description: teamResource.description,
+        category: teamResource.category,
+        pinned: teamResource.pinned,
+        createdAt: teamResource.createdAt,
+      });
     if (!inserted) throw safeError("Could not save resource.");
     return {
       id: inserted.id,
@@ -90,18 +97,13 @@ export const togglePinResource = createServerFn({ method: "POST" })
   .middleware([requireAuthMiddleware])
   .validator(resourceIdSchema)
   .handler(async ({ context, data }): Promise<{ id: string; pinned: boolean }> => {
-    const [existing] = await context.db
-      .select({ id: teamResource.id, pinned: teamResource.pinned })
-      .from(teamResource)
-      .where(eq(teamResource.id, data.id))
-      .limit(1);
-    if (!existing) throw safeError("Resource not found.");
-    const nextPinned = !existing.pinned;
-    await context.db
+    const [updated] = await context.db
       .update(teamResource)
-      .set({ pinned: nextPinned, updatedAt: new Date() })
-      .where(eq(teamResource.id, data.id));
-    return { id: existing.id, pinned: nextPinned };
+      .set({ pinned: sql`NOT ${teamResource.pinned}`, updatedAt: new Date() })
+      .where(eq(teamResource.id, data.id))
+      .returning({ id: teamResource.id, pinned: teamResource.pinned });
+    if (!updated) throw safeError("Resource not found.");
+    return updated;
   });
 
 export const deleteResource = createServerFn({ method: "POST" })

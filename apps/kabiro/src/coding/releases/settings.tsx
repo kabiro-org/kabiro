@@ -58,7 +58,7 @@ const CopyRow = (p: { value: string; display?: string }) => (
       value={p.value}
       label={t("common.copy")}
       iconOnly
-      class="quiet-button ms-auto min-h-9 flex-none"
+      class="quiet-button ms-auto flex-none"
     />
   </div>
 );
@@ -110,13 +110,13 @@ function ReleaseRow(p: {
             )}
           </For>
           <div class="flex flex-wrap items-center gap-3">
-            {p.rel.releaseURL && (
-              <a href={p.rel.releaseURL} target="_blank" rel="noreferrer">
+            {p.rel.releaseURL && /^https?:\/\//i.test(p.rel.releaseURL) && (
+              <a href={p.rel.releaseURL} target="_blank" rel="noopener noreferrer">
                 {t("settingsOps.releaseOpenInGit")}
               </a>
             )}
-            {p.rel.runURL && (
-              <a href={p.rel.runURL} target="_blank" rel="noreferrer">
+            {p.rel.runURL && /^https?:\/\//i.test(p.rel.runURL) && (
+              <a href={p.rel.runURL} target="_blank" rel="noopener noreferrer">
                 {t("settingsOps.releaseViewBuildLog")}
               </a>
             )}
@@ -250,23 +250,27 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
 
   return (
     <section
-      class="grid min-w-0 gap-5 text-sm leading-[var(--leading-body)]"
+      class="grid min-w-0 gap-0 text-sm leading-[var(--leading-body)]"
       aria-label={t("settingsOps.releaseSectionAria")}
       aria-busy={action.busy() ? "true" : "false"}
     >
-      <p class={[NOTE, "text-xs leading-relaxed"]}>{t("settingsOps.releaseIntro")}</p>
+      <p class={[NOTE, "mb-4 text-xs leading-relaxed"]}>{t("settingsOps.releaseIntro")}</p>
       {(action.error() || releases.error()) && (
-        <div class="flex items-center gap-3" role="alert">
+        <div class="mb-4 flex items-center gap-3" role="alert">
           <p class={ERR}>{action.error() || releases.error()}</p>
           {releases.error() && (
             <Btn label={t("common.retry")} onClick={() => void releases.reload()} />
           )}
         </div>
       )}
-      {action.notice() && <Feedback state="success" message={action.notice()} />}
+      {action.notice() && (
+        <div class="mb-4">
+          <Feedback state="success" message={action.notice()} />
+        </div>
+      )}
       <Show when={confirm()}>
         {(spec) => (
-          <section class={`${PANEL} border-line-accent`} aria-label={spec().title}>
+          <section class={`${PANEL} mb-4 border-line-accent`} aria-label={spec().title}>
             <strong>{spec().title}</strong>
             <div class="control-actions">
               <Btn

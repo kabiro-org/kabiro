@@ -27,12 +27,15 @@ import (
 )
 
 func applyNativeProjectEnvironment(trustFile string, environment procutil.RuntimeEnvironment) (map[string]string, error) {
-	values := map[string]string{
-		"SSL_CERT_FILE": trustFile, "GIT_SSL_CAINFO": trustFile,
-		"NODE_EXTRA_CA_CERTS": trustFile, "KABIRO_CONNECTOR_CA_FILE": trustFile,
-	}
+	values := map[string]string{}
 	for _, v := range environment.Bundle.Variables {
+		if !procutil.ValidateEnvironmentName(v.Name) {
+			return nil, errors.New("native Project environment name is invalid")
+		}
 		values[v.Name] = v.Value
+	}
+	for _, name := range []string{"SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "KABIRO_CONNECTOR_CA_FILE"} {
+		values[name] = trustFile
 	}
 	for _, entry := range os.Environ() {
 		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "KABIRO_") {
@@ -53,8 +56,8 @@ func dropNativeProjectToNonRoot(entry nativeProject) error {
 	uid, gid := 1000, 1000
 	if entry.Container == "work" {
 		for _, dir := range []string{filepath.Dir(entry.WorkspaceFolder), skills.ControlDirectory} {
-			if info, err := os.Lstat(dir); err == nil && info.IsDir() {
-				_ = os.Chown(dir, uid, gid)
+			if err := chownNativeDirectory(dir, uid, gid); err != nil && !errors.Is(err, unix.ENOENT) {
+				return err
 			}
 		}
 	} else {
@@ -75,10 +78,16 @@ func dropNativeProjectToNonRoot(entry nativeProject) error {
 			}
 		}
 		if pgdata := os.Getenv("PGDATA"); pgdata != "" {
-			if parent := filepath.Clean(filepath.Dir(pgdata)); parent != "/" && parent != "/tmp" && parent != "." {
-				if info, err := os.Stat(parent); err == nil && info.IsDir() {
-					_ = os.Chown(parent, uid, gid)
-				}
+			parent := filepath.Clean(filepath.Dir(pgdata))
+			allowed := false
+			for _, prefix := range []string{"/var/lib/postgresql", "/var/lib/postgres", "/data", "/durable"} {
+				allowed = allowed || parent == prefix || strings.HasPrefix(parent, prefix+"/")
+			}
+			if !filepath.IsAbs(pgdata) || !allowed {
+				return errors.New("native Project data directory is invalid")
+			}
+			if err := chownNativeDirectory(parent, uid, gid); err != nil {
+				return err
 			}
 		}
 	}
@@ -101,6 +110,27 @@ func dropNativeProjectToNonRoot(entry nativeProject) error {
 		_ = os.Setenv("HOME", resolved)
 	}
 	return nil
+}
+
+func chownNativeDirectory(dir string, uid, gid int) error {
+	// Open each component without following symlinks, including ancestors.
+	fd, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if !filepath.IsAbs(dir) {
+		return errors.New("native Project directory must be absolute")
+	}
+	for _, component := range strings.Split(strings.TrimPrefix(filepath.Clean(dir), "/"), "/") {
+		next, openErr := unix.Openat(fd, component, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if openErr != nil {
+			return openErr
+		}
+		_ = unix.Close(fd)
+		fd = next
+	}
+	return unix.Fchown(fd, uid, gid)
 }
 
 func RunSubstrateProject(ctx context.Context) error {
@@ -136,7 +166,9 @@ func RunSubstrateProject(ctx context.Context) error {
 	}
 	_, _, _ = syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0, 0)
 	hdr, data := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}, [2]unix.CapUserData{}
-	_, _, _ = syscall.AllThreadsSyscall6(unix.SYS_CAPSET, uintptr(unsafe.Pointer(&hdr)), uintptr(unsafe.Pointer(&data[0])), 0, 0, 0, 0)
+	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_CAPSET, uintptr(unsafe.Pointer(&hdr)), uintptr(unsafe.Pointer(&data[0])), 0, 0, 0, 0); errno != 0 {
+		return errors.New("native Project capabilities could not be cleared")
+	}
 	if err := procutil.ProtectProcess(); err != nil {
 		return err
 	}

@@ -3,12 +3,11 @@ USER 0:0
 RUN apt-get update && apt-get install --yes --no-install-recommends ca-certificates git \
   && rm -rf /var/lib/apt/lists/* \
   && test "$(id -u node)" = 1000 && test "$(id -g node)" = 1000 \
-  && install -d -o 1000 -g 1000 /opt/kabiro-starter-deps /opt/kabiro-starter-deps/.kabiro /workspace
+  && install -d -o 1000 -g 1000 /opt/kabiro-starter-deps /workspace
 USER 1000:1000
 WORKDIR /opt/kabiro-starter-deps
 COPY --chown=1000:1000 package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund \
-  && sha256sum package-lock.json | awk '{print $1}' > package-lock.sha256 \
   && rm -rf /home/node/.npm /tmp/*
 WORKDIR /workspace
 USER 0:0

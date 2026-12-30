@@ -69,6 +69,27 @@ func TestLanguageDiscoveryOverridesAndAvailability(t *testing.T) {
 	}
 }
 
+func TestLanguageSystemPathPrecedesWorkspace(t *testing.T) {
+	root, system := t.TempDir(), t.TempDir()
+	local := filepath.Join(root, "node_modules", ".bin")
+	testutil.Must(t, os.MkdirAll(local, 0700))
+	for _, dir := range []string{system, local} {
+		testutil.Must(t, os.WriteFile(filepath.Join(dir, "gopls"), []byte("#!/bin/sh\n"), 0700))
+	}
+	t.Setenv("PATH", system)
+	a := testutil.ValidAssignment()
+	a.Interactive = true
+	a.WorkspaceFolder = root
+	cmd, err := nativeLanguageCommand(t.Context(), a, t.TempDir(), t.TempDir(), "go")
+	testutil.Must(t, err)
+	testutil.Check(t, cmd.Path == filepath.Join(system, "gopls"), cmd.Path)
+	m := NewManager(t.Context(), a)
+	m.starting = 6
+	w := httptest.NewRecorder()
+	m.ServeWebSocket(w, httptest.NewRequest(http.MethodGet, "/", nil), "go", "workspace-a")
+	testutil.Check(t, w.Code == http.StatusServiceUnavailable && m.starting == 6 && len(m.sessions) == 0, w.Code)
+}
+
 type blockedIn struct {
 	*io.PipeWriter
 	started, closed func()
@@ -128,7 +149,6 @@ func TestLanguageFramingURIsInitConfigBackpressureAndNativeCommand(t *testing.T)
 	cmd, err := nativeLanguageCommand(t.Context(), a, toolsRoot, bunRoot, "typescript")
 	testutil.Must(t, err)
 	_, badLang := nativeLanguageCommand(t.Context(), a, toolsRoot, bunRoot, "brainfuck")
-	// Auto-discovers workspace-local LSP servers from node_modules/.bin (e.g. pyright-langserver)
 	pyBin := filepath.Join(a.WorkspaceFolder, "node_modules", ".bin", "pyright-langserver")
 	testutil.Must(t, os.MkdirAll(filepath.Dir(pyBin), 0700))
 	testutil.Must(t, os.WriteFile(pyBin, []byte("#!/bin/sh\n"), 0700))
@@ -136,7 +156,6 @@ func TestLanguageFramingURIsInitConfigBackpressureAndNativeCommand(t *testing.T)
 	testutil.Must(t, pyErr)
 	testutil.Check(t, reflect.DeepEqual(cmd.Args, []string{bunPath, "--config=/dev/null", "--no-env-file", "--no-install", script, "--stdio"}) && reflect.DeepEqual(pyCmd.Args, []string{pyBin, "--stdio"}) && !strings.Contains(strings.Join(cmd.Env, "\n"), "NODE_OPTIONS=") && badLang != nil, "cmd")
 
-	// ServeWebSocket gates on Interactive (not removed "ide" channel): non-interactive -> 403, interactive -> passes auth gate (503 without bundled tools).
 	for _, tc := range []struct {
 		interactive bool
 		wantStatus  int

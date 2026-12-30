@@ -19,7 +19,10 @@ export function requestAuth(request: Request) {
   const key = origin + basePath;
   let auth = auths.get(key);
   if (!auth) {
-    if (auths.size >= 16) throw new Error("Too many auth origins");
+    if (auths.size >= 16) {
+      const oldest = auths.keys().next().value;
+      if (oldest !== undefined) auths.delete(oldest);
+    }
     auth = createAuth(database, {
       baseURL: origin,
       basePath,

@@ -13,8 +13,6 @@ import {
 import { bootstrapOpenBao, unsealOpenBao } from "../kabiro/openbao-bootstrap";
 import { inClusterKubernetesRequest } from "./kubernetes-api";
 
-export { unsealOpenBao };
-
 const [K8S_NAME, BAO_PREFIX, FORGE_TOKEN_NAME] = [
   /^[a-z0-9][a-z0-9-]{0,62}$/,
   "openbao__",
@@ -168,7 +166,7 @@ async function startKubernetesInstallation() {
     editorPrincipal: `user:system:serviceaccount:${ns}:${sa}`,
     workloadImage: artifacts["runtime-host"],
   });
-  requireNativeForgeOrigin(process.env, nativeCfg);
+  requireNativeForgeOrigin(process.env);
   requireNativeRuntimeArtifact(nativeCfg, artifacts);
 
   await mkdir(dir, { recursive: true, mode: 0o700 });

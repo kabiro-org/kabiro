@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -124,12 +125,32 @@ func (proxy *browserAppProxy) route(v *url.URL) (browserAppRoute, bool) {
 }
 
 func (proxy *browserAppProxy) upstreamURL(r *http.Request, app string, ws bool) *url.URL {
+	if unsafeBrowserPath(r.URL.Path) || unsafeBrowserPath(r.URL.RawPath) {
+		return nil
+	}
 	u := *proxy.upstream.baseURL
 	if ws {
 		u.Scheme = strings.Replace(u.Scheme, "http", "ws", 1)
 	}
 	u.Path, u.RawPath, u.RawQuery = u.Path+"/"+app+"/"+strings.TrimPrefix(r.URL.Path, "/"), "", r.URL.RawQuery
+	prefix := strings.TrimRight(proxy.upstream.baseURL.Path, "/") + "/" + app
+	u.Path = path.Clean(u.Path)
+	if u.Path != prefix && !strings.HasPrefix(u.Path, prefix+"/") {
+		return nil
+	}
 	return &u
+}
+
+func unsafeBrowserPath(value string) bool {
+	if strings.ContainsAny(value, "\\\r\n\x00") {
+		return true
+	}
+	for segment := range strings.SplitSeq(value, "/") {
+		if segment == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -138,7 +159,7 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	route, allowed := proxy.route(r.URL)
-	if !allowed || r.Method == http.MethodConnect || r.Method == http.MethodTrace {
+	if !allowed || r.Method == http.MethodConnect || r.Method == http.MethodTrace || proxy.upstreamURL(r, route.app, false) == nil {
 		http.Error(w, errBrowserTargetDenied.Error(), http.StatusForbidden)
 		return
 	}
@@ -159,6 +180,12 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			pr.Out.URL, pr.Out.Host = u, u.Host
 			pr.Out.Header.Del("Proxy-Authorization")
 			pr.Out.Header.Del("Proxy-Connection")
+			for name := range pr.Out.Header {
+				lower := strings.ToLower(name)
+				if lower == "authorization" || strings.HasPrefix(lower, "ate-") || strings.HasPrefix(lower, "x-kabiro-") {
+					delete(pr.Out.Header, name)
+				}
+			}
 			pr.Out.Header.Set("X-Kabiro-Browser-Token", proxy.upstream.token)
 			if origin, err := url.Parse(origOrigin); err == nil {
 				if originRoute, ok := proxy.route(origin); ok {
@@ -168,7 +195,7 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			if origOrigin != "" && resp.Header.Get("Access-Control-Allow-Origin") == sentOrigin {
+			if origOrigin != "" && sentOrigin != "" && resp.Header.Get("Access-Control-Allow-Origin") == sentOrigin {
 				resp.Header.Set("Access-Control-Allow-Origin", origOrigin)
 			}
 			if loc := resp.Header.Get("Location"); loc != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
@@ -204,6 +231,11 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 }
 
 func (proxy *browserAppProxy) serveAppSocket(w http.ResponseWriter, r *http.Request, app string) {
+	u := proxy.upstreamURL(r, app, true)
+	if u == nil {
+		http.Error(w, errBrowserTargetDenied.Error(), http.StatusForbidden)
+		return
+	}
 	headers := http.Header{"X-Kabiro-Browser-Token": {proxy.upstream.token}}
 	if protos := websocket.Subprotocols(r); len(protos) > 0 {
 		headers.Set("Sec-WebSocket-Protocol", strings.Join(protos, ", "))
@@ -211,7 +243,7 @@ func (proxy *browserAppProxy) serveAppSocket(w http.ResponseWriter, r *http.Requ
 	if cookie := r.Header.Get("Cookie"); cookie != "" {
 		headers.Set("Cookie", cookie)
 	}
-	upConn, resp, err := proxy.upstream.wsDialer.DialContext(r.Context(), proxy.upstreamURL(r, app, true).String(), headers)
+	upConn, resp, err := proxy.upstream.wsDialer.DialContext(r.Context(), u.String(), headers)
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}

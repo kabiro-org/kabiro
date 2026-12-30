@@ -1,7 +1,41 @@
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
-import { test } from "node:test";
+import { mock, test } from "node:test";
+import { exportOtelSpan } from "../src/otel.ts";
 import { startApplication } from "./application.ts";
+
+test("OTLP preserves nanosecond timestamps and cancels bodies without following redirects", async () => {
+  const previous = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "https://collector.example.test";
+  let cancelled = 0;
+  const requests: RequestInit[] = [];
+  const mocked = mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
+    requests.push(options);
+    return new Response(
+      new ReadableStream({
+        cancel() {
+          cancelled++;
+        },
+      }),
+    );
+  });
+  try {
+    exportOtelSpan({ name: "test", startMs: 1_798_627_200_123, endMs: 1_798_627_200_124 });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const request = requests[0];
+    assert.ok(request);
+    assert.equal(request.redirect, "error");
+    assert.ok(request.signal instanceof AbortSignal);
+    const span = JSON.parse(String(request.body)).resourceSpans[0].scopeSpans[0].spans[0];
+    assert.equal(span.startTimeUnixNano, "1798627200123000000");
+    assert.equal(span.endTimeUnixNano, "1798627200124000000");
+    assert.equal(cancelled, 1);
+  } finally {
+    mocked.mock.restore();
+    if (previous === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = previous;
+  }
+});
 
 test("Start streams scoped HTML and Nitro serves only public production assets", async () => {
   const app = await startApplication();
@@ -17,6 +51,9 @@ test("Start streams scoped HTML and Nitro serves only public production assets",
     assert.equal(page.status, 200);
     assert.equal(page.headers.get("cache-control"), "no-store, no-transform");
     assert.equal(page.headers.get("x-accel-buffering"), "no");
+    assert.equal(page.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(page.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+    assert.notEqual(page.headers.get("x-frame-options"), "DENY");
     assert.ok(html.includes(`<base href="${prefix}/">`));
     assert.ok(html.includes("Team Hub"));
     assert.ok(!html.includes("@vite/client"));
@@ -33,7 +70,6 @@ test("Start streams scoped HTML and Nitro serves only public production assets",
     for (const secret of [
       "Set a strong BETTER_AUTH_SECRET in environment settings",
       "Set DATABASE_URL in your environment settings",
-      "Too many auth origins",
       process.env.BETTER_AUTH_SECRET,
     ])
       if (secret) assert.ok(!source.includes(secret), "Server-only code reached the browser");

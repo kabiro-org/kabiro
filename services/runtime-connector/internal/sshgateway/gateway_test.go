@@ -31,6 +31,28 @@ func genClientKey(t *testing.T) (ssh.Signer, string) {
 	return s, ssh.FingerprintSHA256(s.PublicKey())
 }
 
+func TestGatewayPerIPHandshakeLimit(t *testing.T) {
+	gw, err := New(Config{ListenAddress: "127.0.0.1:0", AuthorizeURL: "http://127.0.0.1/authorize", StreamURL: "ws://127.0.0.1", Secret: "secret", HostKeySeed: "seed"})
+	testutil.Must(t, err)
+	go func() { _ = gw.Serve(t.Context()) }()
+	defer gw.Close()
+	for range maxHandshakesPerIP {
+		conn, err := net.DialTimeout("tcp", gw.Addr().String(), time.Second)
+		testutil.Must(t, err)
+		defer conn.Close()
+		testutil.Must(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+		buf := make([]byte, 128)
+		n, err := conn.Read(buf)
+		testutil.Check(t, err == nil && strings.HasPrefix(string(buf[:n]), "SSH-"), err)
+	}
+	conn, err := net.DialTimeout("tcp", gw.Addr().String(), time.Second)
+	testutil.Must(t, err)
+	defer conn.Close()
+	testutil.Must(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+	_, err = conn.Read(make([]byte, 128))
+	testutil.Check(t, errors.Is(err, io.EOF), err)
+}
+
 func TestGatewaySingleSSHEndToEndExecPTYAndDirectTCPIP(t *testing.T) {
 	s1, e1 := DeriveHostSigner("seed")
 	s2, e2 := DeriveHostSigner("seed")
@@ -120,6 +142,10 @@ func TestGatewaySingleSSHEndToEndExecPTYAndDirectTCPIP(t *testing.T) {
 	// 1. Non-PTY exec (Remote IDE bootstrap + exit code + stderr).
 	sess, err := client.NewSession()
 	testutil.Must(t, err)
+	for _, name := range []string{"NODE_OPTIONS", "PYTHONPATH", "HTTP_PROXY", "GIT_SSH_COMMAND", "SSL_CERT_FILE"} {
+		testutil.Check(t, sess.Setenv(name, "untrusted") != nil, name)
+	}
+	testutil.Must(t, sess.Setenv("LANG", "C"))
 	var out, errBuf bytes.Buffer
 	sess.Stdout, sess.Stderr = &out, &errBuf
 	testutil.Must(t, sess.Run("cat hello.txt && echo err-line >&2"))
@@ -162,6 +188,18 @@ func TestGatewaySingleSSHEndToEndExecPTYAndDirectTCPIP(t *testing.T) {
 
 	_, badFwd := client.Dial("tcp", "169.254.169.254:80")
 	testutil.Check(t, badFwd != nil, "non-loopback forwarding must be rejected")
+	limitedClient, err := ssh.Dial("tcp", gw.Addr().String(), &ssh.ClientConfig{
+		User: expectedUser, Auth: []ssh.AuthMethod{ssh.PublicKeys(allowedSigner)}, HostKeyCallback: ssh.FixedHostKey(s1.PublicKey()), Timeout: 5 * time.Second,
+	})
+	testutil.Must(t, err)
+	for range maxChannelsPerConn {
+		channel, err := limitedClient.NewSession()
+		testutil.Must(t, err)
+		defer channel.Close()
+	}
+	_, limitErr := limitedClient.NewSession()
+	testutil.Check(t, limitErr != nil, "SSH connection exceeded active channel cap")
+	testutil.Must(t, limitedClient.Close())
 
 	// Shutdown must join both copy directions of a still-open WS/SSH session.
 	stalled, err := client.NewSession()

@@ -49,6 +49,9 @@ test("invalid forwarding rejects mismatched Attempts, credentials, paths, and no
     `${label}.localhost@other.example`,
     `${label}.localhost:99999`,
     `${id.replaceAll("-", "")}.app.runtime.localhost:58000`,
+    `${id.replaceAll("-", "").toUpperCase()}-app.runtime.localhost:58000`,
+    `${label}.localhost,other.example`,
+    `${label}.localhost\\@other.example`,
   ])
     assert.equal(appProxyContext(hdr(host)), undefined);
   assert.equal(appProxyContext(hdr(`${label}.localhost:58000`, "javascript")), undefined);

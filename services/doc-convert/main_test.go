@@ -119,12 +119,20 @@ func TestImageLimits(t *testing.T) {
 	binary.BigEndian.PutUint32(oversized[16:20], 10000)
 	binary.BigEndian.PutUint32(oversized[20:24], 4001)
 	binary.BigEndian.PutUint32(oversized[29:33], crc32.ChecksumIEEE(oversized[12:29]))
+	wide := bytes.Clone(data[:33])
+	binary.BigEndian.PutUint32(wide[16:20], 16385)
+	binary.BigEndian.PutUint32(wide[29:33], crc32.ChecksumIEEE(wide[12:29]))
+	tall := bytes.Clone(data[:33])
+	binary.BigEndian.PutUint32(tall[20:24], 16385)
+	binary.BigEndian.PutUint32(tall[29:33], crc32.ChecksumIEEE(tall[12:29]))
 	for _, tc := range []struct {
 		name string
 		data []byte
 		want string
 	}{
 		{"oversized", oversized, imageLimit}, {"invalid", []byte("bad"), "This image could not be decoded."},
+		// Header-only images must hit the axis limit before attempting pixel decode.
+		{"wide axis", wide, imageLimit}, {"tall axis", tall, imageLimit},
 		{"truncated", data[:33], "This image could not be decoded."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -279,6 +287,7 @@ func TestStillThumb(t *testing.T) {
 		changed         bool
 	}{
 		{"wide", 1600, 800, 122880, true}, {"unchanged", 80, 40, 122880, false}, {"png recompress", 800, 400, 1, true},
+		{"tiny portrait no upscale", 1, 390, 122880, false}, {"tall", 10, 1600, 122880, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := pngImage(t, tc.w, tc.h, color.NRGBA{0, 85, 255, 255})
@@ -292,11 +301,15 @@ func TestStillThumb(t *testing.T) {
 			if tc.changed && result.FullType != "image/jpeg" {
 				t.Fatal(result.FullType)
 			}
-			if tc.w > 1280 && decoded(t, result.FullBase64).Bounds().Dx() != 1280 {
-				t.Fatal("wide full")
+			if tc.w > 1280 || tc.h > 1280 {
+				full := decoded(t, result.FullBase64).Bounds()
+				if max(full.Dx(), full.Dy()) != 1280 {
+					t.Fatal("full dimensions not bounded", full)
+				}
 			}
 			thumb := decoded(t, result.ThumbBase64)
-			if thumb.Bounds().Dx() != 320 {
+			scale := math.Min(1, math.Min(320/float64(tc.w), 1280/float64(tc.h)))
+			if thumb.Bounds().Dx() != max(1, int(math.Round(float64(tc.w)*scale))) || thumb.Bounds().Dy() != max(1, int(math.Round(float64(tc.h)*scale))) {
 				t.Fatal(thumb.Bounds())
 			}
 			var out bytes.Buffer
@@ -306,6 +319,44 @@ func TestStillThumb(t *testing.T) {
 			if !tc.changed && bytes.Contains(out.Bytes(), []byte("fullBase64")) {
 				t.Fatal("unchanged bytes serialized")
 			}
+			var wire stillResult
+			if err := json.Unmarshal(out.Bytes(), &wire); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "tiny portrait no upscale" && decoded(t, wire.ThumbBase64).Bounds() != image.Rect(0, 0, 1, 390) {
+				t.Fatal("tiny portrait upscaled")
+			}
 		})
+	}
+}
+
+func TestResizeOpaque(t *testing.T) {
+	img := image.NewRGBA(image.Rect(10, 20, 30, 40))
+	for y := 20; y < 40; y++ {
+		for x := 10; x < 30; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 255, A: 255})
+		}
+	}
+	if resize(img, 1) != img {
+		t.Fatal("opaque RGBA unnecessarily copied")
+	}
+	for _, src := range []image.Image{img, image.NewYCbCr(image.Rect(10, 20, 30, 40), image.YCbCrSubsampleRatio420)} {
+		if got := resize(src, 0.5); got.Bounds() != image.Rect(0, 0, 10, 10) || !got.Opaque() {
+			t.Fatal("opaque source resize", got.Bounds())
+		}
+	}
+}
+
+func TestBoundedWriter(t *testing.T) {
+	var out bytes.Buffer
+	w := boundedWriter{out: &out, remaining: 3}
+	if n, err := w.Write([]byte("ab")); n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	if n, err := w.Write([]byte("cd")); n != 0 || err == nil || out.String() != "ab" {
+		t.Fatal("output limit not enforced", n, err, out.String())
+	}
+	if n, err := w.Write([]byte("c")); n != 1 || err != nil {
+		t.Fatal(n, err)
 	}
 }

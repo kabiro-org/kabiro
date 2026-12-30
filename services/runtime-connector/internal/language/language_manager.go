@@ -111,14 +111,14 @@ func nativeLanguageCommand(ctx context.Context, a protocol.Assignment, toolsRoot
 		}
 	}
 	dirs := []string{}
-	if a.WorkspaceFolder != "" {
-		dirs = append(dirs, filepath.Join(a.WorkspaceFolder, "node_modules", ".bin"))
-	}
 	for _, entry := range env {
 		if pathEnv, ok := strings.CutPrefix(entry, "PATH="); ok {
 			dirs = append(dirs, filepath.SplitList(pathEnv)...)
 			break
 		}
+	}
+	if a.WorkspaceFolder != "" {
+		dirs = append(dirs, filepath.Join(a.WorkspaceFolder, "node_modules", ".bin"))
 	}
 	for _, cand := range spec.candidates {
 		if len(cand) > 0 && filepath.IsAbs(cand[0]) && isExec(cand[0]) {
@@ -248,6 +248,7 @@ type Manager struct {
 	sessions   map[*languageSession]*websocket.Conn
 	readers    sync.WaitGroup
 	stopping   bool
+	starting   int
 }
 
 func NewManager(ctx context.Context, a protocol.Assignment) *Manager {
@@ -277,6 +278,24 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 		http.Error(w, "Language tools are unavailable for this Workspace.", http.StatusForbidden)
 		return
 	}
+	m.mutex.Lock()
+	if m.stopping || m.ctx.Err() != nil || len(m.sessions)+m.starting >= 6 {
+		m.mutex.Unlock()
+		http.Error(w, "Language tools are at capacity.", http.StatusServiceUnavailable)
+		return
+	}
+	m.starting++
+	m.readers.Add(1)
+	m.mutex.Unlock()
+	reserved := true
+	defer func() {
+		m.mutex.Lock()
+		if reserved {
+			m.starting--
+		}
+		m.mutex.Unlock()
+		m.readers.Done()
+	}()
 	cmd, err := nativeLanguageCommand(m.ctx, m.assignment, NativeToolsRoot, NativeBunRoot, lang)
 	if err != nil {
 		http.Error(w, "Language tools are unavailable in this Project.", http.StatusServiceUnavailable)
@@ -309,12 +328,14 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 		queue: procutil.NewWriteQueue[any](128), ws: &protocol.SafeWS{Conn: conn, Timeout: 10 * time.Second},
 	}
 	m.mutex.Lock()
-	if m.stopping || m.ctx.Err() != nil || len(m.sessions) >= 6 {
+	if m.stopping || m.ctx.Err() != nil {
 		m.mutex.Unlock()
 		_ = conn.Close()
 		abortCmd()
 		return
 	}
+	m.starting--
+	reserved = false
 	m.sessions[sess] = conn
 	pingDone := make(chan struct{})
 	m.readers.Go(func() { m.read(sess, output) })

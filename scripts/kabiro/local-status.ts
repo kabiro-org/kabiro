@@ -13,12 +13,12 @@ const [helmList, pods, readyResp, dbStatus, metricsResp] = await Promise.all([
   runLocal(["helm", "-n", namespace, "list", "-f", `^${release}$`], opts),
   kubectl(["get", "pods", "-o", "wide"], opts),
   kubectlBun(
-    'const r = await fetch("http://127.0.0.1:3000/health/ready?installation=complete"); console.log(r.status, await r.text());',
+    'const r = await fetch("http://127.0.0.1:3000/health/ready?installation=complete", { signal: AbortSignal.timeout(10_000) }); console.log(r.status, await r.text());',
     opts,
   ),
   kubectlPsql("SELECT 'max_connections=' || current_setting('max_connections');", opts),
   kubectlBun(
-    'const t = await (await fetch("http://127.0.0.1:3000/metrics")).text(); console.log(t.split("\\n").filter((l) => l && !l.startsWith("#")).join(" | "));',
+    'const t = await (await fetch("http://127.0.0.1:3000/metrics", { signal: AbortSignal.timeout(10_000) })).text(); console.log(t.split("\\n").filter((l) => l && !l.startsWith("#")).join(" | "));',
     opts,
   ),
 ]);

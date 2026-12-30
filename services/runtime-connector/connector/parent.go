@@ -53,7 +53,7 @@ func handleSourceOperation(ctx context.Context, a protocol.Assignment, msg proto
 }
 
 func isReadOnlySourceOperation(msg protocol.Message) bool {
-	if msg.Action == "browser-inspection" || msg.Action == "review-probe" {
+	if msg.Action == "browser-inspection" {
 		return true
 	}
 	var probe struct{ Action string }
@@ -103,23 +103,13 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 }
 
 func sanitizedProbeEnv() []string {
-	blocked := []string{
-		"KABIRO_", "FORGEJO_", "GITHUB_", "OPENBAO_", "VAULT_",
-		"AWS_", "OPENAI_", "ANTHROPIC_", "GOOGLE_", "DEEPSEEK_",
-	}
-	env := make([]string, 0, len(os.Environ())+2)
-	for _, kv := range os.Environ() {
-		name, _, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
+	env := []string{"HOME=/tmp", "CI=1", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1"}
+	for _, name := range []string{"PATH", "TMPDIR", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"} {
+		if value, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+value)
 		}
-		upper := strings.ToUpper(name)
-		if slices.ContainsFunc(blocked, func(prefix string) bool { return strings.HasPrefix(upper, prefix) }) {
-			continue
-		}
-		env = append(env, kv)
 	}
-	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1")
+	return env
 }
 
 func linkProbeDependencies(workspaceDir, probeDir string) {
@@ -146,16 +136,37 @@ func handleReviewProbe(ctx context.Context, a protocol.Assignment, msg protocol.
 	}
 	req.Command = strings.TrimSpace(req.Command)
 	req.CommitSHA = strings.TrimSpace(req.CommitSHA)
-	if req.Command == "" || len(req.Command) > 500 || req.CommitSHA == "" {
+	if req.Command == "" || len(req.Command) > 500 || !protocol.ValidCommitSHA(req.CommitSHA) {
 		return "", errors.New("review probe requires a bounded command and commitSha")
 	}
 	bounded, cancel := context.WithTimeout(ctx, reviewProbeTimeout)
 	defer cancel()
-	status, err := gitops.ReadPorcelainStatus(bounded, a.WorkspaceFolder)
-	if err != nil {
+	gitOptions := gitops.RunOptions{Workspace: a.WorkspaceFolder, Config: []string{"-c", "filter.*.smudge=", "-c", "filter.*.clean="}}
+	// Git config keys do not support wildcards. Override every configured
+	// driver, including process filters, before materializing the checkout.
+	filters, filterErr := gitops.Run(bounded, gitops.RunOptions{Workspace: a.WorkspaceFolder, MaxBytes: 64 << 10}, "config", "--name-only", "--get-regexp", `^filter\..*\.(smudge|clean|process|required)$`)
+	if filterErr != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(filterErr, &exitErr) || exitErr.ExitCode() != 1 {
+			return "", errors.New("review probe Git filters are unavailable")
+		}
+	}
+	for key := range strings.SplitSeq(filters, "\n") {
+		if key != "" {
+			value := ""
+			if strings.HasSuffix(key, ".required") {
+				value = "false"
+			}
+			gitOptions.Config = append(gitOptions.Config, "-c", key+"="+value)
+		}
+	}
+	gitOptions.MaxBytes = 1 << 20
+	head, headErr := gitops.Run(bounded, gitOptions, "rev-parse", "HEAD")
+	status, statusErr := gitops.Run(bounded, gitOptions, "status", "--porcelain", "--untracked-files=normal")
+	if headErr != nil || statusErr != nil {
 		return "", errors.New("review probe checkout state is unavailable")
 	}
-	if status.Head != req.CommitSHA || len(status.Files) > 0 {
+	if head != req.CommitSHA || status != "" {
 		return "", errors.New("review probe requires a clean checkout matching the reviewed commit")
 	}
 	tmpRoot, err := os.MkdirTemp("", "kabiro-review-probe-*")
@@ -164,14 +175,14 @@ func handleReviewProbe(ctx context.Context, a protocol.Assignment, msg protocol.
 	}
 	defer func() { _ = os.RemoveAll(tmpRoot) }()
 	probeDir := filepath.Join(tmpRoot, "work")
-	addCmd := procutil.OwnedCommand(bounded, "git", "-C", a.WorkspaceFolder, "worktree", "add", "--detach", probeDir, req.CommitSHA)
+	addCmd := gitops.Command(bounded, gitOptions, "worktree", "add", "--detach", "--", probeDir, req.CommitSHA)
 	if out, addErr := addCmd.CombinedOutput(); addErr != nil {
 		return "", errors.New("could not materialize detached probe checkout: " + strings.TrimSpace(string(out)))
 	}
 	defer func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
-		_ = procutil.OwnedCommand(cleanupCtx, "git", "-C", a.WorkspaceFolder, "worktree", "remove", "--force", probeDir).Run()
+		_ = gitops.Command(cleanupCtx, gitOptions, "worktree", "remove", "--force", "--", probeDir).Run()
 	}()
 	linkProbeDependencies(a.WorkspaceFolder, probeDir)
 

@@ -1,6 +1,8 @@
 import type { Server, ServerWebSocket } from "bun";
+import { isSameAttemptAppOrigin } from "../../coding/runtime/app-headers";
 import { appRuntimeSocketContext, type RuntimeSocketData } from "../../coding/runtime/hub";
 import { CommandError } from "../../shared/command-error";
+import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
 import {
@@ -174,6 +176,15 @@ function createUpgradeDispatcher(app: KabiroApplication) {
   async function upgradeApp(req: UpgradeReq, match: RegExpMatchArray) {
     const [, attemptID, directCh, previewCh, suffix] = match;
     const channel = previewCh ?? directCh;
+    if (!attemptID || !channel) return new Response("Forbidden", { status: 403 });
+    const scoped = req.originApp?.attemptID === attemptID && req.originApp.channel === channel;
+    const origin = req.request.headers.get("origin");
+    if (
+      (!scoped && appRuntimeOrigin(app.kabiroOrigin, attemptID, channel) !== app.kabiroOrigin) ||
+      !origin ||
+      !isSameAttemptAppOrigin(origin, req.url, attemptID)
+    )
+      return new Response("Forbidden", { status: 403 });
     const accessToken =
       attemptID && channel
         ? await runtimeAccess.authorize(req.request, attemptID, "app", channel)
@@ -185,11 +196,7 @@ function createUpgradeDispatcher(app: KabiroApplication) {
     if (previewCh && !runtimeHub.hasAppChannel(attemptID, channel))
       return new Response("Declared App is not available", { status: 404 });
     const path = `${suffix || "/"}${req.url.search}`;
-    const socketCtx = appRuntimeSocketContext(
-      req.request,
-      path,
-      req.originApp?.attemptID === attemptID && req.originApp.channel === channel,
-    );
+    const socketCtx = appRuntimeSocketContext(req.request, path, scoped);
     return finish(
       req,
       {

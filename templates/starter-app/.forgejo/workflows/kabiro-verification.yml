@@ -11,4 +11,4 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "${{ forgejo.event.pull_request.head.sha }}"
       - name: Check the starter
         working-directory: ${{ env.KABIRO_CHECKOUT_ROOT }}
-        run: npm run check
+        run: npm run db:wait && npm run db:migrate && npm run check

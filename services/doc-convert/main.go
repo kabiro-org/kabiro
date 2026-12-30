@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -29,6 +30,7 @@ import (
 )
 
 const inputLimit = 100 * 1024 * 1024
+const maxStdoutBytes = 160 * 1024 * 1024
 const imageLimit = "This image exceeds the 40 megapixel processing limit."
 const textLimit = "Extracted text exceeds 1 MiB. Attach a smaller document."
 const derivedLimit = "Rendered pages exceed the 100 MiB processing limit. Attach a smaller PDF."
@@ -87,7 +89,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(out).Encode(result)
+		return json.NewEncoder(&boundedWriter{out: out, remaining: maxStdoutBytes}).Encode(result)
 	default:
 		if *mediaType != "image/png" && *mediaType != "image/jpeg" && *mediaType != "image/webp" {
 			return errors.New("This image type is not supported.")
@@ -96,7 +98,7 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(out).Encode(result)
+		return json.NewEncoder(&boundedWriter{out: out, remaining: maxStdoutBytes}).Encode(result)
 	}
 }
 
@@ -105,7 +107,7 @@ func decode(data []byte) (image.Image, error) {
 	if err != nil {
 		return nil, errors.New("This image could not be decoded.")
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 40_000_000 {
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 16384 || cfg.Height > 16384 || int64(cfg.Width)*int64(cfg.Height) > 40_000_000 {
 		return nil, errors.New(imageLimit)
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
@@ -115,18 +117,24 @@ func decode(data []byte) (image.Image, error) {
 	return img, nil
 }
 
-// Composite before scaling so transparent edges are filtered against white.
+// Composite transparent sources before scaling so edges are filtered against white.
 func resize(img image.Image, scale float64) *image.RGBA {
 	b := img.Bounds()
-	opaque := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	draw.Draw(opaque, opaque.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
-	draw.Draw(opaque, opaque.Bounds(), img, b.Min, draw.Over)
+	opacity, ok := img.(interface{ Opaque() bool })
+	if !ok || !opacity.Opaque() {
+		opaque := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+		draw.Draw(opaque, opaque.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+		draw.Draw(opaque, opaque.Bounds(), img, b.Min, draw.Over)
+		img = opaque
+	}
 	w, h := max(1, int(math.Round(float64(b.Dx())*scale))), max(1, int(math.Round(float64(b.Dy())*scale)))
 	if w == b.Dx() && h == b.Dy() {
-		return opaque
+		if rgba, ok := img.(*image.RGBA); ok {
+			return rgba
+		}
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), opaque, opaque.Bounds(), draw.Src, nil)
+	draw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Src, nil)
 	return dst
 }
 
@@ -162,19 +170,17 @@ func stillThumb(data []byte, mediaType string, maxWidth, thumbWidth, threshold, 
 		return result, err
 	}
 	w := img.Bounds().Dx()
-	if w > maxWidth || (mediaType == "image/png" && len(data) > threshold) {
-		encoded, err := encode(resize(img, math.Min(1, float64(maxWidth)/float64(w))), "jpeg", quality)
+	h := img.Bounds().Dy()
+	if w > maxWidth || h > maxWidth || (mediaType == "image/png" && len(data) > threshold) {
+		encoded, err := encode(resize(img, math.Min(1, math.Min(float64(maxWidth)/float64(w), float64(maxWidth)/float64(h)))), "jpeg", quality)
 		if err != nil {
 			return result, err
 		}
-		if len(encoded) < len(data) || w > maxWidth {
+		if len(encoded) < len(data) || w > maxWidth || h > maxWidth {
 			result.FullType, result.FullBase64 = "image/jpeg", encoded
 		}
 	}
-	thumbScale := float64(thumbWidth) / float64(w)
-	if float64(thumbWidth)*math.Max(1, math.Round(float64(img.Bounds().Dy())*thumbScale)) > 40_000_000 {
-		return result, errors.New(imageLimit)
-	}
+	thumbScale := math.Min(1, math.Min(float64(thumbWidth)/float64(w), float64(maxWidth)/float64(h)))
 	result.ThumbBase64, err = encode(resize(img, thumbScale), "jpeg", 72)
 	return result, err
 }
@@ -189,11 +195,27 @@ type pdfResult struct {
 	Previews []preview `json:"previews"`
 }
 
+type boundedWriter struct {
+	out       io.Writer
+	remaining int
+}
+
+func (w *boundedWriter) Write(p []byte) (int, error) {
+	if len(p) > w.remaining {
+		return 0, errors.New("File processing output exceeds the 160 MiB limit.")
+	}
+	n, err := w.out.Write(p)
+	w.remaining -= n
+	return n, err
+}
+
 func convertPDF(data []byte, maxDim, maxPages, maxDerived, maxText, quality int) (pdfResult, error) {
 	result := pdfResult{Previews: []preview{}}
-	pool, err := webassembly.Init(webassembly.Config{MinIdle: 1, MaxIdle: 1, MaxTotal: 1,
+	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+	defer cancel()
+	pool, err := webassembly.Init(webassembly.Config{Context: ctx, MinIdle: 1, MaxIdle: 1, MaxTotal: 1,
 		FSConfig: wazero.NewFSConfig(), Stdout: io.Discard, Stderr: io.Discard,
-		RuntimeConfig: wazero.NewRuntimeConfig().WithMemoryLimitPages(8192).
+		RuntimeConfig: wazero.NewRuntimeConfig().WithCloseOnContextDone(true).WithMemoryLimitPages(8192).
 			WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesExceptionHandling)})
 	if err != nil {
 		return result, errors.New("This PDF could not be opened.")
@@ -205,6 +227,7 @@ func convertPDF(data []byte, maxDim, maxPages, maxDerived, maxText, quality int)
 	}
 	defer func() { _ = instance.Close() }()
 	doc, err := instance.OpenDocument(&requests.OpenDocument{File: &data})
+	data = nil
 	if err != nil {
 		return result, errors.New("This PDF could not be opened.")
 	}

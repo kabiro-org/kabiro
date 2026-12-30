@@ -3,6 +3,14 @@ import { runProcess } from "../kubernetes/command";
 
 export const namespace = process.env["KABIRO_LOCAL_NAMESPACE"] ?? "kabiro-local";
 export const release = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "kabiro";
+for (const [name, value] of [
+  ["KABIRO_LOCAL_NAMESPACE", namespace],
+  ["KABIRO_LOCAL_DEPLOYMENT", release],
+] as const)
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(value))
+    throw new Error(
+      `${name} must be a Kubernetes name of at most 63 lowercase letters, digits, or hyphens`,
+    );
 export const localBaseURL = process.env["KABIRO_LOCAL_URL"] ?? "https://kabiro.local";
 const kenv = {
   ...process.env,
@@ -17,7 +25,6 @@ type Opts = {
   stdin?: string | Uint8Array;
 };
 
-export const sh = (s: string) => s.trim().split(/\s+/);
 export const elapsedSeconds = (sinceMs: number) =>
   `${((performance.now() - sinceMs) / 1000).toFixed(1)}s`;
 
@@ -44,6 +51,9 @@ export const helm = (args: readonly string[], opts?: Opts) =>
 export const kubectl = (args: readonly string[], opts?: Opts) =>
   run(["kubectl", "-n", namespace, ...args], opts);
 export const kubectlPsql = (sql: string, opts?: Opts) =>
-  kubectl([...sh(`exec ${release}-postgres-0 -- psql -U kabiro -d kabiro -tAc`), sql], opts);
+  kubectl(
+    ["exec", `${release}-postgres-0`, "--", "psql", "-U", "kabiro", "-d", "kabiro", "-tAc", sql],
+    opts,
+  );
 export const kubectlBun = (code: string, opts?: Opts) =>
-  kubectl([...sh(`exec deployment/${release} -- bun -e`), code], opts);
+  kubectl(["exec", `deployment/${release}`, "--", "bun", "-e", code], opts);

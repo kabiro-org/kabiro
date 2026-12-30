@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -71,7 +71,8 @@ function clampTimeoutMs(method: string, requested?: number): number {
 
 class PersistentSubstrateBridge {
   readonly #bridge: string;
-  readonly #sock = join(tmpdir(), `ksc-${crypto.randomUUID().slice(0, 12)}.sock`);
+  #sockDir: string | null = null;
+  #sock = "";
   readonly #onClose: () => void;
   #child: ReturnType<typeof Bun.spawn> | null = null;
   #ready: Promise<void> | null = null;
@@ -84,8 +85,21 @@ class PersistentSubstrateBridge {
     this.#onClose = onClose;
   }
 
+  #removeSockDir() {
+    if (!this.#sockDir) return;
+    rmSync(this.#sockDir, { recursive: true, force: true });
+    this.#sockDir = null;
+    this.#sock = "";
+  }
+
   #ensureReady() {
     if (this.#ready) return this.#ready;
+    if (!this.#sockDir) {
+      const dir = mkdtempSync(join(tmpdir(), "ksc-"));
+      chmodSync(dir, 0o700);
+      this.#sockDir = dir;
+      this.#sock = join(dir, "rpc.sock");
+    }
     const child = Bun.spawn([this.#bridge, this.#sock], {
       stdin: "pipe",
       stdout: "pipe",
@@ -111,7 +125,7 @@ class PersistentSubstrateBridge {
         this.#child = null;
         this.#ready = null;
       }
-      rmSync(this.#sock, { force: true });
+      this.#removeSockDir();
       this.#onClose();
       return code;
     });
@@ -223,7 +237,7 @@ class PersistentSubstrateBridge {
           clearTimeout(timer);
         }
       }
-      rmSync(this.#sock, { force: true });
+      this.#removeSockDir();
       this.#onClose();
     })();
     return this.#closing;

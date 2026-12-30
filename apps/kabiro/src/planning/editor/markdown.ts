@@ -123,6 +123,11 @@ function createReader(codeControls = false) {
     gfm: true,
     hooks: { postprocess: (html) => html.replaceAll("<table>", '<table tabindex="0">') },
     renderer: {
+      text(token) {
+        return "tokens" in token && token.tokens
+          ? this.parser.parseInline(token.tokens)
+          : esc(token.text);
+      },
       code({ text, lang }) {
         const language = lang?.split(/\s+/)[0] ?? "plaintext";
         const content = highlightedCode(text, language) ?? esc(text);

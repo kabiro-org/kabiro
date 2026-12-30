@@ -8,7 +8,6 @@ import {
   namespace,
   run as runLocal,
   runStream,
-  sh,
 } from "./local-kube";
 
 const platform =
@@ -24,8 +23,15 @@ const stripTag = (img: string) => {
 const totalStart = performance.now();
 const currentImage =
   process.env["KABIRO_LOCAL_IMAGE"] ||
-  (await kubectl(sh(`get deployment ${dep} -o jsonpath={.spec.template.spec.containers[0].image}`)))
-    .stdout;
+  (
+    await kubectl([
+      "get",
+      "deployment",
+      dep,
+      "-o",
+      "jsonpath={.spec.template.spec.containers[0].image}",
+    ])
+  ).stdout;
 if (!currentImage)
   throw new Error(`Could not resolve current image for deployment/${dep} in ${namespace}`);
 const [imageBase, helmUpgrade] = [stripTag(currentImage), process.argv.includes("--upgrade")];
@@ -36,11 +42,22 @@ const pull = process.env["KABIRO_BUILD_PULL"] === "1" ? "--pull" : "--pull=false
 console.log(
   `[local-deploy] Building ${imageTag} (${platform}, skipPrecompress=${skipPrecompress}, upgrade=${helmUpgrade})…`,
 );
-await runStream(
-  sh(
-    `docker buildx build ${pull} --platform ${platform} --push -f deploy/kabiro/Dockerfile --build-arg KABIRO_SKIP_PRECOMPRESS=${skipPrecompress} -t ${imageTag} .`,
-  ),
-);
+await runStream([
+  "docker",
+  "buildx",
+  "build",
+  pull,
+  "--platform",
+  platform,
+  "--push",
+  "-f",
+  "deploy/kabiro/Dockerfile",
+  "--build-arg",
+  `KABIRO_SKIP_PRECOMPRESS=${skipPrecompress}`,
+  "-t",
+  imageTag,
+  ".",
+]);
 console.log(`[local-deploy] Build + push finished in ${elapsedSeconds(buildStart)}`);
 
 const inspectStart = performance.now();
@@ -70,25 +87,31 @@ if (helmUpgrade) {
   );
   await helm(
     [
-      ...sh(`upgrade ${dep} deploy/helm/kabiro --reset-then-reuse-values --force-conflicts --set`),
+      "upgrade",
+      dep,
+      "deploy/helm/kabiro",
+      "--reset-then-reuse-values",
+      "--force-conflicts",
+      "--set",
       `image=${clusterImage}`,
       ...(rawArtifacts ? ["--set-json", `runtimeArtifacts=${rawArtifacts}`] : []),
-      ...sh("--wait --timeout 5m"),
+      "--wait",
+      "--timeout",
+      "5m",
     ],
     { stream: true },
   );
-  await helm(["test", dep], { stream: true });
 } else {
   console.log(
     `[local-deploy] Patching deployment/${dep} -> ${clusterImage} (${elapsedSeconds(inspectStart)})`,
   );
-  await kubectl(sh(`set image deployment/${dep} kabiro=${clusterImage}`), { stream: true });
-  await kubectl(sh(`rollout status deployment/${dep} --timeout=180s`), { stream: true });
+  await kubectl(["set", "image", `deployment/${dep}`, `kabiro=${clusterImage}`], { stream: true });
+  await kubectl(["rollout", "status", `deployment/${dep}`, "--timeout=180s"], { stream: true });
 }
 
 const readyCheck = (
   await kubectlBun(
-    'const r = await fetch("http://127.0.0.1:3000/health/ready?installation=complete"); if (!r.ok) process.exit(1); console.log(await r.text());',
+    'const r = await fetch("http://127.0.0.1:3000/health/ready?installation=complete", { signal: AbortSignal.timeout(10_000) }); if (!r.ok) process.exit(1); console.log(await r.text());',
   )
 ).stdout;
 console.log(

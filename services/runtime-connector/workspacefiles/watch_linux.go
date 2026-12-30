@@ -98,6 +98,10 @@ func (w *sourceWatch) addDirWatch(name string) error {
 }
 
 func (w *sourceWatch) addSubtree(ctx context.Context, name string, emitAdded bool) error {
+	if name != "" && strings.Count(name, "/") >= 64 {
+		w.emit(Change{Kind: "resync"})
+		return nil
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

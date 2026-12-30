@@ -38,6 +38,9 @@ function developmentServer(basePath: string) {
     server: { middlewareMode: true, ws: { server }, allowedHosts: true },
   });
   servers.set(basePath, pending);
+  void pending.catch(() => {
+    if (servers.get(basePath) === pending) servers.delete(basePath);
+  });
   return pending;
 }
 
@@ -47,7 +50,13 @@ const server = createServer(async (req, res) => {
       let ok = false;
       if (process.env.DATABASE_URL) {
         try {
-          servicesPromise ??= import("./services.server.ts");
+          if (!servicesPromise) {
+            const pending = import("./services.server.ts");
+            servicesPromise = pending;
+            void pending.catch(() => {
+              if (servicesPromise === pending) servicesPromise = undefined;
+            });
+          }
           await (await servicesPromise).database.sql`SELECT 1`;
           ok = true;
         } catch {

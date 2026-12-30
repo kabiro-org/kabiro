@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { decodeResponse } from "@solidjs/web/server-functions/client";
 import { createAuth } from "../src/auth.ts";
 import { createDatabase } from "../src/db/client.ts";
 import { startApplication } from "./application.ts";
-import { readSession, sessionValue } from "./session.ts";
+import { readSession, serverFunctionPath, sessionValue } from "./session.ts";
 
 const LOCAL = "http://localhost:4300";
 const cookieOf = (r: Response) =>
@@ -68,6 +69,42 @@ test("production HTTP routing protects sessions and uses real authentication", a
     const sess = await readSession(base, cookie);
     assert.equal(sess.status, 200);
     assert.deepEqual(await sessionValue(sess), { name: "HTTP verification" });
+    const resource = async (name: string, data: unknown, sessionCookie = cookie) => {
+      const url = new URL(await serverFunctionPath("resources", name), base);
+      url.searchParams.set("args", JSON.stringify([{ method: "POST", data, context: {} }]));
+      return fetch(url, { method: "POST", headers: { origin: LOCAL, cookie: sessionCookie } });
+    };
+    const createdResponse = await resource("createResource", {
+      title: "Atomic toggle verification",
+      url: "https://example.test/resource",
+      category: "tools",
+    });
+    assert.equal(createdResponse.status, 200);
+    const created = await decodeResponse<{ result: { id: string; pinned: boolean } }>(
+      createdResponse,
+    );
+    assert.ok(created);
+    assert.deepEqual(
+      Object.keys(created.result).sort(),
+      ["id", "title", "url", "description", "category", "pinned", "createdAt"].sort(),
+    );
+    assert.equal(created.result.pinned, false);
+    const toggles = await Promise.all(
+      [1, 2].map(async () => {
+        const response = await resource("togglePinResource", { id: created.result.id });
+        assert.equal(response.status, 200);
+        const payload = await decodeResponse<{ result: { id: string; pinned: boolean } }>(response);
+        assert.ok(payload);
+        return payload.result;
+      }),
+    );
+    assert.deepEqual(toggles.map((row) => row.pinned).sort(), [false, true]);
+    const list = await decodeResponse<{ result: { id: string; pinned: boolean }[] }>(
+      await resource("listResources", undefined, ""),
+    );
+    assert.ok(list);
+    assert.equal(list.result.find((row) => row.id === created.result.id)?.pinned, false);
+    assert.equal((await resource("deleteResource", { id: created.result.id })).status, 200);
     const other = await post("sign-up/email", { name: "Other", email: otherEmail, password });
     assert.equal(other.status, 200);
     const otherCookie = cookieOf(other);
@@ -92,6 +129,21 @@ test("production HTTP routing protects sessions and uses real authentication", a
     const ended = await readSession(base, cookie);
     assert.equal(ended.status, 200);
     assert.equal(await sessionValue(ended), null);
+    // The origin cache is bounded, but cycling valid preview origins must not poison auth.
+    for (const index of [...Array.from({ length: 18 }, (_, i) => i), 0]) {
+      const id = index.toString(16).padStart(32, "0");
+      const host = `${id}-app.runtime.localhost:58000`;
+      const response = await fetch(`${base}/api/auth/get-session`, {
+        headers: {
+          "x-forwarded-host": host,
+          "x-forwarded-proto": "http",
+          "x-forwarded-prefix": "",
+          origin: `http://${host}`,
+        },
+      });
+      assert.equal(response.status, 200);
+      assert.equal(await response.json(), null);
+    }
   } finally {
     await app.database.sql`DELETE FROM "user" WHERE email=${email} OR email=${otherEmail}`;
     await app.close();

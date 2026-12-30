@@ -2,8 +2,8 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { readWorkspaceCompute } from "../../coding/runtime/actor-lifecycle";
 import { authorizeRuntimeSourceIn, scopeAppCookies } from "../../coding/runtime/api";
-import { runtimeDocumentRequest } from "../../coding/runtime/demand";
 import { authorizeCompanionSourceIn } from "../../coding/runtime/companion-repositories";
+import { runtimeDocumentRequest } from "../../coding/runtime/demand";
 import {
   previewAttachmentFailure,
   previewBridgeResponse,
@@ -60,6 +60,13 @@ async function handleRuntimeAccess(
   url: URL,
   request: Request,
 ): Promise<Response> {
+  const fetchSite = request.headers.get("sec-fetch-site");
+  const userNavigation =
+    request.headers.get("sec-fetch-mode") === "navigate" &&
+    request.headers.get("sec-fetch-dest") === "document" &&
+    request.headers.get("sec-fetch-user") === "?1";
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none" && !userNavigation)
+    return json({ error: "Forbidden" }, 403);
   const path = url.searchParams.get("path");
   const [, attemptID, route, previewChannel] = path?.match(RUNTIME_ACCESS_RE) ?? [];
   if (!path || !attemptID || !route) return json({ error: "Runtime path is invalid" }, 400);
@@ -76,7 +83,7 @@ async function handleRuntimeAccess(
     appChannel,
     userID: session.user.id,
     sessionID: session.session.id,
-    expires: Date.now() + 8 * 60 * 60 * 1_000,
+    expires: Date.now() + 60_000,
     mode: url.searchParams.get("embed") === "1" ? "embedded" : "top-level",
   });
   const dest = new URL(path, app.kabiroOrigin);
@@ -343,6 +350,7 @@ function createRuntimeProtocol(app: KabiroApplication) {
     const base = previewCh ? `/runtime/${id}/preview/${ch}` : `/runtime/${id}/app`;
     const originApp = runtimeAppOriginRoute(kabiroOrigin, url);
     const scoped = originApp?.attemptID === id && originApp.channel === ch;
+    if (!scoped && appRuntimeOrigin(kabiroOrigin, id, ch) !== kabiroOrigin) return notFound();
     const redeemed = await runtimeAccess.redeem(url, id, "app", scoped ? "/" : `${base}/`, ch);
     if (redeemed) return redeemed;
     const token = await runtimeAccess.authorize(request, id, "app", ch);

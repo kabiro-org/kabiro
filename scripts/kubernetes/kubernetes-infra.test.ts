@@ -23,6 +23,32 @@ test("inClusterKubernetesBaseURL validates in-cluster IP and port", () => {
     expect(inClusterKubernetesBaseURL(env)).toBeNull();
 });
 
+test.each([
+  ["kabiro-local", true],
+  ["a".repeat(63), true],
+  ["a".repeat(64), false],
+  ["", false],
+  ["--all", false],
+  ["kabiro local", false],
+  ["Kabiro", false],
+] as const)("local Kubernetes namespace and release validate %j", async (value, valid) => {
+  for (const name of ["KABIRO_LOCAL_NAMESPACE", "KABIRO_LOCAL_DEPLOYMENT"]) {
+    const result = await runProcess(
+      [process.execPath, "-e", 'await import("./scripts/kabiro/local-kube.ts")'],
+      {
+        env: {
+          ...process.env,
+          KABIRO_LOCAL_NAMESPACE: "kabiro-local",
+          KABIRO_LOCAL_DEPLOYMENT: "kabiro",
+          [name]: value,
+        },
+      },
+    );
+    expect(result.exitCode === 0).toBe(valid);
+    if (!valid) expect(result.stderr).toContain(`${name} must be a Kubernetes name`);
+  }
+});
+
 test("mintForgeToken retries startup races, clears existing 400 tokens (with cleanup retry), and rejects non-retryable errors", async () => {
   const token = "a".repeat(40);
   const calls: Array<{ method: string; url: string; auth: string | null; body: string | null }> =

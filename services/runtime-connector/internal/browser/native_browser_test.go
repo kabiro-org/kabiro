@@ -26,6 +26,58 @@ import (
 
 type unitInput struct{ bytes.Buffer }
 
+func TestBrowserProxySecurityBoundaries(t *testing.T) {
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		for name := range r.Header {
+			lower := strings.ToLower(name)
+			if lower == "authorization" || strings.HasPrefix(lower, "ate-") || (strings.HasPrefix(lower, "x-kabiro-") && lower != "x-kabiro-browser-token") {
+				t.Errorf("forwarded privileged header %s", name)
+			}
+		}
+		if r.Header.Get("X-Kabiro-Browser-Token") != "server-token" {
+			t.Error("missing server token")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer up.Close()
+	upstream, err := newBrowserAppUpstream(up.URL+"/internal/browser-app/session", "server-token", "")
+	testutil.Must(t, err)
+	proxy, err := newBrowserAppProxy(t.Context(), unitBootstrap().Apps, upstream)
+	testutil.Must(t, err)
+	defer proxy.close()
+	for _, field := range []string{"Path", "RawPath"} {
+		for _, value := range []string{"/../../authorize", "/a/../b", "/a\\b", "/a\rb", "/a\nb", "/a\x00b"} {
+			for _, socket := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%q/socket=%t", field, value, socket), func(t *testing.T) {
+					r := httptest.NewRequest(http.MethodGet, "http://web.kabiro.invalid/", nil)
+					if field == "Path" {
+						r.URL.Path = value
+					} else {
+						r.URL.RawPath = value
+					}
+					if socket {
+						r.Header.Set("Connection", "upgrade")
+						r.Header.Set("Upgrade", "websocket")
+					}
+					w := httptest.NewRecorder()
+					proxy.ServeHTTP(w, r)
+					testutil.Check(t, w.Code == http.StatusForbidden && calls.Load() == 0, w.Code)
+				})
+			}
+		}
+	}
+	r := httptest.NewRequest(http.MethodGet, "http://web.kabiro.invalid/index", nil)
+	r.Header.Set("Origin", "https://untrusted.invalid")
+	for _, name := range []string{"Authorization", "Ate-Actor", "X-Kabiro-Secret", "X-Kabiro-Browser-Token"} {
+		r.Header.Set(name, "client-secret")
+	}
+	w := httptest.NewRecorder()
+	proxy.ServeHTTP(w, r)
+	testutil.Check(t, w.Code == http.StatusOK && w.Header().Get("Access-Control-Allow-Origin") == "", w.Code, w.Header())
+}
+
 func (*unitInput) Close() error { return nil }
 
 type notifyingInput struct {

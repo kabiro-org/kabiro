@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import {
@@ -134,6 +134,55 @@ async function fx(run: (input: Input, bao: Bao) => Promise<void>) {
 }
 
 const rd = (dir: string, name: string) => readFile(resolve(dir, name), "utf8");
+
+test.each([false, true])(
+  "credentials persist before root revocation (persistence failure=%s)",
+  (fail) =>
+    fx(async (input, bao) => {
+      const snapshots: Record<string, string>[] = [];
+      const onPersist = async () => {
+        const names = (await readdir(input.directory)).filter((name) => !name.endsWith(".tmp"));
+        const snapshot = Object.fromEntries(
+          await Promise.all(names.map(async (name) => [name, await rd(input.directory, name)])),
+        );
+        if (snapshot["kabiro-login.json"]) {
+          expect(snapshot["kabiro-admin-login.json"]).toBeDefined();
+          expect(snapshot["kabiro-token"]).toBe("scoped-application-token");
+          expect(snapshot["kabiro-policy-version"]).toBe(openBaoPolicyVersion);
+          if (fail && bao.rootActive) throw new Error("Secret persistence failed");
+        }
+        snapshots.push(snapshot);
+      };
+      const bootstrap = () =>
+        bootstrapOpenBao({
+          ...input,
+          onPersist,
+          fetch: (url, options) => {
+            if (url.pathname === "/v1/auth/token/revoke-self" && bao.rootActive) {
+              const saved = snapshots.at(-1);
+              expect(JSON.parse(saved?.["bootstrap.json"] ?? "null").root_token).toBe(
+                "bootstrap-root-token",
+              );
+              expect(saved?.["kabiro-login.json"]).toBeDefined();
+              expect(saved?.["kabiro-admin-login.json"]).toBeDefined();
+            }
+            return bao.fetch(url, options);
+          },
+        });
+      if (fail) {
+        await expect(bootstrap()).rejects.toThrow("Secret persistence failed");
+        expect(bao.rootActive).toBe(true);
+        expect(bao.calls).not.toContain("auth/token/revoke-self");
+        await bootstrapOpenBao({ ...input, onPersist: async () => {} });
+      } else {
+        await bootstrap();
+        expect(snapshots).toHaveLength(3);
+        expect(JSON.parse(snapshots.at(-1)?.["bootstrap.json"] ?? "null").root_token).toBe("");
+      }
+      expect(bao.rootActive).toBe(false);
+      expect((await readdir(input.directory)).some((name) => name.endsWith(".tmp"))).toBe(false);
+    }),
+);
 
 test("first bootstrap configures roles/policies, timeouts, root revocation, and restart renewal", () =>
   fx(async (input, bao) => {

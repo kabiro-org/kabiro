@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +25,80 @@ import (
 const binaryExts = ".png.jpg.jpeg.webp.gif.avif.ico.wasm.zip.gz.br.zst.tgz.bz2.xz.pdf.mp4.webm.mov.mp3.ogg.woff.woff2.ttf.otf.eot."
 
 var sourceIdentity = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+type sourceWatchHub struct {
+	subscribers map[chan Change]struct{}
+}
+
+// Watch shares one native watcher across all services using this Source.
+func (s *Source) subscribeWatch(ctx context.Context) (<-chan Change, error) {
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	if s.ctx.Err() != nil || ctx.Err() != nil {
+		return nil, errors.New("Source events are unavailable")
+	}
+	if s.watchHub == nil {
+		stream, err := s.Watch(s.ctx)
+		if err != nil {
+			return nil, err
+		}
+		hub := &sourceWatchHub{subscribers: map[chan Change]struct{}{}}
+		s.watchHub = hub
+		s.watchers.Go(func() {
+			for change := range stream {
+				s.watchMu.Lock()
+				for ch := range hub.subscribers {
+					select {
+					case ch <- change:
+					default:
+						select {
+						case <-ch:
+						default:
+						}
+						select {
+						case ch <- Change{Kind: "resync"}:
+						default:
+						}
+					}
+				}
+				s.watchMu.Unlock()
+			}
+			s.watchMu.Lock()
+			for ch := range hub.subscribers {
+				close(ch)
+			}
+			s.watchHub = nil
+			s.watchMu.Unlock()
+		})
+	}
+	hub := s.watchHub
+	if len(hub.subscribers) >= 16 {
+		return nil, ErrTooLarge
+	}
+	ch := make(chan Change, 64)
+	hub.subscribers[ch] = struct{}{}
+	var stop func() bool
+	cleanup := sync.OnceFunc(func() {
+		s.watchMu.Lock()
+		if s.watchHub == hub {
+			if _, exists := hub.subscribers[ch]; exists {
+				delete(hub.subscribers, ch)
+				close(ch)
+			}
+		}
+		s.watchMu.Unlock()
+	})
+	stop = context.AfterFunc(ctx, cleanup)
+	s.watchers.Go(func() {
+		select {
+		case <-ctx.Done():
+		case <-s.ctx.Done():
+		}
+		stop()
+		cleanup()
+	})
+	return ch, nil
+}
 
 type Service struct {
 	source      *Source
@@ -203,7 +278,7 @@ func (s *Service) events(reqCtx context.Context, w http.ResponseWriter) {
 	ctx, cancel := context.WithCancel(reqCtx)
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
-	stream, err := s.source.Watch(ctx)
+	stream, err := s.source.subscribeWatch(ctx)
 	if err != nil {
 		s.error(w, err)
 		return

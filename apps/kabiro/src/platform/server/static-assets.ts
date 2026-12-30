@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { parseKabiroOrigin } from "./http";
 
@@ -23,10 +23,16 @@ const HTML_HEADERS: ReadonlyArray<readonly [string, string]> = [
   ["x-content-type-options", "nosniff"],
   ["x-frame-options", "DENY"],
   ["referrer-policy", "strict-origin-when-cross-origin"],
-  ["content-security-policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"],
 ];
 const HASHED_ASSET_RE = /\/assets\/[^/]+-[\w-]{8,}\.[a-z0-9]+$/i;
 const PUBLIC_ASSET_RE = /^\/(?:art|font-licenses)\//;
+const documentSecurityHeaders = (path: string): Record<string, string> =>
+  /\.(?:svg|html)$/i.test(path)
+    ? {
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+        "x-frame-options": "DENY",
+      }
+    : {};
 
 const statFile = (path: string) => {
   const s = statSync(path, { throwIfNoEntry: false });
@@ -51,6 +57,28 @@ const matchesEtag = (request: Request, tag: string) =>
 export function createStaticAssets(directory: string, securityHeaders?: { kabiroOrigin: string }) {
   const root = resolve(directory);
   const indexPath = resolve(root, "index.html");
+  const scriptHashes = statFile(indexPath)
+    ? [...readFileSync(indexPath, "utf8").matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)]
+        .filter((match) => !/\bsrc\s*=/i.test(match[1] ?? ""))
+        .map(
+          (match) =>
+            `'sha256-${new Bun.CryptoHasher("sha256").update(match[2] ?? "").digest("base64")}'`,
+        )
+    : [];
+  const csp = [
+    "default-src 'self'",
+    `script-src 'self' ${scriptHashes.join(" ")} 'wasm-unsafe-eval'`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "connect-src 'self' ws: wss:",
+    "worker-src 'self' blob:",
+    "frame-src 'self' https: http:",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "object-src 'none'",
+  ].join("; ");
   let isHttps = false;
   if (securityHeaders) {
     try {
@@ -69,6 +97,7 @@ export function createStaticAssets(directory: string, securityHeaders?: { kabiro
     });
     if (encoding !== "identity") headers.set("content-encoding", encoding);
     for (const [k, v] of HTML_HEADERS) headers.set(k, v);
+    headers.set("content-security-policy", csp);
     if (isHttps) headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
     return new Response(request.method === "HEAD" ? null : Bun.file(served.path), { headers });
   };
@@ -106,6 +135,8 @@ export function createStaticAssets(directory: string, securityHeaders?: { kabiro
           : "no-store",
       vary: "Accept-Encoding",
       "x-content-type-options": "nosniff",
+      "referrer-policy": "strict-origin-when-cross-origin",
+      ...documentSecurityHeaders(fullPath),
     });
     if (encoding !== "identity") headers.set("content-encoding", encoding);
     if (hashed || pub) {

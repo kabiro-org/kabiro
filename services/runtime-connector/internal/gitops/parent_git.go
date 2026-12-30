@@ -17,6 +17,7 @@ var (
 	hardenedGitConfig = []string{
 		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 		"-c", "credential.helper=", "-c", "commit.gpgSign=false", "-c", "protocol.ext.allow=never",
+		"-c", "http.proxy=", "-c", "core.sshCommand=false", "-c", "diff.external=", "-c", "core.pager=cat",
 	}
 	gitEnvironmentAllowlist = []string{
 		"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR",
@@ -127,7 +128,7 @@ func fetchNoWriteArgs(repoURL, refspec string) []string {
 }
 
 func PrepareCommit(ctx context.Context, workspace string, msg protocol.Message) (string, error) {
-	if msg.OperationID == "" || msg.ExpectedSHA == "" || msg.CommitMessage == "" || msg.AuthorName == "" || msg.AuthorEmail == "" {
+	if !protocol.UUIDPattern.MatchString(msg.OperationID) || !protocol.ValidCommitSHA(msg.ExpectedSHA) || msg.CommitMessage == "" || msg.AuthorName == "" || msg.AuthorEmail == "" || strings.ContainsAny(msg.AuthorName+msg.AuthorEmail, "\r\n") {
 		return "", errors.New("commit operation is incomplete")
 	}
 	timeout := procutil.GitOperationTimeout
@@ -200,7 +201,7 @@ func PrepareCommit(ctx context.Context, workspace string, msg protocol.Message) 
 }
 
 func PushCommit(ctx context.Context, workspace string, msg protocol.Message) (string, error) {
-	if msg.Branch == "" || msg.ExpectedSHA == "" || msg.CommitSHA == "" {
+	if !ValidGitBranchName(msg.Branch) || !protocol.ValidCommitSHA(msg.ExpectedSHA) || !protocol.ValidCommitSHA(msg.CommitSHA) {
 		return "", errors.New("push operation is incomplete")
 	}
 	ctx, cancel := context.WithTimeout(ctx, procutil.GitRemoteTimeout)
@@ -238,7 +239,7 @@ func PushCommit(ctx context.Context, workspace string, msg protocol.Message) (st
 		}
 		return "", pushErr
 	}
-	if Command(ctx, RunOptions{Workspace: workspace}, "merge-base", "--is-ancestor", msg.ExpectedSHA, msg.CommitSHA).Run() != nil {
+	if Command(ctx, RunOptions{Workspace: workspace}, "merge-base", "--is-ancestor", "--", msg.ExpectedSHA, msg.CommitSHA).Run() != nil {
 		return observeRemote(nil)
 	}
 	out, pushErr := runRemote("push", "--porcelain", "--force-with-lease="+ref+":"+msg.ExpectedSHA, "--", dest, msg.CommitSHA+":"+ref)

@@ -34,7 +34,7 @@ var (
 	blockedProtectedPrefixes      = []string{"LD_", "DYLD_", "KABIRO_", "KUBERNETES_", "OPENCODE_"}
 	blockedProtectedNames         = []string{"PATH", "HOME", "SHELL", "USER", "IFS", "ENV", "BASH_ENV", "CDPATH", "ENV_SUPATH"}
 	blockedLanguageLoaderPrefixes = []string{"LD_", "DYLD_", "BUN_INSPECT", "BUN_CONFIG"}
-	blockedLanguageLoaderNames    = []string{"NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS"}
+	blockedLanguageLoaderNames    = []string{"NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP", "JAVA_TOOL_OPTIONS", "RUBYOPT", "PERL5OPT", "BASH_ENV", "ENV", "GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS", "GCONV_PATH", "LOCPATH", "SSL_CERT_FILE", "HTTP_PROXY", "HTTPS_PROXY"}
 )
 
 type EnvironmentVariable struct {
@@ -63,7 +63,7 @@ func ValidateEnvironmentName(name string) bool {
 }
 
 func AllowedClientEnv(name, value string) bool {
-	return len(name) <= 64 && len(value) <= 4096 && !strings.ContainsRune(value, 0) && ValidateEnvironmentName(name)
+	return len(name) <= 64 && len(value) <= 4096 && !strings.ContainsRune(value, 0) && ValidateEnvironmentName(name) && !matchesBlockedEnv(name, blockedLanguageLoaderNames, blockedLanguageLoaderPrefixes)
 }
 
 func FilterLanguageEnvironment(env []string) []string {
@@ -81,10 +81,7 @@ func WorkspaceEnvironment(workspace string, runtimeEnv, extraEnv map[string]stri
 	if term != "" {
 		env = append(env, "TERM="+term)
 	}
-	for k, v := range extraEnv {
-		env = append(env, k+"="+v)
-	}
-	return env
+	return AssignedEnvironment(env, extraEnv)
 }
 
 func StartWorkspacePTY(cmd *exec.Cmd, workspace string, runtimeEnv, extraEnv map[string]string, term string, size pty.Winsize) (*os.File, error) {

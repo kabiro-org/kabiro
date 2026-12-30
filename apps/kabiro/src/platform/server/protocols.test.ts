@@ -1,12 +1,110 @@
 import { describe, expect, test } from "bun:test";
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { withEnv, withTempDir } from "../../../../../test/fixtures/integration-helpers";
-import { runtimeSourceCapability } from "../../coding/runtime/git-http";
 import { authUser, project } from "#db/schema";
 import { defaultSystemRuntime } from "#domain/system-contract";
+import { withEnv, withTempDir } from "../../../../../test/fixtures/integration-helpers";
+import { runtimeSourceCapability } from "../../coding/runtime/git-http";
+import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { KabiroApplication } from "./application";
 import { createInternalProtocol, createKabiroProtocols, isRuntimeReady } from "./protocols";
+
+test.each(["https://kabiro.test", "http://localhost:3000", "http://127.0.0.1:3000"])(
+  "runtime redemption requires the isolated app origin (%s)",
+  async (kabiroOrigin) => {
+    const id = crypto.randomUUID();
+    let redemptions = 0;
+    const runtime = createKabiroProtocols({
+      kabiroOrigin,
+      runtimeAccess: {
+        redeem: async () => {
+          redemptions++;
+          return new Response(null, { status: 302 });
+        },
+      },
+    } as unknown as KabiroApplication).runtime;
+    const path = `/runtime/${id}/preview/app/?kabiro-grant=bootstrap`;
+    expect((await runtime(new Request(`${kabiroOrigin}${path}`))).status).toBe(404);
+    expect(redemptions).toBe(0);
+    expect(
+      (await runtime(new Request(`${appRuntimeOrigin(kabiroOrigin, id, "app")}${path}`))).status,
+    ).toBe(302);
+    expect(redemptions).toBe(1);
+  },
+);
+
+test.each([
+  [undefined, undefined, "?1", "navigate"],
+  ["same-origin", undefined, "?1", "navigate"],
+  ["none", undefined, "?1", "navigate"],
+  ["cross-site", undefined, "?1", "navigate"],
+  ["same-site", undefined, "?1", "navigate"],
+  ["cross-site", "document", "?1", "navigate"],
+  ["same-site", "document", "?1", "navigate"],
+  ["cross-site", "iframe", "?1", "navigate"],
+  ["cross-site", "document", "?0", "navigate"],
+  ["cross-site", "document", "absent", "navigate"],
+  ["cross-site", "document", "?1", "cors"],
+] as const)(
+  "runtime access validates fetch metadata (%s %s) and limits bootstrap lifetime",
+  async (site, dest, user, mode) => {
+    const id = crypto.randomUUID();
+    let issued = 0;
+    const query = {
+      from: () => query,
+      innerJoin: () => query,
+      leftJoin: () => query,
+      where: () => query,
+      limit: async () => [
+        {
+          projectID: "project",
+          kind: "ticket",
+          ownerID: null,
+          role: "developer",
+          disabledAt: null,
+        },
+      ],
+    };
+    const api = createKabiroProtocols({
+      kabiroOrigin: "https://kabiro.test",
+      kabiroAuth: { session: async () => ({ user: { id: "user" }, session: { id: "session" } }) },
+      database: { db: { select: () => query } },
+      demandRuntime: async () => true,
+      runtimeAccess: {
+        issue: async (grant: { expires: number }) => {
+          expect(grant.expires - Date.now()).toBeGreaterThan(59_000);
+          expect(grant.expires - Date.now()).toBeLessThanOrEqual(60_000);
+          issued++;
+          return "bootstrap";
+        },
+      },
+    } as unknown as KabiroApplication).api;
+    const response = await api(
+      new Request(
+        `https://kabiro.test/api/runtime-access?path=${encodeURIComponent(`/runtime/${id}/app/`)}`,
+        {
+          headers: {
+            ...(site ? { "sec-fetch-site": site } : {}),
+            ...(dest
+              ? {
+                  "sec-fetch-mode": mode,
+                  "sec-fetch-dest": dest,
+                  ...(user !== "absent" ? { "sec-fetch-user": user } : {}),
+                }
+              : {}),
+          },
+        },
+      ),
+    );
+    const permitted =
+      !site ||
+      site === "same-origin" ||
+      site === "none" ||
+      (dest === "document" && user === "?1" && mode === "navigate");
+    expect(response.status).toBe(permitted ? 302 : 403);
+    expect(issued).toBe(permitted ? 1 : 0);
+  },
+);
 
 test.each(["personal", "ticket", "verification"])(
   "%s companion source proxy is authorized and read-only",

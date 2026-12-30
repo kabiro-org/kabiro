@@ -35,6 +35,8 @@ function withNoStore(res: Response): Response {
   const apply = (h: Headers) => {
     h.set("cache-control", "no-store, no-transform");
     h.set("x-accel-buffering", "no");
+    h.set("x-content-type-options", "nosniff");
+    h.set("referrer-policy", "strict-origin-when-cross-origin");
   };
   try {
     apply(res.headers);

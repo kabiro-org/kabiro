@@ -178,7 +178,11 @@ function installPreviewBridge(kabiroOrigin: string) {
       reportLoc();
     } else if (event.isTrusted && d["type"] === "kabiro-preview-navigate") handleNav(d);
     else if (event.isTrusted && d["type"] === "kabiro-preview-autofill") handleAutofill(d);
-    else if (d["type"] === "kabiro-review-select" && typeof d["token"] === "string")
+    else if (
+      event.isTrusted &&
+      d["type"] === "kabiro-review-select" &&
+      typeof d["token"] === "string"
+    )
       handleSelect(d);
   });
 

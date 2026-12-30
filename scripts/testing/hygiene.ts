@@ -341,7 +341,11 @@ async function checkBoundaries(v: string[]) {
     if (!list.length) v.push(`${label} check scanned 0 files`);
 
   for (const e of await load([...units, ...fixtures])) apply(e.file, e.clean, UNIT_RULES, v);
-  for (const { file, source } of await load(starter)) checkFileAst(file, source, false, v);
+  for (const { file, source, clean } of await load(starter)) {
+    apply(file, clean, PROD_RULES, v);
+    const browser = file.endsWith(".tsx") || file.endsWith("/base.ts");
+    checkFileAst(file, source, browser, v);
+  }
   for (const { file, clean } of await load([
     ...goFiles,
     ...dockers,

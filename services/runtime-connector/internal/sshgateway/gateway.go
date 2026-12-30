@@ -22,6 +22,7 @@ import (
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
 
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
@@ -29,8 +30,10 @@ const (
 	GatewaySecretHeader  = "X-Kabiro-SSH-Gateway-Secret"
 	StreamTokenHeader    = "X-Kabiro-SSH-Stream-Token"
 	defaultMaxActive     = 128
-	defaultMaxHandshakes = 16
-	sshHandshakeTimeout  = 135 * time.Second
+	defaultMaxHandshakes = 32
+	maxHandshakesPerIP   = 4
+	maxChannelsPerConn   = 64
+	sshHandshakeTimeout  = 30 * time.Second
 	authRequestTimeout   = 60 * time.Second
 	streamDialTimeout    = 20 * time.Second
 	streamWriteTimeout   = 15 * time.Second
@@ -69,6 +72,7 @@ type Gateway struct {
 	wg           sync.WaitGroup
 	mu           sync.Mutex
 	conns        map[net.Conn]struct{}
+	handshakeIPs map[string]int
 	closed       bool
 }
 
@@ -99,6 +103,7 @@ func New(cfg Config) (*Gateway, error) {
 		maxActive:    cmp.Or(cfg.MaxActive, defaultMaxActive),
 		handshakeSem: make(chan struct{}, defaultMaxHandshakes),
 		conns:        map[net.Conn]struct{}{},
+		handshakeIPs: map[string]int{},
 	}, nil
 }
 
@@ -134,11 +139,13 @@ func (g *Gateway) Serve(ctx context.Context) error {
 			return err
 		}
 		g.mu.Lock()
-		admitted := !g.closed && len(g.conns) < g.maxActive
+		ip, _, splitErr := net.SplitHostPort(conn.RemoteAddr().String())
+		admitted := splitErr == nil && !g.closed && len(g.conns) < g.maxActive && g.handshakeIPs[ip] < maxHandshakesPerIP
 		if admitted {
 			select {
 			case g.handshakeSem <- struct{}{}:
 				g.conns[conn] = struct{}{}
+				g.handshakeIPs[ip]++
 			default:
 				admitted = false
 			}
@@ -157,7 +164,15 @@ func (g *Gateway) Serve(ctx context.Context) error {
 		}
 		go func() {
 			defer g.wg.Done()
-			release := sync.OnceFunc(func() { <-g.handshakeSem })
+			release := sync.OnceFunc(func() {
+				<-g.handshakeSem
+				g.mu.Lock()
+				g.handshakeIPs[ip]--
+				if g.handshakeIPs[ip] == 0 {
+					delete(g.handshakeIPs, ip)
+				}
+				g.mu.Unlock()
+			})
 			defer release()
 			defer func() { g.mu.Lock(); delete(g.conns, conn); g.mu.Unlock(); _ = conn.Close() }()
 			g.handleConn(ctx, conn, release)
@@ -224,11 +239,13 @@ func (g *Gateway) dialChannel(ctx context.Context, token, subPath string, query 
 
 func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake func()) {
 	_ = raw.SetDeadline(time.Now().Add(sshHandshakeTimeout))
+	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, sshHandshakeTimeout)
+	defer cancelHandshake()
 	var activeToken string
 	serverConfig := &ssh.ServerConfig{
 		ServerVersion: "SSH-2.0-KabiroGateway",
 		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			auth, err := g.authorizePublicKey(ctx, meta.User(), key)
+			auth, err := g.authorizePublicKey(handshakeCtx, meta.User(), key)
 			if err != nil {
 				return nil, err
 			}
@@ -253,13 +270,21 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 	defer func() { connWG.Wait(); g.revokeStreamToken(token) }()
 
 	go ssh.DiscardRequests(globalReqs)
+	channels := make(chan struct{}, maxChannelsPerConn)
 	for nc := range newChannels {
+		select {
+		case channels <- struct{}{}:
+		default:
+			_ = nc.Reject(ssh.ResourceShortage, "too many active channels")
+			continue
+		}
 		switch nc.ChannelType() {
 		case "session":
-			connWG.Go(func() { g.serveSession(ctx, token, nc) })
+			connWG.Go(func() { defer func() { <-channels }(); g.serveSession(ctx, token, nc) })
 		case "direct-tcpip":
-			connWG.Go(func() { g.serveDirectTCPIP(ctx, token, nc) })
+			connWG.Go(func() { defer func() { <-channels }(); g.serveDirectTCPIP(ctx, token, nc) })
 		default:
+			<-channels
 			_ = nc.Reject(ssh.UnknownChannelType, "unsupported channel type")
 		}
 	}
@@ -286,6 +311,9 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 			return false
 		}
 		open.Command, open.Subsystem = command, subsystem
+		if subsystem == "sftp" {
+			open.Env = map[string]string{}
+		}
 		conn, dErr := g.dialChannel(ctx, token, "/exec", nil)
 		if dErr != nil {
 			return false
@@ -353,7 +381,7 @@ func (g *Gateway) serveSession(ctx context.Context, token string, nc ssh.NewChan
 			}
 		case "env":
 			var e struct{ Name, Value string }
-			if ssh.Unmarshal(req.Payload, &e) == nil && len(open.Env) < 32 {
+			if ssh.Unmarshal(req.Payload, &e) == nil && ws == nil && len(open.Env) < 32 && procutil.AllowedClientEnv(e.Name, e.Value) {
 				open.Env[e.Name] = e.Value
 				_ = req.Reply(true, nil)
 			} else {

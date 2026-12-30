@@ -1,6 +1,7 @@
 package workspacefiles
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -57,6 +58,8 @@ type Source struct {
 	watchers    sync.WaitGroup
 	companionMu sync.Mutex
 	companions  map[string]companionRoot
+	watchMu     sync.Mutex
+	watchHub    *sourceWatchHub
 }
 
 type companionRoot struct {
@@ -88,7 +91,10 @@ func Open(checkout string) (*Source, error) {
 }
 
 func (s *Source) Close() error {
+	s.watchMu.Lock()
 	s.cancel()
+	s.watchMu.Unlock()
+	s.watchers.Wait()
 	s.companionMu.Lock()
 	for alias, c := range s.companions {
 		_ = c.root.Close()
@@ -97,7 +103,6 @@ func (s *Source) Close() error {
 	s.companionMu.Unlock()
 	err := s.root.Close()
 	err = errors.Join(err, s.parent.Close())
-	s.watchers.Wait()
 	return err
 }
 
@@ -300,6 +305,9 @@ func (s *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 	if rel == "" {
 		rel = "."
 	}
+	if err := rejectIntermediateSymlinks(s.root, rel); err != nil {
+		return nil, unix.Stat_t{}, err
+	}
 	file, err := s.root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, unix.Stat_t{}, mapRootErr(err)
@@ -313,6 +321,25 @@ func (s *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 		return nil, st, ErrPath
 	}
 	return file, st, nil
+}
+
+// os.Root confines traversal to the checkout, but internal symlinks must also
+// be rejected: an alias to .git would otherwise bypass lexical protection.
+func rejectIntermediateSymlinks(root *os.Root, rel string) error {
+	parts := strings.Split(rel, "/")
+	for i := 1; i < len(parts); i++ {
+		info, err := root.Lstat(strings.Join(parts[:i], "/"))
+		if err != nil {
+			return mapRootErr(err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return ErrPath
+		}
+		if !info.IsDir() {
+			return unix.ENOTDIR
+		}
+	}
+	return nil
 }
 
 func (s *Source) statPath(name string) (unix.Stat_t, error) {
@@ -388,6 +415,9 @@ func (s *Source) WriteStream(name string, body io.Reader, observed string) (File
 	if name == "" || !validPath(name) {
 		return File{}, ErrPath
 	}
+	if err := rejectIntermediateSymlinks(s.root, name); err != nil {
+		return File{}, err
+	}
 	parent := path.Dir(name)
 	if parent == "." {
 		parent = ""
@@ -411,6 +441,9 @@ func (s *Source) WriteStream(name string, body io.Reader, observed string) (File
 	}
 	s.writes.Lock()
 	defer s.writes.Unlock()
+	if err := rejectIntermediateSymlinks(s.root, name); err != nil {
+		return File{}, err
+	}
 	mode := os.FileMode(0644)
 	if observed != "" {
 		st, err := s.statPath(name)
@@ -455,6 +488,9 @@ func (s *Source) Mkdir(name string) error {
 	if name == "" || !validPath(name) {
 		return ErrPath
 	}
+	if err := rejectIntermediateSymlinks(s.root, name); err != nil {
+		return err
+	}
 	err := s.root.Mkdir(name, 0755)
 	if errors.Is(err, os.ErrExist) {
 		st, sErr := s.statPath(name)
@@ -478,6 +514,11 @@ func (s *Source) Rename(name, dst string, overwrite bool) error {
 	if name == "" || dst == "" || !validPath(name) || !validPath(dst) {
 		return ErrPath
 	}
+	for _, rel := range []string{name, dst} {
+		if err := rejectIntermediateSymlinks(s.root, rel); err != nil {
+			return err
+		}
+	}
 	if _, err := s.statPath(name); err != nil || name == dst {
 		return err
 	}
@@ -499,6 +540,9 @@ func (s *Source) Delete(name string, recursive bool) error {
 	defer s.writes.Unlock()
 	if name == "" || !validPath(name) {
 		return ErrPath
+	}
+	if err := rejectIntermediateSymlinks(s.root, name); err != nil {
+		return err
 	}
 	if recursive {
 		if _, err := s.statPath(name); err != nil {
@@ -597,6 +641,7 @@ func (s *Source) SearchAt(ctx context.Context, name string, in Search) (SearchRe
 		limit = 500
 	}
 	count := 0
+	remaining := int64(64 << 20)
 	matchesGlob := func(pat, file string) bool {
 		if !strings.Contains(pat, "/") {
 			ok, _ := path.Match(pat, path.Base(file))
@@ -638,12 +683,17 @@ func (s *Source) SearchAt(ctx context.Context, name string, in Search) (SearchRe
 			}
 			return res, err
 		}
-		data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+		data, err := io.ReadAll(io.LimitReader(f, min(MaxFileBytes+1, remaining)))
 		_ = f.Close()
+		remaining -= int64(len(data))
 		if err != nil {
 			return res, err
 		}
-		if !utf8.Valid(data) || strings.ContainsRune(string(data), 0) {
+		if remaining == 0 {
+			res.Truncated = true
+			return res, nil
+		}
+		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 			continue
 		}
 		item := SearchFile{Path: file}

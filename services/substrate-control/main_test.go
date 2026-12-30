@@ -11,12 +11,14 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -253,7 +255,12 @@ func TestServeUnixMultiplexingRotationAndCancel(t *testing.T) {
 	base.Method = "GetActor"
 	base.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
 
-	sock := filepath.Join(os.TempDir(), "ksc-test-"+time.Now().Format("150405.000000")+".sock")
+	dir, err := os.MkdirTemp(os.TempDir(), "ksc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(dir) })
+	sock := filepath.Join(dir, "control.sock")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	ready := make(chan struct{}, 1)
@@ -262,6 +269,12 @@ func TestServeUnixMultiplexingRotationAndCancel(t *testing.T) {
 		done <- serveUnix(ctx, sock, readyWriter(func() { ready <- struct{}{} }))
 	}()
 	<-ready
+	for path, want := range map[string]os.FileMode{dir: 0700, sock: 0600} {
+		fi, err := os.Stat(path)
+		if err != nil || fi.Mode().Perm() != want {
+			t.Fatalf("unexpected permissions for %s: %v / %v", path, fi, err)
+		}
+	}
 
 	client := unixHTTPClient(sock)
 	post := func(reqCtx context.Context, body []byte) (serveResponse, error) {
@@ -364,5 +377,118 @@ func TestConnCacheReusesAndRotatesOnCAHashChange(t *testing.T) {
 	}
 	if c1.GetState() != connectivity.Shutdown {
 		t.Fatalf("expected replaced connection to be shut down, got %v", c1.GetState())
+	}
+}
+
+func TestProjectedCredentialFileLimits(t *testing.T) {
+	_, ca := testCertificate(t, substrateServerName)
+	for _, kind := range []struct {
+		name  string
+		limit int
+		valid []byte
+	}{
+		{"token", maxTokenBytes, []byte("token")},
+		{"CA", maxCABytes, ca},
+	} {
+		for _, shape := range []string{"valid", "at limit", "oversized", "device", "FIFO", "socket", "directory", "symlink"} {
+			t.Run(kind.name+"/"+shape, func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, "credential")
+				data := kind.valid
+				switch shape {
+				case "device":
+					path = "/dev/zero"
+				case "directory":
+					path = dir
+				case "FIFO":
+					if err := syscall.Mkfifo(path, 0600); err != nil {
+						t.Fatal(err)
+					}
+				case "socket":
+					// Keep the path short enough for Darwin's Unix-socket limit.
+					short, err := os.MkdirTemp(os.TempDir(), "ksc-")
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = os.Remove(short) })
+					path = filepath.Join(short, "socket")
+					ln, err := net.Listen("unix", path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = ln.Close() })
+				default:
+					if shape == "at limit" || shape == "oversized" {
+						n := kind.limit
+						if shape == "oversized" {
+							n++
+						}
+						data = append(bytes.Clone(data), bytes.Repeat([]byte(" "), n-len(data))...)
+					}
+					if err := os.WriteFile(path, data, 0600); err != nil {
+						t.Fatal(err)
+					}
+					if shape == "symlink" {
+						link := filepath.Join(dir, "projected-link")
+						if err := os.Symlink(path, link); err != nil {
+							t.Fatal(err)
+						}
+						path = link
+					}
+				}
+				var err error
+				if kind.name == "token" {
+					_, err = readToken(path)
+				} else {
+					cache := &connCache{}
+					defer cache.close()
+					_, err = cache.acquire("localhost:443", path)
+				}
+				valid := shape == "valid" || shape == "at limit" || shape == "symlink"
+				if (err == nil) != valid {
+					t.Fatalf("valid=%v, got %v", valid, err)
+				}
+			})
+		}
+	}
+}
+
+func TestConnCacheEvictsOldest(t *testing.T) {
+	base, _ := startTestControlServer(t, nil)
+	cache := &connCache{}
+	defer cache.close()
+	var conns []*grpc.ClientConn
+	for i := range maxConns + 3 {
+		endpoint := fmt.Sprintf("localhost:%d", 20000+i)
+		conn, err := cache.acquire(endpoint, base.CAFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, conn)
+		if len(cache.conns) != min(i+1, maxConns) {
+			t.Fatal("cache exceeded cap", len(cache.conns))
+		}
+		if i >= maxConns && conns[i-maxConns].GetState() != connectivity.Shutdown {
+			t.Fatal("oldest connection not closed")
+		}
+		if _, ok := cache.conns[endpoint]; !ok {
+			t.Fatal("new connection not cached")
+		}
+	}
+	cache.close()
+	for _, conn := range conns {
+		if conn.GetState() != connectivity.Shutdown {
+			t.Fatal("connection leaked on cache close")
+		}
+	}
+}
+
+func TestServeUnixRejectsPublicDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := serveUnix(context.Background(), filepath.Join(dir, "control.sock"), nil); err == nil {
+		t.Fatal("public socket directory accepted")
 	}
 }

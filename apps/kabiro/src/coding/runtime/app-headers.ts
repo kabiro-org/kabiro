@@ -217,7 +217,7 @@ export function filterRuntimeHeaders(raw: Headers, mode: "runtime" | "browser-ap
   return { headers, ...(appAuthorization ? { appAuthorization } : {}) };
 }
 
-function isSameAttemptAppOrigin(originHeader: string, targetURL: URL, attemptID: string) {
+export function isSameAttemptAppOrigin(originHeader: string, targetURL: URL, attemptID: string) {
   if (originHeader === targetURL.origin) return targetURL.origin;
   try {
     const c = new URL(originHeader);

@@ -23,6 +23,32 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
+func TestClientAndLanguageEnvironmentSecurity(t *testing.T) {
+	for _, name := range []string{"NODE_OPTIONS", "BUN_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP", "JAVA_TOOL_OPTIONS", "RUBYOPT", "PERL5OPT", "BASH_ENV", "ENV", "GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS", "GCONV_PATH", "LOCPATH", "SSL_CERT_FILE", "HTTP_PROXY", "HTTPS_PROXY"} {
+		t.Run(name, func(t *testing.T) {
+			if AllowedClientEnv(name, "payload") || len(FilterLanguageEnvironment([]string{name + "=payload"})) != 0 {
+				t.Fatalf("accepted dangerous variable %s", name)
+			}
+		})
+	}
+	if !AllowedClientEnv("LANG", "en_US.UTF-8") {
+		t.Fatal("safe client variable rejected")
+	}
+	t.Setenv("LANG", "original")
+	count := 0
+	for _, entry := range WorkspaceEnvironment("", nil, map[string]string{"LANG": "override"}, "") {
+		if strings.HasPrefix(entry, "LANG=") {
+			count++
+			if entry != "LANG=override" {
+				t.Fatal(entry)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("duplicate LANG entries: %d", count)
+	}
+}
+
 func TestOwnedCommandEnvRetryAtomicWriteAndTrust(t *testing.T) {
 	// OwnedCommand bounds inherited pipes on exit & cancels descendants.
 	dir := t.TempDir()

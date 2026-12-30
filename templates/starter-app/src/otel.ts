@@ -39,8 +39,8 @@ export function exportOtelSpan(input: {
     traceId: hex(16),
     spanId: hex(8),
     name: input.name,
-    startTimeUnixNano: String(Math.round(input.startMs * 1_000_000)),
-    endTimeUnixNano: String(Math.round(input.endMs * 1_000_000)),
+    startTimeUnixNano: String(BigInt(Math.round(input.startMs)) * 1_000_000n),
+    endTimeUnixNano: String(BigInt(Math.round(input.endMs)) * 1_000_000n),
     status: input.errorMessage ? { code: 2, message: input.errorMessage } : { code: 1 },
     attributes: toAttrs(input.attributes ?? {}),
   };
@@ -57,5 +57,8 @@ export function exportOtelSpan(input: {
     headers: { "content-type": "application/json" },
     body,
     signal: AbortSignal.timeout(3_000),
-  }).catch(() => undefined);
+    redirect: "error",
+  })
+    .then((r) => r.body?.cancel())
+    .catch(() => undefined);
 }

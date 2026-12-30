@@ -53,7 +53,39 @@ func commitRepository(t *testing.T) (string, protocol.Message) {
 		commitGit(t, ws, args...)
 	}
 	head := commitChange(t, ws, "app.txt", "base\n", "Base")
-	return ws, protocol.Message{OperationID: "owned-op", ExpectedSHA: head, CommitMessage: "Impl", AuthorName: "Kabiro", AuthorEmail: "kabiro@localhost", Branch: "kabiro/change"}
+	return ws, protocol.Message{OperationID: "11111111-1111-4111-8111-111111111111", ExpectedSHA: head, CommitMessage: "Impl", AuthorName: "Kabiro", AuthorEmail: "kabiro@localhost", Branch: "kabiro/change"}
+}
+
+func TestParentGitRejectsInvalidIntent(t *testing.T) {
+	base := protocol.Message{OperationID: "11111111-1111-4111-8111-111111111111", ExpectedSHA: strings.Repeat("a", 40), CommitSHA: strings.Repeat("b", 40), Branch: "main", CommitMessage: "message", AuthorName: "Author", AuthorEmail: "author@example.com"}
+	for _, tc := range []struct {
+		name    string
+		prepare bool
+		change  func(*protocol.Message)
+	}{
+		{"branch-option", false, func(m *protocol.Message) { m.Branch = "--all" }},
+		{"branch-refspec", false, func(m *protocol.Message) { m.Branch = "main:other" }},
+		{"push-expected", false, func(m *protocol.Message) { m.ExpectedSHA = "--all" }},
+		{"push-commit", false, func(m *protocol.Message) { m.CommitSHA = "HEAD" }},
+		{"prepare-expected", true, func(m *protocol.Message) { m.ExpectedSHA = "HEAD" }},
+		{"operation", true, func(m *protocol.Message) { m.OperationID = "not-a-uuid" }},
+		{"author-name", true, func(m *protocol.Message) { m.AuthorName = "Author\nInjected" }},
+		{"author-email", true, func(m *protocol.Message) { m.AuthorEmail = "author@example.com\rInjected" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := base
+			tc.change(&msg)
+			var err error
+			if tc.prepare {
+				_, err = PrepareCommit(t.Context(), t.TempDir(), msg)
+			} else {
+				_, err = PushCommit(t.Context(), t.TempDir(), msg)
+			}
+			if err == nil || !strings.Contains(err.Error(), "incomplete") {
+				t.Fatalf("intent reached Git: %v", err)
+			}
+		})
+	}
 }
 
 func integrationFixture(t *testing.T, conflict bool) (string, protocol.Message) {
@@ -189,8 +221,7 @@ func TestPersonalAndParentGitSecurityLifecycleAndIntegration(t *testing.T) {
 	testutil.Check(t, mustPersonalStatus(t, ws2, personalGitRequest{Action: "fetch", Branch: "main", ExpectedHead: b2.ExpectedSHA, Repository: repoURL}).Head == b2.ExpectedSHA &&
 		mustPersonalStatus(t, ws2, personalGitRequest{Action: "pull", Branch: "main", ExpectedHead: b2.ExpectedSHA, Repository: repoURL}).Head == remoteHead, "fetch/pull")
 
-	// Env scrubbing, branch validation, commit/push recovery, integration & cancellation.
-	t.Setenv("KABIRO_CONNECTOR_TOKEN", "secret")
+	t.Setenv("KABIRO_NATIVE_PROJECT", "secret")
 	t.Setenv("GIT_DIR", "/evil")
 	joined := strings.Join(hardenedGitEnv(), "\n")
 	testutil.Check(t, !strings.Contains(joined, "secret") && !strings.Contains(joined, "GIT_DIR=") && ValidGitBranchName("feat/ok_1.0") && !ValidGitBranchName("a..b"), "env/branch")

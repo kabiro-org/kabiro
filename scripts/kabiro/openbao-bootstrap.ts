@@ -51,7 +51,7 @@ const retained = (f: string) =>
     e.code === "ENOENT" ? null : Promise.reject(e),
   );
 const atomicWrite = async (f: string, content: string) => {
-  const tmp = `${f}.${crypto.randomUUID()}`;
+  const tmp = `${f}.${crypto.randomUUID()}.tmp`;
   await writeFile(tmp, content, { mode: 0o600, flag: "wx" });
   await rename(tmp, f);
 };
@@ -223,7 +223,7 @@ export async function bootstrapOpenBao(input: OpenBaoInput) {
       ensureLogin("kabiro-environments", loginFile, rt),
       ensureLogin("kabiro-admin", adminFile, rt),
     ]);
-    await writeFile(policyFile, openBaoPolicyVersion, { mode: 0o600 });
+    await atomicWrite(policyFile, openBaoPolicyVersion);
   } else {
     const [polVer, adminRaw] = await Promise.all([retained(policyFile), retained(adminFile)]);
     if (polVer !== openBaoPolicyVersion || adminRaw === null) {
@@ -233,7 +233,7 @@ export async function bootstrapOpenBao(input: OpenBaoInput) {
       );
       try {
         await writeAppPolicy(tok);
-        await writeFile(policyFile, openBaoPolicyVersion, { mode: 0o600 });
+        await atomicWrite(policyFile, openBaoPolicyVersion);
       } finally {
         await api("auth/token/revoke-self", {}, tok).catch(() => undefined);
       }
@@ -253,8 +253,9 @@ export async function bootstrapOpenBao(input: OpenBaoInput) {
       await loginRole(loginFile, "OpenBao AppRole login is unavailable"),
     );
   if (boot.root_token) {
+    await input.onPersist?.();
     await api("auth/token/revoke-self", {}, boot.root_token);
-    await atomicWrite(bootFile, JSON.stringify({ keys_base64: boot.keys_base64, root_token: "" }));
+    await persist(bootFile, JSON.stringify({ keys_base64: boot.keys_base64, root_token: "" }));
   }
   return { tokenFile };
 }

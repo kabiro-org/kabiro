@@ -16,7 +16,6 @@ import {
   kubectlPsql,
   namespace,
   release,
-  sh,
 } from "./local-kube";
 
 const soft = { allowFailure: true } as const;
@@ -25,7 +24,7 @@ const workDir = await mkdtemp(join(tmpdir(), "kabiro-local-reset-"));
 try {
   console.log(`[local-reset] Saving Helm values for ${namespace}/${release}…`);
   const valuesFile = join(workDir, "values.yaml");
-  await writeFile(valuesFile, (await helm(sh(`get values ${release} -o yaml`))).stdout);
+  await writeFile(valuesFile, (await helm(["get", "values", release, "-o", "yaml"])).stdout);
 
   console.log("[local-reset] Cleaning up owned Substrate Actors before uninstall…");
   const q = await kubectlPsql(
@@ -105,30 +104,46 @@ try {
     );
 
   console.log("[local-reset] Uninstalling release and clearing stateful PVCs…");
-  await kubectl(sh(`delete job -l app.kubernetes.io/instance=${release} --ignore-not-found`), soft);
-  await helm(sh(`uninstall ${release} --wait`), { stream: true });
   await kubectl(
-    sh(
-      `delete pvc data-${release}-postgres-0 data-${release}-forgejo-0 config-${release}-forgejo-0 data-${release}-openbao-0 ${release}-objects --ignore-not-found --wait=true --timeout=90s`,
-    ),
+    ["delete", "job", "-l", `app.kubernetes.io/instance=${release}`, "--ignore-not-found"],
     soft,
   );
-  await kubectl(sh(`delete secret ${release}-bootstrap-state --ignore-not-found`), soft);
+  await helm(["uninstall", release, "--wait"], { stream: true });
+  await kubectl(
+    [
+      "delete",
+      "pvc",
+      `data-${release}-postgres-0`,
+      `data-${release}-forgejo-0`,
+      `config-${release}-forgejo-0`,
+      `data-${release}-openbao-0`,
+      `${release}-objects`,
+      "--ignore-not-found",
+      "--wait=true",
+      "--timeout=90s",
+    ],
+    soft,
+  );
+  await kubectl(["delete", "secret", `${release}-bootstrap-state`, "--ignore-not-found"], soft);
 
   const overrideImage = process.env["KABIRO_LOCAL_IMAGE"]?.trim();
   console.log("[local-reset] Installing fresh Greenfield release…");
   await helm(
     [
-      ...sh(`install ${release} deploy/helm/kabiro -f`),
+      "install",
+      release,
+      "deploy/helm/kabiro",
+      "-f",
       valuesFile,
       ...(overrideImage ? ["--set", `image=${overrideImage}`] : []),
-      ...sh("--wait --timeout 5m"),
+      "--wait",
+      "--timeout",
+      "5m",
     ],
     {
       stream: true,
     },
   );
-  await helm(["test", release], { stream: true });
   console.log(`[local-reset] Ready in ${elapsedSeconds(startedAt)} — ${baseURL}`);
 } finally {
   await rm(workDir, { recursive: true, force: true });

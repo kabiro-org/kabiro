@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -30,6 +31,72 @@ func testSource(t *testing.T) (*Source, string) {
 	testutil.Must(t, err)
 	t.Cleanup(func() { s.Close() })
 	return s, checkout
+}
+
+func TestSourceRejectsGitSymlinkAncestors(t *testing.T) {
+	s, dir := testSource(t)
+	testutil.Must(t, os.Mkdir(filepath.Join(dir, ".git"), 0755))
+	testutil.Must(t, os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("protected"), 0644))
+	testutil.Must(t, os.WriteFile(filepath.Join(dir, "ordinary"), []byte("ordinary"), 0644))
+	testutil.Must(t, os.Symlink(".git", filepath.Join(dir, "gitlink")))
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"read", func() error {
+			f, _, _, err := s.OpenRead("gitlink/config")
+			if f != nil {
+				_ = f.Close()
+			}
+			return err
+		}},
+		{"stat", func() error { _, err := s.Stat("gitlink/config"); return err }},
+		{"list", func() error { _, err := s.List("gitlink/subdir"); return err }},
+		{"write", func() error { _, err := s.WriteStream("gitlink/new", strings.NewReader("bad"), ""); return err }},
+		{"mkdir", func() error { return s.Mkdir("gitlink/newdir") }},
+		{"rename-source", func() error { return s.Rename("gitlink/config", "ordinary", true) }},
+		{"rename-destination", func() error { return s.Rename("ordinary", "gitlink/config", true) }},
+		{"delete", func() error { return s.Delete("gitlink/config", false) }},
+		{"delete-recursive", func() error { return s.Delete("gitlink/config", true) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testutil.Check(t, errors.Is(tc.run(), ErrPath), tc.name) })
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".git", "config"))
+	testutil.Check(t, err == nil && string(data) == "protected", string(data), err)
+}
+
+func TestSourceWatchHubSubscriberLimit(t *testing.T) {
+	s, _ := testSource(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	for range 16 {
+		_, err := s.subscribeWatch(ctx)
+		testutil.Must(t, err)
+	}
+	_, err := s.subscribeWatch(ctx)
+	testutil.Check(t, errors.Is(err, ErrTooLarge), err)
+	s.watchMu.Lock()
+	testutil.Check(t, len(s.watchHub.subscribers) == 16, len(s.watchHub.subscribers))
+	s.watchMu.Unlock()
+}
+
+func TestCompanionSearchCumulativeByteBudget(t *testing.T) {
+	parent := t.TempDir()
+	checkout := filepath.Join(parent, "project")
+	testutil.Must(t, os.Mkdir(checkout, 0755))
+	companion := filepath.Join(parent, "repos", "dependency")
+	testutil.Must(t, os.MkdirAll(companion, 0755))
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		f, err := os.Create(filepath.Join(companion, name))
+		testutil.Must(t, err)
+		testutil.Must(t, f.Truncate(24<<20))
+		testutil.Must(t, f.Close())
+	}
+	s, err := Open(checkout)
+	testutil.Must(t, err)
+	defer s.Close()
+	result, err := s.SearchAt(t.Context(), "@repos/dependency", Search{Query: "absent"})
+	testutil.Check(t, err == nil && result.Truncated && len(result.Results) == 0, result, err)
 }
 
 func TestCompanionSourceConfinementAndReadOnly(t *testing.T) {

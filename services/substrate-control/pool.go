@@ -5,26 +5,63 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
 
+const (
+	maxTokenBytes = 64 * 1024
+	maxCABytes    = 256 * 1024
+	maxConns      = 8
+)
+
 type cachedConn struct {
-	conn *grpc.ClientConn
-	ca   []byte
+	conn  *grpc.ClientConn
+	ca    []byte
+	order uint64
 }
 
 type connCache struct {
 	mu    sync.Mutex
 	conns map[string]cachedConn
+	next  uint64
+}
+
+func readRegularFile(path string, limit int64) ([]byte, error) {
+	// Nonblocking open lets us reject FIFOs without waiting for a writer.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, invalidArg("projected credentials must be regular files")
+	}
+	if fi.Size() > limit {
+		return nil, invalidArg("projected credential file exceeds size limit")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, invalidArg("projected credential file exceeds size limit")
+	}
+	return raw, nil
 }
 
 func readToken(tokenFile string) (string, error) {
-	raw, err := os.ReadFile(tokenFile)
+	raw, err := readRegularFile(tokenFile, maxTokenBytes)
 	if err != nil {
 		return "", fmt.Errorf("read projected token: %w", err)
 	}
@@ -46,7 +83,7 @@ func dialSubstrateClient(endpoint string, ca []byte) (*grpc.ClientConn, error) {
 }
 
 func (c *connCache) acquire(endpoint, caFile string) (*grpc.ClientConn, error) {
-	ca, err := os.ReadFile(caFile)
+	ca, err := readRegularFile(caFile, maxCABytes)
 	if err != nil {
 		return nil, fmt.Errorf("read serving CA: %w", err)
 	}
@@ -73,10 +110,23 @@ func (c *connCache) acquire(endpoint, caFile string) (*grpc.ClientConn, error) {
 			toClose, conn = conn, prev.conn
 		} else {
 			toClose = prev.conn
-			c.conns[endpoint] = cachedConn{conn: conn, ca: ca}
+			c.next++
+			c.conns[endpoint] = cachedConn{conn: conn, ca: ca, order: c.next}
 		}
 	} else {
-		c.conns[endpoint] = cachedConn{conn: conn, ca: ca}
+		if len(c.conns) >= maxConns {
+			var oldest string
+			order := ^uint64(0)
+			for key, entry := range c.conns {
+				if entry.order < order {
+					oldest, order = key, entry.order
+				}
+			}
+			toClose = c.conns[oldest].conn
+			delete(c.conns, oldest)
+		}
+		c.next++
+		c.conns[endpoint] = cachedConn{conn: conn, ca: ca, order: c.next}
 	}
 	c.mu.Unlock()
 	if toClose != nil {

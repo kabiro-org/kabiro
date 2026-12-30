@@ -2,13 +2,69 @@ import { describe, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { withTempDir } from "../../../../../test/fixtures/integration-helpers";
+import { createBoundedSet, runBounded } from "../../shared/run-bounded";
+import { appRuntimeOrigin } from "../../shared/runtime-origins";
+import { createTaskSupervisor } from "../../shared/supervisor";
+import type { KabiroApplication } from "./application";
 import { readServerConfig } from "./config";
-import { createStaticAssets } from "./static-assets";
 import { createReadInvalidationHub } from "./invalidation-hub";
 import { startKabiroLifecycle } from "./lifecycle";
-import type { KabiroApplication } from "./application";
-import { createTaskSupervisor } from "../../shared/supervisor";
-import { createBoundedSet, runBounded } from "../../shared/run-bounded";
+import { createStaticAssets } from "./static-assets";
+import { startKabiroTransport, stopKabiroServers } from "./transport";
+
+test.each(["missing", "null", "foreign", "other-attempt", "main", "same", "sibling", "unscoped"])(
+  "runtime WebSocket upgrade validates origin before authorization (%s)",
+  async (kind) => {
+    const id = crypto.randomUUID();
+    const kabiroOrigin = "http://localhost";
+    const target = appRuntimeOrigin(kabiroOrigin, id, "app");
+    let authorized = 0;
+    const servers = startKabiroTransport({
+      kabiroOrigin,
+      kabiroHost: "127.0.0.1",
+      kabiroPort: "0",
+      services: {},
+      developerIDERuntime: { matchesSocket: () => false },
+      runtimeAccess: {
+        authorize: async () => {
+          authorized++;
+          return undefined;
+        },
+      },
+      runtimeHub: {},
+    } as unknown as KabiroApplication);
+    const origin = {
+      missing: undefined,
+      null: "null",
+      foreign: "http://foreign.test",
+      "other-attempt": appRuntimeOrigin(kabiroOrigin, crypto.randomUUID(), "app"),
+      main: kabiroOrigin,
+      same: target,
+      sibling: appRuntimeOrigin(kabiroOrigin, id, "app-api"),
+      unscoped: kabiroOrigin,
+    }[kind];
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${servers[0]?.port}/runtime/${id}/app/socket`,
+        {
+          headers: {
+            host: new URL(kind === "unscoped" ? kabiroOrigin : target).host,
+            upgrade: "websocket",
+            connection: "Upgrade",
+            "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+            "sec-websocket-version": "13",
+            ...(origin ? { origin } : {}),
+          },
+        },
+      );
+      const permitted = kind === "same" || kind === "sibling";
+      expect(response.status).toBe(permitted ? 401 : 403);
+      expect(authorized).toBe(permitted ? 1 : 0);
+    } finally {
+      await stopKabiroServers(servers);
+    }
+  },
+);
 
 test.each(["resolve", "reject"] as const)(
   "supervisor aborts and drains tasks (%s)",
@@ -249,11 +305,41 @@ describe("server config and static security headers", () => {
 
   test("HTML responses set clickjacking and HSTS security headers", () =>
     withTempDir("kabiro-hints-", async (root) => {
-      await writeFile(resolve(root, "index.html"), "<!doctype html><html><body></body></html>");
+      const script = "\nwindow.ready = true;\n";
+      await writeFile(
+        resolve(root, "index.html"),
+        `<!doctype html><html><body><script>${script}</script></body></html>`,
+      );
       const res = await createStaticAssets(root, {
         kabiroOrigin: "https://kabiro.example.com",
       })(new Request("https://kabiro.example.com/", { headers: { accept: "text/html" } }));
       expect(res.headers.get("x-frame-options")).toBe("DENY");
       expect(res.headers.get("strict-transport-security")).toContain("max-age=31536000");
+      const csp = res.headers.get("content-security-policy") ?? "";
+      expect(csp).toContain(
+        `'sha256-${new Bun.CryptoHasher("sha256").update(script).digest("base64")}'`,
+      );
+      expect(csp).toContain("script-src 'self'");
+      expect(csp).toContain("'wasm-unsafe-eval'");
+      expect(csp).not.toContain("'unsafe-eval'");
+      expect(csp).toContain("worker-src 'self' blob:");
+      expect(csp).toContain("frame-src 'self' https: http:");
     }));
+
+  test.each(["svg", "html"])(
+    "static %s documents cannot execute scripts or be framed",
+    (extension) =>
+      withTempDir("kabiro-static-security-", async (root) => {
+        await writeFile(resolve(root, "index.html"), "Kabiro");
+        await writeFile(resolve(root, `unsafe.${extension}`), "<script>alert(1)</script>");
+        const response = await createStaticAssets(root)(
+          new Request(`https://kabiro.test/unsafe.${extension}`),
+        );
+        expect(response.headers.get("content-security-policy")).toBe(
+          "default-src 'none'; frame-ancestors 'none'",
+        );
+        expect(response.headers.get("x-frame-options")).toBe("DENY");
+        expect(response.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
+      }),
+  );
 });
