@@ -3,6 +3,7 @@ import type postgres from "postgres";
 import type { createDatabase } from "#db/client";
 import {
   INVALIDATION_CHANNEL,
+  type InboxPushEvent,
   type ReadInvalidationScope,
   SYSTEM_PROJECT_ID,
 } from "#db/invalidation";
@@ -77,14 +78,43 @@ async function loadUserAuthority(
   };
 }
 
+const PUSH_TARGETS = new Set(["ticket", "conversation", "review", "coding"]);
+
 function parseNotification(
   raw: string,
-): { readonly kind: "auth"; readonly userId: string } | ReadNotification | undefined {
+):
+  | { readonly kind: "auth"; readonly userId: string }
+  | InboxPushEvent
+  | ReadNotification
+  | undefined {
   try {
     const d = JSON.parse(raw) as Record<string, unknown>;
     if (!d || typeof d !== "object") return undefined;
     if (d["kind"] === "auth" && typeof d["userId"] === "string")
       return { kind: "auth", userId: d["userId"] };
+    if (
+      d["kind"] === "push" &&
+      Array.isArray(d["userIds"]) &&
+      d["userIds"].every((u): u is string => typeof u === "string") &&
+      typeof d["itemKey"] === "string" &&
+      typeof d["projectId"] === "string" &&
+      (d["ticketId"] === null || typeof d["ticketId"] === "string") &&
+      typeof d["title"] === "string" &&
+      typeof d["preview"] === "string" &&
+      typeof d["target"] === "string" &&
+      PUSH_TARGETS.has(d["target"])
+    ) {
+      return {
+        kind: "push",
+        userIds: d["userIds"],
+        itemKey: d["itemKey"],
+        projectId: d["projectId"],
+        ticketId: d["ticketId"],
+        title: d["title"],
+        preview: d["preview"],
+        target: d["target"] as InboxPushEvent["target"],
+      };
+    }
     if (["projectId", "scope", "resourceId", "audience"].every((k) => typeof d[k] === "string"))
       return d as unknown as ReadNotification;
   } catch {}
@@ -93,7 +123,10 @@ function parseNotification(
 
 export function createReadInvalidationHub(
   database: ReadInvalidationHubDatabase,
-  options: { readonly loadAuthority?: (userID: string) => Promise<UserAuthority> } = {},
+  options: {
+    readonly loadAuthority?: (userID: string) => Promise<UserAuthority>;
+    readonly onPush?: (event: InboxPushEvent) => void;
+  } = {},
 ) {
   const subscribers = new Map<string, Set<Subscriber>>();
   let listenMeta: Pick<postgres.ListenMeta, "unlisten"> | undefined;
@@ -117,7 +150,11 @@ export function createReadInvalidationHub(
     const ev = parseNotification(raw);
     if (!ev) return;
     if ("kind" in ev) {
-      for (const sub of [...(subscribers.get(ev.userId) ?? [])]) sub.close();
+      if (ev.kind === "auth") {
+        for (const sub of [...(subscribers.get(ev.userId) ?? [])]) sub.close();
+      } else {
+        options.onPush?.(ev);
+      }
       return;
     }
     const frame = sseFrame(

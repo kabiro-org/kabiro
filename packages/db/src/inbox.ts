@@ -1,5 +1,6 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { inboxItem } from "#db/schema";
 
 type InboxItemWrite = {
@@ -57,6 +58,18 @@ export async function upsertInboxItemsIn(db: DbExecutor, input: InboxItemWrite):
         updatedAt: sql`now()`,
       },
     });
+  if (input.needsAction && typeof db.execute === "function") {
+    await notifyInvalidation(db, {
+      kind: "push",
+      userIds,
+      itemKey: input.itemKey,
+      projectId: input.projectId,
+      ticketId: input.ticketId ?? null,
+      title,
+      preview,
+      target: input.target,
+    });
+  }
 }
 
 export async function resolveInboxItemsIn(

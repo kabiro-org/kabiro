@@ -17,6 +17,7 @@ import { Button } from "../ui/button";
 import { hasOpenDialog, selectNewInboxNotifications } from "../ui/client";
 import { definePanel } from "../ui/feedback";
 import { playNotificationSound } from "../ui/notification-sound";
+import { syncAppBadge } from "../ui/pwa";
 import { KabiroToastHost, notify } from "../ui/toast";
 import { SmartTooltipHost } from "../ui/tooltip";
 import { dispatchQueuedMessage } from "./conversation-commands";
@@ -217,6 +218,13 @@ export function KabiroDesktopShell(props: {
       });
     }
   };
+
+  createChangeEffect(
+    () => s.inbox.allNeedsYou().length,
+    (count) => {
+      syncAppBadge(count);
+    },
+  );
 
   createChangeEffect(s.inbox.client.view, (inboxView) => {
     if (!inboxView) return;

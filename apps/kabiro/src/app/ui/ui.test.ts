@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type InboxToastCandidate, selectNewInboxNotifications } from "./client";
 import { type IconName, iconPaths } from "./icon-glyphs";
+import { base64UrlToUint8Array, resolveKabiroProtocolPath } from "./pwa";
 
 const item = (
   id: string,
@@ -61,5 +62,23 @@ describe("UI notifications and icons", () => {
     const [regular, fill] = iconPaths(name);
     expect(regular.length).toBeGreaterThan(0);
     expect(Boolean(fill)).toBe(hasFill);
+  });
+
+  test.each([
+    ["web+kabiro://projects/p1/tickets/t1", "/projects/p1/tickets/t1"],
+    ["web+kabiro:///projects/p1?beside=ide", "/projects/p1?beside=ide"],
+    ["web+kabiro://settings", "/settings"],
+    ["/projects/p1/wiki", "/projects/p1/wiki"],
+    ["https://evil.example/projects/p1", undefined],
+    ["javascript:alert(1)", undefined],
+    ["web+kabiro://api/events/invalidation", undefined],
+    ["", undefined],
+  ] as const)("resolveKabiroProtocolPath(%s) -> %s", (raw, expected) => {
+    expect(resolveKabiroProtocolPath(raw)).toBe(expected);
+  });
+
+  test("base64UrlToUint8Array decodes unpadded URL-safe base64 keys", () => {
+    const decoded = base64UrlToUint8Array("AQID-_8");
+    expect([...decoded]).toEqual([1, 2, 3, 251, 255]);
   });
 });

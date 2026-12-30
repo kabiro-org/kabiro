@@ -12,7 +12,9 @@ if (process.env["KABIRO_SKIP_PRECOMPRESS"] === "1") {
 
 const [brotliAsync, gzipAsync] = [promisify(brotliCompress), promisify(gzip)];
 const dir = resolve(kabiroBuildDirectory(), "client");
-const files = (await Array.fromAsync(new Bun.Glob("**/*.{js,css,html,svg,json}").scan(dir)))
+const files = (
+  await Array.fromAsync(new Bun.Glob("**/*.{js,css,html,svg,json,webmanifest}").scan(dir))
+)
   .filter((p) => !p.split("/").some((part) => part.startsWith(".")))
   .map((p) => resolve(dir, p));
 

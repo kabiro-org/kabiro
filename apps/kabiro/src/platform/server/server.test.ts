@@ -1,10 +1,28 @@
 import { describe, expect, test } from "bun:test";
-import { writeFile } from "node:fs/promises";
+import {
+  createDecipheriv,
+  createECDH,
+  createPublicKey,
+  hkdfSync,
+  randomBytes,
+  verify,
+} from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { createBoundedSet, runBounded } from "../../shared/run-bounded";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { createTaskSupervisor } from "../../shared/supervisor";
+import {
+  assertPublicPushResolution,
+  createVapidAuthorizationHeader,
+  decodeBase64Url,
+  deriveVapidKeyPair,
+  encodeBase64Url,
+  encryptWebPushPayload,
+  sendWebPush,
+  validatePushEndpoint,
+} from "../notifications/web-push";
 import type { KabiroApplication } from "./application";
 import { readServerConfig } from "./config";
 import { createReadInvalidationHub } from "./invalidation-hub";
@@ -214,7 +232,7 @@ test("lifecycle waits for agent recovery before browser close and drains every b
   const app = {
     observeRecoveredRuntimes() {},
     runtimeHub: { closeAll: finish("runtime") },
-    readInvalidationHub: owner("invalidation"),
+    readInvalidationHub: { ...owner("invalidation"), start: sweep },
     idleCompute: owner("idle"),
     workspaceSubmission: owner("submission"),
     openCodeSessions: { shutdown: finish("sessions") },
@@ -234,6 +252,7 @@ test("lifecycle waits for agent recovery before browser close and drains every b
       epicRun: owner("epic"),
       setup: { controller: owner("setup") },
       sshGateway: owner("ssh"),
+      pushNotifications: owner("push"),
       delivery: { ...owner("delivery"), sweep },
       releases: { ...owner("releases"), recover: sweep },
       conversations: { shutdown: finish("conversations") },
@@ -262,6 +281,7 @@ test("lifecycle waits for agent recovery before browser close and drains every b
       "epic",
       "setup",
       "ssh",
+      "push",
       "delivery",
       "releases",
       "conversations",
@@ -342,4 +362,200 @@ describe("server config and static security headers", () => {
         expect(response.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
       }),
   );
+
+  test("static assets serve PWA manifest, icons, and service worker with proper headers", () =>
+    withTempDir("kabiro-pwa-static-", async (root) => {
+      await writeFile(resolve(root, "index.html"), "Kabiro");
+      await writeFile(resolve(root, "manifest.webmanifest"), '{"name":"Kabiro"}');
+      await writeFile(resolve(root, "sw.js"), "self.addEventListener('fetch', () => {});");
+      await mkdir(resolve(root, "icons"), { recursive: true });
+      await writeFile(resolve(root, "icons/icon-192.png"), new Uint8Array([137, 80, 78, 71]));
+      const serve = createStaticAssets(root);
+
+      const manifest = await serve(new Request("https://kabiro.test/manifest.webmanifest"));
+      expect(manifest.status).toBe(200);
+      expect(manifest.headers.get("content-type")).toBe("application/manifest+json; charset=utf-8");
+      expect(manifest.headers.get("cache-control")).toContain("max-age=3600");
+
+      const sw = await serve(new Request("https://kabiro.test/sw.js"));
+      expect(sw.status).toBe(200);
+      expect(sw.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+      expect(sw.headers.get("cache-control")).toBe("no-store");
+      expect(sw.headers.get("service-worker-allowed")).toBe("/");
+
+      const icon = await serve(new Request("https://kabiro.test/icons/icon-192.png"));
+      expect(icon.status).toBe(200);
+      expect(icon.headers.get("cache-control")).toContain("max-age=3600");
+    }));
+
+  test("invalidation hub routes transactional push notifications to onPush callback", async () => {
+    let listener: ((payload: string) => void) | undefined;
+    const pushed: unknown[] = [];
+    const hub = createReadInvalidationHub(
+      {
+        client: {
+          listen: async (_channel, onNotify) => {
+            listener = onNotify;
+            return { unlisten: async () => {} };
+          },
+        },
+      },
+      { onPush: (event) => pushed.push(event) },
+    );
+    await hub.start();
+    listener?.(
+      JSON.stringify({
+        kind: "push",
+        userIds: ["u-1"],
+        itemKey: "review:t-1",
+        projectId: "p-1",
+        ticketId: "t-1",
+        title: "Ready for review",
+        preview: "Candidate ready",
+        target: "review",
+      }),
+    );
+    expect(pushed).toEqual([
+      {
+        kind: "push",
+        userIds: ["u-1"],
+        itemKey: "review:t-1",
+        projectId: "p-1",
+        ticketId: "t-1",
+        title: "Ready for review",
+        preview: "Candidate ready",
+        target: "review",
+      },
+    ]);
+    await hub.close();
+  });
+
+  test("RFC 8291 web push encryption round-trips and RFC 8292 VAPID JWT verifies", async () => {
+    const ua = createECDH("prime256v1");
+    ua.generateKeys();
+    const authSecret = randomBytes(16);
+    const p256dh = encodeBase64Url(ua.getPublicKey(undefined, "uncompressed"));
+    const auth = encodeBase64Url(authSecret);
+
+    const message = JSON.stringify({
+      title: "Agent needs your reply",
+      body: "Which database migration should run first?",
+      url: "/projects/p1/tickets/t1",
+      tag: "kabiro:question:1",
+      badgeCount: 3,
+    });
+    const encrypted = encryptWebPushPayload(Buffer.from(message, "utf8"), p256dh, auth);
+
+    // Decrypt according to RFC 8291 / RFC 8188 to prove wire compatibility.
+    const salt = encrypted.subarray(0, 16);
+    const idLen = encrypted.readUInt8(20);
+    const asPublic = encrypted.subarray(21, 21 + idLen);
+    const body = encrypted.subarray(21 + idLen);
+    const ecdhSecret = ua.computeSecret(asPublic);
+    const keyInfo = Buffer.concat([
+      Buffer.from("WebPush: info\0", "utf8"),
+      ua.getPublicKey(undefined, "uncompressed"),
+      asPublic,
+    ]);
+    const ikm = Buffer.from(hkdfSync("sha256", ecdhSecret, authSecret, keyInfo, 32));
+    const cek = Buffer.from(
+      hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: aes128gcm\0", "utf8"), 16),
+    );
+    const nonce = Buffer.from(
+      hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: nonce\0", "utf8"), 12),
+    );
+    const decipher = createDecipheriv("aes-128-gcm", cek, nonce);
+    decipher.setAuthTag(body.subarray(body.length - 16));
+    const decrypted = Buffer.concat([
+      decipher.update(body.subarray(0, body.length - 16)),
+      decipher.final(),
+    ]);
+    expect(decrypted.at(-1)).toBe(0x02);
+    expect(decrypted.subarray(0, -1).toString("utf8")).toBe(message);
+
+    // Verify deterministic VAPID derivation and ES256 signature.
+    const pairA = deriveVapidKeyPair("test-signing-secret-1234", "https://kabiro.example.com", {});
+    const pairB = deriveVapidKeyPair("test-signing-secret-1234", "https://kabiro.example.com", {});
+    expect(pairA.publicKey).toBe(pairB.publicKey);
+    expect(pairA.subject).toBe("https://kabiro.example.com");
+
+    const authHeader = createVapidAuthorizationHeader(
+      "https://fcm.googleapis.com",
+      pairA,
+      1_700_000_000,
+    );
+    const match = /^vapid t=([^.]+)\.([^.]+)\.([^,]+), k=(.+)$/.exec(authHeader);
+    expect(match).not.toBeNull();
+    const [, h, c, sig, k] = match ?? [];
+    expect(k).toBe(pairA.publicKey);
+    const pubBytes = decodeBase64Url(pairA.publicKey);
+    const pubKey = createPublicKey({
+      format: "jwk",
+      key: {
+        kty: "EC",
+        crv: "P-256",
+        x: encodeBase64Url(pubBytes.subarray(1, 33)),
+        y: encodeBase64Url(pubBytes.subarray(33, 65)),
+      },
+    });
+    expect(
+      verify(
+        "sha256",
+        Buffer.from(`${h}.${c}`, "utf8"),
+        { key: pubKey, dsaEncoding: "ieee-p1363" },
+        decodeBase64Url(sig ?? ""),
+      ),
+    ).toBe(true);
+
+    // Verify sendWebPush status classification (201 sent, 410 gone, 502 failed).
+    const statuses = [
+      [201, "sent"],
+      [410, "gone"],
+      [502, "failed"],
+    ] as const;
+    for (const [httpStatus, expectedStatus] of statuses) {
+      const res = await sendWebPush(
+        { endpoint: "https://fcm.googleapis.com/fcm/send/abc", p256dh, auth },
+        { title: "Kabiro", body: "Ready", url: "/", tag: "t" },
+        pairA,
+        {
+          fetchImpl: async () => new Response(null, { status: httpStatus }),
+          lookupImpl: async () => [{ address: "142.250.185.10" }],
+        },
+      );
+      expect(res.status).toBe(expectedStatus);
+    }
+  });
+
+  test.each([
+    ["https://fcm.googleapis.com/fcm/send/abc", true],
+    ["https://web.push.apple.com/Q123", true],
+    ["https://updates.push.services.mozilla.com/wpush/v2/abc", true],
+    ["https://wns2-bl2p.notify.windows.com/w/?token=abc", true],
+    ["https://127.0.0.1.nip.io/push", false],
+    ["https://evil.example.com/push", false],
+    ["https://fcm.googleapis.com:8443/fcm/send/abc", false],
+    ["http://fcm.googleapis.com/fcm/send/abc", false],
+    ["https://127.0.0.1/push", false],
+    ["https://localhost/push", false],
+    ["https://10.0.0.5/push", false],
+    ["https://169.254.169.254/latest", false],
+    ["https://user:pass@fcm.googleapis.com/push", false],
+  ] as const)("validatePushEndpoint(%s) valid=%s", (url, valid) => {
+    if (valid) expect(validatePushEndpoint(url).href).toBe(url);
+    else expect(() => validatePushEndpoint(url)).toThrow();
+  });
+
+  test.each([
+    ["public IPv4", [{ address: "142.250.185.10" }], true],
+    ["loopback IPv4", [{ address: "127.0.0.1" }], false],
+    ["private 10.x", [{ address: "10.0.0.4" }], false],
+    ["link-local metadata", [{ address: "169.254.169.254" }], false],
+    ["loopback IPv6", [{ address: "::1" }], false],
+    ["mixed public + private", [{ address: "142.250.185.10" }, { address: "192.168.1.5" }], false],
+  ] as const)("assertPublicPushResolution(%s) valid=%s", async (_label, records, valid) => {
+    const run = assertPublicPushResolution("fcm.googleapis.com", async () => records);
+    if (valid) await expect(run).resolves.toBeUndefined();
+    else await expect(run).rejects.toThrow();
+  });
 });

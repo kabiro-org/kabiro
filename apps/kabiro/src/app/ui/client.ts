@@ -2,6 +2,7 @@ import { createContext, createSignal, onCleanup, untrack } from "solid-js";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { clearAllDrafts } from "../../shared/browser-storage";
 import { type TranslationKey, t } from "../i18n/client";
+import { cleanupPushOnSignOut } from "./pwa";
 
 export type MentionBinder = (
   element: HTMLTextAreaElement,
@@ -188,6 +189,7 @@ export function composerKeyDown(event: KeyboardEvent) {
 export async function signOutSession(options?: { reloadOnError?: boolean }): Promise<void> {
   if (typeof window === "undefined") return;
   try {
+    await cleanupPushOnSignOut();
     await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
     clearAllDrafts();
     window.location.reload();

@@ -432,6 +432,36 @@ export const kabiroProcedures = {
   ),
   removeSSHKey: byId((k, a, i) => k.sshKeys.remove(a, i)),
   getSSHGatewayInfo: p(empty, async (k) => k.sshGateway.publicConfig()),
+  getPushNotificationConfig: p(empty, (k, a) => k.pushNotifications.getConfig(a)),
+  subscribePushNotification: p(
+    v(
+      z.strictObject({
+        endpoint: z.string().trim().min(1).max(2048),
+        p256dh: z.string().trim().min(16).max(256),
+        auth: z.string().trim().min(8).max(128),
+        deviceLabel: z.string().trim().max(80).optional(),
+      }),
+    ),
+    (k, a, d) => k.pushNotifications.subscribe(a, d),
+  ),
+  unsubscribePushNotification: p(
+    v(
+      z.strictObject({
+        id: z.uuid().optional(),
+        endpoint: z.string().trim().min(1).max(2048).optional(),
+      }),
+    ),
+    (k, a, d) => k.pushNotifications.unsubscribe(a, d),
+  ),
+  sendTestPushNotification: p(
+    v(
+      z.strictObject({
+        endpoint: z.string().trim().min(1).max(2048),
+        locale: z.enum(["en", "de"]).optional(),
+      }),
+    ),
+    (k, a, d) => k.pushNotifications.sendTest(a, d.endpoint, d.locale),
+  ),
 } as const;
 
 export type KabiroProcedures = typeof kabiroProcedures;

@@ -298,6 +298,17 @@ CREATE TABLE "kabiro"."project_release" (
 	CONSTRAINT "project_release_project_id_version_key" UNIQUE("project_id","version")
 );
 
+CREATE TABLE "kabiro"."push_subscription" (
+	"id" uuid PRIMARY KEY,
+	"user_id" uuid NOT NULL,
+	"endpoint" text NOT NULL CONSTRAINT "push_subscription_endpoint_key" UNIQUE,
+	"p256dh" text NOT NULL,
+	"auth" text NOT NULL,
+	"device_label" text NOT NULL,
+	"last_used_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+
 CREATE TABLE "kabiro"."review_feedback" (
 	"id" uuid PRIMARY KEY,
 	"ticket_id" uuid NOT NULL,
@@ -513,6 +524,7 @@ CREATE INDEX "personal_access_token_user_idx" ON "auth"."personal_access_token" 
 CREATE INDEX "project_membership_user_idx" ON "kabiro"."project_membership" ("user_id","project_id");
 CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" ("project_id") WHERE "state" = 'running'::text AND "ended_at" IS NULL;
 CREATE INDEX "project_release_project_published_idx" ON "kabiro"."project_release" ("project_id","published_at","id");
+CREATE INDEX "push_subscription_user_idx" ON "kabiro"."push_subscription" ("user_id");
 CREATE INDEX "review_feedback_ticket_idx" ON "kabiro"."review_feedback" ("ticket_id","created_at");
 CREATE INDEX "review_feedback_open_ticket_idx" ON "kabiro"."review_feedback" ("ticket_id") WHERE "state" <> 'resolved'::text;
 CREATE INDEX "review_feedback_media_idx" ON "kabiro"."review_feedback" ("media_id") WHERE "media_id" IS NOT NULL;
@@ -584,6 +596,7 @@ ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_use
 ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_updated_by_user_id_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."project_release" ADD CONSTRAINT "project_release_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."project_release" ADD CONSTRAINT "project_release_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."push_subscription" ADD CONSTRAINT "push_subscription_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id");
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_author_id_user_id_fkey" FOREIGN KEY ("author_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_media_id_review_media_id_fkey" FOREIGN KEY ("media_id") REFERENCES "kabiro"."review_media"("id");

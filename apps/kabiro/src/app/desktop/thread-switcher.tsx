@@ -11,6 +11,13 @@ import { Icon, IconBox, type IconName } from "../ui/icon";
 import { Input } from "../ui/input";
 import { HEADER_SWITCHER_TRIGGER_CLASS } from "../ui/menu";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import {
+  dismissPushPrompt,
+  enablePushNotifications,
+  pushBusy,
+  shouldOfferPushSoftPrompt,
+} from "../ui/pwa";
+import { notify } from "../ui/toast";
 import { changeStatusLabel } from "./chat-primitives";
 
 type Opt<T> = T | undefined;
@@ -570,6 +577,44 @@ export function ThreadSwitcher(p: {
             </p>
           )}
         </div>
+        <Show when={shouldOfferPushSoftPrompt()}>
+          <div class="flex flex-none items-start gap-2.5 border-t border-line-subtle/80 bg-accent/45 px-3 py-2.5">
+            <IconBox name="inbox" class="mt-0.5 size-4 text-river-deep [&_svg]:size-4" />
+            <div class="grid min-w-0 flex-1 gap-1.5">
+              <div class="grid gap-0.5">
+                <strong class="text-xs font-semibold text-ink">
+                  {t("desktop.pushSoftPromptTitle")}
+                </strong>
+                <p class="m-0 text-2xs leading-snug text-ink-muted">
+                  {t("desktop.pushSoftPromptBody")}
+                </p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <Button
+                  variant="primary"
+                  size="xs"
+                  disabled={pushBusy()}
+                  onClick={() => {
+                    void enablePushNotifications().then((result) => {
+                      if (result === "enabled") {
+                        notify.success(t("settingsCore.preferencesPushEnabled"));
+                      } else if (result === "denied") {
+                        notify.info(t("settingsCore.preferencesPushBlocked"));
+                      } else if (result === "error") {
+                        notify.error(t("settingsCore.preferencesPushError"));
+                      }
+                    });
+                  }}
+                >
+                  {t("desktop.pushSoftPromptEnable")}
+                </Button>
+                <Button variant="ghost" size="xs" onClick={dismissPushPrompt}>
+                  {t("desktop.pushSoftPromptDismiss")}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </Show>
         <div class="chat-thread-footer flex flex-none items-center justify-between gap-1.5 border-t border-line-subtle/80 bg-subpane/65 px-2 py-1.5">
           <div class="flex min-w-0 items-center gap-1">
             <Button

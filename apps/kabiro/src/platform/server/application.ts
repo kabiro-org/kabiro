@@ -75,6 +75,7 @@ import { createForgeAccessReconciliation } from "../access/forge";
 import { createRuntimeAccess } from "../access/runtime";
 import { createAccessRevocation, createAccessService } from "../access/service";
 import { createUserSSHKeys } from "../access/ssh-keys";
+import { createPushNotificationService } from "../notifications/service";
 import { kabiroProcedures } from "../rpc/procedures";
 import { createRpcEndpoint } from "../rpc/server";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "../setup/configuration";
@@ -94,8 +95,14 @@ async function createKabiroCore() {
   const { kabiroOrigin, modelAllowedOrigins, forge } = config;
   const { apiURL, owner, token, adminToken, transportOrigin, publicOrigin } = forge;
   const database = createDatabase();
-  const readInvalidationHub = createReadInvalidationHub(database);
   const runtimeSecret = kabiroSigningSecret();
+  const pushNotifications = createPushNotificationService(database, {
+    signingSecret: runtimeSecret,
+    kabiroOrigin,
+  });
+  const readInvalidationHub = createReadInvalidationHub(database, {
+    onPush: (event) => pushNotifications.dispatchInboxPush(event),
+  });
 
   // 1. Construct services. Constructor callbacks stay dormant until recovery starts.
   const runtimeHub = new RuntimeHub(async (attemptID, phase, error) => {
@@ -429,6 +436,7 @@ async function createKabiroCore() {
     }),
     sshKeys: userSSHKeys,
     sshGateway: workspaceSSHGateway,
+    pushNotifications,
     bootstrap: createBootstrapService({
       policy,
       forgeOrigins: { browser: publicOrigin, transport: transportOrigin },

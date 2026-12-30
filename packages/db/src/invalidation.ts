@@ -24,8 +24,20 @@ export type ReadInvalidationScope =
   | "policy"
   | "environments";
 
+export type InboxPushEvent = {
+  readonly kind: "push";
+  readonly userIds: readonly string[];
+  readonly itemKey: string;
+  readonly projectId: string;
+  readonly ticketId: string | null;
+  readonly title: string;
+  readonly preview: string;
+  readonly target: "ticket" | "conversation" | "review" | "coding";
+};
+
 export type InvalidationEvent =
   | { readonly kind: "auth"; readonly userId: string }
+  | InboxPushEvent
   | {
       readonly projectId: string;
       readonly scope: ReadInvalidationScope;
@@ -50,6 +62,43 @@ const ev = (
 const compact = (list: readonly MaybeEvent[]) =>
   list.filter((item): item is InvalidationEvent => Boolean(item));
 
+const PUSH_BATCH_SIZE = 64;
+
+function serializeInvalidationEvent(e: InvalidationEvent): string[] {
+  if ("kind" in e) {
+    if (e.kind === "auth")
+      return e.userId ? [JSON.stringify({ kind: "auth", userId: e.userId })] : [];
+    const payloads: string[] = [];
+    for (let i = 0; i < e.userIds.length; i += PUSH_BATCH_SIZE) {
+      const batch = e.userIds.slice(i, i + PUSH_BATCH_SIZE);
+      if (batch.length)
+        payloads.push(
+          JSON.stringify({
+            kind: "push",
+            userIds: batch,
+            itemKey: e.itemKey,
+            projectId: e.projectId,
+            ticketId: e.ticketId,
+            title: e.title.slice(0, 180),
+            preview: e.preview.slice(0, 240),
+            target: e.target,
+          }),
+        );
+    }
+    return payloads;
+  }
+  return e.projectId
+    ? [
+        JSON.stringify({
+          projectId: e.projectId,
+          scope: e.scope,
+          resourceId: e.resourceId ?? e.projectId,
+          audience: e.audience ?? "shared",
+        }),
+      ]
+    : [];
+}
+
 export async function notifyInvalidation(
   target: Pick<DbExecutor, "execute">,
   events: InvalidationEvent | readonly MaybeEvent[],
@@ -57,17 +106,7 @@ export async function notifyInvalidation(
   const unique = new Set<string>();
   for (const e of Array.isArray(events) ? events : [events]) {
     if (!e) continue;
-    const p =
-      "kind" in e
-        ? e.userId && JSON.stringify({ kind: "auth", userId: e.userId })
-        : e.projectId &&
-          JSON.stringify({
-            projectId: e.projectId,
-            scope: e.scope,
-            resourceId: e.resourceId ?? e.projectId,
-            audience: e.audience ?? "shared",
-          });
-    if (p) unique.add(p);
+    for (const payload of serializeInvalidationEvent(e)) unique.add(payload);
   }
   if (!unique.size) return;
   const items = [...unique].map((p) => sql`${p}`);

@@ -10,6 +10,7 @@ import { NotificationBadge } from "../ui/feedback";
 import { Icon, IconBox } from "../ui/icon";
 import { Input } from "../ui/input";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { canInstallApp, promptInstallApp } from "../ui/pwa";
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
 import {
@@ -391,6 +392,19 @@ function DockProfileMenu(p: {
                 <kbd class={KBD_CLASS}>?</kbd>
               </button>
             )}
+            <Show when={canInstallApp()}>
+              <button
+                type="button"
+                class={ACCOUNT_ITEM_CLASS}
+                onClick={() => {
+                  s.windowState.closeMenus();
+                  void promptInstallApp();
+                }}
+              >
+                <Icon name="download" />
+                <span class="dock-account-label flex-1">{t("desktop.installApp")}</span>
+              </button>
+            </Show>
           </div>
           <div class="dock-mcp-section grid min-w-0 gap-1 border-t border-line-subtle pt-1.5">
             <span class={SECTION_LABEL_CLASS}>{t("workspace.localAgentMcpUrlLabel")}</span>

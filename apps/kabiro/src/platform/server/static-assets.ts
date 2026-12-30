@@ -25,7 +25,21 @@ const HTML_HEADERS: ReadonlyArray<readonly [string, string]> = [
   ["referrer-policy", "strict-origin-when-cross-origin"],
 ];
 const HASHED_ASSET_RE = /\/assets\/[^/]+-[\w-]{8,}\.[a-z0-9]+$/i;
-const PUBLIC_ASSET_RE = /^\/(?:art|font-licenses)\//;
+const PUBLIC_ASSET_RE = /^\/(?:art|font-licenses|icons)\//;
+const PUBLIC_ROOT_FILES = new Set(["/favicon.svg", "/manifest.webmanifest"]);
+const resolveStaticContentType = (fullPath: string, rel: string, isServiceWorker: boolean) => {
+  if (fullPath.endsWith(".html")) return "text/html; charset=utf-8";
+  if (rel.endsWith(".webmanifest")) return "application/manifest+json; charset=utf-8";
+  if (isServiceWorker) return "text/javascript; charset=utf-8";
+  return Bun.file(fullPath).type || "application/octet-stream";
+};
+
+const resolveCacheControl = (hashed: boolean, pub: boolean) =>
+  hashed
+    ? "public, max-age=31536000, immutable"
+    : pub
+      ? "public, max-age=3600, stale-while-revalidate=86400"
+      : "no-store";
 const documentSecurityHeaders = (path: string): Record<string, string> =>
   /\.(?:svg|html)$/i.test(path)
     ? {
@@ -123,19 +137,15 @@ export function createStaticAssets(directory: string, securityHeaders?: { kabiro
     if (!picked) return undefined;
     const [encoding, served] = picked;
     const hashed = HASHED_ASSET_RE.test(fullPath);
-    const pub = PUBLIC_ASSET_RE.test(rel) || rel === "/favicon.svg";
+    const isServiceWorker = rel === "/sw.js";
+    const pub = !isServiceWorker && (PUBLIC_ASSET_RE.test(rel) || PUBLIC_ROOT_FILES.has(rel));
     const headers = new Headers({
-      "content-type": fullPath.endsWith(".html")
-        ? "text/html; charset=utf-8"
-        : Bun.file(fullPath).type || "application/octet-stream",
-      "cache-control": hashed
-        ? "public, max-age=31536000, immutable"
-        : pub
-          ? "public, max-age=3600, stale-while-revalidate=86400"
-          : "no-store",
+      "content-type": resolveStaticContentType(fullPath, rel, isServiceWorker),
+      "cache-control": resolveCacheControl(hashed, pub),
       vary: "Accept-Encoding",
       "x-content-type-options": "nosniff",
       "referrer-policy": "strict-origin-when-cross-origin",
+      ...(isServiceWorker ? { "service-worker-allowed": "/" } : {}),
       ...documentSecurityHeaders(fullPath),
     });
     if (encoding !== "identity") headers.set("content-encoding", encoding);

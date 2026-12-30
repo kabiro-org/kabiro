@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import { checkPasswordChange, passwordChangeMessage, passwordPolicy } from "#domain/identity";
 import {
   isLocalePreference,
@@ -15,6 +15,16 @@ import {
   notificationSoundEnabled,
   setNotificationSoundEnabled,
 } from "../../app/ui/notification-sound";
+import {
+  disablePushNotifications,
+  enablePushNotifications,
+  pushBusy,
+  pushPermission,
+  pushSubscribedOnDevice,
+  pushSupported,
+  sendTestPushNotification,
+  syncCurrentPushSubscription,
+} from "../../app/ui/pwa";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
   SettingsCard,
@@ -23,6 +33,7 @@ import {
   SettingsField,
 } from "../../app/ui/settings-controls";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { createSettingsAction } from "../../shared/settings-action";
 import { rpc } from "../rpc/client";
 import { FormBar, ListBody, ProfileSettings, type UserProfileSnapshot } from "./profile-settings";
@@ -295,6 +306,145 @@ function PasswordChange() {
   );
 }
 
+function DesktopPushPreferenceRow(props: { readonly userKey: string }) {
+  const [feedback, setFeedback] = createSignal<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [testing, setTesting] = createSignal(false);
+  const config = createAsyncRead({
+    scope: () => props.userKey,
+    fetch: (_s, signal) => rpc.getPushNotificationConfig(undefined, signal),
+    fallbackError: t("settingsCore.preferencesPushError"),
+  });
+
+  createChangeEffect(
+    () => config.data()?.subscriptions.map((s) => s.endpoint),
+    (endpoints) => {
+      if (endpoints) void syncCurrentPushSubscription(endpoints);
+    },
+  );
+
+  onSettled(() => {
+    const endpoints = config.data()?.subscriptions.map((s) => s.endpoint);
+    if (endpoints) void syncCurrentPushSubscription(endpoints);
+  });
+
+  const deviceCount = () => config.data()?.subscriptions.length ?? 0;
+
+  const toggle = async () => {
+    setFeedback(null);
+    if (pushSubscribedOnDevice()) {
+      try {
+        await disablePushNotifications();
+        setFeedback({ tone: "ok", text: t("settingsCore.preferencesPushDisabled") });
+        void config.reload();
+      } catch {
+        setFeedback({ tone: "error", text: t("settingsCore.preferencesPushError") });
+      }
+      return;
+    }
+    const result = await enablePushNotifications();
+    if (result === "enabled") {
+      setFeedback({ tone: "ok", text: t("settingsCore.preferencesPushEnabled") });
+      void config.reload();
+    } else if (result === "denied") {
+      setFeedback({ tone: "error", text: t("settingsCore.preferencesPushBlocked") });
+    } else if (result === "unsupported") {
+      setFeedback({ tone: "error", text: t("settingsCore.preferencesPushUnsupported") });
+    } else {
+      setFeedback({ tone: "error", text: t("settingsCore.preferencesPushError") });
+    }
+  };
+
+  const sendTest = async () => {
+    if (testing()) return;
+    setTesting(true);
+    setFeedback(null);
+    try {
+      await sendTestPushNotification();
+      setFeedback({ tone: "ok", text: t("settingsCore.preferencesPushTestSent") });
+    } catch {
+      setFeedback({ tone: "error", text: t("settingsCore.preferencesPushTestFailed") });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <div class="grid gap-2 border-t border-line-subtle pt-3">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="grid min-w-0 flex-1 gap-0.5">
+          <span class="text-sm font-medium text-ink-soft">
+            {t("settingsCore.preferencesPushLabel")}
+          </span>
+          <span class="text-xs text-ink-muted">{t("settingsCore.preferencesPushHint")}</span>
+          <Show when={deviceCount() > 1}>
+            <span class="text-2xs text-ink-faint">
+              {t("settingsCore.preferencesPushDevicesCount", { count: deviceCount() })}
+            </span>
+          </Show>
+        </div>
+        <Show
+          when={pushSupported()}
+          fallback={
+            <span class="text-xs text-ink-faint">
+              {t("settingsCore.preferencesPushUnsupported")}
+            </span>
+          }
+        >
+          <Show
+            when={pushPermission() !== "denied"}
+            fallback={
+              <span class="text-xs text-ink-faint">{t("settingsCore.preferencesPushBlocked")}</span>
+            }
+          >
+            <div class="flex flex-wrap items-center gap-1.5">
+              <Show when={pushSubscribedOnDevice()}>
+                <Button
+                  type="button"
+                  variant="quiet"
+                  size="sm"
+                  disabled={testing() || pushBusy()}
+                  onClick={() => void sendTest()}
+                >
+                  {t("settingsCore.preferencesPushSendTest")}
+                </Button>
+              </Show>
+              <Button
+                type="button"
+                variant={pushSubscribedOnDevice() ? "primary" : "quiet"}
+                size="sm"
+                aria-pressed={pushSubscribedOnDevice() ? "true" : "false"}
+                disabled={pushBusy()}
+                onClick={() => void toggle()}
+              >
+                <Icon name="inbox" />
+                <span>
+                  {t(
+                    pushSubscribedOnDevice()
+                      ? "settingsCore.preferencesPushDisable"
+                      : "settingsCore.preferencesPushEnable",
+                  )}
+                </span>
+              </Button>
+            </div>
+          </Show>
+        </Show>
+      </div>
+      <Show when={feedback()}>
+        {(msg) => (
+          <p
+            class={
+              msg().tone === "error" ? "m-0 text-xs text-danger" : "m-0 text-xs text-ink-muted"
+            }
+            role={msg().tone === "error" ? "alert" : "status"}
+          >
+            {msg().text}
+          </p>
+        )}
+      </Show>
+    </div>
+  );
+}
+
 export function SecuritySettings(props: {
   company: boolean;
   identity: { companySignIn: boolean; sessionDays: number };
@@ -395,6 +545,7 @@ export function SecuritySettings(props: {
                 </span>
               </Button>
             </div>
+            <DesktopPushPreferenceRow userKey={userKey()} />
           </div>
         </SettingsCard>
         <Show when={overview.data()?.canChangePassword}>

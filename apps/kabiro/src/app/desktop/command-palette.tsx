@@ -25,6 +25,13 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Icon, type IconName } from "../ui/icon";
+import {
+  canInstallApp,
+  canToggleFullscreen,
+  isDocumentFullscreen,
+  promptInstallApp,
+  toggleDocumentFullscreen,
+} from "../ui/pwa";
 import { setThemePreference, themePreference } from "../ui/theme";
 import {
   DESKTOP_SPACES,
@@ -223,6 +230,26 @@ function buildEntries(p: Props, s: DesktopShellContextValue): Entry[] {
       p.onOpenShortcuts,
       t("desktop.paletteMetaHelp"),
       "?",
+    );
+  if (canInstallApp())
+    push(
+      "Actions",
+      "action:install-app",
+      "download",
+      t("desktop.installApp"),
+      t("desktop.paletteKeywordsInstallApp"),
+      () => void promptInstallApp(),
+      t("desktop.installAppMeta"),
+    );
+  if (canToggleFullscreen())
+    push(
+      "Actions",
+      "action:fullscreen",
+      isDocumentFullscreen() ? "dock-window" : "expand-window",
+      t(isDocumentFullscreen() ? "desktop.exitFullscreen" : "desktop.enterFullscreen"),
+      t("desktop.paletteKeywordsFullscreen"),
+      () => void toggleDocumentFullscreen(),
+      t("common.appearance"),
     );
   for (const o of DESKTOP_THEME_OPTIONS)
     push(

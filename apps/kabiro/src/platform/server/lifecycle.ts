@@ -19,6 +19,7 @@ export function startKabiroLifecycle(app: KabiroApplication) {
   };
 
   const startup: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [
+    ["Read invalidation hub failed to start", () => app.readInvalidationHub.start()],
     ["Delivery startup recovery failed", () => app.services.delivery.sweep()],
     ["Release startup recovery failed", () => app.services.releases.recover()],
   ];
@@ -62,6 +63,7 @@ export function startKabiroLifecycle(app: KabiroApplication) {
         app.services.setup.controller.close(),
         app.wikiSourceUpdates.close(),
         app.services.sshGateway.close(),
+        app.services.pushNotifications.close(),
         app.idleCompute.close(),
         app.agentController.shutdown(),
         app.services.conversations.shutdown(),
