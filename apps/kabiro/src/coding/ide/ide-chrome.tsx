@@ -343,7 +343,6 @@ export function IDEChromeLayoutToggles(props: { chrome: IDEChromeState | undefin
                 >
                   <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
                   <span>{t("common.preview")}</span>
-                  <Icon name="arrow-up-right" />
                 </Button>
               }
             >
