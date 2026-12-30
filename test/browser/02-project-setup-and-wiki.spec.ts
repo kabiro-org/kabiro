@@ -123,15 +123,17 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
       await panel.getByRole("button", { name: "Import repository", exact: true }).click();
       const urlInput = panel.getByLabel("Git URL");
       await urlInput.fill("https://dev.azure.com/contoso/Web/_git/shop-portal");
-      await expect(panel.getByLabel("Project name")).toHaveValue("Shop Portal");
-      await expect(panel.getByLabel("Repository name")).toHaveValue("shop-portal");
-      await urlInput.blur();
-
+      // Vercel compact 1-line preview shows auto-filled Name · slug, and auto-probe fires without blur!
+      await expect(panel.getByText("Shop Portal")).toBeVisible();
+      await expect(panel.getByText("shop-portal")).toBeVisible();
       const deepLink = panel.getByRole("link", { name: /Create token on Azure DevOps/ });
       await expect(deepLink).toHaveAttribute(
         "href",
         "https://dev.azure.com/contoso/_usersSettings/tokens",
       );
+      await panel.getByRole("button", { name: "Edit", exact: true }).click();
+      await expect(panel.getByLabel("Project name")).toHaveValue("Shop Portal");
+      await expect(panel.getByLabel("Repository name")).toHaveValue("shop-portal");
       await panel.getByLabel("Access token").fill("ado-pat-token");
       await panel.getByRole("button", { name: "Verify token", exact: true }).click();
       await expect(panel.getByText(/Authenticated/)).toBeVisible();
@@ -216,14 +218,13 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
 
       // Paste GitHub URL + PAT, then switch to self-hosted Git URL — PAT must NEVER leak!
       await urlInput.fill("https://github.com/acme/secret-shop");
-      await expect(panel.getByLabel("Project name")).toHaveValue("Secret Shop");
-      await urlInput.blur();
+      await expect(panel.getByText("Secret Shop")).toBeVisible();
+      await expect(panel.getByLabel("Access token")).toBeVisible();
       await panel.getByLabel("Access token").fill("ghp-sensitive-secret");
 
       await urlInput.fill("https://git.corp.internal/platform/corp-api");
-      await expect(panel.getByLabel("Project name")).toHaveValue("Corp Api");
-      await expect(panel.getByLabel("Repository name")).toHaveValue("corp-api");
-      await urlInput.blur();
+      await expect(panel.getByText("Corp Api")).toBeVisible();
+      await expect(panel.getByText("corp-api")).toBeVisible();
 
       await expect(
         panel.getByRole("button", { name: "Allow https://git.corp.internal" }),

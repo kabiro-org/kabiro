@@ -12,10 +12,12 @@ import type { EnvironmentSettingsView } from "#domain/project";
 import { createChangeEffect, shallowEqual } from "../../shared/change-effect";
 import { createOpenBaoEnvironmentSecrets } from "./openbao";
 import {
+  consumeEnvironmentSecretPrefill,
   filterVariables,
   isEnvironmentDirty,
   isVariableChanged,
   mergeImportedVariables,
+  stageEnvironmentSecretPrefill,
 } from "./settings-state";
 
 describe("environments settings, OpenBao validation, and runtime selection", () => {
@@ -42,7 +44,7 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
       )}return { form, save };\n}`;
       const mount = new Function(
         "deps",
-        `const { children, createMemo, createSignal, untrack, t, createAsyncRead, createSettingsAction, createSettingsDraftStore, isEnvironmentDirty, filterVariables, mergeImportedVariables, plainErrorMessage, rpc } = deps;\n${transpile(setup.replace("export function", "function"))}\nreturn EnvironmentSettings;`,
+        `const { children, createMemo, createSignal, untrack, t, createAsyncRead, createChangeEffect, createSettingsAction, createSettingsDraftStore, consumeEnvironmentSecretPrefill, isEnvironmentDirty, filterVariables, mergeImportedVariables, plainErrorMessage, rpc } = deps;\n${transpile(setup.replace("export function", "function"))}\nreturn EnvironmentSettings;`,
       );
       await createRoot(async (dispose) => {
         try {
@@ -78,15 +80,18 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
               mutate: setView,
               reload: async () => {},
             }),
+            createChangeEffect,
             createSettingsAction: () => ({
               busy: () => false,
               disposed: () => false,
               error: () => "",
+              setError: () => {},
               reset: () => {},
               setNotice: () => {},
               run: (fn: () => Promise<unknown>) => fn(),
             }),
             createSettingsDraftStore: makeDraftStore,
+            consumeEnvironmentSecretPrefill,
             isEnvironmentDirty,
             filterVariables,
             mergeImportedVariables,
@@ -180,6 +185,9 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
       { name: "ALPHA", value: "updated", runtime: false, verification: true },
       { name: "NEW_VAR", value: "hello", runtime: true, verification: false },
     ]);
+    stageEnvironmentSecretPrefill("proj-1", ["DATABASE_URL", "STRIPE_KEY", "DATABASE_URL"]);
+    expect(consumeEnvironmentSecretPrefill("proj-1")).toEqual(["DATABASE_URL", "STRIPE_KEY"]);
+    expect(consumeEnvironmentSecretPrefill("proj-1")).toEqual([]);
   });
 
   test("OpenBao rejects non-HTTPS/credential/path URLs and fails closed when unconfigured", async () => {

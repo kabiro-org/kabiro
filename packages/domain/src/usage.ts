@@ -228,7 +228,7 @@ export const parseStoredExecutionPolicy = (raw: unknown): ExecutionPolicy =>
     : defaultExecutionPolicy();
 
 const DEFAULT_PERSONAL_SANDBOX_POLICY: ExecutionPolicy = {
-  sandboxes: 1,
+  sandboxes: 2,
   monthlyTokens: 2_000_000,
   computeTier: "small",
   parallelBuilds: 1,

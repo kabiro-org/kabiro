@@ -510,14 +510,28 @@ describe("deterministic setup configuration and starter templates", () => {
     );
     expect(readback).toBe(digest);
 
-    // Pinning updates existing work container while preserving apps & postgres sidecar.
+    // Pinning updates existing work container while preserving apps, postgres sidecar & snapshotConfig.
+    const withSnapshot = JSON.stringify({
+      ...JSON.parse(sysJson()),
+      runtime: {
+        ...JSON.parse(sysJson()).runtime,
+        snapshotConfig: {
+          preferredFidelity: "SNAPSHOT_FIDELITY_ROOTFS",
+          goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_ENABLED",
+        },
+      },
+    });
     const pinnedExisting = parseSystemContract(
-      pinWorkImageDigestInSystemContract(sysJson(), dest.repository, digest),
+      pinWorkImageDigestInSystemContract(withSnapshot, dest.repository, digest),
     );
     expect(pinnedExisting.runtime?.containers.find((c) => c.name === "work")?.image).toBe(
       `${dest.repository}@${digest}`,
     );
     expect(pinnedExisting.runtime?.containers.some((c) => c.name === "postgres")).toBe(true);
+    expect(pinnedExisting.runtime?.snapshotConfig).toEqual({
+      preferredFidelity: "SNAPSHOT_FIDELITY_ROOTFS",
+      goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_ENABLED",
+    });
     expect(pinnedExisting.apps[0]?.id).toBe("web");
 
     // Pinning onto an empty repo creates a valid runtime with work + source volume.

@@ -570,6 +570,39 @@ test(
       expect(events.some((e) => e.startsWith("grant:"))).toBe(true);
       expect(events.some((e) => e.startsWith("build:"))).toBe(true);
       expect(events.at(-1)?.startsWith("revoke:")).toBe(true);
+
+      // Failure during packageGrant still revokes the newly created machine account.
+      const failEvents: string[] = [];
+      const failingController = createProjectSetupController({
+        database: db,
+        forge,
+        forgeOwner: "kabiro",
+        forgeOrigin: "https://forge.test",
+        forgePublicURL: "https://git.factory.test",
+        importOrigins: ["https://github.com"],
+        publication: {
+          configuredAccess: true,
+          ensureMachine: async (u: string) => {
+            failEvents.push(`ensure:${u}`);
+            return 1;
+          },
+          packageGrant: async () => {
+            throw new Error("grant failed");
+          },
+          grantRepoRead: async () => {},
+          revokeRepoRead: async () => {},
+          revokeMachine: async (_o: string, u: string) => {
+            failEvents.push(`revoke:${u}`);
+          },
+        } as never,
+        kanikoImage: `gcr.io/kaniko-project/executor@sha256:${"a".repeat(64)}`,
+        executeWorkImageBuild: async () => {},
+      });
+      await expect(failingController.buildWorkImage(adminID, projectId)).rejects.toThrow(
+        "grant failed",
+      );
+      expect(failEvents.some((e) => e.startsWith("ensure:"))).toBe(true);
+      expect(failEvents.some((e) => e.startsWith("revoke:"))).toBe(true);
     }),
   30_000,
 );

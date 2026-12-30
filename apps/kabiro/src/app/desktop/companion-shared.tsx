@@ -209,6 +209,13 @@ function buildReadinessBanner(
 ): CompanionBannerActivity {
   const base = { badge: t("onboarding.readinessTitle"), onDismiss: opts.onDismiss };
   const activeTicket = data.setupTicket?.active ? data.setupTicket : undefined;
+  if (data.workImageBuilding)
+    return {
+      ...base,
+      tone: "info",
+      label: t("onboarding.workImageBuilding"),
+      pulse: true,
+    };
   if (activeTicket)
     return {
       ...base,

@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { type createDatabase, isUniqueViolation } from "#db/client";
+import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation, projectCreatedInvalidationEvents } from "#db/invalidation";
 import { project } from "#db/schema";
 import { desktopBackgroundKeys } from "#domain/interface";
@@ -91,6 +91,7 @@ function formatSetupFailure(error: unknown, kind: "starter" | "import"): string 
 }
 
 export type WorkImageBuildExecutionContext = {
+  db: DbExecutor;
   buildID: string;
   projectID: string;
   kanikoImage: string;
@@ -108,6 +109,7 @@ export function createProjectSetupController(options: {
   forgeOwner: string;
   forgeOrigin: string;
   forgePublicURL?: string | undefined;
+  forgeActorURL?: string | undefined;
   importOrigins: readonly string[];
   environments?: ReturnType<typeof createEnvironmentController>;
   publication?: ReturnType<typeof createForgejoReleases>;
@@ -124,6 +126,7 @@ export function createProjectSetupController(options: {
   const setupQueue = createKeyedQueue();
   const sandboxQueue = createKeyedQueue();
   const workImageQueue = createKeyedQueue();
+  const buildingWorkImages = new Set<string>();
   const workImageBuildAvailable = () =>
     Boolean(
       options.kanikoImage &&
@@ -366,6 +369,188 @@ export function createProjectSetupController(options: {
     }
   }
 
+  async function executeProjectWorkImageBuild(
+    projectID: string,
+  ): Promise<ProjectWorkImageBuildView> {
+    if (
+      !options.kanikoImage ||
+      !options.forgePublicURL?.startsWith("https://") ||
+      !options.publication?.configuredAccess ||
+      !options.executeWorkImageBuild
+    ) {
+      throw new CommandError(
+        "unavailable",
+        "Automated work-image builds require workImageBuilder.kanikoImage and Forgejo registry access.",
+      );
+    }
+    const kanikoImage = options.kanikoImage;
+    const forgePublicURL = options.forgePublicURL;
+    const actorArchiveOrigin = (options.forgeActorURL || forgePublicURL).replace(/\/+$/, "");
+    const publication = options.publication;
+    const executeBuild = options.executeWorkImageBuild;
+
+    return workImageQueue.run(projectID, async () => {
+      const [projRow] = await db
+        .select({
+          url: project.repositoryUrl,
+          defaultBranch: project.defaultBranch,
+          executionPolicy: project.executionPolicy,
+        })
+        .from(project)
+        .where(eq(project.id, projectID))
+        .limit(1);
+      const repository = projRow?.url ? forgeRepositoryFromURL(projRow.url) : null;
+      if (!repository || !projRow) throw new CommandError("not-found", "Project not found");
+
+      const defaultBranch = await options.forge.getDefaultBranch(repository);
+      const dockerfile = await options.forge.getOptionalFile(
+        repository,
+        WORK_IMAGE_DOCKERFILE_PATH,
+        defaultBranch.headSha,
+      );
+      if (dockerfile === null) {
+        throw new CommandError(
+          "conflict",
+          `Add ${WORK_IMAGE_DOCKERFILE_PATH} before building a custom work image.`,
+        );
+      }
+
+      const buildID = crypto.randomUUID();
+      const destination = buildWorkImageDestination(
+        forgePublicURL,
+        projectID,
+        defaultBranch.headSha,
+      );
+      const username = `wi-${buildID.replaceAll("-", "").slice(0, 20)}`;
+      const password = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().slice(0, 8);
+      const egressHosts = kanikoBuildEgressHosts(
+        projRow.executionPolicy?.policy?.egressHosts ?? [],
+      );
+      const archiveURL = `${actorArchiveOrigin}/api/v1/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/archive/${encodeURIComponent(defaultBranch.headSha)}.tar.gz`;
+
+      buildingWorkImages.add(projectID);
+      await notifyInvalidation(db, [
+        { projectId: projectID, scope: "lifecycle", resourceId: projectID, audience: "shared" },
+      ]).catch(() => undefined);
+
+      let digest: string;
+      let machineAttempted = false;
+      let repoGrantAttempted = false;
+      try {
+        machineAttempted = true;
+        await publication.ensureMachine(username, password);
+        await publication.packageGrant(destination.owner, username);
+        repoGrantAttempted = true;
+        await publication.grantRepoRead(repository, username);
+        await executeBuild({
+          db,
+          buildID,
+          projectID,
+          kanikoImage,
+          commitSha: defaultBranch.headSha,
+          dockerfilePath: WORK_IMAGE_DOCKERFILE_PATH,
+          archiveURL,
+          destination,
+          egressHosts,
+          registryCredentials: { username, password },
+        });
+        digest = await readForgejoOciDigest(
+          destination,
+          { username, password },
+          options.probeFetch,
+          options.forgeOrigin,
+        );
+      } finally {
+        buildingWorkImages.delete(projectID);
+        await notifyInvalidation(db, [
+          { projectId: projectID, scope: "lifecycle", resourceId: projectID, audience: "shared" },
+        ]).catch(() => undefined);
+        if (repoGrantAttempted) {
+          await publication
+            .revokeRepoRead(repository, username)
+            .catch(reportFailure("Work-image repo access cleanup needs attention"));
+        }
+        if (machineAttempted) {
+          await publication
+            .revokeMachine(destination.owner, username)
+            .catch(reportFailure("Work-image machine credential cleanup needs attention"));
+        }
+      }
+
+      const existingSystemJson = await options.forge.getOptionalFile(
+        repository,
+        SYSTEM_CONTRACT_PATH,
+        defaultBranch.headSha,
+      );
+      const updatedSystemJson = pinWorkImageDigestInSystemContract(
+        existingSystemJson,
+        destination.repository,
+        digest,
+      );
+      const validation = validateAdoptionFiles([
+        { path: SYSTEM_CONTRACT_PATH, content: updatedSystemJson },
+      ]);
+      if (!validation.valid) {
+        throw new CommandError(
+          "conflict",
+          validation.errors[0]?.message ?? "Generated .kabiro/system.json failed validation.",
+        );
+      }
+
+      const branch = `kabiro/work-image-${defaultBranch.headSha.slice(0, 7)}`;
+      await options.forge.ensureBranch(repository, branch, defaultBranch.headSha);
+      const { commitSha } = await options.forge.upsertFile({
+        repository,
+        branch,
+        path: SYSTEM_CONTRACT_PATH,
+        content: updatedSystemJson,
+        message: `Pin work image ${destination.tag} (${digest.slice(0, 19)})`,
+      });
+      const pr = await options.forge.ensurePullRequest({
+        repository,
+        baseBranch: defaultBranch.name,
+        headBranch: branch,
+        expectedHeadSha: commitSha || defaultBranch.headSha,
+        title: `Pin work container image (${destination.tag})`,
+        body: `Built \`${WORK_IMAGE_DOCKERFILE_PATH}\` inside an isolated Kaniko Substrate Actor and pinned \`${destination.repository}@${digest}\` in \`${SYSTEM_CONTRACT_PATH}\`.`,
+      });
+      return {
+        digest,
+        image: `${destination.repository}@${digest}`,
+        branch,
+        commitSha: commitSha || defaultBranch.headSha,
+        pullRequestUrl: pr.url,
+      };
+    });
+  }
+
+  async function reconcileWorkImage(projectID: string): Promise<void> {
+    if (!workImageBuildAvailable() || buildingWorkImages.has(projectID)) return;
+    const [projRow] = await db
+      .select({ url: project.repositoryUrl })
+      .from(project)
+      .where(eq(project.id, projectID))
+      .limit(1);
+    const repository = projRow?.url ? forgeRepositoryFromURL(projRow.url) : null;
+    if (!repository) return;
+    const defaultBranch = await options.forge.getDefaultBranch(repository);
+    const [dockerfile, existingSystemJson] = await Promise.all([
+      options.forge.getOptionalFile(repository, WORK_IMAGE_DOCKERFILE_PATH, defaultBranch.headSha),
+      options.forge.getOptionalFile(repository, SYSTEM_CONTRACT_PATH, defaultBranch.headSha),
+    ]);
+    if (dockerfile === null) return;
+    const dest = buildWorkImageDestination(
+      options.forgePublicURL as string,
+      projectID,
+      defaultBranch.headSha,
+    );
+    // Already pinned to this repository's Forgejo work image OR PR branch already exists -> idempotent.
+    if (existingSystemJson?.includes(`${dest.repository}@sha256:`)) return;
+    const branch = `kabiro/work-image-${defaultBranch.headSha.slice(0, 7)}`;
+    if (await options.forge.getBranch(repository, branch)) return;
+    await executeProjectWorkImageBuild(projectID);
+  }
+
   async function finalizeImportedProject(
     projectID: string,
     userID: string,
@@ -378,6 +563,11 @@ export function createProjectSetupController(options: {
       reportFailure("Automatic Factory Readiness scan needs attention")(cause);
       return undefined;
     });
+    if (workImageBuildAvailable()) {
+      void reconcileWorkImage(projectID).catch(
+        reportFailure("Automatic work-image build needs attention"),
+      );
+    }
     return {
       ...(setupRun?.ticketID ? { setupTicketID: setupRun.ticketID } : {}),
       ...(setupRun ? { setupStarted: setupRun.started } : {}),
@@ -512,140 +702,18 @@ export function createProjectSetupController(options: {
         );
         await saveCachedReadinessSnapshot(db, projectID, uid, snapshot).catch(() => undefined);
       }
-      return buildReadinessViewFromSnapshot(db, projectID, snapshot, workImageBuildAvailable());
+      return buildReadinessViewFromSnapshot(
+        db,
+        projectID,
+        snapshot,
+        workImageBuildAvailable(),
+        buildingWorkImages.has(projectID),
+      );
     },
+    reconcileWorkImage,
     async buildWorkImage(uid: string, projectID: string): Promise<ProjectWorkImageBuildView> {
       await projectDevelopmentAuthorityIn(db, uid, projectID);
-      if (
-        !options.kanikoImage ||
-        !options.forgePublicURL?.startsWith("https://") ||
-        !options.publication?.configuredAccess ||
-        !options.executeWorkImageBuild
-      ) {
-        throw new CommandError(
-          "unavailable",
-          "Automated work-image builds require workImageBuilder.kanikoImage and Forgejo registry access.",
-        );
-      }
-      const kanikoImage = options.kanikoImage;
-      const forgePublicURL = options.forgePublicURL;
-      const publication = options.publication;
-      const executeBuild = options.executeWorkImageBuild;
-
-      return workImageQueue.run(projectID, async () => {
-        const [projRow] = await db
-          .select({
-            url: project.repositoryUrl,
-            defaultBranch: project.defaultBranch,
-            executionPolicy: project.executionPolicy,
-          })
-          .from(project)
-          .where(eq(project.id, projectID))
-          .limit(1);
-        const repository = projRow?.url ? forgeRepositoryFromURL(projRow.url) : null;
-        if (!repository || !projRow) throw new CommandError("not-found", "Project not found");
-
-        const defaultBranch = await options.forge.getDefaultBranch(repository);
-        const dockerfile = await options.forge.getOptionalFile(
-          repository,
-          WORK_IMAGE_DOCKERFILE_PATH,
-          defaultBranch.headSha,
-        );
-        if (dockerfile === null) {
-          throw new CommandError(
-            "conflict",
-            `Add ${WORK_IMAGE_DOCKERFILE_PATH} before building a custom work image.`,
-          );
-        }
-
-        const buildID = crypto.randomUUID();
-        const destination = buildWorkImageDestination(
-          forgePublicURL,
-          projectID,
-          defaultBranch.headSha,
-        );
-        const username = `wi-${buildID.replaceAll("-", "").slice(0, 20)}`;
-        const password = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().slice(0, 8);
-        const egressHosts = kanikoBuildEgressHosts(
-          projRow.executionPolicy?.policy?.egressHosts ?? [],
-        );
-
-        await publication.ensureMachine(username, password);
-        await publication.packageGrant(destination.owner, username);
-        await publication.grantRepoRead(repository, username);
-        const archiveURL = `${forgePublicURL.replace(/\/+$/, "")}/api/v1/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/archive/${encodeURIComponent(defaultBranch.headSha)}.tar.gz`;
-        let digest: string;
-        try {
-          await executeBuild({
-            buildID,
-            projectID,
-            kanikoImage,
-            commitSha: defaultBranch.headSha,
-            dockerfilePath: WORK_IMAGE_DOCKERFILE_PATH,
-            archiveURL,
-            destination,
-            egressHosts,
-            registryCredentials: { username, password },
-          });
-          digest = await readForgejoOciDigest(
-            destination,
-            { username, password },
-            options.probeFetch,
-          );
-        } finally {
-          await publication
-            .revokeRepoRead(repository, username)
-            .catch(reportFailure("Work-image repo access cleanup needs attention"));
-          await publication
-            .revokeMachine(destination.owner, username)
-            .catch(reportFailure("Work-image machine credential cleanup needs attention"));
-        }
-
-        const existingSystemJson = await options.forge.getOptionalFile(
-          repository,
-          SYSTEM_CONTRACT_PATH,
-          defaultBranch.headSha,
-        );
-        const updatedSystemJson = pinWorkImageDigestInSystemContract(
-          existingSystemJson,
-          destination.repository,
-          digest,
-        );
-        const validation = validateAdoptionFiles([
-          { path: SYSTEM_CONTRACT_PATH, content: updatedSystemJson },
-        ]);
-        if (!validation.valid) {
-          throw new CommandError(
-            "conflict",
-            validation.errors[0]?.message ?? "Generated .kabiro/system.json failed validation.",
-          );
-        }
-
-        const branch = `kabiro/work-image-${defaultBranch.headSha.slice(0, 7)}`;
-        await options.forge.ensureBranch(repository, branch, defaultBranch.headSha);
-        const { commitSha } = await options.forge.upsertFile({
-          repository,
-          branch,
-          path: SYSTEM_CONTRACT_PATH,
-          content: updatedSystemJson,
-          message: `Pin work image ${destination.tag} (${digest.slice(0, 19)})`,
-        });
-        const pr = await options.forge.ensurePullRequest({
-          repository,
-          baseBranch: defaultBranch.name,
-          headBranch: branch,
-          expectedHeadSha: commitSha || defaultBranch.headSha,
-          title: `Pin work container image (${destination.tag})`,
-          body: `Built \`${WORK_IMAGE_DOCKERFILE_PATH}\` with rootless Kaniko and pinned \`${destination.repository}@${digest}\` in \`${SYSTEM_CONTRACT_PATH}\`.`,
-        });
-        return {
-          digest,
-          image: `${destination.repository}@${digest}`,
-          branch,
-          commitSha: commitSha || defaultBranch.headSha,
-          pullRequestUrl: pr.url,
-        };
-      });
+      return executeProjectWorkImageBuild(projectID);
     },
     async startFactorySetup(uid: string, projectID: string) {
       await projectDevelopmentAuthorityIn(db, uid, projectID);

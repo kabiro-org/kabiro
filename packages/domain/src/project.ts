@@ -316,6 +316,7 @@ export type ProjectReadinessView = {
   missingSecretNames: string[];
   hasWorkDockerfile?: boolean | undefined;
   workImageBuildAvailable?: boolean | undefined;
+  workImageBuilding?: boolean | undefined;
   setupTicket: {
     id: string;
     title: string;

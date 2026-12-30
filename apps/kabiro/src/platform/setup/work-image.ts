@@ -155,16 +155,15 @@ export async function readForgejoOciDigest(
   destination: WorkImageDestination,
   credentials: { username: string; password: string },
   fetchFn: typeof fetch = fetch,
+  readbackRoot?: string | undefined,
 ): Promise<string> {
+  const root = (readbackRoot || destination.registryRoot).replace(/\/+$/, "");
   const basic = Buffer.from(`${credentials.username}:${credentials.password}`).toString("base64");
   const scope = encodeURIComponent(`repository:${destination.owner}/${destination.imageName}:pull`);
-  const tokenRes = await fetchFn(
-    `${destination.registryRoot}/v2/token?service=container_registry&scope=${scope}`,
-    {
-      headers: { authorization: `Basic ${basic}` },
-      signal: AbortSignal.timeout(15_000),
-    },
-  );
+  const tokenRes = await fetchFn(`${root}/v2/token?service=container_registry&scope=${scope}`, {
+    headers: { authorization: `Basic ${basic}` },
+    signal: AbortSignal.timeout(15_000),
+  });
   if (!tokenRes.ok) {
     await tokenRes.body?.cancel().catch(() => undefined);
     throw new Error(`Registry token exchange failed (${tokenRes.status}).`);
@@ -176,7 +175,7 @@ export async function readForgejoOciDigest(
   const accept =
     "application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json";
   const manifestRes = await fetchFn(
-    `${destination.registryRoot}/v2/${destination.owner}/${destination.imageName}/manifests/${destination.tag}`,
+    `${root}/v2/${destination.owner}/${destination.imageName}/manifests/${destination.tag}`,
     {
       headers: { authorization: `Bearer ${tokenJson.token}`, accept },
       signal: AbortSignal.timeout(15_000),
@@ -222,6 +221,7 @@ export function pinWorkImageDigestInSystemContract(
     ...existing,
     version: 1 as const,
     runtime: {
+      ...(existingRuntime ?? {}),
       containers: nextContainers,
       volumes: nextVolumes,
     },

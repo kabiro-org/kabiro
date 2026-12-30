@@ -128,8 +128,12 @@ export function createForgejoReleases(
       }),
     async revokeMachine(owner: string, username: string) {
       const [headers, u] = [auth(), segment(username)];
-      await http.del(`orgs/${segment(owner)}/members/${u}`, { headers });
-      await adminRes(`admin/users/${u}`, "PATCH", { active: false, prohibit_login: true });
+      const [memberRes, disableRes] = await Promise.allSettled([
+        nullOnNotFound(() => http.del(`orgs/${segment(owner)}/members/${u}`, { headers })),
+        adminRes(`admin/users/${u}`, "PATCH", { active: false, prohibit_login: true }),
+      ]);
+      if (disableRes.status === "rejected") throw disableRes.reason;
+      if (memberRes.status === "rejected") throw memberRes.reason;
     },
     async protectReleaseTags(repo: ForgeRepository) {
       const route = repositoryPath(repo, "/tag_protections");

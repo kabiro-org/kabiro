@@ -354,7 +354,7 @@ function collectEnvTemplateNames(contents: readonly string[]): string[] {
       }
     }
   }
-  return [...names].sort().slice(0, 12);
+  return [...names].sort().slice(0, 200);
 }
 
 type CachedReadinessSnapshot = {
@@ -452,6 +452,7 @@ export async function buildReadinessViewFromSnapshot(
   projectID: string,
   snapshot: CachedReadinessSnapshot,
   workImageBuildAvailable = false,
+  workImageBuilding = false,
 ): Promise<ProjectReadinessView> {
   const [[projRow], storedSetup] = await Promise.all([
     db
@@ -516,6 +517,7 @@ export async function buildReadinessViewFromSnapshot(
     missingSecretNames,
     ...(snapshot.hasWorkDockerfile ? { hasWorkDockerfile: true } : {}),
     ...(workImageBuildAvailable ? { workImageBuildAvailable: true } : {}),
+    ...(workImageBuilding ? { workImageBuilding: true } : {}),
     setupTicket:
       setupRow && !setupRow.mergeSha
         ? {

@@ -343,6 +343,9 @@ async function createKabiroCore() {
     signingKey: config.wiki.webhookSecret ?? runtimeSecret,
     reconcile: async (id) => {
       await deliveryController.reconcileProject(id);
+      void projectSetup
+        .reconcileWorkImage(id)
+        .catch(reportFailure("Automatic work-image reconciliation"));
     },
     hookEvents: ORCHESTRATOR_FORGE_EVENTS,
     onRepositoryEvent: async (event) => {
@@ -366,6 +369,7 @@ async function createKabiroCore() {
     forgeOwner: owner,
     forgeOrigin: transportOrigin,
     forgePublicURL: publicOrigin,
+    forgeActorURL: process.env["KABIRO_FORGEJO_ACTOR_URL"]?.trim() || undefined,
     importOrigins: config.gitImportOrigins,
     environments: environmentController,
     publication: forgePublication,
@@ -374,7 +378,8 @@ async function createKabiroCore() {
     signingKey: runtimeSecret,
     ensureHook: (pid) => wikiSourceUpdates.ensure(pid),
     ensurePreview: (pid, uid) => runtimeController.ensureStaging(pid, uid),
-    startSetupTicket: (uid, tid) => ticketService.implement(uid, tid),
+    // Background onboarding setup never inherits personal model/skill configuration.
+    startSetupTicket: (uid, tid) => ticketService.implement(uid, tid, { personal: false }),
   });
   epicRunController = createEpicRunController({
     database,

@@ -81,6 +81,7 @@ export function ProjectSetupPanel(props: {
   );
   const [nameTouched, setNameTouched] = createSignal(false);
   const [slugTouched, setSlugTouched] = createSignal(false);
+  const [editingDetails, setEditingDetails] = createSignal(false);
   const [tokenOpen, setTokenOpen] = createSignal(false);
   const [tokenValue, setTokenValue] = createSignal("");
   const [probing, setProbing] = createSignal(false);
@@ -89,10 +90,15 @@ export function ProjectSetupPanel(props: {
   const [probeCheckedWithToken, setProbeCheckedWithToken] = createSignal(false);
   let probeSeq = 0;
   let probeAbort: AbortController | undefined;
+  let probeTimer: ReturnType<typeof setTimeout> | undefined;
   let boundDestination = "";
 
   const cancelProbe = () => {
     probeSeq += 1;
+    if (probeTimer) {
+      clearTimeout(probeTimer);
+      probeTimer = undefined;
+    }
     probeAbort?.abort();
     probeAbort = undefined;
     setProbing(false);
@@ -140,6 +146,7 @@ export function ProjectSetupPanel(props: {
     clearProbeAndToken();
     setNameTouched(false);
     setSlugTouched(false);
+    setEditingDetails(false);
     setFields(emptyFields(props.setup.initialKind?.() ?? "starter"));
     props.setup.clear();
   };
@@ -209,7 +216,22 @@ export function ProjectSetupPanel(props: {
     setProbe(undefined);
     setProbeCheckedWithToken(false);
     update(patch);
+    if (parsed) {
+      probeTimer = setTimeout(() => {
+        probeTimer = undefined;
+        void runProbe(parsed.normalizedURL);
+      }, 350);
+    }
   };
+
+  const compactImportDetails = createMemo(
+    () =>
+      fields().kind === "import" &&
+      Boolean(parsedURL() && fields().name.trim() && fields().slug.trim()) &&
+      !editingDetails() &&
+      !nameTouched() &&
+      !slugTouched(),
+  );
 
   const handleTokenChange = (nextToken: string) => {
     cancelProbe();
@@ -441,42 +463,63 @@ export function ProjectSetupPanel(props: {
           </div>
         </Show>
 
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label class={LABEL_CLS}>
-            {t("settingsCore.setupProjectNameLabel")}
-            <Input
-              class={FIELD_CLS}
-              disabled={props.setup.pending()}
-              required
-              maxlength={200}
-              value={fields().name}
-              onValueChange={(name) => {
-                setNameTouched(Boolean(name.trim()));
-                const prior = fields();
-                update({
-                  name,
-                  ...(!slugTouched() && (!prior.slug || prior.slug === slugify(prior.name))
-                    ? { slug: slugify(name).slice(0, 63) }
-                    : {}),
-                });
-              }}
-            />
-          </label>
-          <label class={LABEL_CLS}>
-            {t("settingsCore.setupRepoNameLabel")}
-            <Input
-              class={`${FIELD_CLS} font-mono`}
-              disabled={props.setup.pending()}
-              required
-              pattern="[a-z](?:[a-z0-9]|-){1,62}"
-              value={fields().slug}
-              onValueChange={(slug) => {
-                setSlugTouched(Boolean(slug.trim()));
-                update({ slug });
-              }}
-            />
-          </label>
-        </div>
+        <Show
+          when={!compactImportDetails()}
+          fallback={
+            <div class="flex items-center justify-between gap-2 rounded-md border border-line-subtle bg-subpane/60 px-3 py-2 text-xs">
+              <span class="min-w-0 truncate text-ink">
+                <strong class="font-medium">{fields().name}</strong>
+                <span class="mx-1.5 text-ink-faint">·</span>
+                <span class="font-mono text-ink-muted">{fields().slug}</span>
+              </span>
+              <button
+                type="button"
+                class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-ink-muted hover:text-ink"
+                disabled={props.setup.pending()}
+                onClick={() => setEditingDetails(true)}
+              >
+                {t("settingsCore.setupEditDetails")}
+              </button>
+            </div>
+          }
+        >
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label class={LABEL_CLS}>
+              {t("settingsCore.setupProjectNameLabel")}
+              <Input
+                class={FIELD_CLS}
+                disabled={props.setup.pending()}
+                required
+                maxlength={200}
+                value={fields().name}
+                onValueChange={(name) => {
+                  setNameTouched(Boolean(name.trim()));
+                  const prior = fields();
+                  update({
+                    name,
+                    ...(!slugTouched() && (!prior.slug || prior.slug === slugify(prior.name))
+                      ? { slug: slugify(name).slice(0, 63) }
+                      : {}),
+                  });
+                }}
+              />
+            </label>
+            <label class={LABEL_CLS}>
+              {t("settingsCore.setupRepoNameLabel")}
+              <Input
+                class={`${FIELD_CLS} font-mono`}
+                disabled={props.setup.pending()}
+                required
+                pattern="[a-z](?:[a-z0-9]|-){1,62}"
+                value={fields().slug}
+                onValueChange={(slug) => {
+                  setSlugTouched(Boolean(slug.trim()));
+                  update({ slug });
+                }}
+              />
+            </label>
+          </div>
+        </Show>
 
         <Show when={fields().kind === "starter"}>
           <p class="m-0 text-xs leading-[var(--leading-body)] text-ink-muted">

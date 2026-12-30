@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolveActorEgressRules } from "#domain/runtime";
 import { computeTierResources } from "#domain/usage";
+import { reportFailure } from "../../platform/server/failure-log";
 import type { WorkImageBuildExecutionContext } from "../../platform/setup/controller";
 import { renderKanikoBuildActorTemplate } from "../../platform/setup/work-image";
+import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { createNativeActorLifecycle } from "./actor-lifecycle";
 import { cachedPersistentControl, configuredSubstrateInstallation } from "./substrate-config";
@@ -30,6 +32,11 @@ export async function executeKanikoWorkImageBuild(
   const owner = cachedPersistentControl(installation.provisioner);
   const native = createNativeActorLifecycle(editor, owner, installation);
 
+  // Respect installation and project compute capacity & tier limits.
+  await admitComputeIn(ctx.db, ctx.projectID, editor);
+  const effectivePolicy = (await policyIn(ctx.db, ctx.projectID)).effective;
+  const resources = computeTierResources(effectivePolicy.computeTier, "workspace");
+
   const atespace = `proj-${ctx.projectID.replaceAll("-", "")}`;
   const template = renderKanikoBuildActorTemplate({
     atespace,
@@ -42,7 +49,7 @@ export async function executeKanikoWorkImageBuild(
     registryPassword: ctx.registryCredentials.password,
     dockerfilePath: ctx.dockerfilePath,
     caPem: readOptionalPem(installation.kabiroCAFile),
-    resources: computeTierResources("medium", "workspace"),
+    resources,
   });
   const ref = { atespace, name: template.metadata.name };
   const connector = new URL(installation.connectorURL);
@@ -63,8 +70,8 @@ export async function executeKanikoWorkImageBuild(
     isolated: false,
   });
 
-  await native.create(ref, template, installation.workerSelector);
   try {
+    await native.create(ref, template, installation.workerSelector);
     await editor.ensureActorEgressPolicy(ref, egressRules);
     const deadline = Date.now() + BUILD_TIMEOUT_MS;
     while (Date.now() < deadline) {
@@ -81,6 +88,13 @@ export async function executeKanikoWorkImageBuild(
     }
     throw new CommandError("unavailable", "Kaniko work-image build timed out after 10 minutes.");
   } finally {
-    await native.destroy(ref, true).catch(() => undefined);
+    const [actorDel, tplDel] = await Promise.allSettled([
+      editor.deleteActor(ref, { throwOnError: true }),
+      editor.deleteActorTemplate(ref),
+    ]);
+    if (actorDel.status === "rejected")
+      reportFailure("Kaniko build Actor cleanup needs attention")(actorDel.reason);
+    if (tplDel.status === "rejected")
+      reportFailure("Kaniko build ActorTemplate cleanup needs attention")(tplDel.reason);
   }
 }
