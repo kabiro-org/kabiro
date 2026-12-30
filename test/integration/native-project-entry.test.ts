@@ -335,7 +335,6 @@ test(
             }),
           };
         };
-        const webm = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
         const control = createSubstrateControl((method, request, options) =>
           method === "ListActors"
             ? Promise.resolve({ actors: [...actors.values()] })
@@ -361,15 +360,6 @@ test(
               return {
                 operation: async () => ({
                   data: JSON.stringify({ content: [{ type: "text", text: "OK" }], page: "/" }),
-                }),
-                openRecordingStream: async () => ({
-                  body: new ReadableStream<Uint8Array<ArrayBuffer>>({
-                    start(c) {
-                      c.enqueue(webm);
-                      c.close();
-                    },
-                  }),
-                  contentLength: webm.byteLength,
                 }),
                 close() {},
               };

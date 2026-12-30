@@ -13,6 +13,7 @@ import {
 } from "./panel-state";
 
 type Scenario = VisualReview["scenarios"][number];
+export type EvidenceStageMode = "before" | "compare" | "after";
 type PinState =
   | { kind: "idle" }
   | { kind: "pinning"; mediaId: string; phase: "before" | "after"; scenario: Scenario }
@@ -26,7 +27,7 @@ const MARKS = {
 } as const;
 
 const PHASE_TAB =
-  "inline-flex min-h-6 cursor-pointer items-center rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] aria-pressed:text-ink";
+  "inline-flex min-h-6 cursor-pointer items-center rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] aria-pressed:text-ink";
 
 const isTypingTarget = (target: EventTarget | null) => {
   const el = target as HTMLElement | null;
@@ -34,15 +35,116 @@ const isTypingTarget = (target: EventTarget | null) => {
   return (
     /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) ||
     el.isContentEditable ||
+    el.getAttribute("role") === "slider" ||
     Boolean(el.closest("[role='dialog'], [role='menu']"))
   );
 };
+
+function BeforeAfterCompare(props: { beforeSrc: string; afterSrc: string; title: string }) {
+  const [split, setSplit] = createSignal(50);
+  const [dragging, setDragging] = createSignal(false);
+  let frameEl: HTMLDivElement | undefined;
+
+  const updateFromClientX = (clientX: number) => {
+    const rect = frameEl?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const pct = ((clientX - rect.left) / rect.width) * 100;
+    setSplit(Math.max(4, Math.min(96, pct)));
+  };
+
+  return (
+    <div
+      ref={frameEl}
+      class="evidence-compare-stage relative h-full w-full select-none overflow-hidden"
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDragging(true);
+        updateFromClientX(e.clientX);
+      }}
+      onPointerMove={(e) => {
+        if (dragging()) updateFromClientX(e.clientX);
+      }}
+      onPointerUp={(e) => {
+        if (!dragging()) return;
+        setDragging(false);
+        if (e.currentTarget.hasPointerCapture(e.pointerId))
+          e.currentTarget.releasePointerCapture(e.pointerId);
+      }}
+      onPointerCancel={() => setDragging(false)}
+    >
+      <img
+        src={props.afterSrc}
+        alt={`${props.title} (after)`}
+        decoding="async"
+        class="pointer-events-none block h-full w-full object-contain"
+        draggable={false}
+      />
+      <img
+        src={props.beforeSrc}
+        alt={`${props.title} (before)`}
+        decoding="async"
+        class="pointer-events-none absolute inset-0 block h-full w-full object-contain"
+        style={{ "clip-path": `inset(0 ${(100 - split()).toFixed(2)}% 0 0)` }}
+        draggable={false}
+      />
+      <span
+        aria-hidden="true"
+        class="pointer-events-none absolute start-2.5 top-2.5 rounded-pill border border-line-default bg-chrome/90 px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink shadow-xs backdrop-blur-sm transition-opacity"
+        style={{ opacity: split() < 16 ? "0.2" : "1" }}
+      >
+        {t("workspace.evidencePhaseBefore")}
+      </span>
+      <span
+        aria-hidden="true"
+        class="pointer-events-none absolute end-2.5 top-2.5 rounded-pill border border-line-default bg-chrome/90 px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink shadow-xs backdrop-blur-sm transition-opacity"
+        style={{ opacity: split() > 84 ? "0.2" : "1" }}
+      >
+        {t("workspace.evidencePhaseAfter")}
+      </span>
+      <div
+        role="slider"
+        tabindex="0"
+        aria-label={t("workspace.evidenceCompareSliderAria")}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(split())}
+        class="absolute inset-y-0 z-[2] w-7 -translate-x-1/2 cursor-ew-resize outline-none focus-visible:[&_.compare-knob]:ring-2 focus-visible:[&_.compare-knob]:ring-focus"
+        style={{ left: `${split().toFixed(2)}%` }}
+        onKeyDown={(e) => {
+          const step = e.shiftKey ? 10 : 5;
+          if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            e.stopPropagation();
+            setSplit((v) => Math.max(4, v - step));
+          } else if (e.key === "ArrowRight") {
+            e.preventDefault();
+            e.stopPropagation();
+            setSplit((v) => Math.min(96, v + step));
+          }
+        }}
+      >
+        <span
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-ink/85 shadow-[0_0_0_1px_rgba(255,255,255,0.85)]"
+        />
+        <span
+          aria-hidden="true"
+          class="compare-knob pointer-events-none absolute top-1/2 left-1/2 grid size-8 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-line-strong bg-chrome font-mono text-xs font-semibold text-ink shadow-float transition-transform"
+        >
+          ↔
+        </span>
+      </div>
+    </div>
+  );
+}
 
 export function EvidenceScenarioFilmstrip(props: {
   changeID: string;
   scenarios: readonly Scenario[];
   selectedScenario: string;
   onSelectScenario(scenario: Scenario): void;
+  onStep?(delta: -1 | 1): void;
 }) {
   let stripEl: HTMLDivElement | undefined;
   createChangeEffect(
@@ -51,63 +153,105 @@ export function EvidenceScenarioFilmstrip(props: {
       if (!id || !stripEl) return;
       stripEl
         .querySelector<HTMLElement>(`[data-scenario-id="${CSS.escape(id)}"]`)
-        ?.scrollIntoView({ inline: "nearest", block: "nearest" });
+        ?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" });
     },
     { defer: true },
   );
   return (
     <Show when={props.scenarios.length > 0}>
-      <div
-        ref={stripEl}
-        class="review-filmstrip flex w-full min-w-0 flex-nowrap items-stretch gap-2 overflow-x-auto py-0.5"
-        role="listbox"
-        aria-label={t("workspace.evidenceFilmstripAria")}
-      >
-        <For each={props.scenarios} keyed={(s) => s.id}>
-          {(sc, idx) => {
-            const mark = () => MARKS[sc().status ?? "unfinished"].split(" ");
-            const thumbID = () => sc().afterMediaId ?? sc().beforeMediaId;
-            const selected = () => props.selectedScenario === sc().id;
-            return (
-              <button
-                type="button"
-                role="option"
-                aria-selected={selected() ? "true" : "false"}
-                data-scenario-id={sc().id}
-                class={[
-                  "group/card flex w-44 flex-none cursor-pointer flex-col gap-1.5 rounded-sm border p-2 text-left transition-colors",
-                  selected()
-                    ? "border-river-deep bg-[color-mix(in_srgb,var(--color-river-deep)_8%,transparent)] text-ink"
-                    : "border-line-subtle bg-subpane text-ink-muted hover:border-line-default hover:text-ink",
-                ]}
-                onClick={() => props.onSelectScenario(sc())}
-              >
-                <div class="flex items-center gap-1.5 text-xs">
-                  <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
-                    {idx() + 1}
-                  </span>
-                  <span class={`text-xs font-semibold ${mark()[1]}`} aria-hidden="true">
-                    {mark()[0]}
-                  </span>
-                  <span class="min-w-0 flex-1 truncate font-medium">{sc().title}</span>
-                </div>
-                <Show when={thumbID()}>
-                  {(mediaID) => (
-                    <div class="h-14 w-full overflow-hidden rounded-xs border border-line-subtle/70 bg-chrome">
-                      <img
-                        src={reviewMediaURL(props.changeID, mediaID(), true)}
-                        alt=""
-                        loading="lazy"
-                        decoding="async"
-                        class="block h-full w-full object-cover object-top"
-                      />
+      <div class="flex min-w-0 items-center gap-1.5">
+        <Show when={props.scenarios.length > 1 && props.onStep}>
+          <button
+            type="button"
+            class="grid size-7 flex-none cursor-pointer place-items-center rounded-pill border border-line-subtle bg-subpane text-xs font-medium text-ink-muted transition-colors hover:border-line-default hover:text-ink"
+            aria-label={t("workspace.evidencePrevAria")}
+            onClick={() => props.onStep?.(-1)}
+          >
+            ‹
+          </button>
+        </Show>
+        <div
+          ref={stripEl}
+          class="review-filmstrip flex min-w-0 flex-1 snap-x snap-mandatory flex-nowrap items-stretch gap-2 overflow-x-auto scroll-px-1 py-1 [scrollbar-width:thin]"
+          role="listbox"
+          aria-label={t("workspace.evidenceFilmstripAria")}
+        >
+          <For each={props.scenarios} keyed={(s) => s.id}>
+            {(sc, idx) => {
+              const mark = () => MARKS[sc().status ?? "unfinished"].split(" ");
+              const thumbID = () => sc().afterMediaId ?? sc().beforeMediaId;
+              const hasPair = () =>
+                Boolean(
+                  sc().beforeMediaId &&
+                    sc().afterMediaId &&
+                    sc().beforeMediaId !== sc().afterMediaId,
+                );
+              const selected = () => props.selectedScenario === sc().id;
+              return (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={selected() ? "true" : "false"}
+                  data-scenario-id={sc().id}
+                  data-active={selected() ? "true" : "false"}
+                  class={[
+                    "group/card relative flex w-60 flex-none snap-start cursor-pointer items-center gap-2.5 overflow-hidden rounded-sm border px-2.5 py-2 text-left transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)]",
+                    selected()
+                      ? "border-river-deep bg-chrome text-ink shadow-xs ring-1 ring-river-deep/35"
+                      : "border-line-subtle bg-subpane/80 text-ink-muted hover:border-line-default hover:bg-subpane hover:text-ink",
+                  ]}
+                  onClick={() => props.onSelectScenario(sc())}
+                >
+                  <Show when={selected()}>
+                    <span
+                      aria-hidden="true"
+                      class="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-river-deep"
+                    />
+                  </Show>
+                  <Show when={thumbID()}>
+                    {(mediaID) => (
+                      <div class="h-10 w-16 flex-none overflow-hidden rounded-xs border border-line-subtle/80 bg-subpane">
+                        <img
+                          src={reviewMediaURL(props.changeID, mediaID(), true)}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          class="block h-full w-full object-cover object-top transition-transform duration-200 group-hover/card:scale-[1.04]"
+                        />
+                      </div>
+                    )}
+                  </Show>
+                  <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <div class="flex items-center gap-1.5 text-[11px]">
+                      <span class="font-mono font-semibold tabular-nums text-ink-faint">
+                        {idx() + 1}
+                      </span>
+                      <span class={`font-semibold ${mark()[1]}`} aria-hidden="true">
+                        {mark()[0]}
+                      </span>
+                      <Show when={hasPair()}>
+                        <span class="ms-auto rounded-[3px] bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] px-1 font-mono text-[9.5px] text-ink-faint">
+                          B/A
+                        </span>
+                      </Show>
                     </div>
-                  )}
-                </Show>
-              </button>
-            );
-          }}
-        </For>
+                    <span class="truncate text-xs font-medium">{sc().title}</span>
+                  </div>
+                </button>
+              );
+            }}
+          </For>
+        </div>
+        <Show when={props.scenarios.length > 1 && props.onStep}>
+          <button
+            type="button"
+            class="grid size-7 flex-none cursor-pointer place-items-center rounded-pill border border-line-subtle bg-subpane text-xs font-medium text-ink-muted transition-colors hover:border-line-default hover:text-ink"
+            aria-label={t("workspace.evidenceNextAria")}
+            onClick={() => props.onStep?.(1)}
+          >
+            ›
+          </button>
+        </Show>
       </div>
     </Show>
   );
@@ -117,13 +261,13 @@ export function EvidenceDeckStage(props: {
   changeID: string;
   view: VisualReview;
   selectedScenario: string;
-  phase: "before" | "after";
+  phase: EvidenceStageMode;
   readOnly: boolean;
   busy: boolean;
   active: boolean;
   stageShell?: () => HTMLDivElement | undefined;
   onSelectScenario(id: string): void;
-  onSelectPhase(phase: "before" | "after"): void;
+  onSelectPhase(phase: EvidenceStageMode): void;
   onSubmitFeedback(body: string, capture: PanelReviewCapture): Promise<boolean>;
   onFocusFeedback(item: ReviewFeedback): void;
   onRequestComment?: (() => void) | undefined;
@@ -143,22 +287,26 @@ export function EvidenceDeckStage(props: {
     const sc = activeScenario();
     return Boolean(sc?.beforeMediaId && sc?.afterMediaId && sc.beforeMediaId !== sc.afterMediaId);
   });
-  const effectivePhase = createMemo<"before" | "after">(() => {
+  const effectiveMode = createMemo<EvidenceStageMode>(() => {
     const sc = activeScenario();
     if (!sc) return "after";
+    if (props.phase === "compare" && hasBeforeAfter()) return "compare";
     if (props.phase === "before" && sc.beforeMediaId) return "before";
     return sc.afterMediaId ? "after" : "before";
   });
+  const activeSinglePhase = createMemo<"before" | "after">(() =>
+    effectiveMode() === "before" ? "before" : "after",
+  );
   const activeMediaID = createMemo(() => {
     const sc = activeScenario();
     if (!sc || sc.observationKind === "source") return null;
-    return effectivePhase() === "before"
+    return activeSinglePhase() === "before"
       ? (sc.beforeMediaId ?? sc.afterMediaId ?? null)
       : (sc.afterMediaId ?? sc.beforeMediaId ?? null);
   });
 
   createChangeEffect(
-    () => `${props.changeID}:${activeScenario()?.id ?? ""}:${effectivePhase()}`,
+    () => `${props.changeID}:${activeScenario()?.id ?? ""}:${effectiveMode()}`,
     () => {
       setPin({ kind: "idle" });
       setPinBody("");
@@ -167,7 +315,7 @@ export function EvidenceDeckStage(props: {
   );
 
   // Quietly warm browser cache for adjacent scenarios and the alternate Before/After phase
-  // so ArrowLeft/ArrowRight and Before/After toggles switch instantaneously.
+  // so ArrowLeft/ArrowRight and Before/Compare/After toggles switch instantaneously.
   const preloaded = new Set<string>();
   createChangeEffect(
     () => [props.active, props.changeID, activeIndex(), props.view.scenarios] as const,
@@ -196,7 +344,7 @@ export function EvidenceDeckStage(props: {
 
   const visiblePins = createMemo(() => {
     const mediaID = activeMediaID();
-    if (!mediaID || pin().kind === "pinning") return [];
+    if (!mediaID || effectiveMode() === "compare" || pin().kind === "pinning") return [];
     return props.view.feedback.flatMap((item, index) => {
       const a = item.annotation;
       if (a?.source !== "evidence" || a.mediaId !== mediaID || !a.region) return [];
@@ -211,11 +359,17 @@ export function EvidenceDeckStage(props: {
       props.onRequestComment?.();
       return;
     }
+    if (effectiveMode() === "compare") props.onSelectPhase("after");
     setPin((cur) =>
       cur.kind === "pinning"
         ? { kind: "idle" }
-        : { kind: "pinning", mediaId, phase: effectivePhase(), scenario: sc },
+        : { kind: "pinning", mediaId, phase: activeSinglePhase(), scenario: sc },
     );
+  };
+
+  const stepScenario = (delta: -1 | 1) => {
+    const next = stepScenarioId(props.view.scenarios, activeScenario()?.id ?? "", delta);
+    if (next) props.onSelectScenario(next);
   };
 
   const handleDeckShortcut = (e: KeyboardEvent) => {
@@ -228,12 +382,7 @@ export function EvidenceDeckStage(props: {
     if (pin().kind !== "idle") return;
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();
-      const next = stepScenarioId(
-        props.view.scenarios,
-        activeScenario()?.id ?? "",
-        e.key === "ArrowLeft" ? -1 : 1,
-      );
-      if (next) props.onSelectScenario(next);
+      stepScenario(e.key === "ArrowLeft" ? -1 : 1);
     } else if ((e.key === "c" || e.key === "C") && !props.readOnly) {
       e.preventDefault();
       startPinning();
@@ -250,7 +399,14 @@ export function EvidenceDeckStage(props: {
   });
 
   return (
-    <div class="evidence-deck flex min-w-0 flex-col gap-3">
+    <div class="evidence-deck flex min-w-0 flex-col gap-2.5">
+      <EvidenceScenarioFilmstrip
+        changeID={props.changeID}
+        scenarios={props.view.scenarios}
+        selectedScenario={activeScenario()?.id ?? ""}
+        onSelectScenario={(sc) => props.onSelectScenario(sc.id)}
+        onStep={stepScenario}
+      />
       <Show when={activeScenario()}>
         {(sc) => {
           const mark = () => MARKS[sc().status ?? "unfinished"].split(" ");
@@ -282,13 +438,18 @@ export function EvidenceDeckStage(props: {
                     <ToggleGroup
                       class="inline-flex items-center gap-0.5 rounded-xs border border-line-subtle bg-chrome p-0.5"
                       deselectable={false}
-                      value={[effectivePhase()]}
+                      value={[effectiveMode()]}
                       onValueChange={(v) => {
-                        if (v[0] === "before" || v[0] === "after") props.onSelectPhase(v[0]);
+                        const next = v[0];
+                        if (next === "before" || next === "compare" || next === "after")
+                          props.onSelectPhase(next);
                       }}
                     >
                       <Toggle value="before" class={PHASE_TAB}>
                         {t("workspace.evidencePhaseBefore")}
+                      </Toggle>
+                      <Toggle value="compare" class={PHASE_TAB}>
+                        {t("workspace.evidencePhaseCompare")}
                       </Toggle>
                       <Toggle value="after" class={PHASE_TAB}>
                         {t("workspace.evidencePhaseAfter")}
@@ -334,14 +495,27 @@ export function EvidenceDeckStage(props: {
 
               <Show when={activeMediaID()}>
                 {(mediaID) => (
-                  <div class="evidence-screenshot-frame relative flex aspect-video max-h-[28rem] w-full items-center justify-center overflow-hidden rounded-sm border border-line-subtle bg-chrome">
-                    <img
-                      src={reviewMediaURL(props.changeID, mediaID())}
-                      alt={`${sc().title} (${effectivePhase()})`}
-                      decoding="async"
-                      class="block h-full w-full object-contain"
-                      draggable={false}
-                    />
+                  <div class="evidence-screenshot-frame relative mx-auto flex aspect-video w-full max-w-[46rem] items-center justify-center overflow-hidden rounded-sm border border-line-subtle bg-chrome">
+                    <Show
+                      when={
+                        effectiveMode() === "compare" && sc().beforeMediaId && sc().afterMediaId
+                      }
+                      fallback={
+                        <img
+                          src={reviewMediaURL(props.changeID, mediaID())}
+                          alt={`${sc().title} (${activeSinglePhase()})`}
+                          decoding="async"
+                          class="block h-full w-full object-contain"
+                          draggable={false}
+                        />
+                      }
+                    >
+                      <BeforeAfterCompare
+                        beforeSrc={reviewMediaURL(props.changeID, sc().beforeMediaId as string)}
+                        afterSrc={reviewMediaURL(props.changeID, sc().afterMediaId as string)}
+                        title={sc().title}
+                      />
+                    </Show>
                     <For each={visiblePins()} keyed={(e) => e.item.id}>
                       {(e) => (
                         <button
@@ -449,13 +623,6 @@ export function EvidenceDeckStage(props: {
           </div>
         )}
       </Show>
-
-      <EvidenceScenarioFilmstrip
-        changeID={props.changeID}
-        scenarios={props.view.scenarios}
-        selectedScenario={activeScenario()?.id ?? ""}
-        onSelectScenario={(sc) => props.onSelectScenario(sc.id)}
-      />
     </div>
   );
 }

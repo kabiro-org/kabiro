@@ -27,7 +27,7 @@ databaseSize: 8Gi
 forgejoSize: 8Gi
 openbaoSize: 1Gi
 
-# One chart-managed private store for attachments, QA recordings and annotation stills.
+# One chart-managed private store for attachments and review evidence stills.
 # Set objectStorage.enabled=false and configure externalObjectStorage to point at an external S3 store.
 objectStorage:
   enabled: true

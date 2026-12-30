@@ -1,3 +1,4 @@
+import { createCanvas } from "@napi-rs/canvas";
 import { expect } from "@playwright/test";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
@@ -6,11 +7,111 @@ import { approveTicketRequirement, mockForge } from "../fixtures/integration-hel
 import { mockKabiroRpc } from "../fixtures/rpc";
 import { createBrowserSession } from "./support/browser-seed";
 
-// Minimal valid 1x1 PNG bytes for evidence screenshots.
-const SAMPLE_PNG = Buffer.from(
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-  "base64",
-);
+function renderMockAppScreenshot(variant: "before" | "after" | "error"): Buffer {
+  const c = createCanvas(1280, 720);
+  const ctx = c.getContext("2d");
+  // Subtle light app canvas
+  ctx.fillStyle = "#f7f7f5";
+  ctx.fillRect(0, 0, 1280, 720);
+  // Top nav bar
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, 1280, 64);
+  ctx.fillStyle = "#e5e5e0";
+  ctx.fillRect(0, 63, 1280, 1);
+  ctx.fillStyle = "#18181b";
+  ctx.font = "600 20px sans-serif";
+  ctx.fillText("Acorn Store · Checkout", 48, 40);
+
+  // Main card
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(260, 120, 760, 480);
+  ctx.strokeStyle = "#e4e4e7";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(260, 120, 760, 480);
+
+  ctx.fillStyle = "#18181b";
+  ctx.font = "600 26px sans-serif";
+  ctx.fillText(
+    variant === "after"
+      ? "Order confirmed · Receipt #42"
+      : variant === "error"
+        ? "Checkout validation failed"
+        : "Complete your purchase",
+    308,
+    184,
+  );
+
+  // Status banner
+  if (variant === "after") {
+    ctx.fillStyle = "#ecfdf5";
+    ctx.fillRect(308, 214, 664, 68);
+    ctx.strokeStyle = "#10b981";
+    ctx.strokeRect(308, 214, 664, 68);
+    ctx.fillStyle = "#065f46";
+    ctx.font = "600 18px sans-serif";
+    ctx.fillText("✓ Idempotent replay matched — original Receipt #42 returned ($48.00)", 330, 255);
+  } else if (variant === "error") {
+    ctx.fillStyle = "#fef2f2";
+    ctx.fillRect(308, 214, 664, 68);
+    ctx.strokeStyle = "#ef4444";
+    ctx.strokeRect(308, 214, 664, 68);
+    ctx.fillStyle = "#991b1b";
+    ctx.font = "600 18px sans-serif";
+    ctx.fillText("✕ 400 Bad Request — Idempotency-Key header is required", 330, 255);
+  } else {
+    ctx.fillStyle = "#f4f4f5";
+    ctx.fillRect(308, 214, 664, 68);
+    ctx.fillStyle = "#52525b";
+    ctx.font = "500 17px sans-serif";
+    ctx.fillText("Everyday Tote ($32.00) + Stoneware Mug ($16.00) · Total $48.00", 330, 255);
+  }
+
+  // Form fields / Receipt details
+  ctx.fillStyle = "#fafafa";
+  ctx.fillRect(308, 316, 664, 150);
+  ctx.strokeStyle = "#e4e4e7";
+  ctx.strokeRect(308, 316, 664, 150);
+  ctx.fillStyle = "#3f3f46";
+  ctx.font = "500 16px monospace";
+  ctx.fillText(
+    variant === "after"
+      ? "Idempotency-Key: chk_9f31a8c2  →  status: 200 (replayed)"
+      : variant === "error"
+        ? "Idempotency-Key: <missing>     →  status: 400"
+        : "Idempotency-Key: chk_9f31a8c2  →  ready to submit",
+    330,
+    364,
+  );
+  ctx.fillStyle = "#71717a";
+  ctx.font = "400 16px sans-serif";
+  ctx.fillText(
+    variant === "after"
+      ? "Card charged once (Visa •••• 4242). Safe to refresh or retry."
+      : "Submitting twice with the same key will return the original receipt.",
+    330,
+    414,
+  );
+
+  // Action button
+  ctx.fillStyle = variant === "after" ? "#059669" : variant === "error" ? "#dc2626" : "#18181b";
+  ctx.fillRect(308, 504, 240, 48);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "600 16px sans-serif";
+  ctx.fillText(
+    variant === "after"
+      ? "View Receipt #42"
+      : variant === "error"
+        ? "Retry with Key"
+        : "Pay $48.00",
+    356,
+    534,
+  );
+  return c.toBuffer("image/jpeg", 85);
+}
+
+const SHOT_BEFORE = renderMockAppScreenshot("before");
+const SHOT_AFTER = renderMockAppScreenshot("after");
+const SHOT_ERROR = renderMockAppScreenshot("error");
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
@@ -32,7 +133,7 @@ test.afterEach(async ({ page }) => {
   await session?.dispose(page);
 });
 
-test("Coding ticket opens Evidence Deck with Before/After stills, Safety Proof, Run Receipt, Split-Button Decision CTA, and Code Review", async ({
+test("Coding ticket opens Evidence Deck with Before/Compare/After slider, Safety Proof, Run Receipt, Split-Button Decision CTA, and lazy Code Review", async ({
   page,
 }) => {
   const { projectId: projectID } = await session.addProject({
@@ -156,20 +257,21 @@ test("Coding ticket opens Evidence Deck with Before/After stills, Safety Proof, 
         },
       ])}::text::jsonb
     )`;
-  for (const [mid, scenarioId, phase] of [
-    [beforeMediaID, "checkout-replay", "before"],
-    [afterMediaID, "checkout-replay", "after"],
-    [errMediaID, "missing-key-error", "after"],
+  for (const [mid, scenarioId, phase, buf] of [
+    [beforeMediaID, "checkout-replay", "before", SHOT_BEFORE],
+    [afterMediaID, "checkout-replay", "after", SHOT_AFTER],
+    [errMediaID, "missing-key-error", "after", SHOT_ERROR],
   ] as const) {
     await sql`
       INSERT INTO kabiro.review_media (
         id, ticket_id, review_id, kind, state, commit_sha, byte_length, source_context
       ) VALUES (
-        ${mid}, ${ticketID}, ${reviewID}, 'still', 'complete', ${headSha}, ${SAMPLE_PNG.length},
-        ${JSON.stringify({ source: "scenario", scenarioId, phase, page: "/checkout", mediaType: "image/png" })}::text::jsonb
+        ${mid}, ${ticketID}, ${reviewID}, 'still', 'complete', ${headSha}, ${buf.length},
+        ${JSON.stringify({ source: "scenario", scenarioId, phase, page: "/checkout", mediaType: "image/jpeg" })}::text::jsonb
       )`;
   }
 
+  let diffRequests = 0;
   checks = createDeliveryController(
     session.database,
     {
@@ -223,57 +325,67 @@ test("Coding ticket opens Evidence Deck with Before/After stills, Safety Proof, 
   await mockKabiroRpc(page, {
     delivery: {
       view: (_userID, id) => delivery.view(session.userID, id),
-      diff: async () => ({
-        baseBranch: "main",
-        headBranch: `kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`,
-        headSha,
-        pullRequestNumber: 7,
-        pullRequestUrl: "https://forge.invalid/owned/repo/pulls/7",
-        totalAdditions: 5,
-        totalDeletions: 1,
-        truncated: false,
-        files: [
-          {
-            filename: "src/checkout.ts",
-            status: "modified" as const,
-            additions: 3,
-            deletions: 1,
-            changes: 4,
-            truncated: false,
-            patch: [
-              "@@ -9,4 +9,6 @@ export async function submitCheckout(req: Request) {",
-              "   const body = await req.json();",
-              "-  return chargeCard(body);",
-              "+  const key = req.headers.get('idempotency-key')?.trim();",
-              "+  if (!key) return Response.json({ error: 'Key required' }, { status: 400 });",
-              "+  return chargeCardOnce(key, body);",
-              " }",
-            ].join("\n"),
-          },
-          {
-            filename: "src/checkout.test.ts",
-            status: "added" as const,
-            additions: 2,
-            deletions: 0,
-            changes: 2,
-            truncated: false,
-            patch: [
-              "@@ -0,0 +1,2 @@",
-              "+test('replays return original receipt', () => expect(true).toBe(true));",
-              "+test('rejects empty key', () => expect(400).toBe(400));",
-            ].join("\n"),
-          },
-        ],
-      }),
+      diff: async () => {
+        diffRequests++;
+        return {
+          baseBranch: "main",
+          headBranch: `kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`,
+          headSha,
+          pullRequestNumber: 7,
+          pullRequestUrl: "https://forge.invalid/owned/repo/pulls/7",
+          totalAdditions: 5,
+          totalDeletions: 1,
+          truncated: false,
+          files: [
+            {
+              filename: "src/checkout.ts",
+              status: "modified" as const,
+              additions: 3,
+              deletions: 1,
+              changes: 4,
+              truncated: false,
+              patch: [
+                "@@ -9,4 +9,6 @@ export async function submitCheckout(req: Request) {",
+                "   const body = await req.json();",
+                "-  return chargeCard(body);",
+                "+  const key = req.headers.get('idempotency-key')?.trim();",
+                "+  if (!key) return Response.json({ error: 'Key required' }, { status: 400 });",
+                "+  return chargeCardOnce(key, body);",
+                " }",
+              ].join("\n"),
+            },
+            {
+              filename: "src/checkout.test.ts",
+              status: "added" as const,
+              additions: 2,
+              deletions: 0,
+              changes: 2,
+              truncated: false,
+              patch: [
+                "@@ -0,0 +1,2 @@",
+                "+test('replays return original receipt', () => expect(true).toBe(true));",
+                "+test('rejects empty key', () => expect(400).toBe(400));",
+              ].join("\n"),
+            },
+          ],
+        };
+      },
     },
   });
 
-  await page.route(/\/api\/changes\/[^/]+\/review\/media\/[^/]+/, async (route) => {
+  const mediaById = new Map<string, Buffer>([
+    [beforeMediaID, SHOT_BEFORE],
+    [afterMediaID, SHOT_AFTER],
+    [errMediaID, SHOT_ERROR],
+  ]);
+  await page.route(/\/api\/changes\/[^/]+\/review\/media\/([^/?]+)/, async (route) => {
+    const match = /\/review\/media\/([^/?]+)/.exec(route.request().url());
+    const body = (match?.[1] ? mediaById.get(match[1]) : undefined) ?? SHOT_AFTER;
     await route.fulfill({
       status: 200,
-      contentType: "image/png",
-      headers: { "Content-Length": String(SAMPLE_PNG.length) },
-      body: SAMPLE_PNG,
+      contentType: "image/jpeg",
+      headers: { "Content-Length": String(body.length) },
+      body,
     });
   });
 
@@ -281,26 +393,31 @@ test("Coding ticket opens Evidence Deck with Before/After stills, Safety Proof, 
   await expect(page.getByRole("tab", { name: "Review" })).toBeVisible();
   await expect(page.getByRole("tab", { name: "Code" })).toBeVisible();
 
+  // Verify Code diff is NOT fetched eagerly while reviewing the Evidence Deck.
+  expect(diffRequests).toBe(0);
+
   // 1. Minimalist Run Receipt & Safety Proof visible right away.
   await expect(page.locator(".ticket-run-receipt")).toContainText("~$0.23 · 3m 12s");
   await expect(page.getByRole("button", { name: /Safety L4/ })).toBeVisible();
-  await page.getByRole("button", { name: /Safety L4/ }).click();
-  await expect(page.getByText("Unbounded header length")).toBeVisible();
-  await expect(page.getByText("Checked auth middleware on POST /checkout")).toBeVisible();
 
-  // 2. Evidence Deck: Expected & Observed visible even for passed scenarios + Before/After toggle + Filmstrip.
+  // 2. Evidence Deck: Expected & Observed visible even for passed scenarios + Compare slider + Filmstrip.
   const reviewPanel = page.getByRole("region", { name: "Visual review" });
   await expect(reviewPanel).toBeVisible();
   await expect(
     reviewPanel.getByText("Returns original receipt without charging twice."),
   ).toBeVisible();
   await expect(reviewPanel.getByText("Receipt #42 returned on replay.")).toBeVisible();
+  await expect(reviewPanel.getByRole("slider", { name: /comparison divider/i })).toBeVisible();
   await expect(reviewPanel.getByRole("button", { name: "Before", exact: true })).toBeVisible();
+  await expect(reviewPanel.getByRole("button", { name: "Compare", exact: true })).toBeVisible();
   await expect(reviewPanel.getByRole("button", { name: "After", exact: true })).toBeVisible();
-  await reviewPanel.getByRole("button", { name: "Before", exact: true }).click();
-  await reviewPanel.getByRole("button", { name: "After", exact: true }).click();
 
-  // Step via Filmstrip to scenario 2 (no Before button since only outcome screenshot exists).
+  // Expand Safety Proof inline and verify risks & cleared items.
+  await page.getByRole("button", { name: /Safety L4/ }).click();
+  await expect(page.getByText("Unbounded header length")).toBeVisible();
+  await expect(page.getByText("Checked auth middleware on POST /checkout")).toBeVisible();
+
+  // Step via Filmstrip to scenario 2 (single outcome screenshot — no Before/Compare toggle).
   await reviewPanel.getByRole("option", { name: /Reject missing idempotency key/ }).click();
   await expect(reviewPanel.getByText("Shows 400 validation error.")).toBeVisible();
   await expect(reviewPanel.getByRole("button", { name: "Before", exact: true })).toHaveCount(0);
@@ -311,7 +428,7 @@ test("Coding ticket opens Evidence Deck with Before/After stills, Safety Proof, 
     name: "Choose a point on the evidence screenshot",
   });
   await expect(markOverlay).toBeVisible();
-  await markOverlay.click({ position: { x: 40, y: 20 } });
+  await markOverlay.click({ position: { x: 240, y: 120 } });
   const floatingComposer = reviewPanel.locator(".review-composer-placement.is-floating");
   await expect(floatingComposer).toBeVisible();
   await floatingComposer.getByRole("textbox").fill("Pinned on evidence screenshot.");
@@ -326,11 +443,12 @@ test("Coding ticket opens Evidence Deck with Before/After stills, Safety Proof, 
   await expect(page.getByRole("menuitem", { name: /Fix & auto-deliver/ })).toBeVisible();
   await page.keyboard.press("Escape");
 
-  // 3. Code Review: diff, inline comment, and Checks/Safety drawer.
+  // 3. Code Review: lazy diff loads on first Code tab click + inline comment + Checks/Safety drawer.
   await page.getByRole("tab", { name: "Code" }).click();
   const codePanel = page.getByRole("region", { name: "Code changes" });
   await expect(codePanel).toBeVisible();
   await expect(codePanel.getByText("chargeCardOnce(key, body);")).toBeVisible();
+  expect(diffRequests).toBeGreaterThanOrEqual(1);
   await expect(codePanel.getByText("Consider bounding header length")).toBeVisible();
 
   await codePanel.getByRole("button", { name: /^A checkout\.test\.ts/ }).click();

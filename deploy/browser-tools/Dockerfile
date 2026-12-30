@@ -26,10 +26,10 @@ RUN chromium="$(find /ms-playwright -type f -path '/ms-playwright/chromium-*/chr
   && test -n "$chromium" && cp -a "$(dirname "$chromium")" /chromium
 
 FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
-# Headless Chromium + native Rust agent-browser (CDP) + FFmpeg for WebM recording.
-# Zero X11, zero VNC, zero Node.js runtime.
+# Headless Chromium + native Rust agent-browser (CDP) for live app inspection & screenshots.
+# Zero X11, zero VNC, zero Node.js runtime, zero FFmpeg.
 RUN apt-get update && apt-get install --yes --no-install-recommends \
-    ca-certificates ffmpeg=7:7.1.6-0+deb13u1 fonts-liberation fonts-noto-color-emoji \
+    ca-certificates fonts-liberation fonts-noto-color-emoji \
     libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 \
     libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 \
     libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
@@ -40,7 +40,6 @@ COPY --from=worker /kabiro-browser-tools /usr/local/bin/kabiro-browser-tools
 RUN ln -s kabiro-browser-tools /usr/local/bin/kabiro-native-browser \
   && ln -s kabiro-browser-tools /usr/local/bin/kabiro-browser-worker \
   && ln -s /opt/kabiro/chromium-bin/chrome /opt/kabiro/chromium \
-  && ln -s /usr/bin/ffmpeg /usr/local/bin/ffmpeg \
   && /usr/local/bin/agent-browser --version \
   && /opt/kabiro/chromium --version \
   && test "$(/opt/kabiro/chromium --version | awk '{print $NF}' | cut -d . -f 1)" -ge 149

@@ -9,7 +9,6 @@ import {
   buildBrowserResultInput,
 } from "#domain/agent-execution";
 import { deterministicUuid } from "#domain/digests";
-import { reviewRegion } from "#domain/review";
 import {
   RuntimeParentOperationError,
   runtimeBuildBrowserToken,
@@ -51,7 +50,6 @@ const workerResultSchema = z.strictObject({
   isError: z.boolean().optional(),
   content: buildBrowserResultInput.shape.content,
   page: z.string().min(1).max(2_048).optional(),
-  region: reviewRegion.optional(),
   structuredContent: buildBrowserResultInput.shape.structuredContent,
 });
 
@@ -255,9 +253,7 @@ export function createBuildBrowserController(
     const baseContext = inspectPromise ? await inspectPromise : result.structuredContent;
     if (!baseContext)
       throw new CommandError("conflict", "Browser returned an invalid observation schema");
-    return buildBrowserResult(session, result.content, baseContext, {
-      ...(result.region && { region: result.region }),
-    });
+    return buildBrowserResult(session, result.content, baseContext);
   }
 
   return {

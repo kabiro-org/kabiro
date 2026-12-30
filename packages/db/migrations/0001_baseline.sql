@@ -309,18 +309,14 @@ CREATE TABLE "kabiro"."review_media" (
 	"id" uuid PRIMARY KEY,
 	"ticket_id" uuid NOT NULL,
 	"review_id" uuid,
-	"browser_session_id" uuid,
 	"created_by" uuid,
-	"kind" text NOT NULL,
+	"kind" text DEFAULT 'still' NOT NULL,
 	"commit_sha" text NOT NULL,
 	"workspace_id" uuid,
 	"source_context" jsonb,
-	"state" text NOT NULL,
+	"state" text DEFAULT 'complete' NOT NULL,
 	"byte_length" integer,
-	"duration_ms" integer,
-	"reason" text,
-	"created_at" timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
-	CONSTRAINT "review_media_browser_session_id_kind_key" UNIQUE("browser_session_id","kind")
+	"created_at" timestamp with time zone DEFAULT clock_timestamp() NOT NULL
 );
 
 CREATE TABLE "auth"."ssoProvider" (

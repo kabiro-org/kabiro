@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { codingReasoningInput, modelConnectionReference, planningReasoningInput } from "./models";
-import { reviewRegion } from "./review";
 import {
   buildToolCatalogue,
   nonEmpty,
@@ -100,9 +99,7 @@ export const buildBrowserResultInput = z.strictObject({
       headCommit: sha1Hex,
       workingTreeModified: z.boolean(),
       observedAt: z.iso.datetime(),
-      recordingTimeMs: nonNegInt.optional(),
       page: nonEmpty(2_048).optional(),
-      region: reviewRegion.optional(),
     })
     .optional(),
   content: z

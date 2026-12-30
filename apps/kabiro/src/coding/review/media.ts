@@ -20,8 +20,7 @@ const THUMB_WIDTH = 320;
 const PNG_RECOMPRESS_THRESHOLD = 120 * 1024;
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
-const mediaTypeFor = (kind: string, sourceContext: unknown) => {
-  if (kind !== "still") return "video/webm";
+const mediaTypeFor = (sourceContext: unknown) => {
   if (sourceContext && typeof sourceContext === "object") {
     const mt = (sourceContext as Record<string, unknown>)["mediaType"];
     if (typeof mt === "string" && ALLOWED_IMAGE_TYPES.has(mt)) return mt;
@@ -105,7 +104,7 @@ function resolveReadTarget(
     useThumb,
     byteTotal: useThumb ? thumbSize : media.bytes,
     etag: useThumb ? `"${mediaID}-thumb"` : `"${mediaID}"`,
-    contentType: useThumb ? "image/jpeg" : mediaTypeFor(media.kind, media.sourceContext),
+    contentType: useThumb ? "image/jpeg" : mediaTypeFor(media.sourceContext),
   };
 }
 

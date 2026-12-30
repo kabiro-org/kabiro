@@ -12,12 +12,7 @@ import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 import { createNativeActorLifecycle } from "./actor-lifecycle";
-import {
-  postActorOperation,
-  requestActorHTTP,
-  resolveRouterEndpoint,
-  waitForActorRouter,
-} from "./app-headers";
+import { postActorOperation, resolveRouterEndpoint, waitForActorRouter } from "./app-headers";
 import { appRuntimeSocketContext, type RuntimeHub } from "./hub";
 import {
   cachedPersistentControl,
@@ -160,19 +155,6 @@ export async function connectSubstrateBrowser(
       AbortSignal.timeout(timeoutMS),
       ...(callSignal ? [callSignal] : []),
     ]);
-  const callActor = (
-    path: string,
-    timeoutMS: number,
-    init: RequestInit = {},
-    callSignal?: AbortSignal,
-  ) => {
-    if (closed)
-      throw new Error("Native Browser connection ended; do not replay unknown operations");
-    return requestActorHTTP(endpoint, path, {
-      ...init,
-      signal: callSignalFor(timeoutMS, callSignal),
-    });
-  };
 
   await waitForActorRouter(endpoint, signal);
 
@@ -187,19 +169,6 @@ export async function connectSubstrateBrowser(
         "Native Browser operation was not confirmed; do not replay it",
       );
       return res.data === undefined ? {} : { data: res.data };
-    },
-    async openRecordingStream(maxBytes: number, callSignal?: AbortSignal) {
-      const response = await callActor("/recording", 45_000, {}, callSignal);
-      if (!response.ok || !response.body)
-        throw new Error("Native Browser recording download is unavailable");
-      const rawLen = response.headers.get("content-length");
-      const contentLength =
-        rawLen !== null && /^\d+$/.test(rawLen.trim()) ? Number(rawLen.trim()) : undefined;
-      if (contentLength !== undefined && contentLength > maxBytes) {
-        await response.body.cancel().catch(() => {});
-        throw new Error("Native Browser recording exceeds its bound");
-      }
-      return { body: response.body, contentLength };
     },
     close() {
       if (closed) return;
@@ -464,8 +433,6 @@ export function createSubstrateBrowsers(
       operation: SubstrateBrowserOperation,
       signal?: AbortSignal,
     ) => requireLive(scope, operation.action).client.operation(operation, signal),
-    openRecordingStream: (scope: BrowserExecutionScope, maxBytes: number, signal?: AbortSignal) =>
-      requireLive(scope, "browser-recording-download").client.openRecordingStream(maxBytes, signal),
     httpObservations: (scope: BrowserExecutionScope, app: string, after: number) =>
       requireLive(scope, "browser-http-observations", app).observer.page(app, after),
     async inspect(scope: BrowserExecutionScope, app: string, signal?: AbortSignal) {

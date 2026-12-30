@@ -92,10 +92,6 @@ test("connectSubstrateBrowser dispatches HTTP operations, streams recordings, an
           data: JSON.stringify({ ok: true }),
         });
       }
-      if (url.pathname === "/recording")
-        return new Response(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3]), {
-          headers: { "content-type": "video/webm", "content-length": "7" },
-        });
       return new Response("not found", { status: 404 });
     },
   });
@@ -118,9 +114,6 @@ test("connectSubstrateBrowser dispatches HTTP operations, streams recordings, an
         data: "{}",
       }),
     ).rejects.toBeInstanceOf(RuntimeParentOperationError);
-    const openStream = await client.openRecordingStream(64);
-    expect((await new Response(openStream.body).arrayBuffer()).byteLength).toBe(7);
-    await expect(client.openRecordingStream(4)).rejects.toThrow("exceeds its bound");
     expect(opCalls).toBe(2);
     client.close();
     await expect(

@@ -6,7 +6,11 @@ import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { Toggle, ToggleGroup } from "../../app/ui/tabs";
 import { createChangeEffect } from "../../shared/change-effect";
-import { EvidenceDeckStage, EvidenceScenarioFilmstrip } from "./evidence-deck";
+import {
+  EvidenceDeckStage,
+  EvidenceScenarioFilmstrip,
+  type EvidenceStageMode,
+} from "./evidence-deck";
 import { FeedbackItem, ReviewComposer, type useReviewFeedback } from "./feedback-item";
 import {
   defaultReviewStageTab,
@@ -72,7 +76,7 @@ export function ReviewPanel(props: {
   const previewDraft = createPreviewFeedbackDraft();
   const [chosenTab, setChosenTab] = createSignal<"evidence" | "preview" | undefined>();
   const [selectedScenario, setSelectedScenario] = createSignal("");
-  const [selectedPhase, setSelectedPhase] = createSignal<"before" | "after">("after");
+  const [selectedPhase, setSelectedPhase] = createSignal<EvidenceStageMode>("compare");
   const [resolvedOpen, setResolvedOpen] = createSignal(false);
   const [staleExpanded, setStaleExpanded] = createSignal(false);
   let surface: HTMLElement | undefined;
@@ -87,7 +91,7 @@ export function ReviewPanel(props: {
       previewDraft.clear();
       setChosenTab(undefined);
       setSelectedScenario("");
-      setSelectedPhase("after");
+      setSelectedPhase("compare");
       setStaleExpanded(false);
       setResolvedOpen(
         Boolean(props.feedbackID && resolvedItems().some((i) => i.id === props.feedbackID)),
@@ -163,7 +167,7 @@ export function ReviewPanel(props: {
       stageShell={() => stageShell}
       onSelectScenario={(id) => {
         setSelectedScenario(id);
-        setSelectedPhase("after");
+        setSelectedPhase("compare");
       }}
       onSelectPhase={setSelectedPhase}
       onSubmitFeedback={(text, capture) => review.createFeedback({ body: text, capture })}
