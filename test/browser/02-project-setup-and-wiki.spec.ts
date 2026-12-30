@@ -1,10 +1,31 @@
-import { expect } from "@playwright/test";
-import { test } from "../fixtures/browser-test";
+import { expect, type Page } from "@playwright/test";
+import type { ProjectSetupView } from "#domain/project";
+import { openProjectMenu, test } from "../fixtures/browser-test";
 import { seedKnowledgePage } from "../fixtures/integration-helpers";
-import { signIn } from "../fixtures/kabiro-fixture";
 import { browserRpc, mockKabiroRpc, unwrapRpc } from "../fixtures/rpc";
-import { createBrowserSession, expectNoHorizontalOverflow } from "./support/browser-seed";
-import { makeSetupResult, openSetupDialog, SETUP_VIEWPORT_DEVICES } from "./support/project-setup";
+import { createBrowserSession, expectNoHorizontalOverflow, signIn } from "./support/browser-seed";
+
+const SETUP_VIEWPORT_DEVICES = [
+  { name: "desktop", width: 1440, height: 1000, hasTouch: false },
+  { name: "narrow", width: 390, height: 844, hasTouch: false },
+] as const;
+
+async function openSetupDialog(page: Page) {
+  await signIn(page);
+  await openProjectMenu(page);
+  await page.getByRole("button", { name: /^(Create project|Continue setup)$/ }).click();
+  return page.getByRole("region", { name: "Project setup", exact: true });
+}
+
+function makeSetupResult(overrides: Partial<ProjectSetupView> = {}): ProjectSetupView {
+  return {
+    projectID: crypto.randomUUID(),
+    name: "Owned recovery import",
+    slug: `recovery-${crypto.randomUUID().slice(0, 8)}`,
+    kind: "import",
+    ...overrides,
+  };
+}
 
 for (const device of SETUP_VIEWPORT_DEVICES) {
   test.describe(`project setup on ${device.name}`, () => {
@@ -588,7 +609,6 @@ test.describe("document lazy loading and live Wiki editing", () => {
       "runbook",
       "Operations Runbook",
       "Initial runbook procedure.",
-      { commitSha: "a".repeat(40), revisionId: crypto.randomUUID() },
     );
 
     await page.setViewportSize({ width: 1440, height: 900 });

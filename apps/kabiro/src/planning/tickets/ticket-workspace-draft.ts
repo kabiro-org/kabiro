@@ -1,5 +1,5 @@
 import { createMemo, untrack } from "solid-js";
-import { parseRequirementMarkdown, type RequirementContent } from "#domain/requirement";
+import { type RequirementContent, parseRequirementMarkdown } from "#domain/requirement";
 import { t } from "../../app/i18n/client";
 import { createDocumentSync } from "../document-draft";
 import { requirementContent } from "../projects/contracts";
@@ -10,8 +10,6 @@ import {
   sameRequirement,
   type TicketView,
 } from "./ticket-section-state";
-
-export { parseRequirementMarkdown };
 
 type Fields = { title: string; description: string; body: string };
 type Base = { expectedVersion: number };

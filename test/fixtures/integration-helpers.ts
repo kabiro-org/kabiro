@@ -597,13 +597,10 @@ export async function seedKnowledgePage(
   body: string,
   opts: {
     id?: string;
-    generatedBody?: string;
-    commitSha?: string;
     parentId?: string | null;
     sortOrder?: number;
     icon?: string | null;
     version?: number;
-    revisionId?: string | null;
   } = {},
 ): Promise<string> {
   const id = opts.id ?? uid();
@@ -620,7 +617,6 @@ export async function seedVerification(
   opts: {
     id?: string;
     completed?: boolean;
-    pullRequestNumber?: number;
     actionRunId?: number;
     runnerUuid?: string | null;
     runnerToken?: string | null;

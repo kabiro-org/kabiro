@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { runtimeConnectorToken, runtimeProjectEntryToken } from "#domain/runtime";
 import { type ActiveRun, activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
@@ -11,16 +11,8 @@ import {
 import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { createSubstrateControl } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { substrateActorSelector } from "../../apps/kabiro/src/coding/runtime/substrate-template";
-import { activeSandboxesIn } from "../../apps/kabiro/src/platform/usage/policy";
-import {
-  applyEnv,
-  createMemorySecrets,
-  sha,
-  uid,
-  withOwnedResource,
-} from "../fixtures/integration-helpers";
+import { createMemorySecrets, sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { nativeProjectTemplate } from "../fixtures/native-project";
-import { ownedPostgresServer } from "../fixtures/postgres-server";
 import {
   buildInstallConfig,
   createMockSubstrateStore,
@@ -84,18 +76,6 @@ test.each(["recover", "recover-workspace", "close"])(
     ),
   60_000,
 );
-let restorePg: (() => void) | undefined;
-let pg: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
-beforeAll(async () => {
-  if (!process.env["KABIRO_TEST_POSTGRES"]) {
-    pg = await ownedPostgresServer();
-    restorePg = applyEnv({ KABIRO_TEST_POSTGRES: JSON.stringify(pg.identity) });
-  }
-}, 60_000);
-afterAll(async () => {
-  restorePg?.();
-  await pg?.dispose();
-});
 
 test(
   "native v2 entry enforces container/capability/UID auth, frozen env, transport-override blocklist, disconnect, and stop",
@@ -378,7 +358,6 @@ test(
         if (!auth) throw new Error("Browser auth unavailable");
         calls.length = 0;
 
-        const before = await activeSandboxesIn(f.database.db, f.projectID, control);
         const open = () =>
           controller.call(auth.session, { name: "browser_open", arguments: { app: "app" } });
         try {
@@ -440,8 +419,7 @@ test(
           expect([
             [...actors.values()].find((a) => isBrowser(a.metadata.name)),
             [...templates.values()].find((t) => isBrowser(t.metadata.name)),
-            await activeSandboxesIn(f.database.db, f.projectID, control),
-          ]).toEqual([undefined, undefined, before]);
+          ]).toEqual([undefined, undefined]);
         } finally {
           await controller.closeTurn(turn.id);
         }

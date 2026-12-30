@@ -16,7 +16,7 @@ import {
   correctionReviewInstructions,
 } from "#domain/review";
 import { type ForgeClient, observeCandidateChecks } from "../../coding/delivery/state";
-import { searchExpression } from "../../planning/knowledge/api";
+import { searchExpression } from "../../planning/knowledge/page-operations";
 import { requireDeliveredPrerequisites } from "../../planning/tickets/service";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { admitTokenUsageIn } from "../../platform/usage/api";

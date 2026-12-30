@@ -48,11 +48,8 @@ test.each([false, true])("Epic close drains advances (reject: %s)", async (rejec
   await controller.onTicketDelivered("project", "ticket", "user");
   expect(reads).toBe(previous);
 });
-import {
-  createTicketDraft,
-  formatRequirementMarkdown,
-  parseRequirementMarkdown,
-} from "./ticket-workspace-draft";
+import { parseRequirementMarkdown } from "#domain/requirement";
+import { createTicketDraft, formatRequirementMarkdown } from "./ticket-workspace-draft";
 
 type ModelInput = Omit<state.TicketActionsInput, "phase"> &
   Pick<state.TicketPhaseInput, "hasRequirement" | "buildInProgress"> &

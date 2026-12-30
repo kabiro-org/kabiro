@@ -17,12 +17,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	ate "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
@@ -490,5 +492,42 @@ func TestServeUnixRejectsPublicDirectory(t *testing.T) {
 	}
 	if err := serveUnix(context.Background(), filepath.Join(dir, "control.sock"), nil); err == nil {
 		t.Fatal("public socket directory accepted")
+	}
+}
+
+func TestProjectTemplateUsesPinnedOfficialContainerAndVolumeWire(t *testing.T) {
+	content, err := os.ReadFile("../../test/fixtures/native-project/actor-template.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var native ate.ActorTemplate
+	if err := protojson.Unmarshal(content, &native); err != nil {
+		t.Fatal(err)
+	}
+	if len(native.GetContainers()) != 2 || native.GetContainers()[0].GetName() != "work" ||
+		native.GetContainers()[1].GetCommand()[1] != "postgres" ||
+		len(native.GetVolumes()) != 2 || native.GetVolumes()[0].GetDurableDir() == nil {
+		t.Fatal("Project ActorTemplate lost native container/volume semantics")
+	}
+	if native.GetMetadata() != nil || native.GetWorkerSelector() != nil || native.GetSnapshotConfig() != nil {
+		t.Fatal("Project fragment contains Kabiro-owned native authority")
+	}
+	var project map[string]any
+	if err := json.Unmarshal(content, &project); err != nil {
+		t.Fatal(err)
+	}
+	work := project["containers"].([]any)[0].(map[string]any)
+	for _, field := range []string{"build", "dockerComposeFile", "depends_on", "privileged", "user", "workingDir"} {
+		work[field] = "not-a-public-container-field"
+		encoded, err := json.Marshal(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rejected ate.ActorTemplate
+		err = protojson.Unmarshal(encoded, &rejected)
+		if err == nil || !strings.Contains(err.Error(), "unknown field") {
+			t.Fatalf("public Container unexpectedly accepted %s: %v", field, err)
+		}
+		delete(work, field)
 	}
 }

@@ -386,53 +386,6 @@ export async function policyIn(sql: DbExecutor, projectID: string | null) {
   };
 }
 
-export async function activeSandboxesIn(
-  sql: DbExecutor,
-  projectID: string | null,
-  control?: Pick<ReturnType<typeof cachedPersistentControl>, "listActors">,
-): Promise<number> {
-  const rows = await sql
-    .selectDistinct({ atespace: workspace.atespace })
-    .from(workspace)
-    .where(
-      projectID
-        ? and(eq(workspace.projectId, projectID), isNotNull(workspace.actorUid))
-        : isNotNull(workspace.actorUid),
-    );
-  const atespaces = [
-    ...new Set([
-      ...rows.map((r) => r.atespace),
-      ...(projectID ? [projectAtespaceName(projectID)] : []),
-      ...[
-        ...[...admission.computeLeases].map((lease) => lease.atespace),
-        ...admission.actorAtespaces,
-      ].filter((space) => !projectID || space === projectAtespaceName(projectID)),
-    ]),
-  ];
-  if (!atespaces.length) return 0;
-  const installation = configuredSubstrateInstallation();
-  const native =
-    control ?? (installation ? cachedPersistentControl(installation.connection) : null);
-  if (!native) throw new CommandError("unavailable", "Substrate compute status is unavailable.");
-  let count = 0;
-  await runBounded(atespaces, 8, async (atespace) => {
-    const actors = await native.listActors(atespace).catch((cause) => {
-      if (cause instanceof Error && "code" in cause && cause.code === "NotFound") return [];
-      throw cause;
-    });
-    count += actors.filter((actor) =>
-      [
-        "ACTOR_STATE_CREATING",
-        "ACTOR_STATE_STARTING",
-        "ACTOR_STATE_RUNNING",
-        "ACTOR_STATE_RESUMING",
-        "ACTOR_STATE_SUSPENDING",
-      ].includes(actor.status.state),
-    ).length;
-  });
-  return count;
-}
-
 async function checkComputeSlot(
   sql: DbExecutor,
   projectID: string | null,

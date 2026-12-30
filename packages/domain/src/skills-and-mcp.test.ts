@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import * as N from "../../../apps/kabiro/src/agents/skills/controller";
-import { starterSkills } from "../../../apps/kabiro/src/agents/skills/starters";
 import { resolveScopedChoice } from "./schema-primitives";
 import * as S from "./skills-and-mcp";
 
@@ -62,9 +60,14 @@ test.each([
 });
 const ok = (s: { safeParse(v: unknown): { success: boolean } }, v: unknown) =>
   s.safeParse(v).success;
-const reqSkillEntry = starterSkills.find((s) => s.content.key === "requirements-interview");
-if (!reqSkillEntry) throw new Error("Missing requirements-interview starter skill");
-const reqSkill = reqSkillEntry.content;
+const reqSkill: S.SkillContent = {
+  key: "requirements-interview",
+  name: "Requirements interview",
+  description: "Clarify intended behavior and acceptance criteria.",
+  roles: ["planning"],
+  instructions: "Ask focused decisions and propose a requirement when settled.",
+  references: [],
+};
 const mkEntry = (scope: "system" | "personal" = "system"): S.SkillLibraryEntry => {
   const id = uid();
   return {
@@ -142,25 +145,43 @@ test("skills library scoping, validation, starters, native manifest, MCPs, and c
     },
   ])
     expect(ok(S.skillContentInput, { ...reqSkill, ...ex })).toBe(false);
-  expect(starterSkills.filter((s) => s.enabled).map((s) => s.content.key)).toEqual([
-    "requirements-interview",
-    "diagnosing-bugs",
-    "verify-completion",
-  ]);
-  for (const s of starterSkills) expect(ok(S.skillContentInput, s.content)).toBe(true);
-  const rv = {
-    id: uid(),
-    revision: 1,
-    content: { ...reqSkill, manualOnly: true },
+
+  const buildEntry: S.SkillLibraryEntry = {
+    id: "lib",
+    scope: "system",
+    ownerId: null,
+    projectId: null,
+    editable: false,
+    current: {
+      id: "lib",
+      revision: 2,
+      content: {
+        key: "review-code",
+        name: "Code review",
+        description: "Inspect source.",
+        instructions: "Read diff.",
+        roles: ["build"],
+        references: [],
+      },
+    },
   };
+  const ch = (
+    scope: S.LibraryChoice["scope"],
+    state: S.LibraryChoice["state"],
+    role: S.LibraryChoice["role"] = "build",
+  ): S.LibraryChoice => ({ libraryId: buildEntry.id, scope, state, role });
   expect(
-    Buffer.from(N.nativeSkillManifest([rv]).files[0]?.body ?? "", "base64").toString(),
-  ).toContain("disable-model-invocation: true");
+    S.skillAvailability(
+      buildEntry,
+      [ch("system", "enable"), ch("project", "disable"), ch("personal", "inherit")],
+      "personal",
+      "build",
+    ),
+  ).toMatchObject({ enabled: false, compatible: true });
+  const scoped = [ch("system", "disable"), ch("project", "enable"), ch("personal", "disable")];
   expect([
-    N.invokedSkills("Please /requirements-interview now", [rv]),
-    N.invokedSkills("Read https://e.test/requirements-interview", [rv]),
-  ]).toEqual([[rv], []]);
-  expect(() => N.invokedSkills("/requirements-interview", [rv, { ...rv, id: uid() }])).toThrow(
-    "multiple",
-  );
+    S.skillAvailability(buildEntry, scoped, "project", "build").enabled,
+    S.skillAvailability(buildEntry, scoped, "system", "build").enabled,
+    S.skillAvailability(buildEntry, scoped, "personal", "build").enabled,
+  ]).toEqual([true, false, false]);
 });

@@ -2,7 +2,7 @@ import { expect } from "@playwright/test";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/rpc/server";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
 import { signInCookie } from "../fixtures/integration-helpers";
-import { signIn } from "../fixtures/kabiro-fixture";
+import { signIn } from "./support/browser-seed";
 import { browserRpc, mockKabiroRpc } from "../fixtures/rpc";
 import {
   assertSignedOutContrastFloor,

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { withEnv } from "../../test/fixtures/integration-helpers";
-import { runCommand, runProcess } from "./command";
+import { assertK8sName } from "../kabiro/local-kube";
+import { runProcess } from "./command";
 import { inClusterKubernetesBaseURL } from "./kubernetes-api";
 import { mintForgeToken } from "./start";
 
@@ -31,21 +32,10 @@ test.each([
   ["--all", false],
   ["kabiro local", false],
   ["Kabiro", false],
-] as const)("local Kubernetes namespace and release validate %j", async (value, valid) => {
+] as const)("local Kubernetes namespace and release validate %j", (value, valid) => {
   for (const name of ["KABIRO_LOCAL_NAMESPACE", "KABIRO_LOCAL_DEPLOYMENT"]) {
-    const result = await runProcess(
-      [process.execPath, "-e", 'await import("./scripts/kabiro/local-kube.ts")'],
-      {
-        env: {
-          ...process.env,
-          KABIRO_LOCAL_NAMESPACE: "kabiro-local",
-          KABIRO_LOCAL_DEPLOYMENT: "kabiro",
-          [name]: value,
-        },
-      },
-    );
-    expect(result.exitCode === 0).toBe(valid);
-    if (!valid) expect(result.stderr).toContain(`${name} must be a Kubernetes name`);
+    if (valid) expect(assertK8sName(name, value)).toBe(value);
+    else expect(() => assertK8sName(name, value)).toThrow(`${name} must be a Kubernetes name`);
   }
 });
 
@@ -120,7 +110,11 @@ test("mintForgeToken retries startup races, clears existing 400 tokens (with cle
 test("bounded infrastructure commands inherit env, drain streams, and enforce bounds", async () => {
   const key = "KABIRO_OWNED_COMMAND_ENVIRONMENT";
   const run = (code: string, stdin?: string, limits?: { timeoutMS: number; outputBytes: number }) =>
-    runCommand([process.execPath, "-e", code], stdin, limits);
+    runProcess([process.execPath, "-e", code], {
+      timeoutMS: limits?.timeoutMS ?? 15_000,
+      outputBytes: limits?.outputBytes ?? 4 << 20,
+      ...(stdin !== undefined && { input: stdin }),
+    });
   await withEnv({ [key]: "owned" }, async () => {
     expect((await run(`process.stdout.write(process.env["${key}"] ?? "")`)).stdout).toBe("owned");
   });

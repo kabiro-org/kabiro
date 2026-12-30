@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { epic, knowledgePage, ticket, ticketDependency } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
-import { registerSourceTool } from "../../integrations/mcp/api";
+import { registerSourceTool } from "../../integrations/mcp/sources";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { projectReadInput, projectSearchInput, researchSource } from "./contracts";

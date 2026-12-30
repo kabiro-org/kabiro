@@ -22,7 +22,6 @@ import {
   validRuntimeMCPCall,
   validRuntimeMCPRequest,
 } from "../../apps/kabiro/src/integrations/mcp/runtime";
-import { ownedMCPAuthorization } from "../fixtures/auth-providers";
 import {
   admitTestTurn,
   seedMember,
@@ -627,10 +626,21 @@ test(
           });
           const wsID = personalWorkspaceIdentity(project, owner).workspaceID;
           await database.client`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,atespace,actor_name,created_by) VALUES(${wsID},${project},'personal',${owner},'main',${sha("a")},${`proj-${project.replaceAll("-", "")}`},${`runtime-${wsID.replaceAll("-", "")}`},${owner})`;
-          const [workG, readG] = await Promise.all([
-            ownedMCPAuthorization(proc.base, cookie),
-            ownedMCPAuthorization(proc.base, cookie, false),
-          ]);
+          const mintAuth = async (work: boolean) => {
+            const created = await unwrapRpc(
+              callRpc(
+                proc.base,
+                "createAccessToken",
+                {
+                  name: "Owned MCP proof",
+                  scopes: work ? ["kabiro:read", "kabiro:work"] : ["kabiro:read"],
+                },
+                { cookie },
+              ),
+            );
+            return { tokenID: created.id, accessToken: created.token };
+          };
+          const [workG, readG] = await Promise.all([mintAuth(true), mintAuth(false)]);
           const connect = async (token: string) => {
             const client = new Client({ name: "owned-mcp", version: "1.0.0" });
             clients.push(client);

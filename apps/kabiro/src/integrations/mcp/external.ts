@@ -20,11 +20,9 @@ import type { createDeliveryController } from "../../coding/delivery/controller"
 import type { createReleaseController } from "../../coding/releases/controller";
 import type { createVisualReviewController } from "../../coding/review/controller";
 import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
-import {
-  type createWorkspaceSourceController,
-  type createWorkspaceSubmission,
-  resolvePublicSSHConfig,
-} from "../../coding/workspace/api";
+import type { createWorkspaceSourceController } from "../../coding/workspace/source-controller";
+import { resolvePublicSSHConfig } from "../../coding/workspace/ssh-gateway";
+import type { createWorkspaceSubmission } from "../../coding/workspace/submission";
 import { createPlanningService } from "../../planning/board/service";
 import { createKnowledgePageIn, editKnowledgeIn } from "../../planning/knowledge/page-operations";
 import type { createTicketService } from "../../planning/tickets/service";

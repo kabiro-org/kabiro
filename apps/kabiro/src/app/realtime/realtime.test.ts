@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { SYSTEM_PROJECT_ID as SYSTEM_SCOPE_PROJECT_ID } from "#db/invalidation";
 import { subscribeInvalidationSse, uid } from "../../../../../test/fixtures/integration-helpers";
 import {
   createReadInvalidationHub,
   type ReadInvalidationEvent,
-  SYSTEM_SCOPE_PROJECT_ID,
   type UserAuthority,
 } from "../../platform/server/invalidation-hub";
 import { matchesSource, nextReconnectDelayMs, type ReadScope } from "./reads";

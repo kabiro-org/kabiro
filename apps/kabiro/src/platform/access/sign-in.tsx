@@ -1,10 +1,18 @@
+import { ssoClient } from "@better-auth/sso/client";
+import { createAuthClient } from "better-auth/client";
 import { createSignal, Show } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Input } from "../../app/ui/input";
-import { kabiroIdentityClient } from "../../shared/auth-client";
 import { plainErrorMessage } from "../../shared/command-error";
+
+const makeAuthClient = () => createAuthClient({ plugins: [ssoClient()] });
+let cachedClient: ReturnType<typeof makeAuthClient> | undefined;
+const kabiroIdentityClient = () => {
+  cachedClient ??= makeAuthClient();
+  return cachedClient;
+};
 
 export function SignIn(props: {
   error: string;

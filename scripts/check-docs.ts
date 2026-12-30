@@ -7,9 +7,7 @@ const generated = new Set(
   ),
 );
 const allowedRootDocs = new Set(
-  "README.md AGENTS.md CONTEXT.md SECURITY.md CHANGELOG.md CODE_OF_CONDUCT.md CONTRIBUTING.md GOVERNANCE.md".split(
-    " ",
-  ),
+  "README.md AGENTS.md CONTEXT.md SECURITY.md CONTRIBUTING.md GOVERNANCE.md".split(" "),
 );
 const isExt = (s: string) => /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(s);
 const ok = (cond: unknown, msg: string) => {

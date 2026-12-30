@@ -1,16 +1,22 @@
 import { resolve } from "node:path";
 import { runProcess } from "../kubernetes/command";
 
-export const namespace = process.env["KABIRO_LOCAL_NAMESPACE"] ?? "kabiro-local";
-export const release = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "kabiro";
-for (const [name, value] of [
-  ["KABIRO_LOCAL_NAMESPACE", namespace],
-  ["KABIRO_LOCAL_DEPLOYMENT", release],
-] as const)
+export function assertK8sName(name: string, value: string): string {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(value))
     throw new Error(
       `${name} must be a Kubernetes name of at most 63 lowercase letters, digits, or hyphens`,
     );
+  return value;
+}
+
+export const namespace = assertK8sName(
+  "KABIRO_LOCAL_NAMESPACE",
+  process.env["KABIRO_LOCAL_NAMESPACE"] ?? "kabiro-local",
+);
+export const release = assertK8sName(
+  "KABIRO_LOCAL_DEPLOYMENT",
+  process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "kabiro",
+);
 export const localBaseURL = process.env["KABIRO_LOCAL_URL"] ?? "https://kabiro.local";
 const kenv = {
   ...process.env,

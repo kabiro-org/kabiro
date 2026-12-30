@@ -21,7 +21,7 @@ export const SYSTEM_SCOPE_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
 const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 15_000;
 
-export type ReadConnectionState =
+type ReadConnectionState =
   | { readonly name: "connecting" | "connected" | "needs-auth" }
   | { readonly name: "disconnected" | "error"; readonly reason: string };
 

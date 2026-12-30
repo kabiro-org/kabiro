@@ -1,17 +1,78 @@
+import { readFileSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { runMigrations } from "#db/migrate";
-import { nativeRuntimeArchitecture } from "../../apps/kabiro/src/coding/runtime/substrate-control";
-import { runtimeArtifactEnvironment, runtimeArtifactsSchema } from "../kabiro/artifacts";
+import { substrateRepositoryCloneURL } from "#domain/runtime";
 import {
-  requireNativeForgeOrigin,
-  requireNativeInstallation,
-  requireNativeRuntimeArtifact,
-  requireNativeStarterImages,
-} from "../kabiro/native-installation";
+  applyActorEdgeConfiguration,
+  substrateInstallationConfiguration,
+} from "../../apps/kabiro/src/coding/runtime/substrate-config";
+import { nativeRuntimeArchitecture } from "../../apps/kabiro/src/coding/runtime/substrate-control";
+import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
+import {
+  type RuntimeArtifacts,
+  runtimeArtifactEnvironment,
+  runtimeArtifactsSchema,
+} from "../kabiro/artifacts";
 import { bootstrapOpenBao, unsealOpenBao } from "../kabiro/openbao-bootstrap";
 import { inClusterKubernetesRequest } from "./kubernetes-api";
+
+type Env = Record<string, string | undefined>;
+
+function requireNativeInstallation(
+  env: Env = process.env,
+  expected?: { editorPrincipal?: string; workloadImage?: string },
+) {
+  const file = env["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
+  if (!file) throw new Error("Kabiro startup requires KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION");
+  const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  const cfg = substrateInstallationConfiguration(
+    applyActorEdgeConfiguration(
+      {
+        ...(expected?.workloadImage && { workloadImage: expected.workloadImage }),
+        ...(expected?.editorPrincipal && { editorPrincipal: expected.editorPrincipal }),
+        ...raw,
+      },
+      env,
+    ),
+  );
+  nativeRuntimeArchitecture(cfg.runtime);
+  if (expected?.editorPrincipal && cfg.editorPrincipal !== expected.editorPrincipal)
+    throw new Error("Substrate Editor identity differs from this Kabiro ServiceAccount");
+  return cfg;
+}
+
+function requireNativeForgeOrigin(env: Env) {
+  const origin = env["KABIRO_FORGEJO_PUBLIC_URL"];
+  if (!origin) throw new Error("Native installation requires the Forge HTTPS origin");
+  return new URL(substrateRepositoryCloneURL(new URL("/kabiro/bootstrap.git", origin).href, env))
+    .origin;
+}
+
+function requireNativeRuntimeArtifact(
+  cfg: ReturnType<typeof requireNativeInstallation>,
+  artifacts: RuntimeArtifacts,
+) {
+  if (cfg.workloadImage !== artifacts["runtime-host"])
+    throw new Error(
+      "Substrate workloadImage differs from the exact Actor image in this Kabiro artifact generation",
+    );
+}
+
+function requireNativeStarterImages(env: Env = process.env) {
+  const cfg = requireNativeInstallation(env);
+  try {
+    const catalog = env["KABIRO_STARTER_IMAGES"]
+      ? JSON.parse(env["KABIRO_STARTER_IMAGES"])
+      : undefined;
+    return nativeStarterImages(`linux/${nativeRuntimeArchitecture(cfg.runtime)}`, catalog);
+  } catch (e) {
+    if (e instanceof SyntaxError)
+      throw new Error("KABIRO_STARTER_IMAGES must contain the published native image catalog");
+    throw e;
+  }
+}
 
 const [K8S_NAME, BAO_PREFIX, FORGE_TOKEN_NAME] = [
   /^[a-z0-9][a-z0-9-]{0,62}$/,

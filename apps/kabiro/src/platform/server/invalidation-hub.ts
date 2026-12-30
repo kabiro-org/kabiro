@@ -10,7 +10,6 @@ import { authUser, projectMembership } from "#db/schema";
 import { json } from "./http";
 
 const [KEEPALIVE_MS, MAX_SSE_PER_USER, MAX_SSE_TOTAL] = [25_000, 16, 1024];
-export const SYSTEM_SCOPE_PROJECT_ID = SYSTEM_PROJECT_ID;
 const sseFrame = (event: string, data: string) => `event: ${event}\ndata: ${data}\n\n`;
 
 export type ReadInvalidationEvent = {

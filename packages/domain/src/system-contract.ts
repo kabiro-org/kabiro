@@ -39,11 +39,11 @@ export const substrateDigestImageSchema = z
   .max(512)
   .regex(/^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$/, "Use an immutable OCI image digest");
 
-const pathsOverlap = (a: string, b: string) =>
+export const pathsOverlap = (a: string, b: string) =>
   a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 const noNul = (v: string) => !v.includes("\0");
 const runtimeArgumentsList = z.array(z.string().min(1).max(4096).refine(noNul)).min(1).max(64);
-const RESERVED_NAMES = new Set([
+export const RESERVED_NAMES = new Set([
   "kabiro-tools",
   "kabiro-trust",
   "kabiro-identity",

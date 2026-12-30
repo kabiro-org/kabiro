@@ -51,30 +51,6 @@ export const ticketDocumentInput = z.strictObject({
 });
 export type TicketDocumentInput = z.infer<typeof ticketDocumentInput>;
 
-const normText = (v: string) =>
-  v
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map((l) => l.trimEnd())
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .replace(/[ \t]{2,}/g, " ")
-    .trim();
-
-export function requirementFormattingKey(canonical: string): string {
-  try {
-    const p = requirementContentInput.safeParse(JSON.parse(canonical));
-    if (!p.success) return normText(canonical);
-    return JSON.stringify({
-      summary: normText(p.data.summary),
-      acceptanceCriteria: p.data.acceptanceCriteria.map(normText),
-      nonGoals: p.data.nonGoals.map(normText),
-    });
-  } catch {
-    return normText(canonical);
-  }
-}
-
 export function canonicalRequirementContent(input: RequirementContent) {
   const c = requirementContentInput.parse(input);
   if (!hasUnique(c.acceptanceCriteria))

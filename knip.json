@@ -10,7 +10,6 @@
         "scripts/kabiro/{compress-assets,image-smoke,local-deploy,local-reset,local-status}.ts!",
         "scripts/kubernetes/start.ts!",
         "scripts/release/package-chart.ts!",
-        "scripts/testing/browser.ts",
         "scripts/**/*.test.ts",
         "test/browser/**/*.spec.ts",
         "test/integration/**/*.test.ts",
@@ -27,7 +26,6 @@
         "!scripts/testing/**/*.ts!",
         "!scripts/owned-client-process.ts!",
         "!scripts/check-docs.ts!",
-        "!scripts/kabiro/dev-proxy.ts!",
         "test/**/*.{ts,tsx,css}"
       ]
     }

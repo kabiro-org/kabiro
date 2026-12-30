@@ -17,7 +17,7 @@ import {
 } from "./app-headers";
 import { SUBSTRATE_CONTROL_DEFAULTS } from "./substrate-control";
 
-export { appRuntimeHeaders, appRuntimeSocketContext, RuntimeParentOperationError, scopeAppCookies };
+export { appRuntimeSocketContext, RuntimeParentOperationError, scopeAppCookies };
 
 export type RuntimeSessionOwner = { readonly userID: string; readonly projectID: string };
 

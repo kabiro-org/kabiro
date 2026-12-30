@@ -51,7 +51,7 @@ Use **shared, multi-replica WorkerPools** rather than one WorkerPool per Project
 
 ## Pins and build
 
-- [pins.json](pins.json) pins the official Substrate v1.0.1 release/commit and the `ateworker-gvisor` multi-arch image digest. [worker-pool.yaml](worker-pool.yaml) pins the recommended `ateworker-microvm` image.
+- [worker-pool.yaml](worker-pool.yaml) pins the recommended `ateworker-microvm` image for Substrate v1.0.1.
 - **Production (`microvm`)**: Use `ghcr.io/agent-substrate/substrate/ateworker-microvm@sha256:c424bf0ca945bf0b4328d40b2709030f56195e90d7a7599a92b74423769111ab` directly ([worker-pool.yaml](worker-pool.yaml)) — vanilla Substrate out of the box, no custom worker image build required.
 - **Fallback (`gvisor` on non-KVM / local Kind)**: Use `ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a` directly with `sandboxClasses: [{ name: "gvisor" }]` — no custom worker image build required.
 

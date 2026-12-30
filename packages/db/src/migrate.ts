@@ -3,7 +3,22 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createDatabase } from "./client";
 import { installationSetting } from "./schema";
-import { waitForDatabase } from "./wait";
+
+async function waitForDatabase(
+  client: ReturnType<typeof createDatabase>["client"],
+  attempts = 600,
+  delayMS = 100,
+) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await client`SELECT 1`;
+      return;
+    } catch (cause) {
+      if (attempt >= attempts) throw cause;
+      await Bun.sleep(delayMS);
+    }
+  }
+}
 
 const localBaseline = resolve(import.meta.dir, "../migrations/0001_baseline.sql");
 const baselineFile = existsSync(localBaseline)

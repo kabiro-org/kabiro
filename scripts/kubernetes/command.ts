@@ -75,12 +75,3 @@ export async function runProcess(argv: readonly string[], opts: ProcessOptions =
     await child.exited;
   }
 }
-
-export const runCommand = (
-  argv: readonly string[],
-  input?: string,
-  limits: { timeoutMS: number; outputBytes: number; cwd?: string } = {
-    timeoutMS: 15_000,
-    outputBytes: 4 << 20,
-  },
-) => runProcess(argv, { ...limits, ...(input !== undefined && { input }) });

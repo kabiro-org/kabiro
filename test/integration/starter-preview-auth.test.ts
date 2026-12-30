@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { chromium, expect as visible } from "@playwright/test";
-import { appRuntimeHeaders, scopeAppCookies } from "../../apps/kabiro/src/coding/runtime/hub";
+import { appRuntimeHeaders } from "../../apps/kabiro/src/coding/runtime/app-headers";
+import { scopeAppCookies } from "../../apps/kabiro/src/coding/runtime/hub";
 import { uid, withMockHttpServer, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 import { starterApplication } from "../fixtures/starter";

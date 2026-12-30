@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createModelUsage, extractRelayUsage, recordRelayUsage, type UsageEntry } from "./journal";
 import {
-  activeSandboxesIn,
   admitTokenUsageIn,
   ComputeCapacityError,
   createUsagePolicy,
@@ -419,28 +418,6 @@ test.each([
     expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
   },
 );
-
-test.each([
-  "ACTOR_STATE_RUNNING",
-  "ACTOR_STATE_RESUMING",
-  "ACTOR_STATE_SUSPENDING",
-  "ACTOR_STATE_SUSPENDED",
-])("native inventory includes Browser actors in %s", async (state) => {
-  const sql = {
-    selectDistinct: () => ({ from: () => ({ where: async () => [{ atespace: "proj-project" }] }) }),
-  } as unknown as Parameters<typeof activeSandboxesIn>[0];
-  const calls: string[] = [];
-  const count = await activeSandboxesIn(sql, "project", {
-    listActors: async (atespace) => {
-      calls.push(atespace);
-      return [
-        { metadata: { name: "browser-0123456789abcdef0123456789abcdef" }, status: { state } },
-      ] as Awaited<ReturnType<NonNullable<Parameters<typeof activeSandboxesIn>[2]>["listActors"]>>;
-    },
-  });
-  expect(count).toBe(state === "ACTOR_STATE_SUSPENDED" ? 0 : 1);
-  expect(calls).toEqual(["proj-project"]);
-});
 
 describe("Relay usage extraction & recording", () => {
   test.each(["2026-12-31T23:59:00Z", "2027-01-01T00:01:00Z"])(

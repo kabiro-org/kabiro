@@ -12,7 +12,7 @@ git commit -s -m "Describe your change"
 
 ## Prerequisites & Local Setup
 
-Kabiro uses [mise](https://mise.jdx.dev) for pinned toolchains (`bun`, `node`, `go`, `python`, `kubectl`, `helm`, `kubeconform`, `mkcert`). Always invoke commands via `mise exec --`.
+Kabiro uses [mise](https://mise.jdx.dev) for pinned toolchains (`bun`, `node`, `go`, `kubectl`, `helm`, `kubeconform`, `mkcert`). Always invoke commands via `mise exec --`.
 
 ```sh
 # 1. Install pinned toolchain and dependencies
@@ -55,7 +55,7 @@ See [deploy/helm/kabiro/README.md](deploy/helm/kabiro/README.md) and [deploy/sub
 | `mise exec -- bun run test:unit` | Fast unit and domain tests (no external services). |
 | `mise exec -- bun run test:controllers [path]` | Database & controller integration tests. Pass an exact file/filter (e.g. `test/integration/tickets.test.ts`), or shard in parallel with `--shard=1/2` and `--shard=2/2`. |
 | `mise exec -- bun run test:browser [spec]` | Playwright UI journeys against an owned fixture (real PostgreSQL, native Solid 2 IDE, and compiled Go connector). Supports Playwright `--shard` args. |
-| `mise exec -- bun run test:native [filter]` | Native service/runtime integration tests (`runtime:conformance` runs Substrate adapter & Workspace conformance). See [deploy/substrate/README.md](deploy/substrate/README.md). |
+| `mise exec -- bun run test:native [filter]` | Native service/runtime integration tests (Substrate adapter & Workspace conformance). See [deploy/substrate/README.md](deploy/substrate/README.md). |
 | `mise exec -- bun run test:cluster` | Live-cluster installation smoke check against your selected Kubernetes cluster. |
 | `mise exec -- bun run check:integration` | Runs `check` plus the full controller suite. |
 
@@ -66,9 +66,9 @@ Map user actions directly to their owning code and focused regression checks:
 | User action | Code owner | Focused check |
 | --- | --- | --- |
 | Manage access or create a Project | [Access](apps/kabiro/src/platform/access/authority.ts), [Projects](apps/kabiro/src/platform/setup/controller.ts) | `bun run test:controllers identity-and-access project-setup`; `bun run test:browser -- test/browser/01-auth-sso-security.spec.ts` |
-| Save requirements & Implement exact revision | [Ticket service](apps/kabiro/src/planning/tickets/service.ts), [Delivery](apps/kabiro/src/coding/delivery/controller.ts) | `bun run test:controllers tickets technical-planning` |
+| Save requirements & Implement exact revision | [Ticket service](apps/kabiro/src/planning/tickets/service.ts), [Delivery](apps/kabiro/src/coding/delivery/controller.ts) | `bun run test:controllers tickets` |
 | Create Ticket, switch Projects, retain edits | [Desktop commands](apps/kabiro/src/app/desktop/kabiro-workspace-commands.ts), [Ticket editor](apps/kabiro/src/planning/tickets/ticket-workspace.tsx) | `bun run test:browser -- test/browser/03-planning-tickets-inbox.spec.ts` |
-| Open Source, IDE, or Workspace | [Workspace](apps/kabiro/src/coding/workspace/api.ts), [Substrate runtime](apps/kabiro/src/coding/runtime/substrate-template.ts) | `bun run test:controllers substrate-workspaces workspace-commands`; `bun run test:browser -- test/browser/05-ide-and-personal-coding.spec.ts` |
+| Open Source, IDE, or Workspace | [Workspace](apps/kabiro/src/coding/workspace/source-controller.ts), [Substrate runtime](apps/kabiro/src/coding/runtime/substrate-template.ts) | `bun run test:controllers substrate-workspaces workspace-commands`; `bun run test:browser -- test/browser/05-ide-and-personal-coding.spec.ts` |
 | Start Coding or Stop admitted work | [Coding](apps/kabiro/src/agents/agent/controller.ts) | `bun run test:controllers agent-outcomes project-agent-turns` |
 | Verify, review & deliver a candidate | [Delivery](apps/kabiro/src/coding/delivery/controller.ts), [Review](apps/kabiro/src/agents/agent/candidate-review.ts), [Evidence Deck](apps/kabiro/src/coding/review/evidence-deck.tsx) | `bun run test:controllers candidate-review-delivery`; `bun run test:browser -- test/browser/06-coding-delivery-and-visual-review.spec.ts` |
 | Author or edit the Wiki | [Knowledge](apps/kabiro/src/planning/knowledge/controller.ts) | `bun run test:controllers wiki`; `bun run test:browser -- test/browser/02-project-setup-and-wiki.spec.ts` |

@@ -9,11 +9,6 @@
     "bun": "1.5.0",
     "node": ">=26.0.0 <27"
   },
-  "workspaces": [
-    "apps/*",
-    "packages/*",
-    "services/*"
-  ],
   "imports": {
     "#auth/*": "./packages/auth/src/*.ts",
     "#db/*": "./packages/db/src/*.ts",
@@ -34,7 +29,7 @@
     "format": "biome format --write .",
     "format:check": "biome format .",
     "lint": "biome lint . && knip --no-progress && knip --production --include files,dependencies,unlisted,binaries,unresolved --no-progress && bun scripts/testing/architecture.ts && bun scripts/testing/hygiene.ts",
-    "typecheck": "bun scripts/testing/typecheck.ts",
+    "typecheck": "tsc --noEmit --incremental --pretty false",
     "db:migrate": "bun packages/db/src/migrate.ts",
     "db:generate": "bun packages/db/src/generate.ts",
     "db:check": "bun packages/db/src/generate.ts --check",
@@ -45,10 +40,9 @@
     "doc-convert:check": "cd services/doc-convert && mise exec -- go test -race ./... && mise exec -- go vet ./... && mise exec -- golangci-lint run --config ../../.golangci.yml ./...",
     "test:unit": "bun scripts/testing/lanes.ts unit",
     "test:controllers": "bun scripts/testing/lanes.ts controllers",
-    "test:browser": "mise exec -- bun --no-env-file scripts/testing/browser.ts",
+    "test:browser": "bun --no-env-file scripts/testing/browser.ts",
     "test:cluster": "NODE_TLS_REJECT_UNAUTHORIZED=0 bun scripts/testing/live-cluster-smoke.ts",
-    "test:native": "bun scripts/testing/lanes.ts native",
-    "runtime:conformance": "bun run test:native substrate-adapter.native substrate-workspaces.native"
+    "test:native": "bun scripts/testing/lanes.ts native"
   },
   "dependencies": {
     "@better-auth/sso": "1.7.30",

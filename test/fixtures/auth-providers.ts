@@ -3,19 +3,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnText } from "./integration-helpers";
-import { callRpc, unwrapRpc } from "./rpc";
-
-export async function ownedMCPAuthorization(base: string, cookie: string, work = true) {
-  const created = await unwrapRpc(
-    callRpc(
-      base,
-      "createAccessToken",
-      { name: "Owned MCP proof", scopes: work ? ["kabiro:read", "kabiro:work"] : ["kabiro:read"] },
-      { cookie },
-    ),
-  );
-  return { tokenID: created.id, accessToken: created.token };
-}
 
 type Identity = {
   subject: string;

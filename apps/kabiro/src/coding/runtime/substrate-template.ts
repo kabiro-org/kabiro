@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { canonicalJSON } from "#domain/schema-primitives";
 import {
   isForbiddenTransportVar,
+  pathsOverlap,
+  RESERVED_NAMES,
   type SystemContract,
   type SystemRuntime,
   systemContract,
@@ -79,14 +81,6 @@ const [TOOLS_PATH, SKILLS_PATH, RUNTIME_TRUST_FILE] = [
   "/run/kabiro-skills",
   "/tmp/kabiro-trust/trust.pem",
 ];
-const RESERVED_NAMES = new Set([
-  "kabiro-tools",
-  "kabiro-skills",
-  "kabiro-trust",
-  "kabiro-identity",
-]);
-const pathsOverlap = (a: string, b: string) =>
-  a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 const NATIVE_MOUNTS = [
   { name: "kabiro-trust", mountPath: "/run/ate/egress-trust-bundle" },
   { name: "kabiro-identity", mountPath: "/run/ate/identity" },

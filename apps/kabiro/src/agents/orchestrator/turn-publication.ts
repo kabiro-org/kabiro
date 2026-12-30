@@ -14,7 +14,7 @@ import {
 } from "#domain/conversation";
 import type { ModelConnectionReference } from "#domain/models";
 import type { JsonObject } from "#domain/schema-primitives";
-import type { createKnowledgeController } from "../../planning/knowledge/api";
+import type { createKnowledgeController } from "../../planning/knowledge/controller";
 import { CommandError } from "../../shared/command-error";
 import {
   appendConversationEntry,

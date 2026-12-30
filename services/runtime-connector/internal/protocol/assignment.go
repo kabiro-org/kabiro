@@ -65,12 +65,9 @@ type Assignment struct {
 	EnvironmentVersion *uint64                       `json:"environmentVersion,omitempty"`
 	RuntimeEnvironment map[string]string             `json:"-"`
 	LanguageServers    map[string]LanguageServerSpec `json:"languageServers,omitempty"`
-	nativeActorUID     string
 	nativeSource       http.Handler
 }
 
-func (a Assignment) NativeActorUID() string          { return a.nativeActorUID }
-func (a *Assignment) SetNativeActorUID(u string)     { a.nativeActorUID = u }
 func (a Assignment) NativeSource() http.Handler      { return a.nativeSource }
 func (a *Assignment) SetNativeSource(h http.Handler) { a.nativeSource = h }
 

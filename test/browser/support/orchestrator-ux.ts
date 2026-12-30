@@ -132,7 +132,6 @@ export async function seedLinearCraftProject(database: Database, userID: string)
     "architecture-notes",
     "Architecture Notes",
     "Improve retry jitter for webhook delivery.",
-    { commitSha: sha("b"), revisionId: uid() },
   );
 
   return { projectID, slug, ticketID };

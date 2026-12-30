@@ -11,7 +11,6 @@ export {
 export {
   admitTokenUsageIn,
   ComputeCapacityError,
-  TokenQuotaError,
   policyIn,
 } from "./policy";
 export { loadTicketRunReceipt } from "./pricing";

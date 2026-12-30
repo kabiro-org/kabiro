@@ -3,18 +3,10 @@ import { basename, resolve } from "node:path";
 import { runProcess, withSignalCancellation } from "../owned-client-process";
 
 const set = (s: string) => new Set(s.split(" "));
-const selfContained = set(
-  "native-project-entry.test.ts substrate-adapter.native.test.ts substrate-workspaces.test.ts workspace-commands.test.ts",
-);
 export const heavyUnitFiles = set("scripts/kubernetes/chart.test.ts");
-export const laneExceptionSets = [
-  { name: "selfContainedIntegrationExceptions", suffix: "", entries: selfContained },
-] as const;
-
-const isSelfContained = (n: string) => n.endsWith("-baseline.test.ts") || selfContained.has(n);
-const needsDb = (p: string) =>
-  !isSelfContained(basename(p)) &&
-  !/^(?:rpc-authority|substrate-adapter|substrate-workspace)/.test(basename(p));
+const isolatedControllers = set(
+  "schema-baseline.test.ts native-project-entry.test.ts substrate-workspaces.test.ts workspace-commands.test.ts",
+);
 const needsBuild = (p: string) => set("bootstrap.test.ts kabiro-mcp.test.ts").has(basename(p));
 
 function parseArgs(args: string[]) {
@@ -42,17 +34,9 @@ function planBatches(lane: "unit" | "controllers", selected: readonly string[]):
         48,
       ),
     ];
-  const [base, heavy, reg]: [string[], string[], string[]] = [[], [], []];
-  for (const p of sorted) {
-    const n = basename(p);
-    (n.endsWith("-baseline.test.ts")
-      ? base
-      : isSelfContained(n) || n.startsWith("substrate-")
-        ? heavy
-        : reg
-    ).push(p);
-  }
-  return [...[...base, ...heavy].map((f) => [f]), ...chunk(reg, 6)];
+  const [isolated, reg]: [string[], string[]] = [[], []];
+  for (const p of sorted) (isolatedControllers.has(basename(p)) ? isolated : reg).push(p);
+  return [...isolated.map((f) => [f]), ...chunk(reg, 6)];
 }
 
 const bunTestArgs = (
@@ -188,7 +172,7 @@ if (import.meta.main) {
           const { prepareBrowserBuild } = await import("../../test/fixtures/browser-build");
           disposeBuild = await prepareBrowserBuild(env, undefined, signal);
         }
-        if (lane !== "unit" && selected.some(needsDb))
+        if (lane === "controllers")
           owned = await (await import("../../test/fixtures/postgres-server")).ownedPostgresServer();
         signal.throwIfAborted();
         if (owned) env["KABIRO_TEST_POSTGRES"] = JSON.stringify(owned.identity);

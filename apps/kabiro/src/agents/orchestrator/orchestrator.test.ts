@@ -15,7 +15,8 @@ import {
   MCP_LIMITS,
   type ResolvedMCP,
 } from "../../integrations/mcp/controller";
-import { admitTokenUsageIn, TokenQuotaError } from "../../platform/usage/api";
+import { admitTokenUsageIn } from "../../platform/usage/api";
+import { TokenQuotaError } from "../../platform/usage/policy";
 import type { ConversationEntry } from "../conversations/store";
 import { installationPlanningConnection } from "../models/api";
 import {

@@ -6,6 +6,7 @@ import {
   Loading,
   Match,
   onSettled,
+  type ParentProps,
   Show,
   Switch,
 } from "solid-js";
@@ -14,7 +15,21 @@ import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorFor } from "../../shared/command-error";
 import { attachSystemLocaleListener, t } from "../i18n/client";
 import { parseProjectIDFromPath } from "../navigation/params";
-import { KabiroReadProvider } from "../realtime/read-provider";
+import { createKabiroReadsContext, KabiroReads } from "../realtime/reads";
+
+function KabiroReadProvider(props: ParentProps & { userId?: string | undefined }) {
+  return (
+    <Show when={props.userId ?? "__anon__"} keyed>
+      {(identity) => (
+        <KabiroReads
+          value={createKabiroReadsContext(identity === "__anon__" ? {} : { userId: identity })}
+        >
+          {props.children}
+        </KabiroReads>
+      )}
+    </Show>
+  );
+}
 import { Button } from "../ui/button";
 import { signOutSession } from "../ui/client";
 import { definePanel, tryChunkReload } from "../ui/feedback";

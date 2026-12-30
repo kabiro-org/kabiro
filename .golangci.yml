@@ -25,7 +25,6 @@ linters:
         - (io.ReadCloser).Close
         - (*net/http.Server).Close
         - (*github.com/gorilla/websocket.Conn).Close
-        - (*kabiro.dev/services/runtime-connector/internal/browser.nativeBrowserWorker).close
         - fmt.Fprintf
         - fmt.Fprintln
         - os.Remove
@@ -48,13 +47,6 @@ linters:
         linters:
           - errcheck
           - bodyclose
-          - unused
-      # Platform-conditional exports consumed by Linux-only build-tagged files.
-      - path: connector/exports\.go
-        linters:
-          - unused
-      - path: internal/skills/native_skills\.go
-        linters:
           - unused
 
 issues:

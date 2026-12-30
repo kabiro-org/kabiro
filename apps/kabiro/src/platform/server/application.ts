@@ -30,8 +30,7 @@ import { createEnvironmentController } from "../../coding/environments/controlle
 import { createOpenBaoEnvironmentSecrets } from "../../coding/environments/openbao";
 import { createReleaseController, createReleaseSecrets } from "../../coding/releases/controller";
 import { createVisualReviewController } from "../../coding/review/controller";
-import { createReviewMedia } from "../../coding/review/media";
-import { createReviewMediaRoutes } from "../../coding/review/media-routes";
+import { createReviewMedia, createReviewMediaRoutes } from "../../coding/review/media";
 import {
   createProjectAppPreviews,
   createRequestScopedActorLister,

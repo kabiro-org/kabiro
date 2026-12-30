@@ -96,42 +96,9 @@ updates:
     directories:
       - /templates/starter-app/.kabiro/images/work
       - /templates/starter-app/.kabiro/images/postgres
-    schedule:
-      interval: weekly
-    ignore:
-      - dependency-name: "node"
-        update-types:
-          - version-update:semver-major
-    labels:
-      - dependencies
-      - docker
-
-  - package-ecosystem: docker
-    directory: /deploy/kabiro
-    schedule:
-      interval: weekly
-    ignore:
-      - dependency-name: "node"
-        update-types:
-          - version-update:semver-major
-    labels:
-      - dependencies
-      - docker
-
-  - package-ecosystem: docker
-    directory: /deploy/runtime-host
-    schedule:
-      interval: weekly
-    ignore:
-      - dependency-name: "node"
-        update-types:
-          - version-update:semver-major
-    labels:
-      - dependencies
-      - docker
-
-  - package-ecosystem: docker
-    directory: /deploy/browser-tools
+      - /deploy/kabiro
+      - /deploy/runtime-host
+      - /deploy/browser-tools
     schedule:
       interval: weekly
     ignore:

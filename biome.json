@@ -11,7 +11,6 @@
       "!templates/starter-app/.tanstack",
       "!templates/starter-app/src/routeTree.gen.ts",
       "!deploy/helm/kabiro/templates",
-      "!templates/release/chart/templates",
       "!apps/kabiro/src/routeTree.gen.ts",
       "!**/.impeccable",
       "!.agents",

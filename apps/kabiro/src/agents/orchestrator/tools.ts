@@ -14,7 +14,7 @@ import { deterministicUuid } from "#domain/digests";
 import { setupFile, versionSuggestions } from "#domain/project";
 import type { JsonValue } from "#domain/schema-primitives";
 import { projectDeliveryStatus } from "../../coding/delivery/state";
-import { readLatestChangeChecks, readProjectReleasesSummary } from "../../integrations/mcp/api";
+import { readLatestChangeChecks, readProjectReleasesSummary } from "../../integrations/mcp/sources";
 import { createPlanningService } from "../../planning/board/service";
 import { createKnowledgePageIn, editKnowledgeIn } from "../../planning/knowledge/page-operations";
 import { createTicketService } from "../../planning/tickets/service";

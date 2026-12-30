@@ -1,9 +1,5 @@
 import { expect, test } from "bun:test";
-import {
-  canonicalRequirementContent,
-  countAcceptanceCriteria,
-  requirementFormattingKey,
-} from "./requirement";
+import { canonicalRequirementContent, countAcceptanceCriteria } from "./requirement";
 
 test.each([
   [null, 0],
@@ -20,7 +16,7 @@ test.each([
   expect(countAcceptanceCriteria(raw)).toBe(count);
 });
 
-test("requirement canonicalization and formatting key", () => {
+test("requirement canonicalization trims fields and rejects duplicate criteria", () => {
   const canonical = canonicalRequirementContent({
     summary: "  Export audit data  ",
     acceptanceCriteria: ["CSV downloads"],
@@ -38,24 +34,4 @@ test("requirement canonicalization and formatting key", () => {
       nonGoals: [],
     }),
   ).toThrow("duplicates");
-
-  const a = canonicalRequirementContent({
-    summary: "Export.\n\nKeep.",
-    acceptanceCriteria: ["CSV"],
-    nonGoals: [],
-  });
-  const b = canonicalRequirementContent({
-    summary: "Export.\r\n\r\n\r\nKeep.  ",
-    acceptanceCriteria: ["CSV"],
-    nonGoals: [],
-  });
-  const d = canonicalRequirementContent({
-    summary: "Export.",
-    acceptanceCriteria: ["CSV", "Tax"],
-    nonGoals: [],
-  });
-  expect([
-    requirementFormattingKey(a) === requirementFormattingKey(b),
-    requirementFormattingKey(a) === requirementFormattingKey(d),
-  ]).toEqual([true, false]);
 });

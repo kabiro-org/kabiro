@@ -339,7 +339,19 @@ test(
                 getDefaultBranch: async () => ({ headSha: sha2 }),
                 getOptionalFile: async (_r: unknown, p: string) =>
                   p === publicationWorkflow
-                    ? Bun.file("templates/release/kabiro-release.yml").text()
+                    ? `name: Kabiro release
+on:
+  workflow_dispatch:
+    inputs:
+      kabiro_release_id: { required: true, type: string }
+      version: { required: true, type: string }
+      package_owner: { required: true, type: string }
+jobs:
+  publish:
+    runs-on: [kabiro-publication, "kabiro-release-\${{ inputs.kabiro_release_id }}"]
+    steps:
+      - run: node .kabiro/publish.mjs "\${{ inputs.package_owner }}"
+`
                     : JSON.stringify({ version: 1, release: contract }),
                 deleteRunner: async () => {},
               } as unknown as Forge,

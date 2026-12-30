@@ -55,9 +55,6 @@ test(
         "permissions",
         "Permissions",
         longBody,
-        {
-          commitSha: sha("b"),
-        },
       );
       const first = await readResearch(db, o.projectID, o.userID, "knowledge", wikiID);
       expect([first.body.length, first.nextOffset]).toEqual([16000, 16000]);

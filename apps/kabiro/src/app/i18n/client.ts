@@ -29,8 +29,6 @@ export function loadLocaleDictionary(locale: SupportedLocale): Promise<FlatStrin
 
 export const isLocalePreference = (value: unknown): value is LocalePreference =>
   value === "system" || value === "en" || value === "de";
-export const normalizeLocaleTag = (tag: string | undefined | null): SupportedLocale =>
-  (tag ?? "").trim().toLowerCase().split(/[-_]/)[0] === "de" ? "de" : "en";
 export const resolveLocalePreference = (
   preference: LocalePreference,
   systemLocale: SupportedLocale,

@@ -11,7 +11,7 @@ import {
   writeFixtureCa,
 } from "./integration-helpers";
 import { LOCAL_RUNTIME_BRIDGE_PATH } from "./local-runtime-bridge";
-import { nativeInstallationFixture, nativeProjectTemplate } from "./native-project";
+import { nativeInstallationFixture } from "./native-project";
 import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 import { fixtureRuntime } from "./substrate-store";
 
@@ -91,7 +91,6 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
           "README.md": "# Kabiro E2E Workspace\n\nLive Native IDE workspace repository.\n",
           "src/app.ts": 'export const greeting = "Hello from Native IDE";\n',
           "package.json": JSON.stringify({ name: "kabiro-e2e-workspace", private: true }, null, 2),
-          [nativeProjectTemplate.path]: nativeProjectTemplate.content,
           ".kabiro/system.json": JSON.stringify({
             version: 1,
             primaryApp: "web",
@@ -159,7 +158,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
     const environment = {
       ...verificationEnvironment(process.env),
       DATABASE_URL: databaseURL,
-      KABIRO_HOST: envOverrides["KABIRO_FORGEJO_ADMIN_TOKEN"] ? "0.0.0.0" : "127.0.0.1",
+      KABIRO_HOST: "127.0.0.1",
       KABIRO_PORT: String(port),
       KABIRO_BASE_URL: base,
       KABIRO_STATE_DIRECTORY: `.kabiro/test-results/kabiro-process/${id}`,

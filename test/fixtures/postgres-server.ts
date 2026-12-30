@@ -1,11 +1,11 @@
 import postgres from "postgres";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
-import { runCommand, runProcess } from "../../scripts/kubernetes/command";
+import { runProcess } from "../../scripts/kubernetes/command";
 
 type PostgresIdentity = { owner: string; url: string };
 
 async function docker(args: string[]) {
-  const result = await runCommand(["docker", ...args], undefined, {
+  const result = await runProcess(["docker", ...args], {
     timeoutMS: 60_000,
     outputBytes: 1024 * 1024,
   });

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { checkFileAst } from "./hygiene-ast";
 import { checkTransactionIO, transactionProgram } from "./hygiene-tx";
-import { heavyUnitFiles, laneExceptionSets } from "./lanes";
+import { heavyUnitFiles } from "./lanes";
 
 const root = resolve(import.meta.dir, "../..");
 const strip = (s: string) =>
@@ -71,14 +71,6 @@ const PROD_RULES: readonly Rule[] = [
     "32-bit hashtext() advisory lock forbidden",
   ],
   [/import\s*\{[^}]*\bflush\b[^}]*\}\s*from\s*["']solid-js["']/, "Solid flush() forbidden"],
-  [
-    /from\s+["']solid-js\/(?:web|store|h|html|universal)["']/,
-    "Removed Solid 1.x subpath import forbidden (use solid-js or @solidjs/web)",
-  ],
-  [
-    /import\s*\{[^}]*\b(?:onMount|Suspense|ErrorBoundary|Index|mergeProps|splitProps)\b[^}]*\}\s*from\s*["']solid-js["']/,
-    "Removed Solid 1.x export forbidden (Solid 2.0: onSettled, Loading, Errored, Repeat/For)",
-  ],
   [
     /import\s*\{[^}]*\bcreateReaction\b[^}]*\}\s*from\s*["']solid-js["']/,
     "use createChangeEffect instead of createReaction",
@@ -169,10 +161,6 @@ const BROWSER_RULES: readonly Rule[] = [
 const SPEC_RULES: readonly Rule[] = [
   ...BROWSER_RULES,
   [SKIP_OR_ONLY, "skipped or focused test forbidden"],
-  [
-    /import\s*\{[^}]*\btest\b[^}]*\}\s*from\s*["']@playwright\/test["']/,
-    "import test from ../fixtures/browser-test instead of @playwright/test",
-  ],
 ];
 
 function checkProductTS(prod: readonly Entry[], v: string[]) {
@@ -310,10 +298,6 @@ async function checkI18nAndCSS(app: readonly Entry[], v: string[]) {
 }
 
 async function checkBoundaries(v: string[]) {
-  for (const { name, suffix, entries } of laneExceptionSets)
-    for (const item of entries)
-      if (!existsSync(resolve(root, "test/integration", `${item}${suffix}`)))
-        v.push(`stale lanes.ts ${name}: ${item}`);
   for (const f of heavyUnitFiles)
     if (!existsSync(resolve(root, f))) v.push(`stale heavyUnitFiles: ${f}`);
 

@@ -4,7 +4,6 @@ import {
   formatNumber,
   formatPlural,
   loadLocaleDictionary,
-  normalizeLocaleTag,
   resolveLocalePreference,
   setLocalePreference,
   t,
@@ -60,11 +59,7 @@ describe("i18n catalogs (message linter)", () => {
 });
 
 describe("i18n runtime", () => {
-  test("resolves locale preferences and normalizes BCP-47 tags", () => {
-    expect(normalizeLocaleTag("de-DE")).toBe("de");
-    expect(normalizeLocaleTag("de_AT")).toBe("de");
-    expect(normalizeLocaleTag("en-GB")).toBe("en");
-    expect(normalizeLocaleTag("fr-FR")).toBe("en");
+  test("resolves locale preferences", () => {
     expect(resolveLocalePreference("system", "de")).toBe("de");
     expect(resolveLocalePreference("en", "de")).toBe("en");
     expect(resolveLocalePreference("de", "en")).toBe("de");

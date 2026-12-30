@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { hashConnectorToken } from "#domain/runtime";
-import { appRuntimeHeaders, RuntimeHub, scopeAppCookies } from "./hub";
+import { appRuntimeHeaders } from "./app-headers";
+import { RuntimeHub, scopeAppCookies } from "./hub";
 
 test.each([undefined, "allowed"])("workspace sockets revoke except %s", async (excludeUserID) => {
   const hub = new RuntimeHub(async () => {});

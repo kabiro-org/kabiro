@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import type { ModelSettingsView } from "#domain/models";
 import { chooseSettingsPage } from "../../fixtures/browser-test";
-import { signIn } from "../../fixtures/kabiro-fixture";
+import { signIn } from "./browser-seed";
 
 export const makeModelView = (
   overrides: Partial<ModelSettingsView> & {
