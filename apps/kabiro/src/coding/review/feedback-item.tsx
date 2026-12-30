@@ -6,6 +6,7 @@ import { Button } from "../../app/ui/button";
 import { MentionContext } from "../../app/ui/client";
 import { Icon } from "../../app/ui/icon";
 import { Textarea } from "../../app/ui/input";
+import { useAttachmentPending } from "../../app/ui/workspace-actions";
 import { attachmentText, replaceAttachmentText } from "../../planning/attachments/composer";
 import { TextareaAttachments } from "../../planning/attachments/ui";
 import { markdownHTML } from "../../planning/editor/markdown";
@@ -174,13 +175,15 @@ export function ReviewComposer(props: {
   let input: HTMLTextAreaElement | undefined;
   let unbindMentions: (() => void) | undefined;
   const bindMentions = useContext(MentionContext);
+  const uploading = useAttachmentPending();
+  const busy = () => props.busy || uploading();
   onCleanup(() => unbindMentions?.());
 
   const withAtt = () => Boolean(props.attachmentScopeKey);
   createChangeEffect(
-    () => [props.active, props.busy] as const,
-    ([active, busy]) => {
-      if (input?.isConnected && active && !busy) input.focus({ preventScroll: true });
+    () => [props.active, busy()] as const,
+    ([active, isBusy]) => {
+      if (input?.isConnected && active && !isBusy) input.focus({ preventScroll: true });
     },
   );
 
@@ -211,9 +214,15 @@ export function ReviewComposer(props: {
     <form
       class={`review-composer flex flex-col gap-2 px-3 py-2.5 ${props.popover ? "glass-popover rounded-menu" : "rounded-md border border-line-default bg-input focus-within:border-line-accent"}`}
       aria-label={t("workspace.reviewComposerAria")}
-      onSubmit={(e) => props.onSubmit(e)}
+      onSubmit={(e) => {
+        if (busy()) {
+          e.preventDefault();
+          return;
+        }
+        props.onSubmit(e);
+      }}
       onKeyDown={(e) => {
-        if (props.busy) return;
+        if (busy()) return;
         if (e.key === "Escape" && props.onClose) {
           e.preventDefault();
           e.stopPropagation();
@@ -277,15 +286,11 @@ export function ReviewComposer(props: {
             class="h-7 min-h-7 px-3 text-xs whitespace-nowrap"
             aria-label={
               props.submitLabel ??
-              t(
-                props.busy
-                  ? "workspace.reviewComposerSavingAria"
-                  : "workspace.reviewComposerPostAria",
-              )
+              t(busy() ? "workspace.reviewComposerSavingAria" : "workspace.reviewComposerPostAria")
             }
-            disabled={props.busy || !props.body.trim()}
+            disabled={busy() || !props.body.trim()}
           >
-            {props.busy ? "…" : (props.submitLabel ?? t("workspace.reviewComposerPost"))}
+            {busy() ? "…" : (props.submitLabel ?? t("workspace.reviewComposerPost"))}
           </Button>
         </div>
       </div>
@@ -309,6 +314,7 @@ export function FeedbackItem(props: {
   item: ReviewFeedback;
   mediaURL(id: string): string;
   currentUserID?: string | undefined;
+  canModerate: boolean;
   canResolve: boolean;
   readOnly: boolean;
   reply: string;
@@ -331,7 +337,7 @@ export function FeedbackItem(props: {
   const replyMessages = () => props.item.messages.slice(1);
   const canModify = (authorId?: string) =>
     !props.readOnly &&
-    (props.canResolve || Boolean(props.currentUserID && authorId === props.currentUserID));
+    (props.canModerate || Boolean(props.currentUserID && authorId === props.currentUserID));
   const startEdit = (id: string, body: string) => {
     setEditingId(id);
     setEditBody(body);
@@ -439,28 +445,30 @@ export function FeedbackItem(props: {
               <Show
                 when={rootMessage() && canModify(rootMessage()?.authorId ?? props.item.authorId)}
               >
-                <button
-                  type="button"
-                  class={TEXT_ACT}
-                  disabled={props.busy}
-                  onClick={() => {
-                    const root = rootMessage();
-                    if (root) startEdit(root.id, root.body);
-                  }}
-                >
-                  {t("common.edit")}
-                </button>
-                <button
-                  type="button"
-                  class={`${TEXT_ACT} hover:text-danger`}
-                  disabled={props.busy}
-                  onClick={() => {
-                    const root = rootMessage();
-                    void props.onAction("delete", undefined, root?.id);
-                  }}
-                >
-                  {t("workspace.feedbackDelete")}
-                </button>
+                <span class="inline-flex items-center gap-2.5 opacity-0 transition-opacity group-hover/thread:opacity-100 group-focus-within/thread:opacity-100">
+                  <button
+                    type="button"
+                    class={TEXT_ACT}
+                    disabled={props.busy}
+                    onClick={() => {
+                      const root = rootMessage();
+                      if (root) startEdit(root.id, root.body);
+                    }}
+                  >
+                    {t("common.edit")}
+                  </button>
+                  <button
+                    type="button"
+                    class={`${TEXT_ACT} hover:text-danger`}
+                    disabled={props.busy}
+                    onClick={() => {
+                      const root = rootMessage();
+                      void props.onAction("delete", undefined, root?.id);
+                    }}
+                  >
+                    {t("workspace.feedbackDelete")}
+                  </button>
+                </span>
               </Show>
               <button
                 type="button"

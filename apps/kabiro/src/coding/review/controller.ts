@@ -111,10 +111,12 @@ async function editFeedbackMessageIn(
   if ((target.authorId || params.fbAuthorID) !== params.userID)
     await projectDevelopmentAuthorityIn(tx, params.userID, params.projectID);
   await assertMessageAttachmentsIn(tx, params.projectID, params.userID, params.body);
-  const next: FeedbackMessageRecord[] = params.msgs.map((m, i) =>
-    i === idx ? { ...m, body: params.body ?? m.body } : m,
-  );
-  await tx.update(RF).set({ messages: next }).where(eq(RF.id, params.feedbackId));
+  await tx
+    .update(RF)
+    .set({
+      messages: query`COALESCE((SELECT jsonb_agg(CASE WHEN elem->>'id' = ${target.id} THEN jsonb_set(elem, '{body}', to_jsonb(${params.body}::text)) ELSE elem END) FROM jsonb_array_elements(${RF.messages}) AS elem), '[]'::jsonb)`,
+    })
+    .where(eq(RF.id, params.feedbackId));
   await bindAttachmentReferencesIn(tx, {
     projectId: params.projectID,
     actorId: params.userID,
@@ -145,8 +147,12 @@ async function deleteFeedbackMessageIn(
   }
   if ((target.authorId || params.fbAuthorID) !== params.userID)
     await projectDevelopmentAuthorityIn(tx, params.userID, params.projectID);
-  const next: FeedbackMessageRecord[] = params.msgs.filter((_, i) => i !== idx);
-  await tx.update(RF).set({ messages: next }).where(eq(RF.id, params.feedbackId));
+  await tx
+    .update(RF)
+    .set({
+      messages: query`COALESCE((SELECT jsonb_agg(elem) FROM jsonb_array_elements(${RF.messages}) AS elem WHERE elem->>'id' <> ${target.id}), '[]'::jsonb)`,
+    })
+    .where(eq(RF.id, params.feedbackId));
 }
 
 async function appendMsg(
@@ -384,6 +390,7 @@ export function createVisualReviewController(database: Database) {
         if (input.action === "reply") {
           if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
           await assertMessageAttachmentsIn(tx, cur.projectID, userID, input.body);
+          await tx.update(T).set({ carriedApproval: null }).where(eq(T.id, ticketID));
           await appendMsg(tx, ticketID, cur.projectID, input.feedbackId, userID, input.body);
           return { feedbackId: input.feedbackId };
         }
@@ -397,6 +404,7 @@ export function createVisualReviewController(database: Database) {
             messageId: input.messageId,
             body: input.body,
           });
+          await tx.update(T).set({ carriedApproval: null }).where(eq(T.id, ticketID));
           await notifyChangeById(tx, ticketID);
           return { feedbackId: input.feedbackId };
         }
@@ -409,6 +417,7 @@ export function createVisualReviewController(database: Database) {
             msgs,
             messageId: input.messageId,
           });
+          await tx.update(T).set({ carriedApproval: null }).where(eq(T.id, ticketID));
           await notifyChangeById(tx, ticketID);
           return { feedbackId: input.feedbackId };
         }

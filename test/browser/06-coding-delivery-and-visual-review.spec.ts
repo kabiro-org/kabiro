@@ -485,6 +485,7 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
   await feedbackThread.scrollIntoViewIfNeeded();
 
   // Inline edit the root comment with the full attachment-capable composer, then delete a reply.
+  await feedbackThread.hover();
   await feedbackThread.locator("header").getByRole("button", { name: "Edit", exact: true }).click();
   const editTextarea = feedbackThread.locator("textarea").first();
   await expect(editTextarea).toBeVisible();

@@ -11,6 +11,7 @@ import { markdownHTML } from "../editor/markdown";
 import {
   appendAttachmentMarkdown,
   attachmentText,
+  parseContentAttachments,
   removeAttachmentMarkdown,
   replaceAttachmentText,
 } from "./composer";
@@ -127,6 +128,10 @@ describe("composer, mentions, upload registry, and routes", () => {
       imgFile,
       prose,
       `${prose}\n\n${docFile}`,
+    ]);
+    expect(parseContentAttachments(withTwo)).toEqual([
+      { id, name: "Design.png", mediaType: "image/png", bytes: 0 },
+      { id: secondId, name: "Spec.pdf", mediaType: "application/octet-stream", bytes: 0 },
     ]);
 
     const [input, tomId, lisaId] = [textarea(), crypto.randomUUID(), crypto.randomUUID()];

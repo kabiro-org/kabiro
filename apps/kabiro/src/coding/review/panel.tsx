@@ -231,6 +231,7 @@ export function ReviewPanel(props: {
       mediaURL={(id) => reviewMediaURL(props.changeID, id)}
       currentUserID={props.userID}
       readOnly={review.readOnly()}
+      canModerate={props.canDevelop}
       canResolve={props.canDevelop || props.userID === item().authorId}
       busy={review.action.busy()}
       reply={review.replies()[item().id] ?? ""}
@@ -318,6 +319,7 @@ export function ReviewPanel(props: {
               )}
               <Show
                 when={
+                  !review.readOnly() ||
                   openItems().length > 0 ||
                   resolvedItems().length > 0 ||
                   generalComposerOpen() ||
