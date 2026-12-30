@@ -1,4 +1,4 @@
-import type { JSX } from "@solidjs/web";
+import { type JSX, Portal } from "@solidjs/web";
 import { Editor } from "@tiptap/core";
 import type { SelectionBookmark } from "@tiptap/pm/state";
 import { createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
@@ -136,18 +136,16 @@ export function DocumentEditor(props: DocumentEditorProps) {
   const attachPopover = (el: HTMLDivElement) => {
     detachPopover();
     controlEl = el;
-    if (root)
-      popover = bindEditorPopover(
-        el,
-        root,
-        () => untrack(menu)?.rect,
-        () => Boolean(untrack(menu)?.slash),
-        () => {
-          setMenu(undefined);
-          setLinkEditing(false);
-        },
-        toolbarVoice,
-      );
+    popover = bindEditorPopover(
+      el,
+      () => untrack(menu)?.rect,
+      () => Boolean(untrack(menu)?.slash),
+      () => {
+        setMenu(undefined);
+        setLinkEditing(false);
+      },
+      toolbarVoice,
+    );
   };
   onCleanup(detachPopover);
 
@@ -410,7 +408,6 @@ export function DocumentEditor(props: DocumentEditorProps) {
         props.class ? ` ${props.class}` : "",
       ]}
       ref={root}
-      onScroll={() => !toolbarVoice() && setMenu(undefined)}
     >
       <div class="rich-editor-host relative">
         <div ref={host} />
@@ -437,70 +434,73 @@ export function DocumentEditor(props: DocumentEditorProps) {
         {(current) => {
           onCleanup(detachPopover);
           return (
-            <Show
-              when={current().slash}
-              fallback={
-                <DocumentSelectionToolbar
+            <Portal>
+              <Show
+                when={current().slash}
+                fallback={
+                  <DocumentSelectionToolbar
+                    ref={attachPopover}
+                    ariaLabel={props.formattingAriaLabel ?? t("tickets.editorTextFormattingAria")}
+                    linkEditing={linkEditing()}
+                    activeMarks={activeMarks()}
+                    voiceActive={toolbarVoice()}
+                    voiceDisabled={!isEditable()}
+                    onFormat={format}
+                    onStartLink={() => {
+                      const ed = untrack(editor);
+                      if (ed) setActiveMarks(readDocumentActiveMarks(ed));
+                      setLinkEditing(true);
+                      popover?.place();
+                    }}
+                    onApplyLink={(href) => {
+                      const ed = untrack(editor);
+                      if (ed) {
+                        const clean = href.trim();
+                        const chain = selectedChain(ed, menu()?.range);
+                        if (clean) chain.setLink({ href: clean }).run();
+                        else chain.extendMarkRange("link").unsetLink().run();
+                      }
+                      dismissMenu();
+                    }}
+                    onUnlink={() => {
+                      const ed = untrack(editor);
+                      if (ed)
+                        selectedChain(ed, menu()?.range).extendMarkRange("link").unsetLink().run();
+                      dismissMenu();
+                    }}
+                    onClose={() => {
+                      const range = menu()?.range;
+                      dismissMenu();
+                      const ed = untrack(editor);
+                      if (ed) selectedChain(ed, range).run();
+                    }}
+                    onVoiceState={(toolbar) => {
+                      setToolbarVoice(toolbar);
+                      popover?.place();
+                    }}
+                    onVoiceTranscript={(text) => {
+                      dismissMenu();
+                      const ed = untrack(editor);
+                      if (ed?.isEditable && insertDocumentText(ed, text, current().range))
+                        ed.view.focus();
+                    }}
+                    extraActions={props.toolbarExtraActions?.({
+                      selectedText: current().text,
+                      dismiss: dismissMenu,
+                    })}
+                  />
+                }
+              >
+                <DocumentSlashMenu
                   ref={attachPopover}
-                  ariaLabel={props.formattingAriaLabel ?? t("tickets.editorTextFormattingAria")}
-                  linkEditing={linkEditing()}
-                  activeMarks={activeMarks()}
-                  voiceActive={toolbarVoice()}
-                  voiceDisabled={!isEditable()}
-                  onFormat={format}
-                  onStartLink={() => {
-                    const ed = untrack(editor);
-                    if (ed) setActiveMarks(readDocumentActiveMarks(ed));
-                    setLinkEditing(true);
-                    popover?.place();
-                  }}
-                  onApplyLink={(href) => {
-                    const ed = untrack(editor);
-                    if (ed) {
-                      const clean = href.trim();
-                      const chain = selectedChain(ed, menu()?.range);
-                      if (clean) chain.setLink({ href: clean }).run();
-                      else chain.extendMarkRange("link").unsetLink().run();
-                    }
-                    dismissMenu();
-                  }}
-                  onUnlink={() => {
-                    const ed = untrack(editor);
-                    if (ed)
-                      selectedChain(ed, menu()?.range).extendMarkRange("link").unsetLink().run();
-                    dismissMenu();
-                  }}
-                  onClose={() => {
-                    const range = menu()?.range;
-                    dismissMenu();
-                    const ed = untrack(editor);
-                    if (ed) selectedChain(ed, range).run();
-                  }}
-                  onVoiceState={(toolbar) => {
-                    setToolbarVoice(toolbar);
-                    popover?.place();
-                  }}
-                  onVoiceTranscript={(text) => {
-                    dismissMenu();
-                    const ed = untrack(editor);
-                    if (ed?.isEditable && insertDocumentText(ed, text, current().range))
-                      ed.view.focus();
-                  }}
-                  extraActions={props.toolbarExtraActions?.({
-                    selectedText: current().text,
-                    dismiss: dismissMenu,
-                  })}
+                  ariaLabel={props.slashMenuAriaLabel ?? t("tickets.specBlocksAria")}
+                  items={filteredBlocks()}
+                  activeIndex={index()}
+                  onHighlight={setIndex}
+                  onSelect={selectSlash}
                 />
-              }
-            >
-              <DocumentSlashMenu
-                ref={attachPopover}
-                ariaLabel={props.slashMenuAriaLabel ?? t("tickets.specBlocksAria")}
-                items={filteredBlocks()}
-                activeIndex={index()}
-                onSelect={selectSlash}
-              />
-            </Show>
+              </Show>
+            </Portal>
           );
         }}
       </Show>

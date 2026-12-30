@@ -671,7 +671,7 @@ function TicketDocument(props: { current: TicketDetail }) {
             <div
               role="tablist"
               aria-label={t("tickets.reviewTabsAria")}
-              class={`flex h-[42px] min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] ${chatSplitOpen() ? "gap-3.5" : "gap-5"}`}
+              class={`flex h-[42px] min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${chatSplitOpen() ? "gap-3.5" : "gap-5"}`}
             >
               <For each={tabs()} keyed={(tab) => tab.id}>
                 {(tab) => {

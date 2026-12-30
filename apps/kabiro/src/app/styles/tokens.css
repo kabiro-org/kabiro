@@ -40,6 +40,9 @@
     color-mix(in srgb, var(--color-river-deep) 38%, transparent)
   );
   --line-danger: light-dark(rgb(148 85 77 / 28%), rgb(242 139 126 / 34%));
+  --scrollbar-thumb: light-dark(rgb(29 33 29 / 16%), rgb(255 255 255 / 16%));
+  --scrollbar-thumb-hover: light-dark(rgb(29 33 29 / 30%), rgb(255 255 255 / 30%));
+  --scrollbar-thumb-active: light-dark(rgb(29 33 29 / 44%), rgb(255 255 255 / 44%));
 
   /* Clear Liquid Glass (chrome) + Material 3 Expressive Tonal Surfaces (content) */
   --glass-subtle: light-dark(rgb(var(--surface-rgb) / 48%), rgb(255 255 255 / 7%));

@@ -132,11 +132,12 @@ test.describe("document lazy loading and live Wiki editing", () => {
     await description.fill("Keep this draft after lazy loading.");
     await description.press("End");
     await description.press("Enter");
-    await description.pressSequentially("/hea");
-    await page
-      .getByRole("menu", { name: "Specification blocks", exact: true })
-      .getByRole("menuitem", { name: "Heading 2", exact: true })
-      .click();
+    await description.pressSequentially("/");
+    const slashMenu = page.getByRole("menu", { name: "Specification blocks", exact: true });
+    await expect(slashMenu).toBeVisible();
+    await slashMenu.getByText("Basic", { exact: true }).click();
+    await description.pressSequentially("hea");
+    await slashMenu.getByRole("menuitem", { name: "Heading 2", exact: true }).click();
     await description.pressSequentially("A heading after lazy load");
     await expect(description.locator("h2")).toHaveText("A heading after lazy load");
     expect(assets.some((asset) => asset.path.includes("/document-engine-"))).toBe(true);

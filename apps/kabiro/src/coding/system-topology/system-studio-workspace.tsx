@@ -221,7 +221,7 @@ export function SystemStudioWorkspace(props: {
           <nav
             aria-label={t("desktop.systemNavAria")}
             class={[
-              "flex h-[42px] min-w-0 items-stretch overflow-x-auto [scrollbar-width:none]",
+              "flex h-[42px] min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
               orchestratorOpen() ? "gap-3.5" : "gap-5",
             ]}
           >

@@ -59,7 +59,7 @@ export function EvidenceScenarioFilmstrip(props: {
     <Show when={props.scenarios.length > 1}>
       <div
         ref={stripEl}
-        class="review-filmstrip flex min-w-0 max-w-full snap-x snap-mandatory flex-nowrap items-stretch gap-2 overflow-x-auto scroll-px-1 py-0.5 [scrollbar-width:none]"
+        class="review-filmstrip flex min-w-0 max-w-full snap-x snap-mandatory flex-nowrap items-stretch gap-2 overflow-x-auto scroll-px-1 py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         role="listbox"
         aria-label={t("workspace.evidenceFilmstripAria")}
       >

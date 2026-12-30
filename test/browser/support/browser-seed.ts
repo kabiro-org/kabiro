@@ -71,10 +71,12 @@ export async function openSettingsFromDock(page: Page) {
     .click();
 }
 
-/** Open the Top Dock project switcher and select the button matching `text`. */
+/** Open the Top Dock project switcher, filter by `text` (name or slug), and select the matching project. */
 export async function selectProjectFromMenu(page: Page, text: string) {
   await openProjectMenu(page);
-  await page.locator("#project-popover").getByRole("button").filter({ hasText: text }).click();
+  const popover = page.locator("#project-popover");
+  await popover.getByRole("searchbox").fill(text);
+  await popover.locator(".project-row").first().click();
 }
 
 /** Assert the page has no horizontal overflow beyond `maxWidth` (or `innerWidth + tolerance`). */

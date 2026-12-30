@@ -228,8 +228,8 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
                   type="button"
                   class={
                     s.selectedProjectID() === project().id
-                      ? "project-row selected project-choice flex w-full items-center justify-between gap-2 rounded-menu-item bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] px-2 py-1.5 text-left text-river-deep hover:bg-accent-strong"
-                      : "project-row project-choice flex w-full items-center justify-between gap-2 rounded-menu-item bg-transparent px-2 py-1.5 text-left hover:bg-accent"
+                      ? "project-row selected project-choice flex w-full items-center justify-between gap-2 rounded-menu-item bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] px-2.5 py-1.5 text-left text-river-deep hover:bg-accent-strong"
+                      : "project-row project-choice flex w-full items-center justify-between gap-2 rounded-menu-item bg-transparent px-2.5 py-1.5 text-left text-ink hover:bg-accent"
                   }
                   data-popover-option
                   aria-current={s.selectedProjectID() === project().id ? "true" : undefined}
@@ -241,12 +241,7 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
                     s.nav.selectProject(project().id);
                   }}
                 >
-                  <span class="grid min-w-0 gap-0.5">
-                    <strong class="truncate text-sm font-medium text-ink">{project().name}</strong>
-                    <small class="truncate text-xs font-normal text-ink-faint normal-case">
-                      {project().slug}
-                    </small>
-                  </span>
+                  <span class="min-w-0 flex-1 truncate text-sm font-medium">{project().name}</span>
                   <span class="inline-flex flex-none items-center gap-1.5">
                     <NotificationBadge
                       count={

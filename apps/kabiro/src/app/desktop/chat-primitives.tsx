@@ -227,7 +227,7 @@ export function ChatScrollViewport(p: {
         {(_k) => (
           <div
             class={[
-              "agent-messages conversation-history flex min-h-0 flex-1 flex-col gap-1 overflow-auto overflow-x-hidden overscroll-y-contain pt-3 px-3.5 pb-4 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]",
+              "agent-messages conversation-history flex min-h-0 flex-1 flex-col gap-1 overflow-auto overflow-x-hidden overscroll-y-contain pt-3 px-3.5 pb-4 [scrollbar-gutter:stable]",
               p.class,
             ]}
             aria-live={p.ariaLive}
