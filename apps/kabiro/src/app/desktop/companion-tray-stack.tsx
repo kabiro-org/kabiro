@@ -501,7 +501,8 @@ function TrayCardBody(props: {
         "flex flex-col overflow-hidden text-xs",
         props.variant === "floating"
           ? [
-              "glass-chrome rounded-[14px] text-ink shadow-chrome",
+              props.checklistOpen ? "glass-sheet" : "glass-chrome",
+              "rounded-[14px] text-ink shadow-chrome",
               FLOATING_TONE_BORDER[props.item.tone],
             ]
           : ["border-b border-line-subtle/65", DOCKED_TONE_BG[props.item.tone]],
@@ -596,7 +597,7 @@ function TrayCardBody(props: {
                 <span
                   class={[
                     "inline-flex min-w-0 flex-1 items-center gap-2",
-                    step().done ? "text-ink-faint line-through" : "text-ink",
+                    step().done ? "text-ink-muted line-through" : "font-medium text-ink",
                   ]}
                 >
                   <span
@@ -661,9 +662,9 @@ export function CompanionTrayStack(props: {
         <Show when={ghostCount() > 0}>
           <div class="pointer-events-none absolute inset-x-0 top-0" aria-hidden="true">
             <Show when={ghostCount() >= 2}>
-              <div class="glass-chrome mx-auto h-6 w-[92%] -translate-y-2.5 rounded-[14px] opacity-45 transition-transform duration-200 ease-enter motion-reduce:transition-none" />
+              <div class="glass-chrome mx-auto h-6 w-[90%] -translate-y-3 rounded-[14px] opacity-55 transition-transform duration-200 ease-enter motion-reduce:transition-none" />
             </Show>
-            <div class="glass-chrome absolute inset-x-0 top-0 mx-auto h-7 w-[96%] -translate-y-1.5 rounded-[14px] opacity-70 transition-transform duration-200 ease-enter motion-reduce:transition-none" />
+            <div class="glass-chrome absolute inset-x-0 top-0 mx-auto h-7 w-[95%] -translate-y-2 rounded-[14px] opacity-80 transition-transform duration-200 ease-enter motion-reduce:transition-none" />
           </div>
         </Show>
 
