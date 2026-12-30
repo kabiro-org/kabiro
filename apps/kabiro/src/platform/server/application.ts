@@ -38,6 +38,7 @@ import {
   createSubstrateBrowsers,
 } from "../../coding/runtime/api";
 import { createRuntimeController } from "../../coding/runtime/controller";
+import { executeKanikoWorkImageBuild } from "../../coding/runtime/work-image-executor";
 import { createEnsureWorkspaceReady, createRuntimeDemand } from "../../coding/runtime/demand";
 import { RuntimeHub } from "../../coding/runtime/hub";
 import { createIdleCompute } from "../../coding/runtime/idle";
@@ -369,6 +370,7 @@ async function createKabiroCore() {
     environments: environmentController,
     publication: forgePublication,
     kanikoImage: process.env["KABIRO_KANIKO_IMAGE"]?.trim() || undefined,
+    executeWorkImageBuild: executeKanikoWorkImageBuild,
     signingKey: runtimeSecret,
     ensureHook: (pid) => wikiSourceUpdates.ensure(pid),
     ensurePreview: (pid, uid) => runtimeController.ensureStaging(pid, uid),

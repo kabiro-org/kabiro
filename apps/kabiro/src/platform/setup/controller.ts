@@ -96,6 +96,7 @@ export type WorkImageBuildExecutionContext = {
   kanikoImage: string;
   commitSha: string;
   dockerfilePath: string;
+  archiveURL: string;
   destination: WorkImageDestination;
   egressHosts: readonly string[];
   registryCredentials: { username: string; password: string };
@@ -571,6 +572,8 @@ export function createProjectSetupController(options: {
 
         await publication.ensureMachine(username, password);
         await publication.packageGrant(destination.owner, username);
+        await publication.grantRepoRead(repository, username);
+        const archiveURL = `${forgePublicURL.replace(/\/+$/, "")}/api/v1/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/archive/${encodeURIComponent(defaultBranch.headSha)}.tar.gz`;
         let digest: string;
         try {
           await executeBuild({
@@ -579,6 +582,7 @@ export function createProjectSetupController(options: {
             kanikoImage,
             commitSha: defaultBranch.headSha,
             dockerfilePath: WORK_IMAGE_DOCKERFILE_PATH,
+            archiveURL,
             destination,
             egressHosts,
             registryCredentials: { username, password },
@@ -589,6 +593,9 @@ export function createProjectSetupController(options: {
             options.probeFetch,
           );
         } finally {
+          await publication
+            .revokeRepoRead(repository, username)
+            .catch(reportFailure("Work-image repo access cleanup needs attention"));
           await publication
             .revokeMachine(destination.owner, username)
             .catch(reportFailure("Work-image machine credential cleanup needs attention"));

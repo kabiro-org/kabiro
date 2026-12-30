@@ -466,6 +466,8 @@ describe("deterministic setup configuration and starter templates", () => {
     ).toThrow("HTTPS");
 
     const kanikoImage = `gcr.io/kaniko-project/executor@sha256:${dA}`;
+    const archiveURL =
+      "https://git.factory.example/api/v1/repos/kabiro/app/archive/deadbeef.tar.gz";
     expect(() =>
       renderKanikoBuildActorTemplate({
         atespace: "kabiro",
@@ -473,6 +475,7 @@ describe("deterministic setup configuration and starter templates", () => {
         kanikoImage: "gcr.io/kaniko-project/executor:latest",
         workerSelector: { role: "runtime" },
         destination: dest,
+        archiveURL,
         registryUsername: "wi-user",
         registryPassword: "wi-password",
       }),
@@ -484,11 +487,12 @@ describe("deterministic setup configuration and starter templates", () => {
       kanikoImage,
       workerSelector: { role: "runtime" },
       destination: dest,
+      archiveURL,
       registryUsername: "wi-user",
       registryPassword: "wi-password",
     });
-    expect(actor.containers[0]?.command).toContain(`--destination=${dest.taggedRef}`);
-    expect(actor.containers[0]?.command).toContain("--cache-dir=/tmp/kaniko-cache");
+    expect(actor.containers[0]?.command?.join(" ")).toContain(`--destination="${dest.taggedRef}"`);
+    expect(actor.containers[0]?.command?.join(" ")).toContain("--cache-dir=/tmp/kaniko-cache");
     expect(kanikoBuildEgressHosts(["npm.corp.example"])).toContain("npm.corp.example");
 
     const digest = `sha256:${dB}`;

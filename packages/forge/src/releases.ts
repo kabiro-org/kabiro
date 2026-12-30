@@ -109,6 +109,14 @@ export function createForgejoReleases(
         }));
       await adminRes(`teams/${team.id}/members/${segment(username)}`, "PUT");
     },
+    grantRepoRead: (repo: ForgeRepository, username: string) =>
+      adminRes(repositoryPath(repo, `/collaborators/${segment(username)}`), "PUT", {
+        permission: "read",
+      }),
+    revokeRepoRead: (repo: ForgeRepository, username: string) =>
+      nullOnNotFound(() =>
+        http.del(repositoryPath(repo, `/collaborators/${segment(username)}`), { headers: auth() }),
+      ),
     issueToken: (username: string, password: string, name: string) =>
       http.json<{ id: number; sha1: string }>(`users/${segment(username)}/tokens`, {
         method: "POST",

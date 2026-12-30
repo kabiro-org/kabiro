@@ -77,9 +77,11 @@ export function renderKanikoBuildActorTemplate(input: {
   kanikoImage: string;
   workerSelector: Record<string, string>;
   destination: WorkImageDestination;
+  archiveURL: string;
   registryUsername: string;
   registryPassword: string;
   dockerfilePath?: string | undefined;
+  caPem?: string | undefined;
   resources?: ComputeSize | undefined;
   extraEnv?: ReadonlyArray<{ name: string; value: string }> | undefined;
 }) {
@@ -93,6 +95,19 @@ export function renderKanikoBuildActorTemplate(input: {
   const dockerConfig = JSON.stringify({
     auths: { [input.destination.registryHost]: { auth } },
   });
+  const script = [
+    "set -eu",
+    "mkdir -p /kaniko/.docker /tmp/ctx /tmp/kaniko-cache",
+    'printf "%s" "$KABIRO_KANIKO_DOCKER_CONFIG" > /kaniko/.docker/config.json',
+    "chmod 0600 /kaniko/.docker/config.json",
+    ...(input.caPem
+      ? ['printf "\\n%s\\n" "$KABIRO_CA_PEM" >> /kaniko/ssl/certs/ca-certificates.crt']
+      : []),
+    'wget -q --header="Authorization: Basic $KABIRO_ARCHIVE_BASIC" -O /tmp/context.tar.gz "$KABIRO_ARCHIVE_URL"',
+    "tar -xzf /tmp/context.tar.gz --strip-components=1 -C /tmp/ctx",
+    "rm -f /tmp/context.tar.gz",
+    `exec /kaniko/executor --context=dir:///tmp/ctx --dockerfile="/tmp/ctx/${dockerfilePath}" --destination="${input.destination.taggedRef}" --digest-file=/tmp/kaniko-digest --cache=true --cache-dir=/tmp/kaniko-cache --snapshot-mode=redo --use-new-run --cleanup`,
+  ].join("\n");
 
   return {
     metadata: {
@@ -114,22 +129,14 @@ export function renderKanikoBuildActorTemplate(input: {
       {
         name: "kaniko",
         image: input.kanikoImage,
-        command: [
-          "/kaniko/executor",
-          "--context=dir:///workspace/project",
-          `--dockerfile=/workspace/project/${dockerfilePath}`,
-          `--destination=${input.destination.taggedRef}`,
-          "--digest-file=/tmp/kaniko-digest",
-          "--cache=true",
-          "--cache-dir=/tmp/kaniko-cache",
-          "--snapshot-mode=redo",
-          "--use-new-run",
-          "--cleanup",
-        ],
+        command: ["/busybox/sh", "-c", script],
         env: [
           ...(input.extraEnv ?? []),
-          { name: "DOCKER_CONFIG", value: "/tmp/kaniko-docker" },
+          { name: "DOCKER_CONFIG", value: "/kaniko/.docker" },
           { name: "KABIRO_KANIKO_DOCKER_CONFIG", value: dockerConfig },
+          { name: "KABIRO_ARCHIVE_URL", value: input.archiveURL },
+          { name: "KABIRO_ARCHIVE_BASIC", value: auth },
+          ...(input.caPem ? [{ name: "KABIRO_CA_PEM", value: input.caPem }] : []),
         ],
         securityContext: {
           capabilities: {
@@ -137,10 +144,10 @@ export function renderKanikoBuildActorTemplate(input: {
             add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"],
           },
         },
-        volumeMounts: [{ name: "source", mountPath: "/workspace" }],
+        volumeMounts: [],
       },
     ],
-    volumes: [{ name: "source", durableDir: {} }],
+    volumes: [],
   };
 }
 

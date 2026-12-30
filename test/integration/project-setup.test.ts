@@ -524,6 +524,12 @@ test(
         packageGrant: async (owner: string, u: string) => {
           events.push(`grant:${owner}:${u}`);
         },
+        grantRepoRead: async (_repo: unknown, u: string) => {
+          events.push(`repo-read:${u}`);
+        },
+        revokeRepoRead: async (_repo: unknown, u: string) => {
+          events.push(`repo-revoke:${u}`);
+        },
         revokeMachine: async (owner: string, u: string) => {
           events.push(`revoke:${owner}:${u}`);
         },

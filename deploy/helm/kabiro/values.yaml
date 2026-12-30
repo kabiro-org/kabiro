@@ -15,8 +15,8 @@ adminEmail: admin@kabiro.local
 # Installation selects existing images; it never builds or invents them.
 starterImages: {}
 workImageBuilder:
-  # Optional digest-pinned rootless Kaniko executor image (e.g. gcr.io/kaniko-project/executor@sha256:...)
-  kanikoImage: ""
+  # Digest-pinned rootless Kaniko executor image (v1.23.2-debug, multi-arch); set "" to disable.
+  kanikoImage: "gcr.io/kaniko-project/executor@sha256:c3109d5926a997b100c4343944e06c6b30a6804b2f9abe0994d3de6ef92b028e"
 # Optional runtime artifact map (runtime-host, browser-tools, starter-work, starter-postgres)
 # for local/custom installs when the chart is not packaged with runtime-artifacts.json.
 runtimeArtifacts: {}
