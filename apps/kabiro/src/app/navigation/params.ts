@@ -5,6 +5,7 @@ export type KabiroRouteView =
   | "system"
   | "knowledge"
   | "ide"
+  | "preview"
   | "settings"
   | "trash"
   | "unavailable";
@@ -89,6 +90,42 @@ export const ideSearchSchema = {
     };
   },
 };
+
+const PREVIEW_CHANNEL_PATTERN = /^app(?:-[a-z0-9-]+)?$/;
+
+export const previewSearchSchema = {
+  parse(input: unknown): {
+    workspace?: string | undefined;
+    channel?: string | undefined;
+    label?: string | undefined;
+  } {
+    const obj = input && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
+    const ws = obj?.["workspace"];
+    const ch = obj?.["channel"];
+    const lbl = obj?.["label"];
+    return {
+      workspace: typeof ws === "string" && isUuid(ws) ? ws : undefined,
+      channel:
+        typeof ch === "string" && PREVIEW_CHANNEL_PATTERN.test(ch.trim()) ? ch.trim() : undefined,
+      label: typeof lbl === "string" && lbl.trim() ? lbl.trim().slice(0, 120) : undefined,
+    };
+  },
+};
+
+export function standalonePreviewURL(
+  projectID: string,
+  target: {
+    readonly attemptID?: string | undefined;
+    readonly appChannel?: string | undefined;
+    readonly label?: string | undefined;
+  },
+): string | undefined {
+  if (!target.attemptID) return undefined;
+  const qs = new URLSearchParams({ workspace: target.attemptID });
+  if (target.appChannel) qs.set("channel", target.appChannel);
+  if (target.label?.trim()) qs.set("label", target.label.trim().slice(0, 120));
+  return `/projects/${encodeURIComponent(projectID)}/preview?${qs.toString()}`;
+}
 
 export type SettingsRouteScope = "personal" | "project" | "system";
 export type SettingsRouteCategory =

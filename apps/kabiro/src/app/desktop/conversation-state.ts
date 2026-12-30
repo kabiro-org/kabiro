@@ -9,12 +9,36 @@ import {
 } from "solid-js";
 import type { ProjectAgentProgress } from "#domain/conversation";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
-import { readSessionText, removeSessionText, writeSessionText } from "../../planning/local-draft";
+import {
+  readSessionText,
+  removeSessionText,
+  subscribeDraftText,
+  writeSessionText,
+} from "../../planning/local-draft";
 import { isActiveTurnState } from "../../planning/tickets/client";
 
 const [draftStore, setDraftStore] = runWithOwner(null, () =>
   createRoot(() => createStore<Record<string, { text: string; id: string } | undefined>>({})),
 );
+let draftStorageBound = false;
+const ensureDraftSync = () => {
+  if (draftStorageBound) return;
+  draftStorageBound = true;
+  subscribeDraftText((scope, value) => {
+    if (scope === null) {
+      setDraftStore((d) => {
+        for (const k of Object.keys(d)) delete d[k];
+      });
+      return;
+    }
+    if (!scope.startsWith("chat-draft:")) return;
+    const key = scope.slice("chat-draft:".length);
+    setDraftStore((d) => {
+      if (value) d[key] = { text: value, id: crypto.randomUUID() };
+      else delete d[key];
+    });
+  });
+};
 export const draftTextSnapshot = (k: string) => ({
   text: draftStore[k]?.text ?? readSessionText(`chat-draft:${k}`) ?? "",
   id: draftStore[k]?.id,
@@ -36,8 +60,9 @@ export const clearDraftText = (
   });
   return true;
 };
-export const useDraftText = (scopeKey: Accessor<string>) =>
-  [
+export const useDraftText = (scopeKey: Accessor<string>) => {
+  ensureDraftSync();
+  return [
     () => {
       const k = scopeKey();
       const cached = draftStore[k];
@@ -53,6 +78,7 @@ export const useDraftText = (scopeKey: Accessor<string>) =>
       });
     },
   ] as const;
+};
 
 export const conversationScopeKey = (
   projectID: string | undefined,

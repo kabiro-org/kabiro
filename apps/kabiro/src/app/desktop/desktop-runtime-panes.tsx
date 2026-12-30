@@ -10,15 +10,16 @@ import {
   closedPreviewPort,
   formatPreviewElementPrompt,
   type PreviewPaneTarget,
-  previewRuntimeURL,
   retryableMainPreview,
 } from "../../coding/runtime/runtime-workspace-state";
 import { openLocalConnect } from "../../coding/workspace/client";
 import { ticketReference } from "../../planning/projects/contracts";
 import { rpc } from "../../platform/rpc/client";
+import { createWorkspaceTabChannel } from "../../shared/browser-storage";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type TranslationKey, t } from "../i18n/client";
+import { standalonePreviewURL } from "../navigation/params";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { ChoiceSelect } from "../ui/select";
@@ -509,6 +510,39 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
     s.windowState.dockChat(openOnlyIfClosed ? { openOnlyIfClosed: true } : undefined);
   };
 
+  createChangeEffect(
+    () => (s.permissions.canDevelopProject() ? s.personalWorkspaceID() : undefined),
+    (wsID) => {
+      if (!wsID) return;
+      const ch = createWorkspaceTabChannel(wsID);
+      const stop = ch.listen("desktop", (msg) => {
+        if (msg.projectId !== s.selectedProjectID() || msg.workspaceId !== s.personalWorkspaceID())
+          return false;
+        if (msg.kind === "preview-element-picked") {
+          const stale = s.ideBridge()?.draftRequest();
+          if (stale) s.ideBridge()?.consumeDraftRequest(stale.seq);
+          s.setStore((st) => {
+            st.chatTarget = { kind: "coding" };
+          });
+          s.windowState.dockChat({ openOnlyIfClosed: true });
+          s.requestCodingDraft(msg.prompt);
+          return true;
+        }
+        if (msg.kind === "open-service-logs") {
+          setIDEForced(true);
+          setIDEFocusLogs({ id: crypto.randomUUID(), process: msg.process });
+          void s.commands.space.openPersonalIDE();
+          return true;
+        }
+        return false;
+      });
+      return () => {
+        stop();
+        ch.close();
+      };
+    },
+  );
+
   return (
     <>
       <RuntimePaneShell
@@ -614,10 +648,14 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
             });
         }}
         externalURL={
+          s.selectedProjectID() &&
           s.appPreviewsLoaded() &&
           s.panes.preview() &&
           closedPreviewPort(s.panes.preview(), s.appPreviews()) === undefined
-            ? previewRuntimeURL(s.panes.preview() as PreviewPaneState)
+            ? standalonePreviewURL(
+                s.selectedProjectID() as string,
+                s.panes.preview() as PreviewPaneState,
+              )
             : undefined
         }
       >

@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type * as MonacoNS from "monaco-editor";
 import { createRoot, createStore, flush } from "solid-js";
+import { previewSearchSchema, standalonePreviewURL } from "../../app/navigation/params";
 import {
   isThemePreference,
   readStoredThemePreference,
@@ -8,6 +9,14 @@ import {
   THEME_STORAGE_KEY,
   writeStoredThemePreference,
 } from "../../app/ui/theme";
+import {
+  claimCrossTabCooldown,
+  clearAllDrafts,
+  createWorkspaceTabChannel,
+  parseWorkspaceTabMessage,
+  readDraftText,
+  writeDraftText,
+} from "../../shared/browser-storage";
 import { forgejoSsoURL, sourceReviewURL } from "../../shared/source-review";
 import {
   applyProcessEvent,
@@ -1097,6 +1106,149 @@ describe("Native Solid 2 IDE languages, search, processes, ANSI logs, and themes
     ]).toEqual([true, false, "dark", "dark", "dark"]);
     writeStoredThemePreference("system", storage);
     expect(store.has(THEME_STORAGE_KEY)).toBe(false);
+  });
+
+  test.each([
+    [
+      {
+        workspace: "01994a7d-0000-7000-8000-000000000010",
+        channel: "app-port-5174",
+        label: "Port 5174",
+      },
+      {
+        workspace: "01994a7d-0000-7000-8000-000000000010",
+        channel: "app-port-5174",
+        label: "Port 5174",
+      },
+    ],
+    [
+      { workspace: "not-a-uuid", channel: "../etc/passwd", label: "   " },
+      { workspace: undefined, channel: undefined, label: undefined },
+    ],
+  ])("previewSearchSchema parses %j", (input, expected) => {
+    expect(previewSearchSchema.parse(input)).toEqual(expected);
+  });
+
+  test("standalonePreviewURL, cross-tab storage drafts/cooldown, and WorkspaceTabChannel priority ACK", async () => {
+    const pid = "01994a7d-0000-7000-8000-000000000001";
+    const ws = "01994a7d-0000-7000-8000-000000000010";
+    expect(
+      standalonePreviewURL(pid, { attemptID: ws, appChannel: "app-port-5174", label: "Port 5174" }),
+    ).toBe(`/projects/${pid}/preview?workspace=${ws}&channel=app-port-5174&label=Port+5174`);
+
+    // Draft persistence & cross-tab cooldown
+    const localMap = new Map<string, string>();
+    const fakeLocal = {
+      get length() {
+        return localMap.size;
+      },
+      key: (i: number) => [...localMap.keys()][i] ?? null,
+      getItem: (k: string) => localMap.get(k) ?? null,
+      setItem: (k: string, v: string) => void localMap.set(k, v),
+      removeItem: (k: string) => void localMap.delete(k),
+    };
+    const prevLocal = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { value: fakeLocal, configurable: true });
+    try {
+      writeDraftText("coding:ws1", "Build OTLP export");
+      expect(readDraftText("coding:ws1")).toBe("Build OTLP export");
+      clearAllDrafts();
+      expect(readDraftText("coding:ws1")).toBeNull();
+      expect(claimCrossTabCooldown("sound", 600, 1000, fakeLocal)).toBe(true);
+      expect(claimCrossTabCooldown("sound", 600, 1200, fakeLocal)).toBe(false);
+      expect(claimCrossTabCooldown("sound", 600, 1700, fakeLocal)).toBe(true);
+    } finally {
+      if (prevLocal) Object.defineProperty(globalThis, "localStorage", prevLocal);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+
+    // Message validation
+    expect(parseWorkspaceTabMessage(null)).toBeNull();
+    expect(
+      parseWorkspaceTabMessage({ kind: "preview-element-picked", requestId: "r1" }),
+    ).toBeNull();
+    expect(
+      parseWorkspaceTabMessage({
+        kind: "preview-element-picked",
+        requestId: "r1",
+        projectId: pid,
+        workspaceId: ws,
+        prompt: "Update button",
+      }),
+    ).toEqual({
+      kind: "preview-element-picked",
+      requestId: "r1",
+      projectId: pid,
+      workspaceId: ws,
+      prompt: "Update button",
+    });
+
+    // Priority ACK: standalone-ide wins cleanly over desktop without double-handling
+    const channels = new Map<string, Set<(ev: MessageEvent) => void>>();
+    const prevBC = globalThis.BroadcastChannel;
+    class FakeBC {
+      readonly listeners = new Set<(ev: MessageEvent) => void>();
+      constructor(readonly name: string) {
+        let group = channels.get(name);
+        if (!group) {
+          group = new Set();
+          channels.set(name, group);
+        }
+      }
+      addEventListener(_type: string, fn: (ev: MessageEvent) => void) {
+        this.listeners.add(fn);
+        channels.get(this.name)?.add(fn);
+      }
+      removeEventListener(_type: string, fn: (ev: MessageEvent) => void) {
+        this.listeners.delete(fn);
+        channels.get(this.name)?.delete(fn);
+      }
+      postMessage(data: unknown) {
+        for (const fn of [...(channels.get(this.name) ?? [])]) {
+          if (!this.listeners.has(fn)) fn({ data } as MessageEvent);
+        }
+      }
+      close() {
+        for (const fn of this.listeners) channels.get(this.name)?.delete(fn);
+        this.listeners.clear();
+      }
+    }
+    globalThis.BroadcastChannel = FakeBC as unknown as typeof BroadcastChannel;
+    const sender = createWorkspaceTabChannel(ws);
+    const ide = createWorkspaceTabChannel(ws);
+    const desktop = createWorkspaceTabChannel(ws);
+    const received: string[] = [];
+    try {
+      ide.listen("standalone-ide", (msg) => {
+        if (msg.kind === "preview-element-picked") {
+          received.push(`ide:${msg.prompt}`);
+          return true;
+        }
+        return false;
+      });
+      desktop.listen("desktop", (msg) => {
+        if (msg.kind === "preview-element-picked") {
+          received.push(`desktop:${msg.prompt}`);
+          return true;
+        }
+        return false;
+      });
+      const ack = await sender.sendWithAck({
+        kind: "preview-element-picked",
+        requestId: "req-1",
+        projectId: pid,
+        workspaceId: ws,
+        prompt: "Update Save button",
+      });
+      await Bun.sleep(60);
+      expect(ack).toBe("standalone-ide");
+      expect(received).toEqual(["ide:Update Save button"]);
+    } finally {
+      sender.close();
+      ide.close();
+      desktop.close();
+      globalThis.BroadcastChannel = prevBC;
+    }
   });
 });
 

@@ -130,8 +130,10 @@ export function Kabiro() {
     const value = bootstrap();
     return value?.session ? { ...value, session: value.session } : undefined;
   });
-  const isStandaloneIde = () =>
-    (matches().at(-1)?.staticData as { view?: string } | undefined)?.view === "ide";
+  const isStandaloneShell = () => {
+    const view = (matches().at(-1)?.staticData as { view?: string } | undefined)?.view;
+    return view === "ide" || view === "preview";
+  };
 
   onSettled(() => {
     const stops = [
@@ -176,7 +178,7 @@ export function Kabiro() {
           <Match when={authenticated()}>
             {(value) => (
               <KabiroReadProvider userId={value().session.user.id}>
-                <Show when={isStandaloneIde()} fallback={<AuthenticatedKabiro {...value()} />}>
+                <Show when={isStandaloneShell()} fallback={<AuthenticatedKabiro {...value()} />}>
                   <Outlet />
                 </Show>
               </KabiroReadProvider>

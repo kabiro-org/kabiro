@@ -1,4 +1,5 @@
 import { Show } from "solid-js";
+import { readStorageJSON, writeStorageJSON } from "../../shared/browser-storage";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
@@ -33,21 +34,11 @@ export const DEFAULT_PREFS: IDEPrefs = {
 export const PREFS_KEY = "kabiro:ide-prefs:v1";
 export const TABS_PREFIX = "kabiro:ide-tabs:";
 
-export function readJSON<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    const parsed = raw ? (JSON.parse(raw) as T) : null;
-    return parsed && typeof parsed === "object" ? parsed : fallback;
-  } catch {
-    return fallback;
-  }
-}
+export const readJSON = <T,>(key: string, fallback: T): T =>
+  readStorageJSON<T>(key, (raw) => (raw && typeof raw === "object" ? (raw as T) : undefined)) ??
+  fallback;
 
-export const writeJSON = (key: string, v: unknown) => {
-  try {
-    localStorage.setItem(key, JSON.stringify(v));
-  } catch {}
-};
+export const writeJSON = (key: string, v: unknown) => writeStorageJSON(key, v);
 
 export function clampPrefs(s: Partial<IDEPrefs>): IDEPrefs {
   const num = (v: unknown, min: number, max: number, d: number) =>

@@ -14,6 +14,7 @@ import { Route as SplatRouteImport } from './routes/$'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ProjectsProjectIdRouteImport } from './routes/projects.$projectId'
 import { Route as ProjectsProjectIdIdeRouteImport } from './routes/projects.$projectId.ide'
+import { Route as ProjectsProjectIdPreviewRouteImport } from './routes/projects.$projectId.preview'
 import { Route as ProjectsProjectIdSettingsRouteImport } from './routes/projects.$projectId.settings'
 import { Route as ProjectsProjectIdSystemRouteImport } from './routes/projects.$projectId.system'
 import { Route as ProjectsProjectIdTrashRouteImport } from './routes/projects.$projectId.trash'
@@ -46,6 +47,12 @@ const ProjectsProjectIdIdeRoute = ProjectsProjectIdIdeRouteImport.update({
   path: '/ide',
   getParentRoute: () => ProjectsProjectIdRoute,
 } as any)
+const ProjectsProjectIdPreviewRoute =
+  ProjectsProjectIdPreviewRouteImport.update({
+    id: '/preview',
+    path: '/preview',
+    getParentRoute: () => ProjectsProjectIdRoute,
+  } as any)
 const ProjectsProjectIdSettingsRoute =
   ProjectsProjectIdSettingsRouteImport.update({
     id: '/settings',
@@ -86,6 +93,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRoute
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
   '/projects/$projectId/ide': typeof ProjectsProjectIdIdeRoute
+  '/projects/$projectId/preview': typeof ProjectsProjectIdPreviewRoute
   '/projects/$projectId/settings': typeof ProjectsProjectIdSettingsRoute
   '/projects/$projectId/system': typeof ProjectsProjectIdSystemRoute
   '/projects/$projectId/trash': typeof ProjectsProjectIdTrashRoute
@@ -99,6 +107,7 @@ export interface FileRoutesByTo {
   '/settings': typeof SettingsRoute
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
   '/projects/$projectId/ide': typeof ProjectsProjectIdIdeRoute
+  '/projects/$projectId/preview': typeof ProjectsProjectIdPreviewRoute
   '/projects/$projectId/settings': typeof ProjectsProjectIdSettingsRoute
   '/projects/$projectId/system': typeof ProjectsProjectIdSystemRoute
   '/projects/$projectId/trash': typeof ProjectsProjectIdTrashRoute
@@ -113,6 +122,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRoute
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
   '/projects/$projectId/ide': typeof ProjectsProjectIdIdeRoute
+  '/projects/$projectId/preview': typeof ProjectsProjectIdPreviewRoute
   '/projects/$projectId/settings': typeof ProjectsProjectIdSettingsRoute
   '/projects/$projectId/system': typeof ProjectsProjectIdSystemRoute
   '/projects/$projectId/trash': typeof ProjectsProjectIdTrashRoute
@@ -128,6 +138,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/projects/$projectId'
     | '/projects/$projectId/ide'
+    | '/projects/$projectId/preview'
     | '/projects/$projectId/settings'
     | '/projects/$projectId/system'
     | '/projects/$projectId/trash'
@@ -141,6 +152,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/projects/$projectId'
     | '/projects/$projectId/ide'
+    | '/projects/$projectId/preview'
     | '/projects/$projectId/settings'
     | '/projects/$projectId/system'
     | '/projects/$projectId/trash'
@@ -154,6 +166,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/projects/$projectId'
     | '/projects/$projectId/ide'
+    | '/projects/$projectId/preview'
     | '/projects/$projectId/settings'
     | '/projects/$projectId/system'
     | '/projects/$projectId/trash'
@@ -204,6 +217,13 @@ declare module '@tanstack/solid-router' {
       path: '/ide'
       fullPath: '/projects/$projectId/ide'
       preLoaderRoute: typeof ProjectsProjectIdIdeRouteImport
+      parentRoute: typeof ProjectsProjectIdRoute
+    }
+    '/projects/$projectId/preview': {
+      id: '/projects/$projectId/preview'
+      path: '/preview'
+      fullPath: '/projects/$projectId/preview'
+      preLoaderRoute: typeof ProjectsProjectIdPreviewRouteImport
       parentRoute: typeof ProjectsProjectIdRoute
     }
     '/projects/$projectId/settings': {
@@ -266,6 +286,7 @@ const ProjectsProjectIdWikiRouteWithChildren =
 
 interface ProjectsProjectIdRouteChildren {
   ProjectsProjectIdIdeRoute: typeof ProjectsProjectIdIdeRoute
+  ProjectsProjectIdPreviewRoute: typeof ProjectsProjectIdPreviewRoute
   ProjectsProjectIdSettingsRoute: typeof ProjectsProjectIdSettingsRoute
   ProjectsProjectIdSystemRoute: typeof ProjectsProjectIdSystemRoute
   ProjectsProjectIdTrashRoute: typeof ProjectsProjectIdTrashRoute
@@ -275,6 +296,7 @@ interface ProjectsProjectIdRouteChildren {
 
 const ProjectsProjectIdRouteChildren: ProjectsProjectIdRouteChildren = {
   ProjectsProjectIdIdeRoute: ProjectsProjectIdIdeRoute,
+  ProjectsProjectIdPreviewRoute: ProjectsProjectIdPreviewRoute,
   ProjectsProjectIdSettingsRoute: ProjectsProjectIdSettingsRoute,
   ProjectsProjectIdSystemRoute: ProjectsProjectIdSystemRoute,
   ProjectsProjectIdTrashRoute: ProjectsProjectIdTrashRoute,

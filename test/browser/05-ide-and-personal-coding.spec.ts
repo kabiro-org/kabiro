@@ -382,12 +382,66 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   await expect(splitPreview.locator("iframe")).toHaveAttribute("src", /app-port-5174/);
   const popupWait = page.waitForEvent("popup");
   await splitPreview.getByRole("link", { name: "Open Preview in new tab", exact: true }).click();
-  const popup = await popupWait;
-  await expect(popup.getByRole("heading", { name: "Ad-hoc Port Preview" })).toBeVisible();
-  expect(popup.url()).toContain("app-port-5174");
-  await popup.close();
-  await splitPreview.getByRole("button", { name: "Close", exact: true }).click();
+  // Popping out to Ejected Preview collapses the local Split Preview to avoid duplicate iframes.
   await expect(splitPreview).toHaveCount(0);
+  const popup = await popupWait;
+  const stopPopupFixture = await mockKabiroRpc(popup, {
+    projectLifecycle: async () => ({
+      changes: [],
+      attempts: [previewAttempt],
+      previews: previewPorts.map((port) => ({
+        attemptID: workspaceID as string,
+        projectID,
+        channel: `app-port-${port}`,
+        label: `Port ${port} · Development`,
+        state: "ready",
+        port,
+        process: { state: "running" },
+      })),
+    }),
+  });
+  await popup.reload({ waitUntil: "domcontentloaded" });
+  expect(popup.url()).toContain(`/projects/${projectID}/preview`);
+  expect(popup.url()).toContain("app-port-5174");
+  const ejectedPreview = popup.getByRole("region", { name: "Preview", exact: true });
+  await expect(ejectedPreview).toBeVisible();
+  await expect(ejectedPreview.locator("iframe")).toHaveAttribute("src", /app-port-5174/);
+  await expect(
+    ejectedPreview.getByRole("link", { name: "Open raw app", exact: true }),
+  ).toBeVisible();
+
+  // Verify live cross-tab Theme sync (toggling theme in Ejected Preview updates Ejected IDE immediately)
+  await popup.getByRole("button", { name: "Toggle theme", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.dataset["theme"]))
+    .toBe("light");
+  await popup.getByRole("button", { name: "Toggle theme", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.dataset["theme"]))
+    .toBe("dark");
+  await popup.getByRole("button", { name: "Toggle theme", exact: true }).click();
+
+  // Verify cross-tab BroadcastChannel Element-Pick delivery from Ejected Preview -> Ejected IDE Coding chat
+  await popup.evaluate(
+    ([pid, ws]) => {
+      const ch = new BroadcastChannel(`kabiro:workspace:${ws}`);
+      ch.postMessage({
+        kind: "preview-element-picked",
+        requestId: "e2e-pick-1",
+        projectId: pid,
+        workspaceId: ws,
+        prompt: 'Update the selected UI element on `/settings` (`button.save`, "Save"): ',
+      });
+      setTimeout(() => ch.close(), 100);
+    },
+    [projectID, workspaceID] as const,
+  );
+  await expect(page.locator('[data-companion-mode="coding"] textarea[name="message"]')).toHaveValue(
+    /button\.save/,
+  );
+
+  await stopPopupFixture();
+  await popup.close();
   discoveredPorts = [5174];
   await notifyScope(session, projectID, "lifecycle", projectID);
   const directPreview = page.getByRole("button", { name: "Live preview", exact: true });
