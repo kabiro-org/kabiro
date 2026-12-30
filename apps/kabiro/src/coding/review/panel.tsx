@@ -71,7 +71,8 @@ export function ReviewPanel(props: {
   const previewDraft = createPreviewFeedbackDraft();
   const [chosenTab, setChosenTab] = createSignal<"evidence" | "preview" | undefined>();
   const [selectedScenario, setSelectedScenario] = createSignal("");
-  const [selectedPhase, setSelectedPhase] = createSignal<EvidenceStageMode>("compare");
+  const [selectedPhase, setSelectedPhase] = createSignal<EvidenceStageMode>("after");
+  const [generalComposerOpen, setGeneralComposerOpen] = createSignal(false);
   const [resolvedOpen, setResolvedOpen] = createSignal(false);
   const [staleExpanded, setStaleExpanded] = createSignal(false);
   let surface: HTMLElement | undefined;
@@ -86,7 +87,8 @@ export function ReviewPanel(props: {
       previewDraft.clear();
       setChosenTab(undefined);
       setSelectedScenario("");
-      setSelectedPhase("compare");
+      setSelectedPhase("after");
+      setGeneralComposerOpen(false);
       setStaleExpanded(false);
       setResolvedOpen(
         Boolean(props.feedbackID && resolvedItems().some((i) => i.id === props.feedbackID)),
@@ -148,11 +150,14 @@ export function ReviewPanel(props: {
   }
 
   const focusGeneralComposer = () => {
-    const textarea = surface?.querySelector<HTMLTextAreaElement>(
-      ".review-general-composer textarea",
-    );
-    textarea?.focus();
-    textarea?.scrollIntoView({ block: "nearest" });
+    setGeneralComposerOpen(true);
+    requestAnimationFrame(() => {
+      const textarea = surface?.querySelector<HTMLTextAreaElement>(
+        ".review-general-composer textarea",
+      );
+      textarea?.focus();
+      textarea?.scrollIntoView({ block: "nearest" });
+    });
   };
 
   const deckEl = (cur: Accessor<VisualReview>, isPreview: Accessor<boolean>) => (
@@ -167,7 +172,7 @@ export function ReviewPanel(props: {
       stageShell={() => stageShell}
       onSelectScenario={(id) => {
         setSelectedScenario(id);
-        setSelectedPhase("compare");
+        setSelectedPhase("after");
       }}
       onSelectPhase={setSelectedPhase}
       onSubmitFeedback={(text, capture) => review.createFeedback({ body: text, capture })}
@@ -310,70 +315,111 @@ export function ReviewPanel(props: {
                   </Show>
                 </div>
               )}
-              <div class="review-general-composer mt-1 grid min-w-0 gap-3 border-t border-line-subtle pt-4">
-                <header class="flex flex-wrap items-center justify-between gap-2">
-                  <div class="inline-flex items-center gap-2">
-                    <h3 class="m-0 text-xs font-semibold text-ink">{t("common.feedback")}</h3>
-                    {openItems().length > 0 && (
-                      <span class="rounded-pill bg-metadata px-1.5 font-mono text-[11px] tabular-nums text-ink-muted">
-                        {openItems().length}
-                      </span>
-                    )}
-                    {review.readOnly() && (
-                      <span class="rounded-pill border border-line-subtle bg-subpane px-2 py-0.5 text-[11px] text-ink-faint">
-                        {t("common.readOnly")}
-                      </span>
+              <Show
+                when={
+                  openItems().length > 0 ||
+                  resolvedItems().length > 0 ||
+                  generalComposerOpen() ||
+                  Boolean(body().trim())
+                }
+                fallback={
+                  <Show when={!review.readOnly()}>
+                    <div class="pt-1">
+                      <button
+                        type="button"
+                        class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-xs font-medium text-ink-faint transition-colors hover:text-ink"
+                        onClick={focusGeneralComposer}
+                      >
+                        + {t("workspace.reviewAddGeneralComment")}
+                      </button>
+                    </div>
+                  </Show>
+                }
+              >
+                <div class="review-general-composer mt-1 grid min-w-0 gap-3 border-t border-line-subtle pt-4">
+                  <header class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="inline-flex items-center gap-2">
+                      <h3 class="m-0 text-xs font-semibold text-ink">{t("common.feedback")}</h3>
+                      {openItems().length > 0 && (
+                        <span class="rounded-pill bg-metadata px-1.5 font-mono text-[11px] tabular-nums text-ink-muted">
+                          {openItems().length}
+                        </span>
+                      )}
+                      {review.readOnly() && (
+                        <span class="rounded-pill border border-line-subtle bg-subpane px-2 py-0.5 text-[11px] text-ink-faint">
+                          {t("common.readOnly")}
+                        </span>
+                      )}
+                    </div>
+                    <div class="flex items-center gap-3">
+                      <Show when={!review.readOnly() && !generalComposerOpen()}>
+                        <button
+                          type="button"
+                          class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-ink-muted hover:text-ink"
+                          onClick={focusGeneralComposer}
+                        >
+                          + {t("workspace.reviewAddGeneralComment")}
+                        </button>
+                      </Show>
+                      {resolvedItems().length > 0 && (
+                        <button
+                          type="button"
+                          class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-ink-muted hover:text-ink"
+                          aria-expanded={resolvedOpen() ? "true" : "false"}
+                          onClick={() => setResolvedOpen((v) => !v)}
+                        >
+                          {t(
+                            resolvedOpen()
+                              ? "workspace.reviewHideResolvedCount"
+                              : "workspace.reviewResolvedCount",
+                            { count: resolvedItems().length },
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </header>
+                  <Show
+                    when={!review.readOnly() && (generalComposerOpen() || Boolean(body().trim()))}
+                  >
+                    <ReviewComposer
+                      attachmentScopeKey={`feedback:${props.changeID}:general`}
+                      body={body()}
+                      busy={review.action.busy()}
+                      active={generalComposerOpen()}
+                      placeholder={t("workspace.reviewInlineGeneralPlaceholder")}
+                      onBody={setBody}
+                      onClose={() => {
+                        setBody("");
+                        setGeneralComposerOpen(false);
+                      }}
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const text = body().trim();
+                        if (
+                          text &&
+                          !review.action.busy() &&
+                          (await review.createFeedback({ body: text }))
+                        ) {
+                          setBody("");
+                          setGeneralComposerOpen(false);
+                        }
+                      }}
+                    />
+                  </Show>
+                  <div class="review-feedback-list">
+                    <For each={openItems()} keyed={(i) => i.id}>
+                      {(item) => feedbackRow(item, cur)}
+                    </For>
+                    {resolvedOpen() && resolvedItems().length > 0 && (
+                      <div class="opacity-80">
+                        <For each={resolvedItems()} keyed={(i) => i.id}>
+                          {(item) => feedbackRow(item, cur)}
+                        </For>
+                      </div>
                     )}
                   </div>
-                  {resolvedItems().length > 0 && (
-                    <button
-                      type="button"
-                      class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-ink-muted hover:text-ink"
-                      aria-expanded={resolvedOpen() ? "true" : "false"}
-                      onClick={() => setResolvedOpen((v) => !v)}
-                    >
-                      {t(
-                        resolvedOpen()
-                          ? "workspace.reviewHideResolvedCount"
-                          : "workspace.reviewResolvedCount",
-                        { count: resolvedItems().length },
-                      )}
-                    </button>
-                  )}
-                </header>
-                {!review.readOnly() && (
-                  <ReviewComposer
-                    attachmentScopeKey={`feedback:${props.changeID}:general`}
-                    body={body()}
-                    busy={review.action.busy()}
-                    active={false}
-                    placeholder={t("workspace.reviewInlineGeneralPlaceholder")}
-                    onBody={setBody}
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      const text = body().trim();
-                      if (
-                        text &&
-                        !review.action.busy() &&
-                        (await review.createFeedback({ body: text }))
-                      )
-                        setBody("");
-                    }}
-                  />
-                )}
-                <div class="review-feedback-list">
-                  <For each={openItems()} keyed={(i) => i.id}>
-                    {(item) => feedbackRow(item, cur)}
-                  </For>
-                  {resolvedOpen() && resolvedItems().length > 0 && (
-                    <div class="opacity-80">
-                      <For each={resolvedItems()} keyed={(i) => i.id}>
-                        {(item) => feedbackRow(item, cur)}
-                      </For>
-                    </div>
-                  )}
                 </div>
-              </div>
+              </Show>
             </div>
           );
         }}

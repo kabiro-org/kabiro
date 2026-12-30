@@ -424,19 +424,51 @@ export function FeedbackItem(props: {
           )}
         </Show>
         <For each={props.item.messages} keyed={(m) => m.id}>
-          {(m, i) => (
-            <div class={i() > 0 ? "border-s border-line-subtle ps-3" : undefined}>
-              {i() > 0 && (
-                <div class="flex gap-1.5 text-xs">
-                  <strong class="font-medium text-ink">{m().author}</strong>
-                  <time class="tabular-nums text-ink-muted" datetime={m().createdAt}>
-                    {fmtTime(m().createdAt)}
-                  </time>
+          {(m, i) => {
+            const isReply = () => i() > 0;
+            const isLast = () => i() === props.item.messages.length - 1;
+            return (
+              <div
+                class={
+                  isReply()
+                    ? "relative grid grid-cols-[18px_minmax(0,1fr)] gap-1.5 pt-1"
+                    : undefined
+                }
+              >
+                <Show when={isReply()}>
+                  <svg
+                    class="h-full w-[18px] overflow-visible text-line-strong"
+                    viewBox="0 0 18 28"
+                    preserveAspectRatio="none"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <Show when={!isLast()}>
+                      <line x1="7" y1="0" x2="7" y2="28" stroke="currentColor" stroke-width="1.4" />
+                    </Show>
+                    <path
+                      d="M 7 0 V 10 Q 7 15 12 15 H 18"
+                      stroke="currentColor"
+                      stroke-width="1.4"
+                      stroke-linecap="round"
+                    />
+                    <circle cx="7" cy="10" r="2" fill="currentColor" />
+                  </svg>
+                </Show>
+                <div class="min-w-0">
+                  {isReply() && (
+                    <div class="flex gap-1.5 text-xs">
+                      <strong class="font-medium text-ink">{m().author}</strong>
+                      <time class="tabular-nums text-ink-muted" datetime={m().createdAt}>
+                        {fmtTime(m().createdAt)}
+                      </time>
+                    </div>
+                  )}
+                  <Markdown body={m().body} />
                 </div>
-              )}
-              <Markdown body={m().body} />
-            </div>
-          )}
+              </div>
+            );
+          }}
         </For>
         {!props.readOnly && (
           <>

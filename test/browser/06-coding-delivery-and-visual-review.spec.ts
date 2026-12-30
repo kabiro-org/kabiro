@@ -133,7 +133,7 @@ test.afterEach(async ({ page }) => {
   await session?.dispose(page);
 });
 
-test("Coding ticket opens Evidence Deck with Before/Compare/After slider, Safety Proof, Run Receipt, Split-Button Decision CTA, and lazy Code Review", async ({
+test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Receipt, Split-Button Decision CTA, and lazy Code Review", async ({
   page,
 }) => {
   const { projectId: projectID } = await session.addProject({
@@ -400,27 +400,36 @@ test("Coding ticket opens Evidence Deck with Before/Compare/After slider, Safety
   await expect(page.locator(".ticket-run-receipt")).toContainText("~$0.23 · 3m 12s");
   await expect(page.getByRole("button", { name: /Safety L4/ })).toBeVisible();
 
-  // 2. Evidence Deck: Expected & Observed visible even for passed scenarios + Compare slider + Filmstrip.
+  // 2. Evidence Deck: clean Outcome Screenshot + Show before toggle + Gallery arrows + hidden general composer.
   const reviewPanel = page.getByRole("region", { name: "Visual review" });
   await expect(reviewPanel).toBeVisible();
   await expect(
     reviewPanel.getByText("Returns original receipt without charging twice."),
   ).toBeVisible();
   await expect(reviewPanel.getByText("Receipt #42 returned on replay.")).toBeVisible();
-  await expect(reviewPanel.getByRole("slider", { name: /comparison divider/i })).toBeVisible();
-  await expect(reviewPanel.getByRole("button", { name: "Before", exact: true })).toBeVisible();
-  await expect(reviewPanel.getByRole("button", { name: "Compare", exact: true })).toBeVisible();
-  await expect(reviewPanel.getByRole("button", { name: "After", exact: true })).toBeVisible();
+  await expect(reviewPanel.getByRole("button", { name: "Show before", exact: true })).toBeVisible();
+  await expect(
+    reviewPanel.getByRole("button", { name: "Next scenario", exact: true }),
+  ).toBeVisible();
+  await expect(reviewPanel.getByRole("textbox", { name: "Review comment" })).toHaveCount(0);
+  await expect(page.getByPlaceholder("Ask about this change…")).toBeVisible();
+
+  // Toggle Show before -> Show after cleanly.
+  await reviewPanel.getByRole("button", { name: "Show before", exact: true }).click();
+  await expect(reviewPanel.getByRole("button", { name: "Show after", exact: true })).toBeVisible();
+  await reviewPanel.getByRole("button", { name: "Show after", exact: true }).click();
 
   // Expand Safety Proof inline and verify risks & cleared items.
   await page.getByRole("button", { name: /Safety L4/ }).click();
   await expect(page.getByText("Unbounded header length")).toBeVisible();
   await expect(page.getByText("Checked auth middleware on POST /checkout")).toBeVisible();
 
-  // Step via Filmstrip to scenario 2 (single outcome screenshot — no Before/Compare toggle).
-  await reviewPanel.getByRole("option", { name: /Reject missing idempotency key/ }).click();
+  // Step via Gallery Next arrow to scenario 2 (single outcome screenshot — no Show before button).
+  await reviewPanel.getByRole("button", { name: "Next scenario", exact: true }).click();
   await expect(reviewPanel.getByText("Shows 400 validation error.")).toBeVisible();
-  await expect(reviewPanel.getByRole("button", { name: "Before", exact: true })).toHaveCount(0);
+  await expect(reviewPanel.getByRole("button", { name: "Show before", exact: true })).toHaveCount(
+    0,
+  );
 
   // Pin a comment directly on the evidence screenshot.
   await reviewPanel.getByRole("button", { name: "Comment", exact: true }).click();

@@ -423,7 +423,12 @@ export function useCompanionSurface(options: {
           : t("desktop.customAnswerPlaceholder");
       const ctxPlaceholder = contextPlaceholder(surface, opts.contextItems?.[0]);
       if (ctxPlaceholder) return ctxPlaceholder;
-      if (opts.activeTicketID) return t("desktop.placeholderClarifyTicket");
+      if (opts.activeTicketID)
+        return t(
+          s.presentation.selectedChange()?.id === opts.activeTicketID
+            ? "desktop.placeholderReviewChange"
+            : "desktop.placeholderClarifyTicket",
+        );
       if (surface !== "island") return t("desktop.placeholderPlanProject");
       const name = s.board.selectedProject()?.name;
       return name
