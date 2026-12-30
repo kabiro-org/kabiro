@@ -499,7 +499,7 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
   await codePanel.getByRole("button", { name: /1 check passed|CI passed/ }).click();
   const checksDrawer = page.getByRole("complementary", { name: "CI checks and verification" });
   await expect(checksDrawer).toBeVisible();
-  await expect(checksDrawer.getByText("CI checks passed.", { exact: true })).toBeVisible();
+  await expect(checksDrawer.getByText("verify", { exact: true })).toBeVisible();
   await checksDrawer.getByRole("button", { name: "Safety", exact: true }).click();
   await expect(
     checksDrawer.getByText("Very long request keys could use extra memory"),

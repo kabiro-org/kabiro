@@ -1437,7 +1437,6 @@
   "workspace.guideBadgeRunningCi": "CI läuft…",
   "workspace.guideCheckLabel": "Prüfung:",
   "workspace.guideCriteriaVerified": "{{ passed }}/{{ total }} Kriterien geprüft",
-  "workspace.guideEvidence": "Details",
   "workspace.guidePullRequest": "Pull Request",
   "workspace.guidePullRequestNumber": "PR #{{ number }}",
   "workspace.guideSeverityAdvisory": "Hinweis",

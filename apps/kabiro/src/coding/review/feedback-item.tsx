@@ -427,7 +427,13 @@ export function FeedbackItem(props: {
         </div>
       </header>
 
-      <div class="mt-1 grid gap-2 ps-7">
+      <div class="relative grid gap-2 pt-1 pb-1.5 ps-7">
+        <Show when={replyMessages().length > 0}>
+          <span
+            aria-hidden="true"
+            class="pointer-events-none absolute top-0 bottom-0 left-[10px] w-px bg-line-default"
+          />
+        </Show>
         <Show
           when={
             frameOpen() && ann()?.source === "evidence"
@@ -482,31 +488,66 @@ export function FeedbackItem(props: {
       </div>
 
       <Show when={replyMessages().length > 0}>
-        <div class="ms-2.5 mt-2.5 grid gap-2.5 border-s border-line-subtle ps-4">
+        <div class="flex flex-col">
           <For each={replyMessages()} keyed={(m) => m.id}>
-            {(m) => (
-              <div class="grid gap-0.5">
-                <div class="flex items-center gap-1.5 text-xs">
-                  <span
-                    class="grid size-4 flex-none place-items-center rounded-pill bg-subpane text-[9px] font-semibold text-ink-muted"
+            {(m, i) => {
+              const isLast = () => i() === replyMessages().length - 1;
+              return (
+                <div class="relative flex items-start">
+                  <Show when={!isLast()}>
+                    <span
+                      aria-hidden="true"
+                      class="pointer-events-none absolute top-[22px] bottom-0 left-[10px] w-px bg-line-default"
+                    />
+                  </Show>
+                  <svg
+                    class="flex-none text-line-default"
+                    width="26"
+                    height="22"
+                    viewBox="0 0 26 22"
+                    fill="none"
                     aria-hidden="true"
                   >
-                    {authorInitial(m().author)}
-                  </span>
-                  <strong class="font-medium text-ink">{m().author}</strong>
-                  <time
-                    class="text-[11px] tabular-nums text-ink-faint"
-                    datetime={m().createdAt}
-                    title={formatDateTime(m().createdAt)}
-                  >
-                    {formatRelativeTime(m().createdAt)}
-                  </time>
+                    <path
+                      d="M 10.5 0 V 6 Q 10.5 14 18.5 14 H 26"
+                      stroke="currentColor"
+                      stroke-width="1"
+                    />
+                    <Show when={!isLast()}>
+                      <line
+                        x1="10.5"
+                        y1="6"
+                        x2="10.5"
+                        y2="22"
+                        stroke="currentColor"
+                        stroke-width="1"
+                      />
+                    </Show>
+                  </svg>
+                  <div class={`min-w-0 flex-1 ps-1 pt-1.5 ${isLast() ? "pb-0" : "pb-2"}`}>
+                    <div class="flex items-center gap-1.5 text-xs">
+                      <span
+                        class="grid size-4 flex-none place-items-center rounded-pill bg-subpane text-[9px] font-semibold text-ink-muted"
+                        aria-hidden="true"
+                      >
+                        {authorInitial(m().author)}
+                      </span>
+                      <strong class="font-medium text-ink">{m().author}</strong>
+                      <time
+                        class="text-[11px] tabular-nums text-ink-faint"
+                        datetime={m().createdAt}
+                        title={formatDateTime(m().createdAt)}
+                      >
+                        {formatRelativeTime(m().createdAt)}
+                      </time>
+                    </div>
+                    <div class="mt-0.5 ps-5.5 text-sm leading-relaxed text-ink">
+                      <Markdown body={m().body} />
+                    </div>
+                  </div>
                 </div>
-                <div class="ps-5.5 text-sm leading-relaxed text-ink">
-                  <Markdown body={m().body} />
-                </div>
-              </div>
-            )}
+              );
+            }}
           </For>
         </div>
       </Show>
