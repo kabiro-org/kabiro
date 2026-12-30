@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "dependencies": {
     "@astrojs/language-server": "2.17.5",
-    "@vue/language-server": "2.2.10",
+    "@vue/language-server": "3.4.5",
     "bash-language-server": "5.8.1",
     "pyright": "1.1.414",
     "svelte-language-server": "0.19.3",
