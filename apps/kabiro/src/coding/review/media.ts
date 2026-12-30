@@ -1,4 +1,3 @@
-import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { and, eq, sql as expression, isNotNull, isNull, lt, notExists, or } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
@@ -10,14 +9,12 @@ import {
   ticket as T,
 } from "#db/schema";
 import { createPrivateObjects, type PrivateObjects } from "../../platform/storage/objects";
+import { runDocConvert } from "../../planning/attachments/doc-convert";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { reviewChangeIn } from "./controller";
 
 const maximumStillBytes = 4 * 1024 * 1024;
-const MAX_STAGE_WIDTH = 1280;
-const THUMB_WIDTH = 320;
-const PNG_RECOMPRESS_THRESHOLD = 120 * 1024;
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 const mediaTypeFor = (sourceContext: unknown) => {
@@ -37,35 +34,14 @@ async function optimizeStillAndThumb(
   thumbBytes: Uint8Array | null;
 }> {
   try {
-    const img = await loadImage(Buffer.from(data));
-    const [w, h] = [img.width, img.height];
-    if (w <= 0 || h <= 0) return { fullBytes: data, fullType: mediaType, thumbBytes: null };
-    let fullBytes = data;
-    let fullType = mediaType;
-    if (
-      w > MAX_STAGE_WIDTH ||
-      (mediaType === "image/png" && data.byteLength > PNG_RECOMPRESS_THRESHOLD)
-    ) {
-      const scale = Math.min(1, MAX_STAGE_WIDTH / w);
-      const canvas = createCanvas(
-        Math.max(1, Math.round(w * scale)),
-        Math.max(1, Math.round(h * scale)),
-      );
-      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-      const encoded = canvas.toBuffer("image/jpeg", 82);
-      if (encoded.byteLength < data.byteLength || w > MAX_STAGE_WIDTH) {
-        fullBytes = new Uint8Array(encoded);
-        fullType = "image/jpeg";
-      }
-    }
-    let thumbBytes: Uint8Array | null = null;
-    if (w > THUMB_WIDTH) {
-      const scale = THUMB_WIDTH / w;
-      const tCanvas = createCanvas(THUMB_WIDTH, Math.max(1, Math.round(h * scale)));
-      tCanvas.getContext("2d").drawImage(img, 0, 0, tCanvas.width, tCanvas.height);
-      thumbBytes = new Uint8Array(tCanvas.toBuffer("image/jpeg", 72));
-    }
-    return { fullBytes, fullType, thumbBytes };
+    const result = JSON.parse(
+      (await runDocConvert("still-thumb", data, ["--media-type", mediaType])).toString(),
+    ) as { fullType: typeof mediaType; fullBase64?: string; thumbBase64: string };
+    return {
+      fullBytes: result.fullBase64 ? Buffer.from(result.fullBase64, "base64") : data,
+      fullType: result.fullType,
+      thumbBytes: Buffer.from(result.thumbBase64, "base64"),
+    };
   } catch {
     return { fullBytes: data, fullType: mediaType, thumbBytes: null };
   }

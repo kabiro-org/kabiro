@@ -1,5 +1,5 @@
-import { fileURLToPath } from "node:url";
 import { inflateRawSync } from "node:zlib";
+import { runDocConvert } from "./doc-convert";
 
 export type ConvertedAttachment = {
   text: string;
@@ -26,82 +26,22 @@ function validateType(data: Uint8Array, mediaType: string) {
   if (!ok) throw new Error("The file content does not match its supported file type.");
 }
 
-async function imagePreview(data: Uint8Array) {
-  const { createCanvas, loadImage } = await import("@napi-rs/canvas");
-  const img = await loadImage(Buffer.from(data)).catch(() => {
-    throw new Error("This image could not be decoded.");
-  });
-  if (!img.width || !img.height || img.width * img.height > 40_000_000)
-    throw new Error("This image exceeds the 40 megapixel processing limit.");
-  const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
-  const canvas = createCanvas(
-    Math.max(1, Math.round(img.width * scale)),
-    Math.max(1, Math.round(img.height * scale)),
-  );
-  const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-  return new Uint8Array(await canvas.encode("webp", 82));
+async function imagePreview(data: Uint8Array, signal?: AbortSignal) {
+  return new Uint8Array(await runDocConvert("image", data, [], signal));
 }
 
-async function convertPdf(data: Uint8Array, result: ConvertedAttachment) {
-  const [{ createCanvas, DOMMatrix, ImageData, Path2D }, { getDocument }] = await Promise.all([
-    import("@napi-rs/canvas"),
-    import("pdfjs-dist/legacy/build/pdf.mjs"),
-  ]);
-  Object.assign(globalThis, { DOMMatrix, ImageData, Path2D });
-  const pkg = import.meta.resolve("pdfjs-dist/package.json");
-  const dir = (rel: string) => fileURLToPath(new URL(rel, pkg));
-  const task = getDocument({
-    data: new Uint8Array(data),
-    useSystemFonts: false,
-    disableFontFace: true,
-    useWorkerFetch: false,
-    stopAtErrors: true,
-    maxImageSize: 40_000_000,
-    canvasMaxAreaInBytes: 1600 * 1600 * 4,
-    standardFontDataUrl: dir("./standard_fonts/"),
-    cMapUrl: dir("./cmaps/"),
-    wasmUrl: dir("./wasm/"),
-  });
-  const pdf = await task.promise;
-  try {
-    if (pdf.numPages > 200)
-      throw new Error("This PDF exceeds the 200-page processing limit. Attach a smaller document.");
-    let [derivedBytes, textBytes] = [0, Buffer.byteLength(result.text)];
-    const parts: string[] = result.text ? [result.text] : [];
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const page = await pdf.getPage(i);
-      const raw = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({
-        scale: Math.min(2, 1600 / Math.max(raw.width, raw.height)),
-      });
-      const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
-      await page.render({
-        canvas: canvas as unknown as HTMLCanvasElement,
-        canvasContext: canvas.getContext("2d") as unknown as CanvasRenderingContext2D,
-        viewport,
-      }).promise;
-      const image = new Uint8Array(await canvas.encode("webp", 82));
-      derivedBytes += image.byteLength;
-      if (derivedBytes > MAX_DERIVED)
-        throw new Error(
-          "Rendered pages exceed the 100 MiB processing limit. Attach a smaller PDF.",
-        );
-      result.previews.push({ name: `Page ${i}`, mediaType: "image/webp", data: image });
-      const tc = await page.getTextContent();
-      const pageText = `\n\n## Page ${i}\n${tc.items.map((it) => ("str" in it ? it.str + (it.hasEOL ? "\n" : " ") : "")).join("")}`;
-      textBytes += Buffer.byteLength(pageText);
-      if (textBytes > MAX_TEXT)
-        throw new Error("Extracted text exceeds 1 MiB. Attach a smaller document.");
-      parts.push(pageText);
-      page.cleanup();
-    }
-    result.text = parts.join("");
-  } finally {
-    await task.destroy();
-  }
+async function convertDocument(
+  kind: "pdf" | "docx",
+  data: Uint8Array,
+  result: ConvertedAttachment,
+  signal?: AbortSignal,
+) {
+  const converted = JSON.parse((await runDocConvert(kind, data, [], signal)).toString()) as {
+    text: string;
+    previews: { name: string; mediaType: "image/webp"; data: string }[];
+  };
+  result.text = converted.text;
+  result.previews = converted.previews.map((p) => ({ ...p, data: Buffer.from(p.data, "base64") }));
 }
 
 const invalidDocxZip = () => new Error("This DOCX has an invalid or oversized ZIP archive.");
@@ -192,7 +132,7 @@ function validateDocxZip(data: Uint8Array) {
   if (offset !== end || documents !== 1) throw invalidDocxZip();
 }
 
-async function convertDocx(data: Uint8Array, result: ConvertedAttachment) {
+async function convertDocx(data: Uint8Array, result: ConvertedAttachment, signal?: AbortSignal) {
   validateDocxZip(data);
   const [{ default: mammoth }, { default: TurndownService }, { gfm }] = await Promise.all([
     import("mammoth"),
@@ -216,7 +156,7 @@ async function convertDocx(data: Uint8Array, result: ConvertedAttachment) {
             throw new Error("This DOCX contains an unsupported embedded image. Export it as PDF.");
           const bytes = new Uint8Array(await image.read());
           validateType(bytes, image.contentType);
-          const preview = await imagePreview(bytes);
+          const preview = await imagePreview(bytes, signal);
           derivedBytes += preview.byteLength;
           if (derivedBytes > MAX_DERIVED)
             throw new Error("Image processing exceeds 100 MiB. Attach a smaller document.");
@@ -241,14 +181,16 @@ async function convertDocx(data: Uint8Array, result: ConvertedAttachment) {
 export async function convertAttachment(
   data: Uint8Array,
   mediaType: string,
+  signal?: AbortSignal,
 ): Promise<ConvertedAttachment> {
+  signal?.throwIfAborted();
   validateType(data, mediaType);
   const result: ConvertedAttachment = { text: "", previews: [] };
   if (mediaType.startsWith("image/"))
     result.previews.push({
       name: "Image",
       mediaType: "image/webp",
-      data: await imagePreview(data),
+      data: await imagePreview(data, signal),
     });
   else if (mediaType.startsWith("text/")) {
     try {
@@ -256,11 +198,50 @@ export async function convertAttachment(
     } catch {
       throw new Error("Text files must contain valid UTF-8.");
     }
-  } else if (mediaType === "application/pdf") await convertPdf(data, result);
-  else await convertDocx(data, result);
+  } else if (mediaType === "application/pdf") await convertDocument("pdf", data, result, signal);
+  else await convertDocument("docx", data, result, signal);
+  signal?.throwIfAborted();
   if (Buffer.byteLength(result.text) > MAX_TEXT)
     throw new Error("Extracted text exceeds 1 MiB. Attach a smaller document.");
   if (result.previews.reduce((s, p) => s + p.data.byteLength, 0) > MAX_DERIVED)
     throw new Error("Image processing exceeds 100 MiB. Attach a smaller document.");
   return result;
 }
+
+// The same compiled application artifact supplies the killable DOCX subprocess;
+// local development executes this module directly. Neither path starts a server.
+export async function runDocxCLI() {
+  try {
+    const parts: Uint8Array[] = [];
+    let bytes = 0;
+    for await (const chunk of Bun.stdin.stream()) {
+      bytes += chunk.byteLength;
+      if (bytes > 100 * 1024 * 1024) throw new Error("File processing input exceeds 100 MiB.");
+      parts.push(chunk);
+    }
+    const result: ConvertedAttachment = { text: "", previews: [] };
+    await convertDocx(Buffer.concat(parts, bytes), result);
+    if (Buffer.byteLength(result.text) > MAX_TEXT)
+      throw new Error("Extracted text exceeds 1 MiB. Attach a smaller document.");
+    await Bun.write(
+      Bun.stdout,
+      JSON.stringify({
+        text: result.text,
+        previews: result.previews.map((p) => ({
+          ...p,
+          data: Buffer.from(p.data).toString("base64"),
+        })),
+      }),
+    );
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : "";
+    console.error(
+      /^(?:This (?:image|DOCX)|Extracted text|Image processing|File processing)/.test(message)
+        ? message.slice(0, 500)
+        : "File processing failed. Check the document and try again.",
+    );
+    process.exitCode = 1;
+  }
+}
+
+if (import.meta.main && process.argv.includes("--convert-docx")) await runDocxCLI();

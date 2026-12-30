@@ -1,112 +1,21 @@
-import { createCanvas } from "@napi-rs/canvas";
 import { expect } from "@playwright/test";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { test } from "../fixtures/browser-test";
 import { approveTicketRequirement, mockForge } from "../fixtures/integration-helpers";
 import { mockKabiroRpc } from "../fixtures/rpc";
+import { fixturePNG } from "../fixtures/png";
 import { createBrowserSession } from "./support/browser-seed";
 
 function renderMockAppScreenshot(variant: "before" | "after" | "error"): Buffer {
-  const c = createCanvas(1280, 720);
-  const ctx = c.getContext("2d");
-  // Subtle light app canvas
-  ctx.fillStyle = "#f7f7f5";
-  ctx.fillRect(0, 0, 1280, 720);
-  // Top nav bar
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, 1280, 64);
-  ctx.fillStyle = "#e5e5e0";
-  ctx.fillRect(0, 63, 1280, 1);
-  ctx.fillStyle = "#18181b";
-  ctx.font = "600 20px sans-serif";
-  ctx.fillText("Acorn Store · Checkout", 48, 40);
-
-  // Main card
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(260, 120, 760, 480);
-  ctx.strokeStyle = "#e4e4e7";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(260, 120, 760, 480);
-
-  ctx.fillStyle = "#18181b";
-  ctx.font = "600 26px sans-serif";
-  ctx.fillText(
-    variant === "after"
-      ? "Order confirmed · Receipt #42"
-      : variant === "error"
-        ? "Checkout validation failed"
-        : "Complete your purchase",
-    308,
-    184,
-  );
-
-  // Status banner
-  if (variant === "after") {
-    ctx.fillStyle = "#ecfdf5";
-    ctx.fillRect(308, 214, 664, 68);
-    ctx.strokeStyle = "#10b981";
-    ctx.strokeRect(308, 214, 664, 68);
-    ctx.fillStyle = "#065f46";
-    ctx.font = "600 18px sans-serif";
-    ctx.fillText("✓ Idempotent replay matched — original Receipt #42 returned ($48.00)", 330, 255);
-  } else if (variant === "error") {
-    ctx.fillStyle = "#fef2f2";
-    ctx.fillRect(308, 214, 664, 68);
-    ctx.strokeStyle = "#ef4444";
-    ctx.strokeRect(308, 214, 664, 68);
-    ctx.fillStyle = "#991b1b";
-    ctx.font = "600 18px sans-serif";
-    ctx.fillText("✕ 400 Bad Request — Idempotency-Key header is required", 330, 255);
-  } else {
-    ctx.fillStyle = "#f4f4f5";
-    ctx.fillRect(308, 214, 664, 68);
-    ctx.fillStyle = "#52525b";
-    ctx.font = "500 17px sans-serif";
-    ctx.fillText("Everyday Tote ($32.00) + Stoneware Mug ($16.00) · Total $48.00", 330, 255);
-  }
-
-  // Form fields / Receipt details
-  ctx.fillStyle = "#fafafa";
-  ctx.fillRect(308, 316, 664, 150);
-  ctx.strokeStyle = "#e4e4e7";
-  ctx.strokeRect(308, 316, 664, 150);
-  ctx.fillStyle = "#3f3f46";
-  ctx.font = "500 16px monospace";
-  ctx.fillText(
-    variant === "after"
-      ? "Idempotency-Key: chk_9f31a8c2  →  status: 200 (replayed)"
-      : variant === "error"
-        ? "Idempotency-Key: <missing>     →  status: 400"
-        : "Idempotency-Key: chk_9f31a8c2  →  ready to submit",
-    330,
-    364,
-  );
-  ctx.fillStyle = "#71717a";
-  ctx.font = "400 16px sans-serif";
-  ctx.fillText(
-    variant === "after"
-      ? "Card charged once (Visa •••• 4242). Safe to refresh or retry."
-      : "Submitting twice with the same key will return the original receipt.",
-    330,
-    414,
-  );
-
-  // Action button
-  ctx.fillStyle = variant === "after" ? "#059669" : variant === "error" ? "#dc2626" : "#18181b";
-  ctx.fillRect(308, 504, 240, 48);
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "600 16px sans-serif";
-  ctx.fillText(
-    variant === "after"
-      ? "View Receipt #42"
-      : variant === "error"
-        ? "Retry with Key"
-        : "Pay $48.00",
-    356,
-    534,
-  );
-  return c.toBuffer("image/jpeg", 85);
+  const status = variant === "after" ? "#059669" : variant === "error" ? "#dc2626" : "#18181b";
+  return fixturePNG(1280, 720, (x, y) => {
+    if (x >= 308 && x < 548 && y >= 504 && y < 552) return status;
+    if (x >= 308 && x < 972 && y >= 214 && y < 282) return status;
+    if (x >= 308 && x < 972 && y >= 316 && y < 466) return "#fafafa";
+    if (y < 64 || (x >= 260 && x < 1020 && y >= 120 && y < 600)) return "#ffffff";
+    return "#f7f7f5";
+  });
 }
 
 const SHOT_BEFORE = renderMockAppScreenshot("before");
@@ -267,7 +176,7 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
         id, ticket_id, review_id, commit_sha, byte_length, source_context
       ) VALUES (
         ${mid}, ${ticketID}, ${reviewID}, ${headSha}, ${buf.length},
-        ${JSON.stringify({ source: "scenario", scenarioId, phase, page: "/checkout", mediaType: "image/jpeg" })}::text::jsonb
+        ${JSON.stringify({ source: "scenario", scenarioId, phase, page: "/checkout", mediaType: "image/png" })}::text::jsonb
       )`;
   }
 
@@ -392,7 +301,7 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
     const body = (match?.[1] ? mediaById.get(match[1]) : undefined) ?? SHOT_AFTER;
     await route.fulfill({
       status: 200,
-      contentType: "image/jpeg",
+      contentType: "image/png",
       headers: { "Content-Length": String(body.length) },
       body,
     });

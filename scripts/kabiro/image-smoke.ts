@@ -22,8 +22,9 @@ if (
 
 for (const p of [
   "kabiro.aot",
+  "doc-convert-NOTICES.txt",
   "apps/kabiro/dist",
-  "apps/kabiro/dist/conversion-worker.js",
+  "/usr/local/bin/kabiro-doc-convert",
   "apps/kabiro/public",
   "packages/db/migrations/0001_baseline.sql",
   "templates",

@@ -1,6 +1,3 @@
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { and, asc, eq, sql as expression, getTableColumns, lt } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
@@ -19,7 +16,7 @@ import {
 } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
-import type { ConvertedAttachment } from "./conversion";
+import { convertAttachment, type ConvertedAttachment } from "./conversion";
 
 type AttachmentDatabase = ReturnType<typeof createDatabase>;
 type AttachmentObjects = Pick<PrivateObjects, "put" | "read" | "remove"> &
@@ -44,12 +41,7 @@ export type AttachmentRow = Omit<
 > & { bytes: number; text: string };
 
 const USER_VISIBLE_ERROR =
-  /^(?:The file content|This (?:image|PDF|DOCX)|Text files|Extracted text|Image processing|File processing)/;
-const localWorker = new URL("./conversion-worker.ts", import.meta.url);
-const WORKER_URL =
-  localWorker.protocol === "file:" && existsSync(localWorker)
-    ? localWorker.href
-    : pathToFileURL(resolve("apps/kabiro/dist/conversion-worker.js")).href;
+  /^(?:The file content|This (?:image|PDF|DOCX)|Text files|Extracted text|Rendered pages|Image processing|File processing)/;
 const storageIdCache = new WeakMap<AttachmentDatabase, Promise<string>>();
 
 export function configuredAttachmentLimits() {
@@ -112,32 +104,14 @@ export function processAttachment(
   signal?: AbortSignal,
 ): Promise<ConvertedAttachment> {
   if (signal?.aborted) return Promise.reject(signal.reason);
-  const worker = new globalThis.Worker(WORKER_URL, { env: {}, preload: [] });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
-  return new Promise<ConvertedAttachment>((resolve, reject) => {
-    onAbort = () => {
-      worker.terminate();
-      reject(signal?.reason);
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    timer = setTimeout(
-      () => reject(new Error("File processing timed out. Attach a smaller document.")),
-      60_000,
-    );
-    timer.unref();
-    worker.onmessage = (e: MessageEvent<{ result?: ConvertedAttachment; error?: string }>) =>
-      e.data.result
-        ? resolve(e.data.result)
-        : reject(new Error(e.data.error ?? "File processing failed."));
-    worker.onerror = () =>
-      reject(new Error("File processing failed. Check the document and try again."));
-    worker.postMessage({ data, mediaType });
-  }).finally(() => {
-    clearTimeout(timer);
-    if (onAbort) signal?.removeEventListener("abort", onAbort);
-    worker.terminate();
-  });
+  const timeout = new AbortController();
+  const timer = setTimeout(
+    () => timeout.abort(new Error("File processing timed out. Attach a smaller document.")),
+    60_000,
+  );
+  timer.unref();
+  const combined = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
+  return convertAttachment(data, mediaType, combined).finally(() => clearTimeout(timer));
 }
 
 function attachmentStorageId(database: AttachmentDatabase): Promise<string> {

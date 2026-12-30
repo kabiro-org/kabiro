@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { deflateRawSync } from "node:zlib";
-import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { attachmentIDs, attachmentMarkdown } from "#domain/conversation";
 import {
   attachmentDOCX,
@@ -8,6 +10,7 @@ import {
   scannedAttachmentPDF,
 } from "../../../../../test/fixtures/attachment-files";
 import { fixtureValue } from "../../../../../test/fixtures/value";
+import { fixturePNG } from "../../../../../test/fixtures/png";
 import { markdownHTML } from "../editor/markdown";
 import {
   appendAttachmentMarkdown,
@@ -17,6 +20,7 @@ import {
   replaceAttachmentText,
 } from "./composer";
 import { convertAttachment } from "./conversion";
+import { runDocConvert } from "./doc-convert";
 import {
   chooseMention,
   detectAttachmentFileType,
@@ -29,25 +33,63 @@ import { createAttachmentRoutes } from "./routes";
 import { type createAttachmentStore, processAttachment } from "./store";
 
 const converters = [
-  ["in-process", convertAttachment],
-  ["isolated worker", processAttachment],
+  ["direct", convertAttachment],
+  ["bounded subprocess", processAttachment],
 ] as const;
 
 async function solidPng(w: number, h: number, color: string) {
-  const c = createCanvas(w, h);
-  const ctx = c.getContext("2d");
-  ctx.fillStyle = color;
-  ctx.fillRect(0, 0, w, h);
-  return new Uint8Array(await c.encode("png"));
+  return fixturePNG(w, h, color);
 }
 
-async function samplePixel(previewData: Uint8Array, w: number, h: number, x: number, y: number) {
-  const c = createCanvas(w, h);
-  c.getContext("2d").drawImage(await loadImage(Buffer.from(previewData)), 0, 0);
-  return c.getContext("2d").getImageData(x, y, 1, 1).data;
+function previewDimensions(data: Uint8Array) {
+  const bytes = Buffer.from(data);
+  expect(bytes.toString("ascii", 0, 4)).toBe("RIFF");
+  expect(bytes.toString("ascii", 8, 16)).toBe("WEBPVP8 ");
+  return [bytes.readUInt16LE(26) & 0x3fff, bytes.readUInt16LE(28) & 0x3fff];
 }
 
-describe("attachment conversion and worker isolation", () => {
+describe("attachment conversion and subprocess isolation", () => {
+  test("DOCX parsing cannot block caller cancellation or the server event loop", async () => {
+    await runDocConvert("image", fixturePNG(1, 1, "#ffffff"));
+    const data = attachmentDOCX("<w:p><w:r><w:t>x</w:t></w:r></w:p>".repeat(100_000));
+    const start = Date.now();
+    await expect(
+      processAttachment(
+        data,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        AbortSignal.timeout(150),
+      ),
+    ).rejects.toThrow("timed out");
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+  test.each(["stdout", "stderr", "abort"] as const)(
+    "converter bounds subprocess %s",
+    async (kind) => {
+      const directory = await mkdtemp(join(tmpdir(), "kabiro-converter-"));
+      const bin = join(directory, "converter");
+      const original = process.env["KABIRO_DOC_CONVERT_BIN"];
+      try {
+        await writeFile(
+          bin,
+          `#!/bin/sh\nexec ${kind === "abort" ? "/bin/sleep 60" : `/usr/bin/yes converter-output${kind === "stderr" ? " >&2" : ""}`}\n`,
+          { mode: 0o700 },
+        );
+        process.env["KABIRO_DOC_CONVERT_BIN"] = bin;
+        await expect(
+          runDocConvert(
+            "image",
+            new Uint8Array([1]),
+            [],
+            kind === "abort" ? AbortSignal.timeout(100) : undefined,
+          ),
+        ).rejects.toThrow(kind === "abort" ? "timed out" : "output exceeds");
+      } finally {
+        if (original === undefined) delete process.env["KABIRO_DOC_CONVERT_BIN"];
+        else process.env["KABIRO_DOC_CONVERT_BIN"] = original;
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
   test.each([64, 65])("DOCX embedded image count is bounded (%s)", async (count) => {
     const image =
       '<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rIdImage"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
@@ -129,7 +171,7 @@ describe("attachment conversion and worker isolation", () => {
       ).rejects.toThrow("invalid or oversized ZIP");
     },
   );
-  test("worker conversion obeys caller cancellation", async () => {
+  test("subprocess conversion obeys caller cancellation", async () => {
     const controller = new AbortController();
     const pending = processAttachment(
       attachmentPDF("cancel"),
@@ -146,16 +188,11 @@ describe("attachment conversion and worker isolation", () => {
     const pdf = await convert(attachmentPDF("Reference 7319"), "application/pdf");
     expect([pdf.text.includes("Reference 7319"), pdf.previews.length]).toEqual([true, 1]);
 
-    const scanCanvas = createCanvas(160, 80);
-    scanCanvas.getContext("2d").fillStyle = "#0055ff";
-    scanCanvas.getContext("2d").fillRect(0, 0, 160, 80);
-    const scanned = await convert(
-      scannedAttachmentPDF(new Uint8Array(await scanCanvas.encode("jpeg", 90)), 160, 80),
-      "application/pdf",
-    );
-    expect(
-      (await samplePixel(fixtureValue(scanned.previews[0], "scan p0").data, 320, 160, 30, 30))[2],
-    ).toBeGreaterThan(230);
+    const jpeg = await runDocConvert("image", fixturePNG(160, 80, "#0055ff"), ["--format", "jpeg"]);
+    const scanned = await convert(scannedAttachmentPDF(jpeg, 160, 80), "application/pdf");
+    expect(previewDimensions(fixtureValue(scanned.previews[0], "scan p0").data)).toEqual([
+      320, 160,
+    ]);
 
     const docxType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     const embedded = await convert(
@@ -176,11 +213,9 @@ describe("attachment conversion and worker isolation", () => {
     ]).toEqual([true, 1]);
   });
 
-  test("validates types and converts PNG/UTF-8 in isolated worker", async () => {
+  test("validates types and converts PNG/UTF-8 with isolated image processing", async () => {
     const red = await processAttachment(await solidPng(80, 40, "#ff0000"), "image/png");
-    expect(
-      (await samplePixel(fixtureValue(red.previews[0], "red p0").data, 80, 40, 20, 20))[0],
-    ).toBeGreaterThan(240);
+    expect(previewDimensions(fixtureValue(red.previews[0], "red p0").data)).toEqual([80, 40]);
     expect(
       (await processAttachment(new TextEncoder().encode("Änderung 7319"), "text/plain")).text,
     ).toBe("Änderung 7319");

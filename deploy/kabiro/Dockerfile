@@ -17,6 +17,14 @@ COPY services/runtime-connector ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build \
   CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-runtime-connector ./cmd/kabiro-runtime-connector
 
+FROM substrate-control AS doc-convert
+WORKDIR /src/doc-convert
+COPY services/doc-convert/go.mod services/doc-convert/go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY services/doc-convert ./
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,id=kabiro-doc-convert-go-build,target=/root/.cache/go-build \
+  CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-doc-convert .
+
 FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime-base
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN apt-get update && apt-get install --yes --no-install-recommends ca-certificates git openssl \
@@ -34,40 +42,19 @@ COPY scripts/kubernetes ./scripts/kubernetes
 COPY apps/kabiro ./apps/kabiro
 ARG KABIRO_SKIP_PRECOMPRESS=0
 RUN KABIRO_SKIP_PRECOMPRESS="$KABIRO_SKIP_PRECOMPRESS" NODE_ENV=production bun run build \
-  && bun build apps/kabiro/src/planning/attachments/conversion-worker.ts \
-       --target=bun --minify \
-       --external @napi-rs/canvas \
-       --external pdfjs-dist \
-       --external pdfjs-dist/legacy/build/pdf.mjs \
-       --outfile apps/kabiro/dist/conversion-worker.js \
   && bun compile scripts/kubernetes/start.ts \
        --no-compile-runtime \
        --aot-allow-code-from-disk \
-       --external @napi-rs/canvas \
-       --external pdfjs-dist \
-       --external pdfjs-dist/legacy/build/pdf.mjs \
        --outfile /opt/kabiro/kabiro.aot \
-  && mkdir -p /opt/kabiro/prod-node_modules/@napi-rs \
-  && cp -rL /opt/kabiro/node_modules/@napi-rs/canvas /opt/kabiro/prod-node_modules/@napi-rs/canvas \
-  && for d in /opt/kabiro/node_modules/@napi-rs/canvas-linux-* /opt/kabiro/node_modules/.bun/@napi-rs+canvas@*/node_modules/@napi-rs/canvas-linux-*; do \
-       if [ -e "$d" ]; then cp -rL "$d" "/opt/kabiro/prod-node_modules/@napi-rs/$(basename "$d")"; fi; \
-     done \
-  && cp -rL /opt/kabiro/node_modules/pdfjs-dist /opt/kabiro/prod-node_modules/pdfjs-dist \
-  && rm -rf /opt/kabiro/prod-node_modules/pdfjs-dist/build \
-            /opt/kabiro/prod-node_modules/pdfjs-dist/web \
-            /opt/kabiro/prod-node_modules/pdfjs-dist/legacy/web \
-            /opt/kabiro/prod-node_modules/pdfjs-dist/types \
-  && find /opt/kabiro/prod-node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.md' -o -name 'README*' -o -name 'LICENSE*' \) -delete \
-  && chmod -R u=rwX,go=rX /opt/kabiro/kabiro.aot /opt/kabiro/apps/kabiro/dist /opt/kabiro/prod-node_modules
+  && chmod -R u=rwX,go=rX /opt/kabiro/kabiro.aot /opt/kabiro/apps/kabiro/dist
 
 FROM runtime-base AS kabiro
 COPY --from=substrate-control /kabiro-substrate-control /usr/local/bin/kabiro-substrate-control
 COPY --from=runtime-connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
+COPY --from=doc-convert /kabiro-doc-convert /usr/local/bin/kabiro-doc-convert
 WORKDIR /opt/kabiro
-# Only @napi-rs/canvas (+ its linux native binding) and pdfjs-dist legacy runtime are external to kabiro.aot / conversion-worker.js.
-COPY --from=build /opt/kabiro/prod-node_modules ./node_modules
-RUN bun -e 'await import("@napi-rs/canvas"); await import("pdfjs-dist/legacy/build/pdf.mjs");'
 COPY --chmod=644 package.json LICENSE ./
+COPY --chmod=644 services/doc-convert/THIRD_PARTY_NOTICES.txt ./doc-convert-NOTICES.txt
 COPY --from=build /opt/kabiro/kabiro.aot ./kabiro.aot
 COPY --chmod=755 apps/kabiro/public ./apps/kabiro/public
 COPY --from=build /opt/kabiro/apps/kabiro/dist ./apps/kabiro/dist
