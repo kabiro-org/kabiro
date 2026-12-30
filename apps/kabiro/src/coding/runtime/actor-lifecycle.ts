@@ -1,4 +1,4 @@
-import { eq, sql as expression } from "drizzle-orm";
+import { and, eq, sql as expression } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { workspace } from "#db/schema";
@@ -295,7 +295,7 @@ export function createActorLifecycle(deps: {
     const [updated] = await db
       .update(workspace)
       .set({ actorUid: actor.metadata.uid, updatedAt: expression`now()` })
-      .where(eq(workspace.id, row.id))
+      .where(and(eq(workspace.id, row.id), eq(workspace.actorName, row.actorName)))
       .returning(WORKSPACE_COLUMNS);
     if (!updated) throw new Error("Workspace disappeared");
     await notifyRuntimeAttemptById(db, row.id);
@@ -323,7 +323,7 @@ export function createActorLifecycle(deps: {
       await db
         .update(workspace)
         .set({ actorUid: null, updatedAt: expression`now()` })
-        .where(eq(workspace.id, row.id));
+        .where(and(eq(workspace.id, row.id), eq(workspace.actorName, row.actorName)));
     }
     hub.revoke(row.id);
     await notifyRuntimeAttemptById(db, row.id);

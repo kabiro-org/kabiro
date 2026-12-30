@@ -28,6 +28,7 @@ import { forgeRepositoryFromURL } from "#forge/repository";
 import type { createEnvironmentController } from "../../coding/environments/controller";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
+import { createTaskSupervisor } from "../../shared/supervisor";
 import {
   commitProjectRegistrationIn,
   projectDevelopmentAuthorityIn,
@@ -128,16 +129,7 @@ export function createProjectSetupController(options: {
   const sandboxQueue = createKeyedQueue();
   const workImageQueue = createKeyedQueue();
   const buildingWorkImages = new Set<string>();
-  const background = new Set<Promise<unknown>>();
-  let closed = false;
-  const track = <T>(work: Promise<T>): Promise<T> => {
-    background.add(work);
-    void work.then(
-      () => background.delete(work),
-      () => background.delete(work),
-    );
-    return work;
-  };
+  const { spawn, isClosed, close } = createTaskSupervisor();
   const workImageBuildAvailable = () =>
     Boolean(
       options.kanikoImage &&
@@ -181,15 +173,15 @@ export function createProjectSetupController(options: {
     starter: boolean,
     sandboxLocale?: StarterTicketLocale,
   ) {
-    if (closed) return;
+    if (isClosed()) return;
     if (starter) {
-      await track(
+      await spawn(() =>
         seedStarterEnv(projectID, userID, "development").catch(
           reportFailure("Development secrets need attention"),
         ),
       );
     }
-    if (closed) return;
+    if (isClosed()) return;
     const repo = { owner: options.forgeOwner, name: slug };
     const work: Promise<unknown>[] = [
       options.forge
@@ -217,7 +209,7 @@ export function createProjectSetupController(options: {
           .catch(reportFailure("Main-Preview startup needs attention")),
       );
     }
-    void track(Promise.allSettled(work));
+    void spawn(() => Promise.allSettled(work));
   }
 
   async function createRepo(
@@ -448,7 +440,7 @@ export function createProjectSetupController(options: {
     projectID: string,
     reconcile = false,
   ): Promise<ProjectWorkImageBuildView | null> {
-    if (closed) throw new CommandError("unavailable", "Project setup is shutting down");
+    if (isClosed()) throw new CommandError("unavailable", "Project setup is shutting down");
     if (
       !options.kanikoImage ||
       !options.forgePublicURL?.startsWith("https://") ||
@@ -466,114 +458,115 @@ export function createProjectSetupController(options: {
     const publication = options.publication;
     const executeBuild = options.executeWorkImageBuild;
 
-    const work = workImageQueue.run(projectID, async () => {
-      if (closed) return null;
-      // Idempotency is checked under the build queue, never before waiting for it.
-      const prepared = await prepareWorkImageBuild(projectID, forgePublicURL, reconcile);
-      if (!prepared) return null;
-      const { projRow, repository, defaultBranch, destination, existingSystemJson, branch } =
-        prepared;
-      const buildID = crypto.randomUUID();
-      const username = `wi-${buildID.replaceAll("-", "").slice(0, 20)}`;
-      const password = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().slice(0, 8);
-      const egressHosts = kanikoBuildEgressHosts(
-        projRow.executionPolicy?.policy?.egressHosts ?? [],
-      );
-      const archiveURL = `${actorArchiveOrigin}/api/v1/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/archive/${encodeURIComponent(defaultBranch.headSha)}.tar.gz`;
-
-      buildingWorkImages.add(projectID);
-      await notifyInvalidation(db, [
-        { projectId: projectID, scope: "lifecycle", resourceId: projectID, audience: "shared" },
-      ]).catch(() => undefined);
-
-      let digest: string;
-      let machineAttempted = false;
-      let repoGrantAttempted = false;
-      try {
-        machineAttempted = true;
-        await publication.ensureMachine(username, password);
-        await publication.packageGrant(destination.owner, username);
-        repoGrantAttempted = true;
-        await publication.grantRepoRead(repository, username);
-        await executeBuild({
-          db,
-          buildID,
-          projectID,
-          kanikoImage,
-          commitSha: defaultBranch.headSha,
-          dockerfilePath: WORK_IMAGE_DOCKERFILE_PATH,
-          archiveURL,
-          destination,
-          egressHosts,
-          registryCredentials: { username, password },
-        });
-        digest = await readForgejoOciDigest(
-          destination,
-          { username, password },
-          options.probeFetch,
-          options.forgeOrigin,
+    return spawn(() =>
+      workImageQueue.run(projectID, async () => {
+        if (isClosed()) return null;
+        // Idempotency is checked under the build queue, never before waiting for it.
+        const prepared = await prepareWorkImageBuild(projectID, forgePublicURL, reconcile);
+        if (!prepared) return null;
+        const { projRow, repository, defaultBranch, destination, existingSystemJson, branch } =
+          prepared;
+        const buildID = crypto.randomUUID();
+        const username = `wi-${buildID.replaceAll("-", "").slice(0, 20)}`;
+        const password = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().slice(0, 8);
+        const egressHosts = kanikoBuildEgressHosts(
+          projRow.executionPolicy?.policy?.egressHosts ?? [],
         );
-      } finally {
-        buildingWorkImages.delete(projectID);
+        const archiveURL = `${actorArchiveOrigin}/api/v1/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/archive/${encodeURIComponent(defaultBranch.headSha)}.tar.gz`;
+
+        buildingWorkImages.add(projectID);
         await notifyInvalidation(db, [
           { projectId: projectID, scope: "lifecycle", resourceId: projectID, audience: "shared" },
         ]).catch(() => undefined);
-        if (repoGrantAttempted) {
-          await publication
-            .revokeRepoRead(repository, username)
-            .catch(reportFailure("Work-image repo access cleanup needs attention"));
-        }
-        if (machineAttempted) {
-          await publication
-            .revokeMachine(destination.owner, username)
-            .catch(reportFailure("Work-image machine credential cleanup needs attention"));
-        }
-      }
 
-      const updatedSystemJson = pinWorkImageDigestInSystemContract(
-        existingSystemJson,
-        destination.repository,
-        digest,
-      );
-      const validation = validateAdoptionFiles([
-        { path: SYSTEM_CONTRACT_PATH, content: updatedSystemJson },
-      ]);
-      if (!validation.valid) {
-        throw new CommandError(
-          "conflict",
-          validation.errors[0]?.message ?? "Generated .kabiro/system.json failed validation.",
+        let digest: string;
+        let machineAttempted = false;
+        let repoGrantAttempted = false;
+        try {
+          machineAttempted = true;
+          await publication.ensureMachine(username, password);
+          await publication.packageGrant(destination.owner, username);
+          repoGrantAttempted = true;
+          await publication.grantRepoRead(repository, username);
+          await executeBuild({
+            db,
+            buildID,
+            projectID,
+            kanikoImage,
+            commitSha: defaultBranch.headSha,
+            dockerfilePath: WORK_IMAGE_DOCKERFILE_PATH,
+            archiveURL,
+            destination,
+            egressHosts,
+            registryCredentials: { username, password },
+          });
+          digest = await readForgejoOciDigest(
+            destination,
+            { username, password },
+            options.probeFetch,
+            options.forgeOrigin,
+          );
+        } finally {
+          buildingWorkImages.delete(projectID);
+          await notifyInvalidation(db, [
+            { projectId: projectID, scope: "lifecycle", resourceId: projectID, audience: "shared" },
+          ]).catch(() => undefined);
+          if (repoGrantAttempted) {
+            await publication
+              .revokeRepoRead(repository, username)
+              .catch(reportFailure("Work-image repo access cleanup needs attention"));
+          }
+          if (machineAttempted) {
+            await publication
+              .revokeMachine(destination.owner, username)
+              .catch(reportFailure("Work-image machine credential cleanup needs attention"));
+          }
+        }
+
+        const updatedSystemJson = pinWorkImageDigestInSystemContract(
+          existingSystemJson,
+          destination.repository,
+          digest,
         );
-      }
+        const validation = validateAdoptionFiles([
+          { path: SYSTEM_CONTRACT_PATH, content: updatedSystemJson },
+        ]);
+        if (!validation.valid) {
+          throw new CommandError(
+            "conflict",
+            validation.errors[0]?.message ?? "Generated .kabiro/system.json failed validation.",
+          );
+        }
 
-      await options.forge.ensureBranch(repository, branch, defaultBranch.headSha);
-      const { commitSha } = await options.forge.upsertFile({
-        repository,
-        branch,
-        path: SYSTEM_CONTRACT_PATH,
-        content: updatedSystemJson,
-        message: `Pin work image ${destination.tag} (${digest.slice(0, 19)})`,
-      });
-      const pr = await options.forge.ensurePullRequest({
-        repository,
-        baseBranch: defaultBranch.name,
-        headBranch: branch,
-        expectedHeadSha: commitSha || defaultBranch.headSha,
-        title: `Pin work container image (${destination.tag})`,
-        body: `Built \`${WORK_IMAGE_DOCKERFILE_PATH}\` inside an isolated Kaniko Substrate Actor and pinned \`${destination.repository}@${digest}\` in \`${SYSTEM_CONTRACT_PATH}\`.`,
-      });
-      return {
-        digest,
-        image: `${destination.repository}@${digest}`,
-        branch,
-        commitSha: commitSha || defaultBranch.headSha,
-        pullRequestUrl: pr.url,
-      };
-    });
-    return track(work);
+        await options.forge.ensureBranch(repository, branch, defaultBranch.headSha);
+        const { commitSha } = await options.forge.upsertFile({
+          repository,
+          branch,
+          path: SYSTEM_CONTRACT_PATH,
+          content: updatedSystemJson,
+          message: `Pin work image ${destination.tag} (${digest.slice(0, 19)})`,
+        });
+        const pr = await options.forge.ensurePullRequest({
+          repository,
+          baseBranch: defaultBranch.name,
+          headBranch: branch,
+          expectedHeadSha: commitSha || defaultBranch.headSha,
+          title: `Pin work container image (${destination.tag})`,
+          body: `Built \`${WORK_IMAGE_DOCKERFILE_PATH}\` inside an isolated Kaniko Substrate Actor and pinned \`${destination.repository}@${digest}\` in \`${SYSTEM_CONTRACT_PATH}\`.`,
+        });
+        return {
+          digest,
+          image: `${destination.repository}@${digest}`,
+          branch,
+          commitSha: commitSha || defaultBranch.headSha,
+          pullRequestUrl: pr.url,
+        };
+      }),
+    );
   }
 
   async function reconcileWorkImage(projectID: string): Promise<void> {
-    if (closed || !workImageBuildAvailable()) return;
+    if (isClosed() || !workImageBuildAvailable()) return;
     await executeProjectWorkImageBuild(projectID, true);
   }
 
@@ -601,10 +594,7 @@ export function createProjectSetupController(options: {
   }
 
   return {
-    async close() {
-      closed = true;
-      while (background.size) await Promise.allSettled([...background]);
-    },
+    close,
     resolveImportOrigins,
     async getImportHosts(userID: string): Promise<GitImportHostsView> {
       await requireSystemManagerIn(db, userID);
@@ -636,7 +626,7 @@ export function createProjectSetupController(options: {
       );
     },
     async create(userID: string, input: unknown): Promise<ProjectSetupView> {
-      if (closed) throw new CommandError("unavailable", "Project setup is shutting down");
+      if (isClosed()) throw new CommandError("unavailable", "Project setup is shutting down");
       await requireSystemManagerIn(db, userID);
       const value = projectSetupCreate.parse(input);
       const sourceURL = await parseImportSource(value);

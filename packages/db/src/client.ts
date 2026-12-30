@@ -39,14 +39,18 @@ type DrizzleDb = Database["db"];
 type DrizzleTransaction = Parameters<Parameters<DrizzleDb["transaction"]>[0]>[0];
 export type DbExecutor = DrizzleDb | DrizzleTransaction;
 
+declare const transactionExecutor: unique symbol;
+/** A transaction-scoped executor; the outer connection pool cannot satisfy this type. */
+export type TxExecutor = DrizzleTransaction & { readonly [transactionExecutor]: true };
+
 /** Retry database-only work after PostgreSQL SSI rejects a concurrent transaction. */
 export async function runSerializableTransaction<T>(
   db: DrizzleDb,
-  fn: (tx: DrizzleTransaction) => Promise<T>,
+  fn: (tx: TxExecutor) => Promise<T>,
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await db.transaction(fn, { isolationLevel: "serializable" });
+      return await db.transaction((tx) => fn(tx as TxExecutor), { isolationLevel: "serializable" });
     } catch (cause) {
       let current: unknown = cause;
       let serializationFailure = false;

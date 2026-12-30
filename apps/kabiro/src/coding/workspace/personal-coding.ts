@@ -1,30 +1,29 @@
+import { type personalCodingShipInput, shipWorkspaceToReview } from "./ship-to-review";
+
+export { personalCodingShipInput } from "./ship-to-review";
+
 import { and, desc, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
-import {
-  changeInvalidationEvents,
-  notifyInvalidation,
-  notifyPersonalWorkspaceInvalidation,
-  ticketInvalidationEvents,
-} from "#db/invalidation";
-import { project as projectTable, ticket, workspace, workspaceCodingSession } from "#db/schema";
+import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
+import { workspace, workspaceCodingSession } from "#db/schema";
 import { type CodingAdmission, codingAdmissionInput } from "#domain/agent-execution";
 import { contextItemInput } from "#domain/conversation";
-import { canonicalRequirementContent, countAcceptanceCriteria } from "#domain/requirement";
 import {
-  connectOpenCodeBrowser,
   createAttemptOpenCodeClient,
   type createBuildBrowserController,
   createOpenCodeSessions,
   createWorkspaceDispatch,
   projectOpenCodeSession,
 } from "../../agents/agent/api";
+import { createPersonalCodingBrowser } from "../../agents/agent/browser-controller";
 import {
   type AgentMessage,
   type AgentTodoItem,
   sliceIncrementalMessages,
 } from "../../agents/agent/contracts";
 import { extractOpenCodeTodos } from "../../agents/agent/message-projection";
+import { openCodePromptId } from "../../agents/agent/view";
 import type { createModelsController } from "../../agents/models/api";
 import {
   createSkillController,
@@ -35,12 +34,7 @@ import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { admitTokenUsageIn, prepareOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
-import { sha256Hex } from "../delivery/provenance";
-import {
-  createKeyedQueue,
-  createLiveTTLCache,
-  withRuntimeSingleflight,
-} from "../../shared/singleflight";
+import { createLiveTTLCache } from "../../shared/singleflight";
 import { readWorkspaceCompute } from "../runtime/actor-lifecycle";
 import type { RuntimeHub } from "../runtime/api";
 import type {
@@ -55,7 +49,6 @@ export type { PersonalCodingView } from "./contracts";
 
 const ALLOWED_IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
 const formBase = { sessionId: z.string().min(1).optional(), formID: z.string().min(1) };
-const nativeConfigQueue = createKeyedQueue();
 
 export const personalCodingPromptInput = z.strictObject({
   text: z.string().trim().min(1).max(32_000),
@@ -100,9 +93,6 @@ export const personalCodingViewInput = z.strictObject({
   sessionId: z.uuid().optional(),
   afterMessageId: z.string().min(1).max(200).optional(),
 });
-export const personalCodingShipInput = z.strictObject({
-  title: z.string().trim().min(1).max(180).optional(),
-});
 export const personalCodingFormReplyInput = z
   .object({
     ...formBase,
@@ -119,20 +109,8 @@ type Database = ReturnType<typeof createDatabase>;
 type OpenCodeClient = ReturnType<typeof createAttemptOpenCodeClient>;
 type PersonalGit = ReturnType<typeof createPersonalGit>;
 type GitAction = Parameters<PersonalGit["mutate"]>[2];
-type GitStatus = NonNullable<Awaited<ReturnType<typeof readGitStatus>>>;
 type ViewInput = z.output<typeof personalCodingViewInput>;
 type FormReplyInput = z.output<typeof personalCodingFormReplyInput>;
-
-export type ShippedWorkspaceRecord = {
-  projectID: string;
-  userID: string;
-  title: string;
-  branch: string;
-  baseSha: string;
-  commitSha: string;
-  ticketId: string;
-  canonicalSpec: string;
-};
 
 const NO_MODEL_ERR =
   "No Coding model is configured. Configure a Coding model in Settings → Models before continuing.";
@@ -255,136 +233,6 @@ export function projectPendingForm(
   return null;
 }
 
-function resolveBaseSha(status: GitStatus, commitSha: string): string {
-  if (status.files.length > 0 && status.head && status.head !== commitSha) return status.head;
-  if (status.baseSha && status.baseSha !== commitSha) return status.baseSha;
-  return (
-    status.commits?.findLast((c) => c.sha && c.sha !== commitSha)?.sha ?? status.head ?? commitSha
-  );
-}
-
-export async function shipWorkspaceToReview(
-  database: Database,
-  git: PersonalGit,
-  params: {
-    userID: string;
-    workspaceID: string;
-    projectID: string;
-    requestedTitle?: string | undefined;
-  },
-  persist?: (record: ShippedWorkspaceRecord) => Promise<void>,
-): Promise<{ ticketId: string; changeId: string; branch: string; commitSha: string }> {
-  const { userID, workspaceID, projectID, requestedTitle } = params;
-  const status = await readGitStatus(git, workspaceID, userID);
-  if (!status) throw new CommandError("unavailable", "Could not read Git status from workspace.");
-  const onDefault =
-    !status.branch || [status.defaultBranch, "main", "master"].includes(status.branch);
-  if (!status.files.length && (onDefault || !(status.commits?.length ?? 0)))
-    throw new CommandError("conflict", "There are no workspace changes to ship.");
-  const names = status.files
-    .slice(0, 2)
-    .map((c) => c.path)
-    .join(", ");
-  const title =
-    requestedTitle?.trim() || `Workspace: update ${names || status.branch}`.slice(0, 180);
-  const headOpt = status.head ? { expectedHead: status.head } : {};
-  const gitOp = (action: GitAction, payload?: Record<string, unknown>) =>
-    mutateGit(git, workspaceID, userID, action, payload);
-  const branch = `kabiro/change-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  await gitOp("branch-create", { targetBranch: branch, ...headOpt });
-  let committedHead = status.head;
-  if (status.files.length) {
-    await gitOp("stage", headOpt);
-    const committed = (await gitOp("commit", { message: title, ...headOpt })) as
-      | { head?: string }
-      | undefined;
-    committedHead =
-      committed?.head || (await readGitStatus(git, workspaceID, userID))?.head || status.head;
-  }
-  const commitSha = committedHead || "0".repeat(40);
-  await gitOp("push", committedHead ? { expectedHead: committedHead } : {});
-  const changed = status.files.slice(0, 30).map((c) => c.path);
-  const canonicalSpec = canonicalRequirementContent({
-    summary: [
-      `${title} — shipped directly from Workspace live workspace on branch \`${branch}\`.`,
-      ...(changed.length ? ["", "Changed files:", ...changed.map((f) => `- \`${f}\``)] : []),
-    ].join("\n"),
-    acceptanceCriteria: [
-      changed.length
-        ? `All ${status.files.length} workspace file change(s) (${changed.slice(0, 3).join(", ")}${status.files.length > 3 ? ", …" : ""}) are committed on branch ${branch} and pass Verification checks.`
-        : `All commits on branch ${branch} pass Verification checks and Candidate Review.`,
-      "Candidate Review confirms the changes match the intended workspace update without unintended regressions.",
-    ],
-    nonGoals: [],
-  });
-  const ticketId = crypto.randomUUID();
-  const record: ShippedWorkspaceRecord = {
-    projectID,
-    userID,
-    title,
-    branch,
-    baseSha: resolveBaseSha(status, commitSha),
-    commitSha,
-    ticketId,
-    canonicalSpec,
-  };
-  if (persist) {
-    await persist(record);
-  } else {
-    await database.db.transaction(async (tx) => {
-      const [proj] = await tx
-        .select({ slug: projectTable.slug })
-        .from(projectTable)
-        .where(eq(projectTable.id, projectID))
-        .limit(1);
-      const now = new Date();
-      await tx.insert(ticket).values({
-        id: ticketId,
-        projectId: projectID,
-        title,
-        description: `Live Workspace change on branch \`${branch}\` (${proj?.slug ?? "project"}).`,
-        currentContent: canonicalSpec,
-        criteriaCount: countAcceptanceCriteria(canonicalSpec),
-        state: "in-progress",
-        requirementApprovedAt: now,
-        requirementApprovedBy: userID,
-        requirementDigest: sha256Hex(canonicalSpec),
-        lastExecutionReceipt: {
-          runId: ticketId,
-          kind: "personal",
-          commitSha,
-          userId: userID,
-          modelId: null,
-          provider: null,
-          connectionId: null,
-          connectionLabel: null,
-          skillRevisionIds: [],
-          completedAt: now.toISOString(),
-        },
-        branchName: branch,
-        baseSha: record.baseSha,
-        headSha: commitSha,
-        codingStoppedAt: null,
-        createdBy: userID,
-        createdAt: now,
-        updatedAt: now,
-      });
-      await notifyInvalidation(tx, [
-        ...ticketInvalidationEvents({
-          projectId: projectID,
-          ticketId,
-          planning: true,
-          conversation: true,
-        }),
-        ...changeInvalidationEvents({ projectId: projectID, changeId: ticketId, ticketId }),
-        { projectId: projectID, scope: "review", resourceId: ticketId },
-        { projectId: projectID, scope: "system" },
-      ]);
-    });
-  }
-  return { ticketId, changeId: ticketId, branch, commitSha };
-}
-
 function composeCodingPromptText(input: z.output<typeof personalCodingPromptInput>): string {
   const uniqueFiles = [
     ...new Set([
@@ -445,38 +293,11 @@ export function createPersonalCoding(
   const nativeSessions = sharedSessions ?? createOpenCodeSessions(clientFor);
   const dispatchWorkspace = createWorkspaceDispatch(database, hub, nativeSessions);
   const skills = createSkillController(database);
-  const browserWorkspaces = new Set<string>();
-  const connectedBrowserActors = new Map<string, string | null>();
-  const removeBrowser = (workspaceID: string) =>
-    clientFor(workspaceID)
-      .experimental.mcp.remove({ server: "kabiro_browser" }, sig(5_000))
-      .catch((cause) => {
-        if (
-          cause &&
-          typeof cause === "object" &&
-          "_tag" in cause &&
-          cause._tag === "McpServerNotFoundError"
-        )
-          return;
-        reportFailure("Personal Coding browser registration cleanup")(cause);
-      });
-  const closeWorkspaceBrowser = async (workspaceID: string) => {
-    connectedBrowserActors.delete(workspaceID);
-    await removeBrowser(workspaceID);
-    await browser?.closeTurn(workspaceID).catch(reportFailure("Personal Coding browser cleanup"));
-    browserWorkspaces.delete(workspaceID);
-  };
-  const closeIdleBrowser = (workspaceID: string, force = false) =>
-    withRuntimeSingleflight(`personal-browser:${workspaceID}`, async () => {
-      if (!browser || (!force && (await loadSessions(workspaceID)).some((s) => s.admission)))
-        return;
-      await closeWorkspaceBrowser(workspaceID);
-    });
   const observing = new AbortController();
   let closed = false;
   const newId = (p: "ses" | "msg") => `${p}_${crypto.randomUUID().replaceAll("-", "")}`;
   const opKey = (id: string, promptId: string) => `personal:${id}:${promptId}`;
-  const inputID = (admission: CodingAdmission) => `msg_kabiro_${admission.id.replaceAll("-", "")}`;
+  const inputID = (admission: CodingAdmission) => openCodePromptId(admission.id);
   const resolveWs = async (workspaceID: string, userID: string) => {
     const r = await resolveAuthorizedWorkspaceIn(
       db,
@@ -497,40 +318,17 @@ export function createPersonalCoding(
     };
   };
   type Target = Awaited<ReturnType<typeof resolveWs>>;
-  const prepareBrowser = (t: Target, client: OpenCodeClient) =>
-    withRuntimeSingleflight(`personal-browser:${t.workspaceID}`, async () => {
-      if (!browser || closed) return;
-      browserWorkspaces.add(t.workspaceID);
-      let connecting = false;
-      try {
-        const grant = await browser.prepare(t.workspaceID);
-        if (closed) return void (await closeWorkspaceBrowser(t.workspaceID));
-        if (
-          connectedBrowserActors.has(t.workspaceID) &&
-          connectedBrowserActors.get(t.workspaceID) === t.workspaceActorUID
-        )
-          return;
-        connecting = true;
-        await connectOpenCodeBrowser(client, grant.runtimeEndpoint, grant.runtimeBearer);
-        if (closed) await closeWorkspaceBrowser(t.workspaceID);
-        else {
-          browserWorkspaces.add(t.workspaceID);
-          connectedBrowserActors.set(t.workspaceID, t.workspaceActorUID);
-        }
-      } catch (cause) {
-        reportFailure("Personal Coding browser connection")(cause);
-        if (connecting) {
-          connectedBrowserActors.delete(t.workspaceID);
-          await removeBrowser(t.workspaceID);
-        }
-        if (closed) await closeWorkspaceBrowser(t.workspaceID);
-      }
-    });
-  const isReady = (t: Target, _strict = true): t is Target & { attemptID: string } =>
+  const browserConnection = createPersonalCodingBrowser(
+    browser,
+    clientFor,
+    async (id) => (await loadSessions(id)).some((s) => s.admission),
+    () => closed,
+  );
+  const isReady = (t: Target): t is Target & { attemptID: string } =>
     Boolean(t.attemptID && hub.connected(t.attemptID));
-  const requireReady = async (wsID: string, userID: string, msg: string, strict = true) => {
+  const requireReady = async (wsID: string, userID: string, msg: string) => {
     const target = await resolveWs(wsID, userID);
-    if (!isReady(target, strict)) throw new CommandError("unavailable", msg);
+    if (!isReady(target)) throw new CommandError("unavailable", msg);
     return target;
   };
   const loadSessions = (wsID: string, exactId?: string, executor: DbExecutor = db) =>
@@ -589,36 +387,6 @@ export function createPersonalCoding(
           .set({ admission: next, updatedAt: query`now()` })
           .where(eq(sess.id, values.id));
       else await tx.insert(sess).values(values);
-    });
-  const configureSubagents = (
-    t: Target,
-    rowID: string,
-    admission: CodingAdmission,
-    client: OpenCodeClient,
-  ) =>
-    nativeConfigQueue.run(t.workspaceID, async () => {
-      const [current] = await loadSessions(t.workspaceID, rowID);
-      if (current?.admission?.id !== admission.id)
-        throw new CommandError("conflict", "Coding admission was revoked before dispatch");
-      if (admission.subagentModelId)
-        await client.experimental.config
-          .update(
-            {
-              agents: {
-                explore: { model: `kabiro/${admission.subagentModelId}` },
-                general: { model: `kabiro/${admission.subagentModelId}` },
-              },
-            },
-            sig(5_000),
-          )
-          .catch(reportFailure("Personal Coding subagent config update unavailable"));
-      const [claimed] = await db
-        .update(sess)
-        .set({ updatedAt: query`now()` })
-        .where(and(eq(sess.id, rowID), eq(query<string>`${sess.admission}->>'id'`, admission.id)))
-        .returning({ id: sess.id });
-      if (!claimed)
-        throw new CommandError("conflict", "Coding admission was revoked before dispatch");
     });
   const notifyCoding = (t: Target, includeSystem = false) =>
     notifyInvalidation(db, [
@@ -708,7 +476,7 @@ export function createPersonalCoding(
     t: Target,
     active: Awaited<ReturnType<typeof loadSessions>>[number] | undefined,
   ) => {
-    if (!isReady(t, true)) return [null, null, null, []] as const;
+    if (!isReady(t)) return [null, null, null, []] as const;
     const [snapshot, fallbackActive, gitStatus, nativeList] = await Promise.all([
       active
         ? nativeSessions
@@ -738,7 +506,7 @@ export function createPersonalCoding(
   ): Promise<PersonalCodingView> {
     const sessions = await loadSessions(t.workspaceID);
     const active = pick(sessions, sessionId);
-    const available = isReady(t, true);
+    const available = isReady(t);
     const [[snapshot, nativeActive, gitStatus, nativeList], modelMeta] = await Promise.all([
       readLiveWorkspaceData(t, active),
       cachedModelMeta(t.projectID, t.userID),
@@ -807,24 +575,22 @@ export function createPersonalCoding(
     dispatch?: (signal: AbortSignal) => Promise<unknown>,
     previous?: CodingAdmission | null,
   ) {
-    if (browser) browserWorkspaces.add(t.workspaceID);
-    return nativeSessions.dispatch(t.attemptID, sessionID, inputID(admission), {
+    browserConnection.track(t.workspaceID);
+    return nativeSessions.execute(t.attemptID, sessionID, inputID(admission), {
       signal: observing.signal,
       ...(dispatch && { dispatch }),
       onNotify: () => void notifyCoding(t).catch(() => {}),
       onError: reportFailure("Personal Coding observation is unavailable"),
-      onSettled: async () => {
-        gitStatusCache.delete(t.workspaceID);
-        await closeIdleBrowser(t.workspaceID);
-      },
+      onObservationError: reportFailure("Personal Coding observation is unavailable"),
       release: async (rejected?: boolean) => {
+        gitStatusCache.delete(t.workspaceID);
         await db
           .update(sess)
           .set({ admission: rejected ? (previous ?? null) : null, updatedAt: query`now()` })
           .where(
             and(eq(sess.id, rowID), eq(query<string>`${sess.admission}->>'id'`, admission.id)),
           );
-        await closeIdleBrowser(t.workspaceID);
+        await browserConnection.closeIdle(t.workspaceID);
         await notifyCoding(t, true);
         if (rejected && previous) await execute(t, rowID, sessionID, previous);
       },
@@ -870,7 +636,7 @@ export function createPersonalCoding(
       closed = true;
       detachRecovery?.();
       observing.abort();
-      await Promise.all([...browserWorkspaces].map((id) => closeIdleBrowser(id, true)));
+      await browserConnection.shutdown();
       if (ownsSessions) await nativeSessions.shutdown();
     },
     view: async (userID: string, wsID: string, options?: ViewInput) =>
@@ -948,6 +714,7 @@ export function createPersonalCoding(
             mode: input.mode,
             workspaceID: t.attemptID,
             workspaceActorUID: t.workspaceActorUID,
+            ...(admission.subagentModelId && { subagentModelID: admission.subagentModelId }),
             signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
             authorized: () => !closed && !signal.aborted,
             skillManifest: { ...nativeSkillManifest(assigned.revisions), replace: true },
@@ -960,8 +727,7 @@ export function createPersonalCoding(
               permissions: sessionPermissionsForMode(input.mode),
             },
             afterEnsure: async (client) => {
-              await configureSubagents(t, rowID, admission, client);
-              await prepareBrowser(t, client);
+              await browserConnection.prepare(t, client);
             },
             usage: {
               operationID: opKey(rowID, promptID),
@@ -1004,7 +770,6 @@ export function createPersonalCoding(
         wsID,
         userID,
         `Workspace must be awake to ${input.answer !== undefined ? "answer" : "dismiss"} this question.`,
-        true,
       );
       const session = pick(await loadSessions(wsID), input.sessionId, true);
       if (!session) throw new CommandError("not-found", "Coding session not found.");
@@ -1026,7 +791,7 @@ export function createPersonalCoding(
       const session = pick(await loadSessions(wsID), options?.sessionId);
       if (!session) return buildView(t);
       if (
-        isReady(t, false) &&
+        isReady(t) &&
         (await nativeSessions.interrupt(t.attemptID, session.opencodeSessionId)) === "unconfirmed"
       )
         throw new CommandError(
@@ -1049,7 +814,7 @@ export function createPersonalCoding(
           .returning({ id: sess.id });
         if (!claimed.length) return;
       });
-      await closeIdleBrowser(wsID);
+      await browserConnection.closeIdle(wsID);
       return notifyAndRead(t, session.id);
     },
     async reset(userID: string, wsID: string) {
@@ -1096,7 +861,7 @@ export function createPersonalCoding(
       const session = await requireSession(wsID, input.sessionId);
       await nativeSessions.remove(t.attemptID, session.opencodeSessionId);
       await db.delete(sess).where(eq(sess.id, session.id));
-      await closeIdleBrowser(wsID);
+      await browserConnection.closeIdle(wsID);
       return notifyAndRead(t);
     },
     async compactSession(userID: string, wsID: string, options?: ViewInput) {
@@ -1182,7 +947,7 @@ export function createPersonalCoding(
       wsID: string,
       input?: z.output<typeof personalCodingShipInput>,
     ) {
-      const t = await requireReady(wsID, userID, "Workspace must be awake to ship changes.", false);
+      const t = await requireReady(wsID, userID, "Workspace must be awake to ship changes.");
       const shipped = await shipWorkspaceToReview(database, git, {
         userID,
         workspaceID: wsID,

@@ -16,6 +16,7 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { policyIn } from "../../platform/usage/policy";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
+import { createTaskSupervisor } from "../../shared/supervisor";
 
 type FamilyTicket = {
   id: string;
@@ -35,16 +36,7 @@ export function createEpicRunController(options: {
   const { database, implementTicket } = options;
   const db = database.db;
   const projectQueue = createKeyedQueue();
-  const running = new Set<Promise<unknown>>();
-  let closed = false;
-  const track = <T>(work: Promise<T>): Promise<T> => {
-    running.add(work);
-    void work.then(
-      () => running.delete(work),
-      () => running.delete(work),
-    );
-    return work;
-  };
+  const { spawn, isClosed, close } = createTaskSupervisor();
 
   async function notifyUnblockedTicket(
     projectID: string,
@@ -130,11 +122,10 @@ export function createEpicRunController(options: {
   ): Promise<string[]> {
     const started: string[] = [];
     for (const candidate of candidates) {
-      if (closed) break;
-      if (started.length >= slots) break;
+      if (isClosed() || started.length >= slots) break;
       // Re-verify persisted runState before every single admission so pause takes effect immediately.
       if (!(await isEpicStillRunning(projectID, epicID))) break;
-      if (closed) break;
+      if (isClosed()) break;
       try {
         await implementTicket(actorID, candidate.id);
         started.push(candidate.id);
@@ -232,11 +223,13 @@ export function createEpicRunController(options: {
   }
 
   const advanceEpicRun = (projectID: string, epicID: string, initiatorUserID: string) =>
-    closed
+    isClosed()
       ? Promise.resolve([])
-      : track(
+      : spawn(() =>
           projectQueue.run(projectID, () =>
-            closed ? Promise.resolve([]) : advanceEpicRunLocked(projectID, epicID, initiatorUserID),
+            isClosed()
+              ? Promise.resolve([])
+              : advanceEpicRunLocked(projectID, epicID, initiatorUserID),
           ),
         );
 
@@ -311,15 +304,12 @@ export function createEpicRunController(options: {
   }
 
   return {
-    async close() {
-      closed = true;
-      while (running.size) await Promise.allSettled([...running]);
-    },
+    close,
     async setEpicRun(
       userID: string,
       input: z.output<typeof epicRunInput>,
     ): Promise<{ epicId: string; runState: EpicRunState }> {
-      if (closed) throw new CommandError("unavailable", "Epic Runs are shutting down");
+      if (isClosed()) throw new CommandError("unavailable", "Epic Runs are shutting down");
       const nextState: EpicRunState = input.action === "start" ? "running" : "paused";
       // Authorize and persist runState immediately (serialized on pause/start), then advance asynchronously.
       await db.transaction(async (tx) => {
@@ -350,10 +340,10 @@ export function createEpicRunController(options: {
       deliveredTicketID: string,
       userID: string,
     ): Promise<void> {
-      if (closed) return;
+      if (isClosed()) return;
       // Always reconcile running Epics on delivery (refills capacity slots & completes leaf epics)
       // and notify owners of newly unblocked tickets outside running Epics.
-      await track(
+      await spawn(() =>
         Promise.allSettled([
           reconcileProjectRuns(projectID, userID),
           notifyNonRunningUnblocked(projectID, deliveredTicketID),
@@ -362,7 +352,7 @@ export function createEpicRunController(options: {
     },
 
     async recover(): Promise<void> {
-      if (closed) return;
+      if (isClosed()) return;
       const running = await db
         .select({
           id: E.id,

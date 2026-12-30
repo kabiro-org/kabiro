@@ -1,21 +1,19 @@
-import { and, eq, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { notifyChangeById } from "#db/invalidation";
 import { authUser, project, ticket, workspace } from "#db/schema";
 import { ticketWorkspaceSubmitInput } from "#domain/agent-execution";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns, ticketOperationQueue } from "../../agents/active-runs";
+import {
+  commitAndAdvanceTicketHead,
+  personalExecutionReceipt,
+  pushWorkspaceEdits,
+} from "../../agents/agent/git-handover";
 import { workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
-import {
-  NO_CHANGES_TO_COMMIT,
-  prepareAndPushChangeCommit,
-  pushLocalChangeCommits,
-  type RuntimeHub,
-  readWorkspaceGitStatus,
-} from "../runtime/api";
+import { NO_CHANGES_TO_COMMIT, type RuntimeHub, readWorkspaceGitStatus } from "../runtime/api";
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 export const workspaceSubmissionInput = z.strictObject({
@@ -113,51 +111,6 @@ export function createWorkspaceSubmission(
     return "push";
   }
 
-  async function resolveSubmittedCommit(
-    saved: Awaited<ReturnType<typeof loadSubmissionTarget>>,
-    status: Awaited<ReturnType<typeof readWorkspaceGitStatus>>,
-    params: { requestID: string; message: string },
-    expectedHead: string,
-    expectedRemoteHead: string,
-  ): Promise<string> {
-    const beforePush = (shaValue: string) =>
-      ensureSubmissionRemoteReady(saved, expectedRemoteHead, shaValue);
-    if (status.files.length > 0)
-      return prepareAndPushChangeCommit((attemptID, op) => hub.parentOperation(attemptID, op), {
-        attemptID: saved.workspaceID,
-        operationId: params.requestID,
-        prepareAction: "git-prepare-commit",
-        expectedPrepareSha: expectedHead,
-        expectedPushSha: expectedRemoteHead,
-        commitMessage: params.message,
-        authorName: saved.authorName,
-        authorEmail: saved.authorEmail,
-        branch: saved.branch,
-        repositoryURL: saved.repositoryURL,
-        binding: saved.nativeIntent,
-        unconfirmedPushError: "Exact submitted commit is not confirmed on the Ticket branch",
-        beforePush,
-      });
-    if (status.head && status.head !== expectedRemoteHead) {
-      if (status.head !== expectedHead)
-        throw new CommandError("conflict", "workspace HEAD no longer matches the commit intent");
-      if ((await beforePush(status.head)) === "push")
-        await pushLocalChangeCommits((attemptID, op) => hub.parentOperation(attemptID, op), {
-          attemptID: saved.workspaceID,
-          operationId: params.requestID,
-          expectedPushSha: expectedRemoteHead,
-          commitSha: status.head,
-          branch: saved.branch,
-          repositoryURL: saved.repositoryURL,
-          binding: saved.nativeIntent,
-          unconfirmedPushError: "Exact submitted commit is not confirmed on the Ticket branch",
-        });
-      return status.head;
-    }
-    if (saved.humanControl && saved.headSha) return saved.headSha;
-    throw new CommandError("conflict", NO_CHANGES_TO_COMMIT);
-  }
-
   async function pushSubmittedWorkspace(
     saved: Awaited<ReturnType<typeof loadSubmissionTarget>>,
     params: {
@@ -178,13 +131,32 @@ export function createWorkspaceSubmission(
     if (!expectedHead || !expectedRemoteHead)
       throw new CommandError("conflict", "Ticket branch base is unavailable for submission.");
     try {
-      const commitSHA = await resolveSubmittedCommit(
-        saved,
-        status,
-        params,
-        expectedHead,
-        expectedRemoteHead,
-      );
+      const commitSHA =
+        !status.files.length &&
+        status.head === expectedRemoteHead &&
+        saved.humanControl &&
+        saved.headSha
+          ? saved.headSha
+          : await pushWorkspaceEdits(
+              hub,
+              {
+                attemptID: saved.workspaceID,
+                operationId: params.requestID,
+                prepareAction: "git-prepare-commit",
+                expectedPrepareSha: expectedHead,
+                expectedPushSha: expectedRemoteHead,
+                commitMessage: params.message,
+                authorName: saved.authorName,
+                authorEmail: saved.authorEmail,
+                branch: saved.branch,
+                repositoryURL: saved.repositoryURL,
+                binding: saved.nativeIntent,
+                unconfirmedPushError:
+                  "Exact submitted commit is not confirmed on the Ticket branch",
+                beforePush: (sha) => ensureSubmissionRemoteReady(saved, expectedRemoteHead, sha),
+              },
+              status,
+            );
       return { commitSHA, expectedRemoteHead };
     } catch (cause) {
       if (cause instanceof CommandError) throw cause;
@@ -214,46 +186,16 @@ export function createWorkspaceSubmission(
       const saved = await loadSubmissionTarget(params.workspaceID, userID);
       const { commitSHA, expectedRemoteHead } = await pushSubmittedWorkspace(saved, params);
       await database.db.transaction(async (tx) => {
-        const updated = await tx
-          .update(ticket)
-          .set({
-            headSha: commitSHA,
-            codingStoppedAt: null,
-            humanControl: null,
-            lastExecutionReceipt: {
-              runId: params.requestID,
-              kind: "personal",
-              commitSha: commitSHA,
-              userId: userID,
-              modelId: null,
-              provider: null,
-              connectionId: null,
-              connectionLabel: null,
-              skillRevisionIds: [],
-              completedAt: new Date().toISOString(),
-            },
-            deliveryError: null,
-            updatedAt: query`now()`,
-          })
-          .where(
-            and(
-              eq(ticket.id, saved.ticketID),
-              isNull(ticket.codingAdmission),
-              isNull(ticket.deliveryApproval),
-              isNull(ticket.mergeSha),
-              isNull(ticket.trashedAt),
-              ne(ticket.state, "cancelled"),
-              or(
-                isNull(ticket.humanControl),
-                eq(query<string>`${ticket.humanControl}->>'userId'`, userID),
-              ),
-              query`COALESCE(${ticket.headSha}, ${ticket.baseSha}) = ${expectedRemoteHead}`,
-            ),
-          )
-          .returning({ id: ticket.id });
-        if (!updated.length)
-          throw new CommandError("conflict", "Shared submission authority changed");
-        await notifyChangeById(tx, saved.ticketID);
+        await commitAndAdvanceTicketHead(tx, {
+          ticketID: saved.ticketID,
+          expectedHead: expectedRemoteHead,
+          commitSHA,
+          userID,
+          releaseHumanControl: true,
+          receipt: personalExecutionReceipt(params.requestID, commitSHA, userID),
+          conflict:
+            "The commit was pushed, but shared submission authority changed. The newer Ticket head was preserved.",
+        });
       });
       for (const l of committedListeners) l(saved.ticketID);
       return {

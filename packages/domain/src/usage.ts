@@ -178,6 +178,7 @@ export const parseStoredPersonalSandboxPolicy = (raw: unknown): PersonalSandboxP
 };
 
 export const executionPolicyCommand = z.strictObject({
+  expectedVersion: z.number().int().min(0).optional(),
   policy: executionPolicy,
   timezone: nonEmpty(100)
     .optional()

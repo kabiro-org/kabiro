@@ -312,11 +312,8 @@ export function createSubstrateBrowsers(
     const apps = contract ? buildAppChannels(contract) : undefined;
     if (!a?.uid || !apps || a.kind === "staging")
       throw new Error("Native Browser requires its confirmed Workspace Actor");
-    if (!apps.every((app) => hub.hasAppChannel(scope.attemptID, app.name)))
-      throw new Error("Native Browser requires the current declared App channels");
     const { effective } = await policyIn(tx, a.projectID);
     const actorName = `browser-${scope.id.replaceAll("-", "")}`;
-    await notifyRuntimeAttemptById(tx, scope.attemptID);
     return {
       projectID: a.projectID,
       atespace: a.atespace,
@@ -351,6 +348,11 @@ export function createSubstrateBrowsers(
     );
   };
 
+  const requireAppChannels = (attemptID: string, apps: readonly { name: string }[]) => {
+    if (!apps.every((app) => hub.hasAppChannel(attemptID, app.name)))
+      throw new Error("Native Browser requires the current declared App channels");
+  };
+
   return {
     connectorURL: installation.connectorURL,
     recover,
@@ -361,6 +363,8 @@ export function createSubstrateBrowsers(
         const { image, ...transport } = resolveTransport();
         const { projectID, atespace, actorName, resources, apps, actorSelector } =
           await database.db.transaction((tx) => prepareSessionBinding(tx, scope));
+        requireAppChannels(scope.attemptID, apps);
+        await notifyRuntimeAttemptById(database.db, scope.attemptID);
         provisionedActors.set(scope.id, {
           atespace,
           actorName,

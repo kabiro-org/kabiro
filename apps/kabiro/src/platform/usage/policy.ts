@@ -249,7 +249,7 @@ async function checkTokenUsageIn(
           options.provider,
           options.model,
           policy.effective.modelPriceOverrides,
-          liveModelPriceCatalog(),
+          liveModelPriceCatalog(false),
         )
       : null;
   if (
@@ -779,6 +779,11 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
       const saved = await database.db.transaction(async (db) => {
         const rights = await authorizeUsageScopeIn(db, actorID, projectID, true);
         const cur = await policyIn(db, projectID);
+        if (input.expectedVersion !== undefined && cur.version !== input.expectedVersion)
+          throw new CommandError(
+            "conflict",
+            "Limits changed while you were editing. Reload and try again.",
+          );
         if (
           projectID &&
           (input.timezone !== undefined || !tighterExecutionPolicy(cur.kabiro, input.policy))

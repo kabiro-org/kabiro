@@ -14,15 +14,16 @@ import {
   runtimeBuildBrowserToken,
   substrateKabiroURL,
 } from "#domain/runtime";
-import { createBoundedSet } from "../../coding/delivery/state";
 import type { createSubstrateBrowsers } from "../../coding/runtime/api";
 import { SubstrateRPCError } from "../../coding/runtime/substrate-control";
 import { parseSpecSystemContract } from "../../coding/runtime/substrate-template";
 import { reportFailure } from "../../platform/server/failure-log";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
-import { createWorkWatch, runBounded } from "../../shared/run-bounded";
+import { createBoundedSet, createWorkWatch, runBounded } from "../../shared/run-bounded";
+import { withRuntimeSingleflight } from "../../shared/singleflight";
 import { activeRuns, timingSafeEqualString } from "../active-runs";
+import type { createAttemptOpenCodeClient } from "./opencode-adapter";
 
 type BrowserNativeClient = Pick<
   ReturnType<typeof createSubstrateBrowsers>,
@@ -405,5 +406,106 @@ export function createBuildBrowserController(
       })();
       return shutdown;
     },
+  };
+}
+
+export async function connectOpenCodeBrowser(
+  client: ReturnType<typeof createAttemptOpenCodeClient>,
+  endpoint: string,
+  bearer: string,
+) {
+  await client.experimental.mcp.add(
+    {
+      server: "kabiro_browser",
+      config: {
+        type: "remote",
+        url: endpoint,
+        headers: { Authorization: `Bearer ${bearer}` },
+        oauth: false,
+        codemode: false,
+        protocol: "legacy",
+        timeout: { startup: 10_000, catalog: 10_000, execution: 245_000 },
+      },
+    },
+    { signal: AbortSignal.timeout(30_000) },
+  );
+  const servers = await client.mcp.list(undefined, { signal: AbortSignal.timeout(5_000) });
+  if (!servers.data.some((e) => e.name === "kabiro_browser" && e.status.status === "connected"))
+    throw new Error("The native Kabiro browser tools did not connect before Build dispatch");
+}
+
+export function createPersonalCodingBrowser(
+  browser:
+    | Pick<ReturnType<typeof createBuildBrowserController>, "prepare" | "closeTurn">
+    | undefined,
+  clientFor: (workspaceID: string) => ReturnType<typeof createAttemptOpenCodeClient>,
+  hasAdmission: (workspaceID: string) => Promise<boolean>,
+  isClosed: () => boolean,
+) {
+  const browserWorkspaces = new Set<string>();
+  const connectedBrowserActors = new Map<string, string | null>();
+  const removeBrowser = (workspaceID: string) =>
+    clientFor(workspaceID)
+      .experimental.mcp.remove({ server: "kabiro_browser" }, { signal: AbortSignal.timeout(5_000) })
+      .catch((cause) => {
+        if (
+          cause &&
+          typeof cause === "object" &&
+          "_tag" in cause &&
+          cause._tag === "McpServerNotFoundError"
+        )
+          return;
+        reportFailure("Personal Coding browser registration cleanup")(cause);
+      });
+  const closeWorkspaceBrowser = async (workspaceID: string) => {
+    connectedBrowserActors.delete(workspaceID);
+    await removeBrowser(workspaceID);
+    await browser?.closeTurn(workspaceID).catch(reportFailure("Personal Coding browser cleanup"));
+    browserWorkspaces.delete(workspaceID);
+  };
+  const closeIdleBrowser = (workspaceID: string, force = false) =>
+    withRuntimeSingleflight(`personal-browser:${workspaceID}`, async () => {
+      if (!browser || (!force && (await hasAdmission(workspaceID)))) return;
+      await closeWorkspaceBrowser(workspaceID);
+    });
+  const prepareBrowser = (
+    t: { workspaceID: string; workspaceActorUID: string | null },
+    client: ReturnType<typeof createAttemptOpenCodeClient>,
+  ) =>
+    withRuntimeSingleflight(`personal-browser:${t.workspaceID}`, async () => {
+      if (!browser || isClosed()) return;
+      browserWorkspaces.add(t.workspaceID);
+      let connecting = false;
+      try {
+        const grant = await browser.prepare(t.workspaceID);
+        if (isClosed()) return void (await closeWorkspaceBrowser(t.workspaceID));
+        if (
+          connectedBrowserActors.has(t.workspaceID) &&
+          connectedBrowserActors.get(t.workspaceID) === t.workspaceActorUID
+        )
+          return;
+        connecting = true;
+        await connectOpenCodeBrowser(client, grant.runtimeEndpoint, grant.runtimeBearer);
+        if (isClosed()) await closeWorkspaceBrowser(t.workspaceID);
+        else {
+          browserWorkspaces.add(t.workspaceID);
+          connectedBrowserActors.set(t.workspaceID, t.workspaceActorUID);
+        }
+      } catch (cause) {
+        reportFailure("Personal Coding browser connection")(cause);
+        if (connecting) {
+          connectedBrowserActors.delete(t.workspaceID);
+          await removeBrowser(t.workspaceID);
+        }
+        if (isClosed()) await closeWorkspaceBrowser(t.workspaceID);
+      }
+    });
+  return {
+    prepare: prepareBrowser,
+    closeIdle: closeIdleBrowser,
+    track: (id: string) => {
+      if (browser) browserWorkspaces.add(id);
+    },
+    shutdown: () => Promise.all([...browserWorkspaces].map((id) => closeIdleBrowser(id, true))),
   };
 }

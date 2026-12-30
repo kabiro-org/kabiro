@@ -862,26 +862,45 @@ export function LimitsPoliciesSettings(props: {
 
   const saveChanges = () => {
     const target = scope();
+    const current = form.baseline();
+    if (!current) return;
     void saveState.run(
       async () => {
-        const next = await rpc.saveUsage({
-          projectId: target,
-          input: {
-            policy: {
-              computeTier: form.draft.computeTier,
-              sandboxes: form.draft.sandboxes,
-              parallelBuilds: form.draft.parallelBuilds,
-              autoQueueLowBlastRadius: form.draft.deliveryPolicy === "standard",
-              monthlyTokens: form.draft.monthlyTokens,
-              monthlyUsd: form.draft.monthlyUsd,
-              perRunTokens: form.draft.perRunTokens,
-              perRunUsd: form.draft.perRunUsd,
-              deliveryPolicy: form.draft.deliveryPolicy,
-              egressHosts: snapshot(form.draft.egressHosts),
+        const next = await rpc
+          .saveUsage({
+            projectId: target,
+            input: {
+              expectedVersion: current.version,
+              policy: {
+                computeTier: form.draft.computeTier,
+                sandboxes: form.draft.sandboxes,
+                parallelBuilds: form.draft.parallelBuilds,
+                autoQueueLowBlastRadius: form.draft.deliveryPolicy === "standard",
+                monthlyTokens: form.draft.monthlyTokens,
+                monthlyUsd: form.draft.monthlyUsd,
+                perRunTokens: form.draft.perRunTokens,
+                perRunUsd: form.draft.perRunUsd,
+                deliveryPolicy: form.draft.deliveryPolicy,
+                egressHosts: snapshot(form.draft.egressHosts),
+              },
+              ...(!target ? { timezone: form.draft.timezone } : {}),
             },
-            ...(!target ? { timezone: form.draft.timezone } : {}),
-          },
-        });
+          })
+          .catch(async (cause: unknown) => {
+            if (
+              cause &&
+              typeof cause === "object" &&
+              (("code" in cause && cause.code === "conflict") ||
+                ("status" in cause && cause.status === 409)) &&
+              !saveState.disposed() &&
+              scope() === target
+            ) {
+              await policies.reload();
+              if (!saveState.disposed() && scope() === target && !policies.error())
+                form.sync(policies.data(), target);
+            }
+            throw cause;
+          });
         if (scope() !== target) return;
         form.sync(next, target);
         policies.mutate(next);

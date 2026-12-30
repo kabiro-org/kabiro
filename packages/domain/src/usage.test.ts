@@ -5,6 +5,20 @@ import * as U from "./usage";
 const defPol = (o: Partial<U.ExecutionPolicy> = {}) => ({ ...U.defaultExecutionPolicy(), ...o });
 
 test.each([
+  [undefined, true],
+  [0, true],
+  [2, true],
+  [-1, false],
+  [1.5, false],
+  [null, false],
+  ["2", false],
+] as const)("policy expectedVersion schema %s", (expectedVersion, valid) => {
+  const parsed = U.executionPolicyCommand.safeParse({ expectedVersion, policy: {} });
+  expect(parsed.success).toBe(valid);
+  if (parsed.success) expect<unknown>(parsed.data.expectedVersion).toBe(expectedVersion);
+});
+
+test.each([
   ["workspace", 8000, 24576],
   ["browser", 4000, 6144],
   ["preview", 3000, 4096],

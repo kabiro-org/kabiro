@@ -1,8 +1,9 @@
 import { drainNativeOperations } from "../../coding/runtime/substrate-config";
 import { closePersistentSubstrateBridges } from "../../coding/runtime/substrate-control";
+import { createTaskSupervisor } from "../../shared/supervisor";
 import { pruneUsageOperations } from "../usage/journal";
 import type { KabiroApplication } from "./application";
-import { logFailure } from "./failure-log";
+import { reportFailure } from "./failure-log";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -10,22 +11,11 @@ const HOUR = 60 * MINUTE;
 export function startKabiroLifecycle(app: KabiroApplication) {
   app.observeRecoveredRuntimes();
 
-  let stopping = false;
   const timers = new Set<ReturnType<typeof setTimeout>>();
-  const running = new Set<Promise<void>>();
+  const tasks = createTaskSupervisor();
 
   const track = (failure: string, run: () => Promise<unknown>, onDone?: () => void) => {
-    const p: Promise<void> = Promise.resolve()
-      .then(run)
-      .then(
-        () => {},
-        (cause) => logFailure(failure, cause),
-      )
-      .finally(() => {
-        running.delete(p);
-        onDone?.();
-      });
-    running.add(p);
+    void tasks.spawn(run).catch(reportFailure(failure)).finally(onDone);
   };
 
   const startup: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [
@@ -43,9 +33,9 @@ export function startKabiroLifecycle(app: KabiroApplication) {
   ];
   for (const [failure, run, everyMs] of periodic) {
     const tick = () => {
-      if (stopping) return;
+      if (tasks.isClosed()) return;
       track(failure, run, () => {
-        if (stopping) return;
+        if (tasks.isClosed()) return;
         const timer = setTimeout(() => {
           timers.delete(timer);
           tick();
@@ -60,7 +50,7 @@ export function startKabiroLifecycle(app: KabiroApplication) {
   let closing: Promise<void> | undefined;
   return () => {
     closing ??= (async () => {
-      stopping = true;
+      const tasksClose = tasks.close();
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
       const runtimeClose = app.runtimeHub.closeAll();
@@ -76,7 +66,7 @@ export function startKabiroLifecycle(app: KabiroApplication) {
         app.agentController.shutdown(),
         app.services.conversations.shutdown(),
         app.services.workspaces.personalCoding.shutdown(),
-        Promise.all([...running]),
+        tasksClose,
       ]);
       await app.buildBrowserController.close();
       await Promise.all([

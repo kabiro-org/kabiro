@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, notExists, or, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { notifyChangeById, notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
@@ -102,6 +102,7 @@ const loadTicketRow = (db: DbExecutor, ticketID: string) =>
       mergeSha: T.mergeSha,
       headSha: T.headSha,
       codingStoppedAt: T.codingStoppedAt,
+      codingAdmission: T.codingAdmission,
       deliveryApproval: T.deliveryApproval,
       trashed: query<boolean>`(${T.trashedAt} IS NOT NULL)`,
       repositoryURL: project.repositoryUrl,
@@ -353,39 +354,9 @@ export function createDeliveryController(
     }
   }
 
-  async function interruptRecoveredStartup(ticketID: string) {
-    if (reconciler.isClosed() || activeRuns.byTicket(ticketID)) return;
-    // A crash between commissioning and workspace creation leaves no native work to recover.
-    const [pending] = await db
-      .select({ admission: T.codingAdmission })
-      .from(T)
-      .leftJoin(workspace, and(eq(workspace.ticketId, T.id), eq(workspace.kind, "ticket")))
-      .where(
-        and(eq(T.id, ticketID), activeDeliveryWhere(), isNull(T.headSha), isNull(workspace.id)),
-      );
-    if (pending && !activeRuns.byTicket(ticketID))
-      await db
-        .update(T)
-        .set({
-          codingAdmission: null,
-          codingStoppedAt: query`now()`,
-          deliveryError:
-            "Coding startup was interrupted before its Workspace was created. Start it again.",
-        })
-        .where(
-          and(
-            eq(T.id, ticketID),
-            pending.admission
-              ? eq(query<string>`${T.codingAdmission}->>'id'`, pending.admission.id)
-              : isNull(T.codingAdmission),
-          ),
-        );
-  }
-
   async function activateBranch(
     ticketID: string,
     defaultBranch?: { name: string; headSha: string },
-    launchOnActivate = false,
   ): Promise<"activated" | "retry" | "noop"> {
     if (reconciler.isClosed()) return "noop";
     const row = await loadTicketRow(db, ticketID);
@@ -413,7 +384,32 @@ export function createDeliveryController(
         await forge.ensureBranch(repo, row.branchName, row.baseSha);
       }
       reconciler.watch.reset(ticketID);
-      if (launchOnActivate) await interruptRecoveredStartup(ticketID);
+      // Coding owns admission recovery when present; isolated Delivery also recovers its own.
+      if (!activeRuns.byTicket(ticketID))
+        await patchTicket(
+          db,
+          and(
+            eq(T.id, ticketID),
+            activeDeliveryWhere(),
+            isNull(T.headSha),
+            row.codingAdmission && !("recover" in agent)
+              ? eq(query<string>`${T.codingAdmission}->>'id'`, row.codingAdmission.id)
+              : isNull(T.codingAdmission),
+            notExists(
+              db
+                .select({ id: workspace.id })
+                .from(workspace)
+                .where(and(eq(workspace.ticketId, T.id), eq(workspace.kind, "ticket"))),
+            ),
+          ),
+          {
+            codingAdmission: null,
+            codingStoppedAt: query`now()`,
+            deliveryError:
+              "Coding startup was interrupted before its Workspace was created. Start it again.",
+          },
+          ticketID,
+        );
       await notifyChangeById(db, ticketID);
       return "activated";
     } catch (cause) {
@@ -447,14 +443,10 @@ export function createDeliveryController(
     return state.latestReview;
   }
 
-  async function loadReviewChangedFiles(state: DeliveryState): Promise<string | undefined> {
+  type PullRequestFiles = Awaited<ReturnType<ForgeClient["listPullRequestFiles"]>> | null;
+  function reviewChangedFiles(state: DeliveryState, listed?: PullRequestFiles) {
     const prNumber = prNum(state.prNumber);
     if (!prNumber) return undefined;
-    const listed = await forge
-      .listPullRequestFiles(forgeRepositoryFromURL(state.repositoryURL), prNumber, {
-        includePatches: false,
-      })
-      .catch(() => null);
     if (!listed?.files.length) return undefined;
     return [
       `Changed files in PR #${prNumber} (${listed.files.length}${listed.truncated ? "+" : ""} file${listed.files.length === 1 ? "" : "s"}):`,
@@ -517,7 +509,10 @@ export function createDeliveryController(
       await patchTicket(db, currentCandidate, { carriedApproval: null }, state.id);
   }
 
-  async function ensureCandidateReview(state: DeliveryState): Promise<void> {
+  async function ensureCandidateReview(
+    state: DeliveryState,
+    listed?: PullRequestFiles,
+  ): Promise<void> {
     const v = state.verification;
     if (v?.state !== "succeeded" || v.commitSHA !== state.commitSHA || state.codingAdmission)
       return;
@@ -525,7 +520,7 @@ export function createDeliveryController(
     if (!review || hasActiveAgentTurn(state.id)) return;
     if (review.state === "pending") {
       if (!agent.review) throw new Error("Independent candidate review is not configured");
-      await agent.review(state.id, review.id, state.userID, await loadReviewChangedFiles(state));
+      await agent.review(state.id, review.id, state.userID, reviewChangedFiles(state, listed));
       review.state = "running";
       return;
     }
@@ -584,11 +579,13 @@ export function createDeliveryController(
     state: DeliveryState,
     repo: ReturnType<typeof forgeRepositoryFromURL>,
     pr: NonNullable<DeliveryState["pullRequest"]>,
-  ): Promise<void> {
+  ) {
     const v = state.verification;
+    const needsReview =
+      v?.state === "succeeded" && (!state.latestReview || state.latestReview.state === "pending");
     if (
       !v ||
-      v.changedFiles != null ||
+      (v.changedFiles != null && !needsReview) ||
       pr.headSha !== state.commitSHA ||
       typeof forge.listPullRequestFiles !== "function"
     )
@@ -596,7 +593,8 @@ export function createDeliveryController(
     const listed = await forge
       .listPullRequestFiles(repo, pr.number, { includePatches: false })
       .catch(() => null);
-    if (!listed) return;
+    if (!listed) return null;
+    if (v.changedFiles != null) return listed;
     const changedFiles = listed.files.map((f) => f.filename).slice(0, 100);
     const deterministic = assessBlastRadius(listed.files, { truncated: listed.truncated });
     const [updated] = await db
@@ -609,6 +607,7 @@ export function createDeliveryController(
     v.blastRadius = deterministic;
     state.hasDeterministicBlastRadius = true;
     state.blastRadius = mergeBlastRadius(deterministic, state.blastRadius);
+    return listed;
   }
 
   async function maybeAutoQueue(state: DeliveryState): Promise<boolean> {
@@ -660,8 +659,8 @@ export function createDeliveryController(
       if (ensured.promptedRepair) state.hasActiveTurn = true;
     }
     if (pull.pullRequest.headSha === state.commitSHA && !pull.pullRequest.merged) {
-      await persistCommitBlastRadius(state, pull.repository, pull.pullRequest);
-      await ensureCandidateReview(state);
+      const listed = await persistCommitBlastRadius(state, pull.repository, pull.pullRequest);
+      await ensureCandidateReview(state, listed);
       await maybeAutoQueue(state);
     }
     return { progressed: true, state };
@@ -686,7 +685,7 @@ export function createDeliveryController(
         !initial.workspaceID &&
         !initial.commitSHA
       ) {
-        const res = await activateBranch(ticketID, undefined, true);
+        const res = await activateBranch(ticketID);
         if (res === "retry") return { progressed: false, followUp: "retry" };
         return { progressed: res === "activated", followUp: "none" };
       }

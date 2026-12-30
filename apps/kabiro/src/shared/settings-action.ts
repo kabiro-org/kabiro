@@ -1,4 +1,5 @@
 import { createSignal, onCleanup, type Setter, untrack } from "solid-js";
+import { createChangeEffect } from "./change-effect";
 import { plainErrorMessage } from "./command-error";
 
 export const readableSettingsError = (cause: unknown, fallback: string) =>
@@ -20,15 +21,20 @@ export function createSettingsAction(defaults?: {
   const [busy, setBusy] = createSignal(false);
   const [pendingCounts, setPendingCounts] = createSignal<Record<string, number>>({});
   const readScope = defaults?.scope;
-  const scoped = () =>
-    readScope
-      ? createSignal((prev?: string) => {
-          readScope();
-          return untrack(busy) ? (prev ?? "") : "";
-        })
-      : createSignal("");
-  const [error, setErrorRaw] = scoped();
-  const [notice, setNotice] = scoped();
+  const [error, setErrorRaw] = createSignal("");
+  const [notice, setNotice] = createSignal("");
+  if (readScope) {
+    createChangeEffect(
+      readScope,
+      () => {
+        if (!untrack(busy)) {
+          setErrorRaw("");
+          setNotice("");
+        }
+      },
+      { defer: true },
+    );
+  }
   let disposed = false;
   onCleanup(() => {
     disposed = true;

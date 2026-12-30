@@ -98,20 +98,13 @@ async function createKabiroCore() {
   const readInvalidationHub = createReadInvalidationHub(database);
   const runtimeSecret = kabiroSigningSecret();
 
-  let runtimeController: ReturnType<typeof createRuntimeController> | undefined;
-  let buildBrowserController: ReturnType<typeof createBuildBrowserController> | undefined;
-  let agentController: ReturnType<typeof createAgentController> | undefined;
-  let deliveryController: ReturnType<typeof createDeliveryController> | undefined;
-  let epicRunController: ReturnType<typeof createEpicRunController> | undefined;
-
+  // 1. Construct services. Constructor callbacks stay dormant until recovery starts.
   const runtimeHub = new RuntimeHub(async (attemptID, phase, error) => {
-    if (!runtimeController)
-      throw new Error("Kabiro runtime controller was invoked before wiring completed");
     await runtimeController.status(attemptID, phase, error);
     try {
       if (phase === "ready" || phase === "failed" || phase === "stopped")
-        await deliveryController?.reconcileAttempt(attemptID);
-      if (phase === "ready") await buildBrowserController?.recover(attemptID);
+        await deliveryController.reconcileAttempt(attemptID);
+      if (phase === "ready") await buildBrowserController.recover(attemptID);
     } catch (cause) {
       logFailure("Runtime work reconciliation needs another observation", cause, {
         component: "runtime-hub",
@@ -126,29 +119,29 @@ async function createKabiroCore() {
     )
       return;
     void notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: workspaceID }).catch(
-      (cause) =>
-        logFailure("Runtime connectivity SSE invalidation failed", cause, {
-          component: "runtime-hub",
-          workspaceId: workspaceID,
-        }),
-    );
-  });
-  runtimeHub.onChannelsChange((workspaceID) => {
-    if (!z.uuid().safeParse(workspaceID).success) return;
-    void (async () => {
-      const [row] = await database.db
-        .select({ projectID: workspace.projectId })
-        .from(workspace)
-        .where(eq(workspace.id, workspaceID))
-        .limit(1);
-      if (row)
-        await notifyInvalidation(database.db, { projectId: row.projectID, scope: "lifecycle" });
-    })().catch((cause) =>
-      logFailure("Runtime channel SSE invalidation failed", cause, {
+      reportFailure("Runtime connectivity SSE invalidation failed", {
         component: "runtime-hub",
         workspaceId: workspaceID,
       }),
     );
+  });
+  runtimeHub.onChannelsChange((workspaceID) => {
+    if (!z.uuid().safeParse(workspaceID).success) return;
+    void database.db
+      .select({ projectID: workspace.projectId })
+      .from(workspace)
+      .where(eq(workspace.id, workspaceID))
+      .limit(1)
+      .then(
+        ([row]) =>
+          row && notifyInvalidation(database.db, { projectId: row.projectID, scope: "lifecycle" }),
+      )
+      .catch(
+        reportFailure("Runtime channel SSE invalidation failed", {
+          component: "runtime-hub",
+          workspaceId: workspaceID,
+        }),
+      );
   });
 
   const runtimeAccess = createRuntimeAccess(database, (m) => runtimeHub.revokeAccess(m));
@@ -177,14 +170,7 @@ async function createKabiroCore() {
     if (!forgeAccess) throw new CommandError("unavailable", msg);
     await forgeAccess.protectChange(changeID, writers);
   };
-  const stopCoding = (changeID: string, optional = false) => {
-    if (agentController) return agentController.stop(changeID);
-    if (optional) return Promise.resolve();
-    throw new CommandError("unavailable", "Coding Stop is not ready; compute was retained");
-  };
-
   const models = createModelsController(database, { allowedOrigins: modelAllowedOrigins });
-  const modelOpts = { models };
   const environmentSecrets = createOpenBaoEnvironmentSecrets();
   const environmentController = createEnvironmentController(database, environmentSecrets);
   const reviewMedia = createReviewMedia(database);
@@ -196,10 +182,14 @@ async function createKabiroCore() {
     runtimeSecret,
     nativeSetup,
   );
-  buildBrowserController = createBuildBrowserController(database, runtimeSecret, substrateBrowsers);
-  runtimeController = createRuntimeController(database, runtimeHub, runtimeSecret, {
+  const buildBrowserController = createBuildBrowserController(
+    database,
+    runtimeSecret,
+    substrateBrowsers,
+  );
+  const runtimeController = createRuntimeController(database, runtimeHub, runtimeSecret, {
     configuration: nativeSetup,
-    stopCoding: async (changeID) => void (await stopCoding(changeID)),
+    stopCoding: async (changeID) => void (await agentController.stop(changeID)),
     forge: forgeClient,
   });
 
@@ -224,7 +214,7 @@ async function createKabiroCore() {
     revokeRuntime: revokeUserSessions,
     reconcileSources: (uid) => workspaceSources.reconcileUserAccess(uid),
     stopRuntime: (aid) => runtimeController.stop(aid),
-    stopAgent: (cid) => stopCoding(cid, true),
+    stopAgent: (cid) => agentController.stop(cid),
   });
   const workspaceSubmission = createWorkspaceSubmission(
     database,
@@ -261,12 +251,10 @@ async function createKabiroCore() {
     publication: forgePublication,
     publicURL: publicOrigin,
   });
-  const observeRecoveredRuntimes = await runtimeController.recover();
-
   const openCodeSessions = createOpenCodeSessions((id) =>
     createAttemptOpenCodeClient(runtimeHub, id),
   );
-  agentController = createAgentController(
+  const agentController = createAgentController(
     database,
     runtimeHub,
     runtimeController,
@@ -281,7 +269,7 @@ async function createKabiroCore() {
       },
     },
   );
-  deliveryController = createDeliveryController(
+  const deliveryController = createDeliveryController(
     database,
     runtimeController,
     agentController,
@@ -295,13 +283,10 @@ async function createKabiroCore() {
         runtimeController,
       ),
       protectNewBranch: (id) => protectChange(id, [owner], "Forge protection is not configured"),
-      onDelivered: (pid, tid, uid) =>
-        epicRunController?.onTicketDelivered(pid, tid, uid) ?? Promise.resolve(),
+      onDelivered: (pid, tid, uid) => epicRunController.onTicketDelivered(pid, tid, uid),
     },
   );
   const reconcileDelivery = (id: string) => void deliveryController.reconcile(id).catch(() => {});
-  agentController.onCandidateCommitted(reconcileDelivery);
-  workspaceSubmission.onCommitted(reconcileDelivery);
 
   const ticketTrash = createTicketTrashController(
     database,
@@ -310,18 +295,11 @@ async function createKabiroCore() {
     deliveryController,
   );
   const knowledgeController = createKnowledgeController(database, forgeClient);
-  await agentController.recover();
-  await Promise.all([
-    deliveryController.sweep(),
-    buildBrowserController.recover(),
-    ticketTrash.recover(),
-  ]);
-
   const promptWorker = (cid: string, text: string, uid: string, cmd: string) =>
     agentController.prompt(cid, text, uid, cmd);
   const projectAgentController = createProjectAgentController(database, knowledgeController, {
     listRepoPaths: (uid, pid) => projectSetup.listRepoPaths(uid, pid),
-    ...modelOpts,
+    models,
     coordinator: {
       promptWorker,
       stopWorker: (cid) => agentController.stop(cid),
@@ -386,12 +364,11 @@ async function createKabiroCore() {
     // Background onboarding setup never inherits personal model/skill configuration.
     startSetupTicket: (uid, tid) => ticketService.implement(uid, tid, { personal: false }),
   });
-  epicRunController = createEpicRunController({
+  const epicRunController = createEpicRunController({
     database,
     // Background Epic Run waves never inherit personal model/skill configuration.
     implementTicket: (uid, tid) => ticketService.implement(uid, tid, { personal: false }),
   });
-  await epicRunController.recover();
   const planningService = createPlanningService(database);
   const previews = createProjectAppPreviews(
     database,
@@ -499,6 +476,15 @@ async function createKabiroCore() {
     knowledge: knowledgeController,
   };
 
+  // 2. Attach cross-service callbacks before any recovered work can run.
+  agentController.onCandidateCommitted(reconcileDelivery);
+  workspaceSubmission.onCommitted(reconcileDelivery);
+
+  // 3. Recover producers only after the complete service graph is wired.
+  const observeRecoveredRuntimes = await runtimeController.recover();
+  await agentController.recover();
+  await Promise.all([buildBrowserController.recover(), ticketTrash.recover()]);
+  await epicRunController.recover();
   await services.workspaces.personalCoding.recover();
   return {
     kabiroAuth,

@@ -10,6 +10,7 @@ import { readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
+import { createTaskSupervisor } from "../../shared/supervisor";
 import { kabiroForgeSource } from "./forge-source";
 
 type Forge = Pick<
@@ -54,16 +55,7 @@ export function createWikiSourceUpdates(options: {
     throw new Error("Wiki webhook receiver and signing key must be configured securely");
   const targetPrefix = new URL("/api/wiki/source-events/", receiver).href;
   const queue = createKeyedQueue();
-  const running = new Set<Promise<unknown>>();
-  let closed = false;
-  const track = <T>(work: Promise<T>): Promise<T> => {
-    running.add(work);
-    void work.then(
-      () => running.delete(work),
-      () => running.delete(work),
-    );
-    return work;
-  };
+  const { spawn, isClosed, close } = createTaskSupervisor();
   const desiredEvents = [...new Set(options.hookEvents ?? ["push"])].sort();
 
   async function project(projectID: string) {
@@ -132,10 +124,10 @@ export function createWikiSourceUpdates(options: {
         return new Response(null, { status: 403 });
       if (parsed.data.ref !== `refs/heads/${cur.branch}` || /^0+$/.test(parsed.data.after))
         return new Response(null, { status: 204 });
-      if (closed) return new Response(null, { status: 503 });
-      void track(
+      if (isClosed()) return new Response(null, { status: 503 });
+      void spawn(() =>
         queue
-          .run(projectID, () => (closed ? Promise.resolve() : options.reconcile(projectID)))
+          .run(projectID, () => (isClosed() ? Promise.resolve() : options.reconcile(projectID)))
           .catch(reportFailure("Wiki event reconciliation needs retry")),
       );
       return new Response(null, { status: 202 });
@@ -149,7 +141,7 @@ export function createWikiSourceUpdates(options: {
     const cur = await project(projectID);
     if (env.data.repository.full_name !== `${cur.repository.owner}/${cur.repository.name}`)
       return new Response(null, { status: 403 });
-    if (closed) return new Response(null, { status: 503 });
+    if (isClosed()) return new Response(null, { status: 503 });
     const outcome = await options.onRepositoryEvent?.({
       projectID,
       event: forgeHeader(request, "event"),
@@ -160,7 +152,7 @@ export function createWikiSourceUpdates(options: {
   }
 
   async function receive(request: Request, projectID: string): Promise<Response> {
-    if (closed) return new Response(null, { status: 503 });
+    if (isClosed()) return new Response(null, { status: 503 });
     if (request.method !== "POST") return new Response(null, { status: 405 });
     const bodyRes = await readBoundedRequestBody(request, { maxBytes: 1024 * 1024 });
     if (!bodyRes.ok)
@@ -191,12 +183,13 @@ export function createWikiSourceUpdates(options: {
   }
 
   return {
-    ensure: (projectID: string) => (closed ? Promise.resolve() : track(ensure(projectID))),
-    receive: (request: Request, projectID: string) => track(receive(request, projectID)),
-    repair: () => (closed ? Promise.resolve(false) : track(repair())),
-    async close() {
-      closed = true;
-      while (running.size) await Promise.allSettled([...running]);
-    },
+    ensure: (projectID: string) =>
+      isClosed() ? Promise.resolve() : spawn(() => ensure(projectID)),
+    receive: (request: Request, projectID: string) =>
+      isClosed()
+        ? Promise.resolve(new Response(null, { status: 503 }))
+        : spawn(() => receive(request, projectID)),
+    repair: () => (isClosed() ? Promise.resolve(false) : spawn(() => repair())),
+    close,
   };
 }

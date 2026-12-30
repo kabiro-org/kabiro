@@ -366,36 +366,44 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   const patch = async (
     row: Pick<ReleaseRow, "id" | "projectId">,
     set: Partial<typeof R.$inferInsert>,
-    guard?: "not-published" | "running",
+    guard?: "not-published" | "running" | "unregistered",
   ) => {
-    const where =
+    const where = and(
+      eq(R.id, row.id),
       guard === "not-published"
-        ? and(eq(R.id, row.id), ne(R.state, "published"))
-        : guard === "running"
-          ? and(eq(R.id, row.id), eq(R.state, "running"))
-          : eq(R.id, row.id);
-    await db.update(R).set(set).where(where);
+        ? ne(R.state, "published")
+        : guard
+          ? eq(R.state, "running")
+          : undefined,
+      guard === "unregistered" ? isNull(R.runnerUuid) : undefined,
+    );
+    const [updated] = await db.update(R).set(set).where(where).returning({ id: R.id });
+    if (!updated) return false;
     await notify(db, row.projectId);
+    return true;
   };
 
   async function provisionPublishCredentials(row: ReleaseRow) {
     const owner = releasePackageOwner(row.projectId);
     const secretKey = `release-publish/${row.projectId}/${row.id}`;
     const existing = await secrets.read(secretKey);
-    if (existing?.token) return { username: existing.username, token: existing.token };
     if (!secrets.configured)
       throw new CommandError("unavailable", "Release credential store is unavailable");
     const username = existing?.username ?? row.publishUsername ?? machineUser(row.id);
+    if (!(await patch(row, { publishUsername: username }, "running")))
+      throw new CommandError("conflict", "Publication ended before credentials could be issued");
+    if (existing?.token) return { username, token: existing.token };
     const password = existing?.password ?? crypto.randomUUID() + crypto.randomUUID();
     try {
       await publication.ensureMachine(username, password);
       await publication.packageGrant(owner, username);
       const { sha1: token } = await publication.issueToken(username, password, row.id);
+      if (!(await patch(row, { publishUsername: username }, "running")))
+        throw new CommandError("conflict", "Publication ended while credentials were issued");
       await secrets.create(secretKey, { username, password, token });
-      await db.update(R).set({ publishUsername: username }).where(eq(R.id, row.id));
       return { username, token };
     } catch (cause) {
-      if (!existing)
+      if (!existing || (cause instanceof CommandError && cause.code === "conflict"))
         await publication
           .revokeMachine(owner, username)
           .catch(reportFailure("Release credential rollback failed"));
@@ -423,7 +431,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   }
 
   const fail = async (row: ReleaseRow, failure: string) => {
-    await patch(row, { state: "failed", failure }, "not-published");
+    if (!(await patch(row, { state: "failed", failure }, "not-published"))) return;
     row.state = "failed";
     await cleanup(row);
   };
@@ -459,11 +467,11 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     const name = `kabiro-release-${row.id}`;
     if (!row.jobHandle && !["failed", "stopped"].includes(row.actorState ?? "")) {
       const jobs = await publication.jobs(repository, name);
-      if (!jobs.length) return patch(row, { state: "running", failure: null }, "not-published");
+      if (!jobs.length) return;
       if (jobs.length !== 1 || !jobs[0])
         throw new Error("Publication job identity is missing or ambiguous");
       row.jobHandle = jobs[0].handle;
-      await patch(row, { jobHandle: row.jobHandle });
+      if (!(await patch(row, { jobHandle: row.jobHandle }, "running"))) return;
     }
     await reconcileEphemeralJob({
       hasRuntimeAttempt: Boolean(row.actorName),
@@ -479,13 +487,16 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         repository,
         name,
         persist: async (reg) => {
-          await patch(row, { runnerId: reg.id, runnerUuid: reg.uuid, runnerToken: reg.token });
-          return true;
+          return patch(
+            row,
+            { runnerId: reg.id, runnerUuid: reg.uuid, runnerToken: reg.token },
+            "unregistered",
+          );
         },
         onRegistered: (reg) => void Object.assign(row, { runnerId: reg.id, runnerUuid: reg.uuid }),
       },
       startRuntime: async () => {
-        await patch(row, { state: "running", failure: null }, "not-published");
+        if (!(await patch(row, { failure: null }, "running"))) return;
         await runtime.startPublication(row.id, row.createdBy);
       },
     });
@@ -567,7 +578,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
             ...draftBundle,
             release: { ...draftBundle.release, releaseUrl },
           };
-          await patch(
+          const published = await patch(
             row,
             {
               state: "published",
@@ -578,6 +589,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
             },
             "running",
           );
+          if (!published) return { followUp: "none" };
           row.state = "published";
           await cleanup(row);
           return { followUp: "none" };

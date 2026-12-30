@@ -4,12 +4,41 @@ import { createModelUsage, extractRelayUsage, recordRelayUsage, type UsageEntry 
 import {
   activeSandboxesIn,
   admitTokenUsageIn,
-  reserveTokenUsageIn,
-  reserveComputeSlot,
   ComputeCapacityError,
-  TokenQuotaError,
+  createUsagePolicy,
   monthLocalBounds,
+  reserveComputeSlot,
+  reserveTokenUsageIn,
+  TokenQuotaError,
 } from "./policy";
+
+test.each([0, 1, 3])(
+  "stale policy version %s cannot downgrade four-eyes governance",
+  async (expectedVersion) => {
+    let writes = 0;
+    const db = {
+      select: (columns: Record<string, unknown>) => ({
+        from: () => ({
+          where: async () =>
+            "payload" in columns
+              ? [{ payload: { version: 2, policy: { deliveryPolicy: "four-eyes" } } }]
+              : [{ disabledAt: null, administratorSince: new Date() }],
+        }),
+      }),
+      insert: () => {
+        writes++;
+        throw new Error("stale policy must not write");
+      },
+    };
+    const policy = createUsagePolicy({
+      db: { transaction: async (fn: (tx: unknown) => unknown) => fn(db) },
+    } as never);
+    await expect(
+      policy.set("admin", null, { expectedVersion, policy: { deliveryPolicy: "standard" } }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(writes).toBe(0);
+  },
+);
 
 function admissionDatabase(
   global: Record<string, unknown>,

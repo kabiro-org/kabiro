@@ -19,13 +19,14 @@ import { type ForgeClient, observeCandidateChecks } from "../../coding/delivery/
 import { searchExpression } from "../../planning/knowledge/api";
 import { requireDeliveredPrerequisites } from "../../planning/tickets/service";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
 import { admitTokenUsageIn } from "../../platform/usage/api";
+import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import { ensureConversationIn } from "../conversations/api";
 import type { createModelsController } from "../models/api";
 import { createSkillController, nativeInputSkills, nativeSkillManifest } from "../skills/api";
 import type { BuildIntent, Database, PreparedRun } from "./controller";
+import { isReviewSessionId, openCodePromptId, openCodeReviewSessionId } from "./view";
 
 export type BuildRunInput =
   | { kind: "change-start"; codingReasoning?: CodingReasoning; text?: string; personal?: boolean }
@@ -72,7 +73,7 @@ async function makePreparedRun(
   },
   intent: Omit<BuildIntent, "sessionID" | "promptID">,
 ): Promise<PreparedRun> {
-  const promptId = `msg_kabiro_${run.id.replaceAll("-", "")}`;
+  const promptId = openCodePromptId(run.id);
   await admitTokenUsageIn(tx, run.projectId);
   const admitted = await tx
     .update(ticket)
@@ -250,7 +251,7 @@ export async function prepareBuildRunIn(
     Boolean(requestedReasoning),
   );
   const existingSession =
-    row.opencodeSessionId && !row.opencodeSessionId.startsWith("ses_kabiro_review_")
+    row.opencodeSessionId && !isReviewSessionId(row.opencodeSessionId)
       ? row.opencodeSessionId
       : null;
   const skills = createSkillController(database);
@@ -557,7 +558,7 @@ export async function prepareReviewRun(
         subagentReasoning,
         ...(modelConnection && { modelConnection }),
         skillRevisionIds: [],
-        sessionId: `ses_kabiro_review_${reviewID.replaceAll("-", "")}`,
+        sessionId: openCodeReviewSessionId(reviewID),
         reviewId: reviewID,
         verificationId: row.verificationID,
         commitSha: row.commitSHA,

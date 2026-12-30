@@ -10,6 +10,108 @@ import {
   composeSteeringNotePrompt,
   humanControlLeaseInput,
 } from "#domain/agent-execution";
+import { runtimeBuildBrowserToken } from "#domain/runtime";
+import { type ActiveRun, activeRuns } from "../active-runs";
+import { createCandidateReviewController } from "./candidate-review";
+
+test.each(["screenshot", "verdict"] as const)(
+  "concurrent review %s updates retain cards, verdicts and media",
+  async (first) => {
+    let scenarios: Array<Record<string, unknown>> = [
+      { id: "case", state: "active", observationKind: "app" },
+    ];
+    const tx = {
+      select: (fields: Record<string, unknown>) => {
+        const query = {
+          from: () => query,
+          innerJoin: () => query,
+          where: () => query,
+          limit: async () =>
+            "p" in fields
+              ? []
+              : [{ result: null, criteria: 2, scenarios: structuredClone(scenarios) }],
+        };
+        return query;
+      },
+      update: () => ({
+        set: (values: { reviewScenarios: typeof scenarios }) => ({
+          where: async () => {
+            await Promise.resolve();
+            scenarios = values.reviewScenarios;
+          },
+        }),
+      }),
+    };
+    const database = {
+      db: { ...tx, transaction: async (work: (db: typeof tx) => Promise<unknown>) => work(tx) },
+    };
+    const capture = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const controller = createCandidateReviewController(database as never, {
+      media: {
+        saveScenarioStill: async () => {
+          capture.resolve();
+          await release.promise;
+          return { id: "shot" } as never;
+        },
+      },
+    });
+    const run = {
+      id: crypto.randomUUID(),
+      changeId: "review-race-ticket",
+      ticketId: "review-race-ticket",
+      projectId: "review-race-project",
+      kind: "review",
+      reviewId: "review-race",
+      attemptId: "workspace",
+      commitSha: "a".repeat(40),
+      baseSha: "b".repeat(40),
+      abort: new AbortController(),
+    } as ActiveRun;
+    expect(activeRuns.start(run)).toBe(true);
+    try {
+      const shot = controller.observeBrowser(
+        run.id,
+        { name: "browser_screenshot", arguments: {} },
+        {
+          content: [{ type: "image", mimeType: "image/png", data: "AA==" }],
+          structuredContent: { headCommit: run.commitSha, workingTreeModified: false } as never,
+        },
+      );
+      await capture.promise;
+      const verdict = () =>
+        controller.call(run.id, {
+          name: "review_scenario_result",
+          arguments: { id: "case", status: "passed", observed: "Works" },
+        });
+      if (first === "screenshot") release.resolve();
+      const result = verdict();
+      const card = controller.call(run.id, {
+        name: "review_scenario",
+        arguments: {
+          id: "other",
+          title: "Other case",
+          category: "boundary",
+          observationKind: "source",
+          criterion: 2,
+          expected: "Preserved",
+        },
+      });
+      release.resolve();
+      await Promise.all([shot, result, card]);
+      expect(scenarios).toHaveLength(2);
+      expect(scenarios.find((scenario) => scenario["id"] === "case")).toMatchObject({
+        status: "passed",
+        observed: "Works",
+        afterMediaId: "shot",
+      });
+    } finally {
+      activeRuns.finish(run.id);
+    }
+  },
+);
+
+import { createBuildBrowserController } from "./browser-controller";
 import {
   type AgentMessage,
   mergeIncrementalMessages,
@@ -34,8 +136,6 @@ import {
 } from "./opencode-adapter";
 import { buildGoalInstructions } from "./prepare-run";
 import { parseRetainedMessages } from "./session-archive";
-import { createBuildBrowserController } from "./browser-controller";
-import { runtimeBuildBrowserToken } from "#domain/runtime";
 
 test.each(["active", "closing"])("browser close awaits %s sessions", async (state) => {
   const ended = Promise.withResolvers<void>();
@@ -173,7 +273,7 @@ describe("agent turn classification, projection, path/error invariants & paginat
         if (kind === "aborted") {
           abort.abort();
           await expect(
-            sessions.dispatch("workspace", sid, pid, {
+            sessions.execute("workspace", sid, pid, {
               signal: abort.signal,
               dispatch: (signal) =>
                 sessions.prompt("workspace", { sessionID: sid, id: pid, text: "Build" }, signal),
@@ -185,17 +285,19 @@ describe("agent turn classification, projection, path/error invariants & paginat
               },
             }),
           ).rejects.toBeDefined();
-          expect(released).toBe(1);
+          expect(released).toBe(0);
         } else {
           await expect(
-            sessions.execute("workspace", sid, pid, {
-              signal: abort.signal,
-              onNotify: () => {},
-              onSettled: async () => {},
-              release: async () => {
-                released++;
-              },
-            }),
+            sessions
+              .execute("workspace", sid, pid, {
+                signal: abort.signal,
+                onNotify: () => {},
+                onSettled: async () => {},
+                release: async () => {
+                  released++;
+                },
+              })
+              .then((execution) => execution.done),
           ).rejects.toBeDefined();
           expect(released).toBe(0);
         }
@@ -307,7 +409,7 @@ describe("agent turn classification, projection, path/error invariants & paginat
         expect((await sessions.list("workspace"))[0]?.title).toBe("Native title");
       if (command === "reject") {
         await expect(
-          sessions.dispatch("workspace", sid, pid, {
+          sessions.execute("workspace", sid, pid, {
             signal: new AbortController().signal,
             dispatch: async () => {
               throw new Error("Rejected");

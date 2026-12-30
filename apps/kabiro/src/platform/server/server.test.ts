@@ -7,6 +7,113 @@ import { createStaticAssets } from "./static-assets";
 import { createReadInvalidationHub } from "./invalidation-hub";
 import { startKabiroLifecycle } from "./lifecycle";
 import type { KabiroApplication } from "./application";
+import { createTaskSupervisor } from "../../shared/supervisor";
+import { createBoundedSet, runBounded } from "../../shared/run-bounded";
+
+test.each(["resolve", "reject"] as const)(
+  "supervisor aborts and drains tasks (%s)",
+  async (outcome) => {
+    const entered = Promise.withResolvers<AbortSignal>();
+    const finish = Promise.withResolvers<void>();
+    const errors: unknown[] = [];
+    const tasks = createTaskSupervisor({
+      onError: (cause) => {
+        errors.push(cause);
+      },
+    });
+    const work = tasks.spawn(async (signal) => {
+      entered.resolve(signal);
+      await finish.promise;
+    });
+    const handled = work.catch(() => {});
+    const signal = await entered.promise;
+    let drained = false;
+    const closing = tasks.close().then(() => {
+      drained = true;
+    });
+    expect(signal.aborted).toBe(true);
+    expect(tasks.isClosed()).toBe(true);
+    await Promise.resolve();
+    expect(drained).toBe(false);
+    await expect(
+      tasks.spawn(async () => {
+        throw new Error("must not run");
+      }),
+    ).rejects.toBe(signal.reason);
+    if (outcome === "resolve") finish.resolve();
+    else finish.reject(new Error("shutdown"));
+    await Promise.all([handled, closing, tasks.close()]);
+    expect(errors).toEqual([]);
+  },
+);
+
+test.each(["throw", "reject"] as const)("supervisor reports unexpected %s", async (outcome) => {
+  const failure = new Error("unexpected");
+  const errors: unknown[] = [];
+  const tasks = createTaskSupervisor({
+    onError: (cause) => {
+      errors.push(cause);
+    },
+  });
+  await expect(
+    tasks.spawn(() => {
+      if (outcome === "throw") throw failure;
+      return Promise.reject(failure);
+    }),
+  ).rejects.toBe(failure);
+  await tasks.close();
+  expect(errors).toEqual([failure]);
+});
+
+test.each(["failure", "abort"] as const)(
+  "bounded work aborts siblings and drains on %s",
+  async (mode) => {
+    const external = new AbortController();
+    const failure = new Error(mode);
+    const both = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const started: number[] = [];
+    const signals: AbortSignal[] = [];
+    const run = runBounded(
+      [0, 1, 2],
+      2,
+      async (item, index, signal) => {
+        started.push(index);
+        signals.push(signal);
+        if (started.length === 2) both.resolve();
+        if (item === 0) {
+          await both.promise;
+          if (mode === "failure") throw failure;
+          external.abort(failure);
+        } else await finish.promise;
+      },
+      { signal: external.signal },
+    );
+    let settled = false;
+    const caught = run.catch((cause) => {
+      expect(cause).toBe(failure);
+      settled = true;
+    });
+    await both.promise;
+    await Promise.resolve();
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    expect(settled).toBe(false);
+    finish.resolve();
+    await caught;
+    expect(started).toEqual([0, 1]);
+  },
+);
+
+test.each([1, 2])("bounded set evicts oldest at capacity %s", (capacity) => {
+  const set = createBoundedSet(capacity);
+  for (let i = 0; i < capacity; i++) set.add(String(i));
+  set.add("0");
+  expect(set.has("0")).toBe(true);
+  set.add("new");
+  expect(set.has("0")).toBe(false);
+  expect(set.has("new")).toBe(true);
+  expect(set.delete("new")).toBe(true);
+});
 
 test.each(["resolve", "reject"])("invalidation drains listen (%s)", async (outcome) => {
   const listen = Promise.withResolvers<{ unlisten(): Promise<void> }>();

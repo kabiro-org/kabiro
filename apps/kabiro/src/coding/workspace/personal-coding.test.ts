@@ -8,6 +8,7 @@ import {
   installationSetting,
   libraryChoice,
   libraryItem,
+  type ticket,
   usageOperation,
   workspace,
   workspaceCodingSession,
@@ -28,13 +29,48 @@ import {
   personalCodingFormReplyInput,
   personalCodingPromptInput,
   projectPendingForm,
-  type ShippedWorkspaceRecord,
   sessionPermissionsForMode,
-  shipWorkspaceToReview,
 } from "./personal-coding";
 import type { createPersonalGit } from "./personal-git";
+import { shipWorkspaceToReview } from "./ship-to-review";
 
 type Database = ReturnType<typeof createDatabase>;
+type ShippedTicket = typeof ticket.$inferInsert;
+function shipDatabase(records: ShippedTicket[], beforeInsert?: (record: ShippedTicket) => void) {
+  const tx = {
+    select: () => {
+      let matched: ShippedTicket[] = [];
+      const query = {
+        from: () => query,
+        where: (condition: SQL) => {
+          const { params } = new PgDialect().sqlToQuery(condition);
+          matched = records.filter(
+            (record) => params.includes(record.id) || params.includes(record.branchName),
+          );
+          return query;
+        },
+        limit: async () =>
+          matched.map((record) => ({
+            id: record.id,
+            head: record.headSha,
+            branch: record.branchName,
+            base: record.baseSha,
+          })),
+      };
+      return query;
+    },
+    insert: () => ({
+      values: async (record: ShippedTicket) => {
+        beforeInsert?.(record);
+        records.push(record);
+      },
+    }),
+    execute: async () => [],
+  };
+  return {
+    db: { ...tx, transaction: async (work: (db: typeof tx) => Promise<unknown>) => work(tx) },
+  } as unknown as Database;
+}
 
 const [WORKSPACE_ID, PROJECT_ID, USER_ID, OC_SESSION_ID] = [
   "01994a7d-0000-7000-8000-000000000010",
@@ -630,7 +666,7 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
       const prompts: Array<Parameters<ReturnType<typeof createOpenCodeSessions>["prompt"]>[1]> = [];
       const ensured: Array<Parameters<ReturnType<typeof createOpenCodeSessions>["ensure"]>[1]> = [];
       const observations: Array<
-        Parameters<ReturnType<typeof createOpenCodeSessions>["dispatch"]>[3]
+        Parameters<ReturnType<typeof createOpenCodeSessions>["execute"]>[3]
       > = [];
       const sessions = {
         ensure: async (_id: string, options: (typeof ensured)[number]) => {
@@ -641,7 +677,7 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
         prompt: async (_id: string, input: (typeof prompts)[number]) => {
           prompts.push(input);
         },
-        dispatch: async (
+        execute: async (
           _id: string,
           _sid: string,
           _pid: string,
@@ -649,6 +685,7 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
         ) => {
           await options.dispatch?.(options.signal);
           observations.push(options);
+          return { done: Promise.resolve() };
         },
         invalidate: () => {},
         recoverOnReady: () => () => {},
@@ -856,15 +893,15 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
           );
         }
         const closesBeforeSettle = closedTurns.length;
-        await observations[0]?.onSettled({ state: "succeeded" });
-        await observations[0]?.release();
+        await observations[0]?.onSettled?.({ state: "succeeded" });
+        await observations[0]?.release?.();
         expect(closedTurns).toHaveLength(closesBeforeSettle);
         await coding.stop(USER_ID, WORKSPACE_ID, { sessionId: rows[0]?.id });
         if (layout === "concurrent") {
           expect(closedTurns).toHaveLength(closesBeforeSettle);
-          await observations.at(-1)?.onSettled({ state: "succeeded" });
+          await observations.at(-1)?.onSettled?.({ state: "succeeded" });
           expect(closedTurns).toHaveLength(closesBeforeSettle);
-          await observations.at(-1)?.release();
+          await observations.at(-1)?.release?.();
         }
         if (browserState === "connected" || browserState === "cold-start")
           expect(registrations).toHaveLength(2);
@@ -1054,7 +1091,7 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
   ] as const)(
     "shipWorkspaceToReview (%s)",
     async (initialBranch, files, commits, expectedCommits, expectedBase, expectedCommit) => {
-      const [mutations, persisted] = [[] as string[], [] as ShippedWorkspaceRecord[]];
+      const [mutations, persisted] = [[] as string[], [] as ShippedTicket[]];
       let [branch, head]: [string, string] = [initialBranch, "a".repeat(40)];
       const git = {
         read: async (
@@ -1078,28 +1115,93 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
           if (action === "branch-create" && typeof payload["targetBranch"] === "string")
             branch = payload["targetBranch"];
           if (action === "commit") head = "b".repeat(40);
+          return { head, branch, files };
         },
       } as unknown as ReturnType<typeof createPersonalGit>;
-      const res = await shipWorkspaceToReview(
-        {} as unknown as Database,
-        git,
-        {
-          userID: USER_ID,
-          workspaceID: WORKSPACE_ID,
-          projectID: PROJECT_ID,
-          requestedTitle: "Ship update",
-        },
-        async (r) => {
-          persisted.push(r);
-        },
-      );
+      const res = await shipWorkspaceToReview(shipDatabase(persisted), git, {
+        userID: USER_ID,
+        workspaceID: WORKSPACE_ID,
+        projectID: PROJECT_ID,
+        requestedTitle: "Ship update",
+      });
       expect([
         res.commitSha,
         mutations.filter((m) => m === "commit").length,
         persisted[0]?.baseSha,
-        requirementContentInput.safeParse(JSON.parse(persisted[0]?.canonicalSpec ?? "")).success,
+        requirementContentInput.safeParse(JSON.parse(persisted[0]?.currentContent ?? "")).success,
       ]).toEqual([expectedCommit, expectedCommits, expectedBase, true]);
-      expect(res.branch).toMatch(/^kabiro\/change-[0-9a-f]{12}$/);
+      expect(res.branch).toMatch(/^kabiro\/workspace-[0-9a-f]{32}-[0-9a-f]{40}-[0-9a-f]{32}$/);
+    },
+  );
+
+  test.each(["branch", "commit", "ticket", "push"] as const)(
+    "ship retries reconcile a crash at %s",
+    async (crash) => {
+      let branch = "main",
+        head = "a".repeat(40),
+        dirty = true,
+        fail = true;
+      const records: ShippedTicket[] = [],
+        pushed: string[] = [];
+      const git = {
+        read: async () => ({
+          branch,
+          head,
+          files: dirty ? [{ path: "app.ts", status: " M" }] : [],
+          commits: [{ sha: head }, { sha: "a".repeat(40) }, { sha: "0".repeat(40) }],
+        }),
+        mutate: async (
+          _ws: string,
+          _user: string,
+          action: string,
+          input: Record<string, unknown>,
+        ) => {
+          if (action === "branch-create") {
+            branch = String(input["targetBranch"]);
+            if (crash === "branch" && fail) {
+              fail = false;
+              throw new Error("crashed after branch creation");
+            }
+          }
+          if (action === "commit") {
+            head = "b".repeat(40);
+            dirty = false;
+            if (crash === "commit" && fail) {
+              fail = false;
+              throw new Error("crashed after commit");
+            }
+          }
+          if (action === "push") {
+            pushed.push(branch);
+            if (crash === "push" && fail) {
+              fail = false;
+              throw new Error("crashed after push");
+            }
+          }
+          return { head };
+        },
+      } as unknown as ReturnType<typeof createPersonalGit>;
+      const attempted: ShippedTicket[] = [];
+      const database = shipDatabase(records, (record) => {
+        attempted.push(record);
+        if (crash === "ticket" && fail) {
+          fail = false;
+          throw new Error("Ticket database failed");
+        }
+      });
+      const args = [
+        database,
+        git,
+        { workspaceID: WORKSPACE_ID, userID: USER_ID, projectID: PROJECT_ID },
+      ] as const;
+      await expect(shipWorkspaceToReview(...args)).rejects.toThrow();
+      expect(pushed).toHaveLength(crash === "push" ? 1 : 0);
+      const retried = await shipWorkspaceToReview(...args);
+      expect(attempted[0]?.id).toBe(retried.ticketId);
+      expect(attempted[0]?.branchName).toBe(retried.branch);
+      expect(records.every((record) => record.headSha === head)).toBe(true);
+      expect(new Set(pushed).size).toBe(1);
+      expect(records[0]?.baseSha).toBe("a".repeat(40));
     },
   );
 });

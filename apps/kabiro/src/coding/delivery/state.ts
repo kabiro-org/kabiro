@@ -140,18 +140,6 @@ export const isVerificationCleanedUp = (v: {
   actorState?: string | null | undefined;
 }) => !v.runnerID && (!v.actorState || v.actorState === "stopped" || v.actorState === "failed");
 
-export function createBoundedSet(max = 512) {
-  const set = new Set<string>();
-  return {
-    has: (id: string) => set.has(id),
-    delete: (id: string) => set.delete(id),
-    add(id: string) {
-      if (set.size >= max && !set.has(id)) set.delete(set.values().next().value as string);
-      set.add(id);
-    },
-  };
-}
-
 export const prNum = (v: number | string | null | undefined): number | undefined => {
   if (v == null) return undefined;
   const n = typeof v === "string" && /^[1-9]\d*$/.test(v) ? Number(v) : v;

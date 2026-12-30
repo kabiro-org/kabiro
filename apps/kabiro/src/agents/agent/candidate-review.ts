@@ -10,6 +10,7 @@ import {
 } from "#domain/review";
 import type { createReviewMedia } from "../../coding/review/media";
 import { CommandError } from "../../shared/command-error";
+import { createKeyedQueue } from "../../shared/singleflight";
 import { activeRuns } from "../active-runs";
 import { truncateUtf8 } from "./message-projection";
 
@@ -32,6 +33,7 @@ type ProbeRunner = (input: {
 }) => Promise<{ exitCode: number; output: string }>;
 
 const AUTH_CHANGED = "Independent review authority changed";
+const reviewUpdates = createKeyedQueue();
 const REVIEW_TOOLS = candidateReviewToolCatalogue;
 const asRows = (v: unknown): ScenarioRow[] => (Array.isArray(v) ? (v as ScenarioRow[]) : []);
 const formatText = (text: string): BuildBrowserResult => ({
@@ -152,7 +154,11 @@ export function createCandidateReviewController(
     use: (tx: DbExecutor, scope: ReviewScope) => Promise<T>,
   ) => {
     const run = requireActiveReview(turnID);
-    return database.db.transaction(async (tx) => use(tx, await loadScopeIn(tx, run)));
+    return reviewUpdates.run(run.reviewId, () =>
+      database.db.transaction(async (tx) =>
+        use(tx, await loadScopeIn(tx, requireActiveReview(turnID))),
+      ),
+    );
   };
 
   async function saveReportIn(tx: DbExecutor, scope: ReviewScope, result: CandidateReviewResult) {

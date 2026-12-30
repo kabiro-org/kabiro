@@ -6,6 +6,7 @@ import { createMCPController, MCP_LIMITS } from "../../integrations/mcp/controll
 import { reportFailure } from "../../platform/server/failure-log";
 import { prepareOpenCodeUsage } from "../../platform/usage/api";
 import { runBounded } from "../../shared/run-bounded";
+import { createKeyedQueue } from "../../shared/singleflight";
 import {
   awaitOpenCodeModel,
   createAttemptOpenCodeClient,
@@ -19,6 +20,7 @@ export function createWorkspaceDispatch(
   sessions: ReturnType<typeof createOpenCodeSessions>,
 ) {
   const installedSkills = new Map<string, string>();
+  const configuration = createKeyedQueue();
   const mcp = createMCPController(database);
   return async (input: {
     workspaceID: string;
@@ -27,6 +29,7 @@ export function createWorkspaceDispatch(
     authorized: () => boolean;
     personal?: boolean;
     mode?: "plan" | "build";
+    subagentModelID?: string;
     session: Parameters<typeof sessions.ensure>[1];
     prompt: Parameters<typeof sessions.prompt>[1];
     skillManifest?: {
@@ -61,6 +64,23 @@ export function createWorkspaceDispatch(
     ]);
     await input.beforeEnsure?.();
     await sessions.ensure(workspaceID, { ...input.session, location, signal });
+    await configuration.run(workspaceID, async () => {
+      await input.beforePrompt?.();
+      if (input.subagentModelID)
+        await client.experimental.config
+          .update(
+            {
+              agents: Object.fromEntries(
+                ["explore", "general"].map((name) => [
+                  name,
+                  { model: `kabiro/${input.subagentModelID}` },
+                ]),
+              ),
+            },
+            { signal },
+          )
+          .catch(reportFailure("Workspace subagent configuration unavailable"));
+    });
     await (async () => {
       const bearer = runtimeKabiroMcpToken(kabiroSigningSecret(), workspaceID);
       const native = {

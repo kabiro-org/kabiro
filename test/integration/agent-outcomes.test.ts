@@ -3,6 +3,7 @@ import { canonicalRequirementContent } from "#domain/requirement";
 import { ForgeHttpError } from "#forge/forge";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
+import { createGitHandover } from "../../apps/kabiro/src/agents/agent/git-handover";
 import {
   createAttemptOpenCodeClient,
   createOpenCodeClient,
@@ -11,9 +12,12 @@ import {
 import { prepareBuildRun } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/session-archive";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
+import { readTicketWorkspace } from "../../apps/kabiro/src/agents/agent/view";
 import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
+import type { createPersonalGit } from "../../apps/kabiro/src/coding/workspace/personal-git";
+import { shipWorkspaceToReview } from "../../apps/kabiro/src/coding/workspace/ship-to-review";
 import { createWorkspaceSubmission } from "../../apps/kabiro/src/coding/workspace/submission";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
 import { workspaceWriteAuthorityIn } from "../../apps/kabiro/src/platform/access/workspace";
@@ -22,6 +26,156 @@ import { mockForge, seedUser, sha, uid, withOwnedResource } from "../fixtures/in
 import { eventually } from "../fixtures/kabiro-process";
 
 describe("Agent outcomes, stop fencing & transcript archives", () => {
+  test.each(["database", "push", "subsequent-commit"] as const)(
+    "workspace shipment reconciles %s with durable Tickets",
+    (failure) =>
+      withOwnedResource(fixture, async (owned) => {
+        let branch = "main",
+          head = sha("a"),
+          dirty = true,
+          failPush = failure === "push";
+        const pushes: string[] = [];
+        const git = {
+          read: async () => ({
+            branch,
+            head,
+            files: dirty ? [{ path: "app.ts", status: " M" }] : [],
+            commits: [{ sha: head }, { sha: sha("a") }, { sha: sha("0") }],
+          }),
+          mutate: async (
+            _ws: string,
+            _user: string,
+            action: string,
+            input: Record<string, unknown>,
+          ) => {
+            if (action === "branch-create") branch = String(input["targetBranch"]);
+            if (action === "commit") {
+              head = sha("b");
+              dirty = false;
+            }
+            if (action === "push") {
+              pushes.push(branch);
+              if (failPush) {
+                failPush = false;
+                throw new Error("Push acknowledgement lost");
+              }
+            }
+            return { head, branch, files: [] };
+          },
+        } as unknown as ReturnType<typeof createPersonalGit>;
+        const params = {
+          userID: owned.userID,
+          workspaceID: owned.attemptID,
+          projectID: owned.projectID,
+        };
+        if (failure !== "subsequent-commit") {
+          await expect(
+            shipWorkspaceToReview(owned.database, git, {
+              ...params,
+              userID: failure === "database" ? uid() : owned.userID,
+            }),
+          ).rejects.toThrow();
+          expect(pushes).toHaveLength(failure === "database" ? 0 : 1);
+        }
+        const shipped = await shipWorkspaceToReview(owned.database, git, params);
+        const [saved] = await owned.database
+          .client`SELECT base_sha, head_sha FROM kabiro.ticket WHERE id=${shipped.ticketId}`;
+        expect(saved).toMatchObject({ base_sha: sha("a"), head_sha: sha("b") });
+        if (failure === "subsequent-commit") {
+          head = sha("c");
+          const next = await shipWorkspaceToReview(owned.database, git, params);
+          expect(next.ticketId).not.toBe(shipped.ticketId);
+          const [newSaved] = await owned.database
+            .client`SELECT base_sha, head_sha FROM kabiro.ticket WHERE id=${next.ticketId}`;
+          expect(newSaved).toMatchObject({ base_sha: sha("b"), head_sha: sha("c") });
+          expect(next.branch).not.toBe(shipped.branch);
+        } else {
+          const replay = await shipWorkspaceToReview(owned.database, git, params);
+          expect(replay.ticketId).toBe(shipped.ticketId);
+          expect(new Set(pushes).size).toBe(1);
+        }
+      }),
+    30_000,
+  );
+  test.each(["head", "cancel", "admission"] as const)(
+    "a confirmed Git push preserves Ticket authority changed by %s",
+    (mutation) =>
+      withOwnedResource(fixture, async (owned) => {
+        const sql = owned.database.client;
+        const prepared = await prepareBuildRun(
+          owned.database,
+          owned.changeID,
+          owned.userID,
+          { kind: "change-start" },
+          {
+            model: (tx, ctx) =>
+              createModelsController(owned.database).resolveRole("build", tx, ctx),
+          },
+        );
+        expect(activeRuns.start(prepared.run)).toBe(true);
+        const operate = owned.hub.parentOperation.bind(owned.hub);
+        owned.hub.parentOperation = async (id, operation) => {
+          const result = await operate(id, operation);
+          if (operation.action === "git-push") {
+            if (mutation === "head")
+              await sql`UPDATE kabiro.ticket SET head_sha=${sha("e")} WHERE id=${owned.changeID}`;
+            if (mutation === "cancel")
+              await sql`UPDATE kabiro.ticket SET state='cancelled' WHERE id=${owned.changeID}`;
+            if (mutation === "admission")
+              await sql`UPDATE kabiro.ticket SET coding_admission=NULL WHERE id=${owned.changeID}`;
+          }
+          return result;
+        };
+        let committed = 0;
+        const handover = createGitHandover(
+          owned.database,
+          owned.hub,
+          { startPersisted: async () => null },
+          {
+            signal: new AbortController().signal,
+            authorized: () => true,
+            committed: () => {
+              committed++;
+            },
+          },
+        );
+        try {
+          await expect(handover.commitRun(prepared.run, owned.attemptID)).rejects.toThrow(
+            "commit was pushed",
+          );
+          const [saved] = await sql`SELECT head_sha FROM kabiro.ticket WHERE id=${owned.changeID}`;
+          expect(saved?.["head_sha"]).toBe(mutation === "head" ? sha("e") : null);
+          expect(committed).toBe(0);
+          expect(owned.commitCalls).toEqual(["git-prepare-commit", "git-push"]);
+        } finally {
+          activeRuns.finish(prepared.run.id);
+        }
+      }),
+    30_000,
+  );
+
+  test.each([false, true])(
+    "Ticket workspace runtime lookup is opt-in (%s)",
+    (includeRuntimeState) =>
+      withOwnedResource(fixture, async (owned) => {
+        let calls = 0;
+        const row = await readTicketWorkspace(
+          owned.database,
+          owned.changeID,
+          {
+            startPersisted: async () => null,
+            get: async () => {
+              calls++;
+              return null;
+            },
+          },
+          { includeRuntimeState },
+        );
+        expect(row?.codingAdmission).toBeNull();
+        expect(calls).toBe(includeRuntimeState ? 1 : 0);
+      }),
+    30_000,
+  );
   test.each(["agent", "delivery"] as const)(
     "%s recovery never re-admits the Ticket creator after pre-Workspace interruption",
     (kind) =>

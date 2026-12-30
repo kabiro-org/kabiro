@@ -35,6 +35,90 @@ const mockPub = (over: Record<string, unknown>) =>
     ...over,
   }) as unknown as Pub;
 
+test.each(["publish-ended", "runner-ended", "runner-replaced"] as const)(
+  "release CAS rejects stale %s without starting or leaking a runner",
+  (race) =>
+    withTestDb(async (database) => {
+      const { userId, projectId } = await seedProjectGraph(database.client, {
+        repositoryUrl: "https://forge.example/kabiro/project.git",
+      });
+      const id = uid();
+      const runnerUUID = uid();
+      const replacementUUID = uid();
+      const contract =
+        race === "publish-ended"
+          ? null
+          : releaseContract.parse({ schemaVersion: 1, images: ["web"] });
+      await database.db.insert(projectRelease).values({
+        id,
+        projectId,
+        version: "1.0.0",
+        commitSha: sha("a"),
+        notes: "",
+        state: "running",
+        createdBy: userId,
+        contract,
+        runId: contract ? 1 : null,
+        jobHandle: contract ? "job" : null,
+      });
+      let started = 0;
+      const revoked: number[] = [];
+      const loseClaim = () =>
+        database.db
+          .update(projectRelease)
+          .set(
+            race === "runner-replaced"
+              ? { runnerUuid: replacementUUID, runnerId: 9 }
+              : { state: "failed" },
+          )
+          .where(eq(projectRelease.id, id));
+      const ctl = createReleaseController({
+        database,
+        signingKey: "test-key",
+        secrets: createMemorySecrets(new Map()),
+        publicURL: "https://forge.example",
+        runtime: {
+          get: async () => ({ state: "ready" }),
+          startPublication: async () => {
+            started++;
+          },
+          stop: async () => {},
+        },
+        forge: {
+          registerEphemeralRunner: async () => {
+            await loseClaim();
+            return { id: 7, uuid: runnerUUID, token: "runner-token" };
+          },
+          deleteRunner: async (_repo: unknown, runner: number) => {
+            revoked.push(runner);
+          },
+        } as unknown as Forge,
+        publication: mockPub({
+          run: async () => ({ id: 1, status: "running", html_url: null }),
+          ensureRelease: async () => {
+            await loseClaim();
+            return "https://forge.example/release";
+          },
+        }),
+      });
+      try {
+        await ctl.reconcile(userId, projectId, id);
+        const [row] = await database.db
+          .select()
+          .from(projectRelease)
+          .where(eq(projectRelease.id, id));
+        expect(started).toBe(0);
+        expect(row?.state).toBe(race === "runner-replaced" ? "running" : "failed");
+        expect(row?.runnerUuid).toBe(race === "runner-replaced" ? replacementUUID : null);
+        expect(row?.releaseUrl).toBeNull();
+        expect(row?.endedAt).toBeNull();
+        expect(revoked).toEqual(race === "publish-ended" ? [] : [7]);
+      } finally {
+        await ctl.close();
+      }
+    }),
+);
+
 test.each(["runner", "actor"] as const)(
   "published release automatically retries failed %s cleanup without republishing",
   (kind) =>

@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { checkFileAst } from "./hygiene-ast";
+import { checkTransactionIO, transactionProgram } from "./hygiene-tx";
 import { heavyUnitFiles, laneExceptionSets } from "./lanes";
 
 const root = resolve(import.meta.dir, "../..");
@@ -434,6 +435,7 @@ if (import.meta.main) {
   const globs = [glob("apps/kabiro/src/**/*.{ts,tsx}"), glob("packages/*/src/**/*.{ts,tsx}")];
   const prod = await load((await Promise.all(globs)).flat().filter((f) => !isTestOrGen(f)));
   checkProductTS(prod, v);
+  v.push(...checkTransactionIO(transactionProgram(root), root));
   await Promise.all([
     checkI18nAndCSS(
       prod.filter((e) => e.file.startsWith("apps/kabiro/src/")),
