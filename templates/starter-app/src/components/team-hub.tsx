@@ -121,7 +121,7 @@ export function TeamHub(props: {
     const cat = filter();
     return props.resources.filter((item) => {
       if (cat !== "all" && item.category !== cat) return false;
-      if (!q || URL_RE.test(q)) return true;
+      if (!q || pastedUrl()) return true;
       return (
         item.title.toLowerCase().includes(q) ||
         item.description.toLowerCase().includes(q) ||

@@ -9,6 +9,7 @@ import { t } from "../i18n/client";
 import { createAsyncRead } from "../realtime/reads";
 import { Icon } from "../ui/icon";
 import { notify } from "../ui/toast";
+import { selectRunningBuilds } from "./companion-context";
 import type { DesktopShellContextValue } from "./desktop-space-state";
 
 type CompanionTrayStep = {
@@ -314,14 +315,9 @@ function buildOnboardingSteps(
       {
         id: "build",
         label: t("onboarding.stepStartBuild"),
-        done: hasBuild || isStepStored("build"),
+        done: hasBuild,
         actionLabel: firstReady ? t("onboarding.actionOpen") : undefined,
-        onAction: firstReady
-          ? () => {
-              markStep("build");
-              s.nav.selectTicket(firstReady.id);
-            }
-          : undefined,
+        onAction: firstReady ? () => s.nav.selectTicket(firstReady.id) : undefined,
       },
     ];
   }
@@ -413,7 +409,7 @@ function buildAttentionTrayItems(s: DesktopShellContextValue): CompanionTrayItem
   const sorted = [...s.inbox.allNeedsYou()].sort(
     (a, b) => Number(b.projectId === currentPid) - Number(a.projectId === currentPid),
   );
-  return sorted.slice(0, 6).map((item) => {
+  return sorted.map((item) => {
     const isReview = item.target === "review";
     const ref = item.ticketId ? ticketReference(item.ticketId) : undefined;
     const crossProject = Boolean(currentPid && item.projectId !== currentPid);
@@ -433,6 +429,53 @@ function buildAttentionTrayItems(s: DesktopShellContextValue): CompanionTrayItem
   });
 }
 
+function buildLiveTrayItems(
+  s: DesktopShellContextValue,
+  onOpenChat: () => void,
+): CompanionTrayItem[] {
+  const items: CompanionTrayItem[] = [];
+  if (s.assistantPending()) {
+    const progress =
+      s.conversationState.liveProgress() ?? s.conversationState.current()?.turn?.progress;
+    items.push({
+      id: "live:assistant-turn",
+      kind: "live",
+      priority: 20,
+      tone: "info",
+      label: progress?.step || t("desktop.progressPreparing"),
+      pulse: true,
+      onOpen: onOpenChat,
+    });
+  }
+  if (s.coding.isWorking()) {
+    items.push({
+      id: "live:personal-coding",
+      kind: "live",
+      priority: 20,
+      tone: "info",
+      label: t("desktop.workspaceWorking"),
+      actionLabel: t("onboarding.actionOpen"),
+      pulse: true,
+      onOpen: () => void s.nav.openPane("ide"),
+    });
+  }
+  for (const build of selectRunningBuilds(s)) {
+    if (build.buildTurnState !== "running") continue;
+    items.push({
+      id: `live:build:${build.id}`,
+      kind: "live",
+      priority: 20,
+      tone: "info",
+      badge: ticketReference(build.id),
+      label: build.title || t("desktop.activeBuild"),
+      actionLabel: t("onboarding.readinessViewSetup"),
+      pulse: true,
+      onOpen: () => s.nav.selectTicket(build.id),
+    });
+  }
+  return items;
+}
+
 /**
  * Deterministic, state-driven Companion Attention & Live-Activity list (Schnitt 2):
  * P1 Needs You (all waiting Interviews & Reviews) -> P2 Live Execution -> P3 Readiness -> P4 Onboarding.
@@ -446,21 +489,10 @@ export function useCompanionTrayItems(
   const onboardingItem = useOnboardingTrayItem(s, active);
 
   return createMemo<readonly CompanionTrayItem[]>(() => {
-    const items: CompanionTrayItem[] = buildAttentionTrayItems(s);
-
-    if (s.assistantPending()) {
-      const progress =
-        s.conversationState.liveProgress() ?? s.conversationState.current()?.turn?.progress;
-      items.push({
-        id: "live:assistant-turn",
-        kind: "live",
-        priority: 20,
-        tone: "info",
-        label: progress?.step || t("desktop.progressPreparing"),
-        pulse: true,
-        onOpen: onOpenChat,
-      });
-    }
+    const items: CompanionTrayItem[] = [
+      ...buildAttentionTrayItems(s),
+      ...buildLiveTrayItems(s, onOpenChat),
+    ];
 
     const readiness = readinessItem();
     if (readiness) items.push(readiness);
@@ -621,41 +653,78 @@ export function CompanionTrayStack(props: {
   items: readonly CompanionTrayItem[];
   variant: "floating" | "docked";
   compact?: boolean | undefined;
+  onBeforeExpand?: (() => void) | undefined;
   sheetWidthClass?: string | undefined;
   class?: string | undefined;
 }) {
   const [expanded, setExpanded] = createSignal(false);
   const [openChecklistID, setOpenChecklistID] = createSignal<string | undefined>(undefined);
-  let stackHostEl: HTMLElement | undefined;
+  const [stackHostEl, setStackHostEl] = createSignal<HTMLElement | undefined>(undefined);
 
   const front = () => props.items[0];
   const isSheetOpen = () =>
     props.variant === "floating" &&
+    props.items.length > 0 &&
     !props.compact &&
     (expanded() || (props.items.length === 1 && openChecklistID() === front()?.id));
 
-  createChangeEffect(isSheetOpen, (open) =>
-    open && stackHostEl
-      ? bindLayer(stackHostEl, {
-          onDismiss: () => {
-            setExpanded(false);
-            setOpenChecklistID(undefined);
-          },
-        })
-      : undefined,
+  // Keep expansion & checklist state strictly synchronized with live item membership.
+  createChangeEffect(
+    () => props.items.map((item) => item.id).join("\0"),
+    () => {
+      const ids = new Set(props.items.map((item) => item.id));
+      const openId = openChecklistID();
+      if (openId && !ids.has(openId)) setOpenChecklistID(undefined);
+      if (props.items.length === 0) {
+        setExpanded(false);
+        setOpenChecklistID(undefined);
+        setStackHostEl(undefined);
+      } else if (props.items.length === 1 && (!openId || !ids.has(openId))) {
+        setExpanded(false);
+      }
+    },
   );
+
+  // Collapse floating tray sheet whenever Island enters Peek mode.
+  createChangeEffect(
+    () => Boolean(props.compact),
+    (isCompact) => {
+      if (isCompact) {
+        setExpanded(false);
+        setOpenChecklistID(undefined);
+      }
+    },
+  );
+
+  createChangeEffect(
+    () => (isSheetOpen() ? stackHostEl() : undefined),
+    (host) =>
+      host
+        ? bindLayer(host, {
+            onDismiss: () => {
+              setExpanded(false);
+              setOpenChecklistID(undefined);
+            },
+          })
+        : undefined,
+  );
+
+  const openFloatingSheet = (checklistId?: string) => {
+    props.onBeforeExpand?.();
+    if (checklistId) setOpenChecklistID(checklistId);
+    setExpanded(true);
+  };
 
   const toggleChecklist = (id: string) =>
     setOpenChecklistID((prev) => (prev === id ? undefined : id));
 
   const handlePillPrimary = (item: CompanionTrayItem) => {
     if (item.checklist?.length) {
-      setOpenChecklistID(item.id);
-      setExpanded(true);
+      openFloatingSheet(item.id);
     } else if (item.onOpen) {
       item.onOpen();
     } else if (props.items.length > 1) {
-      setExpanded(true);
+      openFloatingSheet();
     }
   };
 
@@ -718,9 +787,7 @@ export function CompanionTrayStack(props: {
         }
       >
         <section
-          ref={(el) => {
-            stackHostEl = el;
-          }}
+          ref={setStackHostEl}
           aria-label={t("onboarding.readinessTitle")}
           class={[
             "companion-tray-stack pointer-events-auto flex justify-center",
@@ -798,7 +865,7 @@ export function CompanionTrayStack(props: {
                         class="glass-sheet glass-lift inline-grid size-7 flex-none cursor-pointer place-items-center rounded-pill font-mono text-[11px] font-semibold text-ink tabular-nums"
                         aria-expanded="false"
                         aria-label={t("onboarding.checklistExpand")}
-                        onClick={() => setExpanded(true)}
+                        onClick={() => openFloatingSheet()}
                       >
                         {props.items.length}
                       </button>
@@ -808,7 +875,7 @@ export function CompanionTrayStack(props: {
               </Show>
             }
           >
-            <div class="glass-sheet flex w-full flex-col gap-0.5 rounded-window p-[var(--popover-padding)] animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)]">
+            <div class="glass-sheet flex max-h-[min(45vh,360px)] w-full flex-col gap-0.5 overflow-y-auto rounded-window p-[var(--popover-padding)] animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)]">
               <For each={props.items} keyed={(item) => item.id}>
                 {(item) => (
                   <SheetRow

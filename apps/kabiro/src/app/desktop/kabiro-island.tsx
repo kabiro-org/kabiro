@@ -158,6 +158,7 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
           items={trayItems()}
           variant="floating"
           compact={mode() === "peek"}
+          onBeforeExpand={() => mode() === "peek" && setMode("idle")}
           sheetWidthClass={mode() === "idle" ? "w-[min(540px,100%)]" : "w-[min(640px,100%)]"}
           class="kabiro-island-live-activity transition-[width] duration-[220ms] ease-sheet"
         />

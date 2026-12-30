@@ -697,9 +697,14 @@ export function createProjectSetupController(options: {
       if (!repository) {
         return buildReadinessViewFromSnapshot(db, projectID, {
           headSha: "",
-          present: [".kabiro/system.json", ".forgejo/workflows/kabiro-verification.yml"],
-          missing: [],
-          configErrors: [],
+          present: [],
+          missing: [".kabiro/system.json", ".forgejo/workflows/kabiro-verification.yml"],
+          configErrors: [
+            {
+              path: ".kabiro/system.json",
+              message: "Project repository is not hosted in Kabiro Forge.",
+            },
+          ],
           envTemplates: [],
           templateVarNames: [],
           runtimes: [],
