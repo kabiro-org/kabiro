@@ -23,7 +23,7 @@ Configure in the Project Environment (literal values, no `${...}` interpolation)
 
 - `src/start.ts` / `src/server.ts` / `src/client.tsx` / `src/dev.ts`: Start instance, Kabiro proxy-scoped SSR handler, client hydration, and lazy per-mount Vite dev server.
 - `src/routes/`: file-based routes (`__root.tsx`, `index.tsx`, `health.ts`, `api/auth/$.ts`). Never edit `src/routeTree.gen.ts`.
-- `src/components/`: Solid 2 UI components (`team-hub.tsx`, `resource-row.tsx`, `category-icon.tsx`, `resource-dialog.tsx`, `auth-dialog.tsx`) built with Tailwind CSS v4 and `@ui-sdk/solid`.
+- `src/components/`: Solid 2 UI components (`team-hub.tsx`, `resource-row.tsx`, `category-icon.tsx`, `auth-dialog.tsx`) built with Tailwind CSS v4 and `@ui-sdk/solid`.
 - `src/server-functions/`: `createServerFn` RPCs (`session.ts`, `resources.ts`) with Zod `.validator(...)` and `sessionMiddleware` / `requireAuthMiddleware`.
 - `src/lib/`: shared client helpers (`submission.ts`).
 - `src/web.tsx` / `src/web.css`: top-level `<App />` boundary and Tailwind v4 entry stylesheet.
