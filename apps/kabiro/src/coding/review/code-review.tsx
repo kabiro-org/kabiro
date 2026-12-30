@@ -4,6 +4,7 @@ import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { rpc } from "../../platform/rpc/client";
+import { createChangeEffect } from "../../shared/change-effect";
 import type { ChangeCodeDiff } from "../delivery/contracts";
 import { type ChangeGuideDelivery, type CodeChecksDrawerTab, CodeChecksStrip } from "./code-checks";
 import {
@@ -20,6 +21,7 @@ export function CodeReviewPanel(props: {
   changeID: string;
   headSha?: string | null | undefined;
   readOnly: boolean;
+  active?: boolean | undefined;
   delivery?: ChangeGuideDelivery | undefined;
   criteria?: readonly ReviewCriterionItem[] | undefined;
   findings?: CandidateReviewResult["findings"] | undefined;
@@ -27,9 +29,19 @@ export function CodeReviewPanel(props: {
   onToggleChecksDrawer?: ((tab: CodeChecksDrawerTab) => void) | undefined;
   onOpenReview?: (() => void) | undefined;
 }) {
+  const [activatedFor, setActivatedFor] = createSignal("");
+  createChangeEffect(
+    () => [props.changeID, props.active !== false] as const,
+    ([id, active]) => {
+      if (id && active) setActivatedFor(id);
+    },
+  );
+  const diffEnabled = () =>
+    Boolean(props.changeID && (props.active !== false || activatedFor() === props.changeID));
+
   const diffQuery = createAsyncRead<ChangeCodeDiff, { id: string; sha: string; pr: number }>({
     scope: () =>
-      props.changeID
+      diffEnabled()
         ? {
             id: props.changeID,
             sha: props.headSha ?? "",

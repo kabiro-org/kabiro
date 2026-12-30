@@ -8,6 +8,7 @@ import {
   candidateReviewCallInput,
   candidateReviewToolCatalogue,
 } from "#domain/review";
+import type { createReviewMedia } from "../../coding/review/media";
 import { CommandError } from "../../shared/command-error";
 import { activeRuns } from "../active-runs";
 import { truncateUtf8 } from "./message-projection";
@@ -21,6 +22,14 @@ type ReviewScope = {
   scenarios: ScenarioRow[];
 };
 type ReviewCall = ReturnType<typeof candidateReviewCallInput.parse>;
+type ReviewMediaStore = Pick<ReturnType<typeof createReviewMedia>, "saveScenarioStill">;
+type ProbeRunner = (input: {
+  ticketID: string;
+  reviewID: string;
+  attemptID: string;
+  commitSha: string;
+  command: string;
+}) => Promise<{ exitCode: number; output: string }>;
 
 const AUTH_CHANGED = "Independent review authority changed";
 const REVIEW_TOOLS = candidateReviewToolCatalogue;
@@ -56,9 +65,9 @@ function applyScenarioCall(
         observed: null,
         startedAt: now,
         endedAt: null,
-        mediaStartedMs: null,
-        mediaEndedMs: null,
-        mediaSessionId: null,
+        beforeMediaId: null,
+        afterMediaId: null,
+        page: null,
       },
     ];
   }
@@ -79,7 +88,13 @@ function applyScenarioCall(
   );
 }
 
-export function createCandidateReviewController(database: ReturnType<typeof createDatabase>) {
+export function createCandidateReviewController(
+  database: ReturnType<typeof createDatabase>,
+  options?: {
+    media?: ReviewMediaStore | undefined;
+    runProbe?: ProbeRunner | undefined;
+  },
+) {
   function requireActiveReview(turnID: string) {
     const run = activeRuns.get(turnID);
     if (
@@ -92,7 +107,12 @@ export function createCandidateReviewController(database: ReturnType<typeof crea
       activeRuns.byChange(run.ticketId)?.id !== turnID
     )
       throw new CommandError("conflict", AUTH_CHANGED);
-    return { ticketId: run.ticketId, reviewId: run.reviewId };
+    return {
+      ticketId: run.ticketId,
+      reviewId: run.reviewId,
+      attemptId: run.attemptId,
+      commitSha: run.commitSha,
+    };
   }
 
   async function loadScopeIn(
@@ -162,33 +182,70 @@ export function createCandidateReviewController(database: ReturnType<typeof crea
       activeRuns.get(turnID)?.kind === "review" ? REVIEW_TOOLS : [],
     async observeBrowser(turnID: string, _call: BuildBrowserCall, result: BuildBrowserResult) {
       const run = activeRuns.get(turnID);
-      if (run?.kind !== "review" || !run.commitSha || result.isError) return;
+      if (
+        run?.kind !== "review" ||
+        !run.commitSha ||
+        !run.reviewId ||
+        !run.ticketId ||
+        result.isError
+      )
+        return;
       const ctx = result.structuredContent;
       if (!ctx || ctx.headCommit !== run.commitSha || ctx.workingTreeModified)
         throw new CommandError(
           "conflict",
           "App observation does not match the clean reviewed commit. This review remains unverified.",
         );
-      if (
-        typeof ctx.recordingTimeMs !== "number" ||
-        !Number.isFinite(ctx.recordingTimeMs) ||
-        !ctx.sessionId
-      )
-        return;
-      const offsetMs = Math.max(0, Math.round(ctx.recordingTimeMs));
+      const image = result.content.find((c) => c.type === "image");
+      if (!image || !options?.media) return;
+      const activeScenario = await authorized(turnID, async (_tx, current) => {
+        const sc = current.scenarios.find((r) => r["state"] === "active");
+        if (!sc || sc["observationKind"] === "source") return null;
+        const id = String(sc["id"] ?? "");
+        if (!id) return null;
+        return {
+          id,
+          hasPriorShot: typeof sc["afterMediaId"] === "string",
+        };
+      });
+      if (!activeScenario) return;
+      const saved = await options.media.saveScenarioStill({
+        ticketID: run.ticketId,
+        reviewID: run.reviewId,
+        commitSha: run.commitSha,
+        workspaceID: run.attemptId,
+        scenarioId: activeScenario.id,
+        phase: activeScenario.hasPriorShot ? "after" : "before",
+        ...(ctx.page ? { page: ctx.page } : {}),
+        mediaType: image.mimeType,
+        data: Buffer.from(image.data, "base64"),
+        notify: false,
+      });
       await authorized(turnID, async (tx, current) => {
-        const idx = current.scenarios.findIndex(
-          (r) => r["state"] === "active" && r["mediaStartedMs"] == null,
-        );
+        const idx = current.scenarios.findIndex((r) => r["id"] === activeScenario.id);
         if (idx === -1) return;
+        const curRow = current.scenarios[idx] ?? {};
+        const prevAfter =
+          typeof curRow["afterMediaId"] === "string" ? curRow["afterMediaId"] : null;
+        const prevBefore =
+          typeof curRow["beforeMediaId"] === "string" ? curRow["beforeMediaId"] : null;
+        const nextBefore = prevBefore ?? (prevAfter ? prevAfter : null);
         await tx
           .update(verification)
           .set({
             reviewScenarios: current.scenarios.map((r, i) =>
-              i === idx ? { ...r, mediaStartedMs: offsetMs, mediaSessionId: ctx.sessionId } : r,
+              i === idx
+                ? {
+                    ...r,
+                    beforeMediaId: nextBefore,
+                    afterMediaId: saved.id,
+                    ...(ctx.page ? { page: ctx.page } : {}),
+                  }
+                : r,
             ),
           })
           .where(eq(verification.reviewId, current.id));
+        await notifyChangeById(tx, current.ticketID, { reviewOnly: true });
       });
     },
     async call(turnID: string, raw: unknown): Promise<BuildBrowserResult> {
@@ -211,8 +268,24 @@ export function createCandidateReviewController(database: ReturnType<typeof crea
           await notifyChangeById(tx, current.ticketID);
         });
         return formatText(
-          "Case recorded. Continue with the actual observations; do not replay App actions.",
+          "Scenario recorded. Continue with the actual observations; capture a browser_screenshot to attach visual evidence.",
         );
+      }
+      if (call.name === "review_probe") {
+        const run = requireActiveReview(turnID);
+        if (!options?.runProbe) {
+          return formatText(
+            "Ephemeral probe runner is not attached in this environment. Cite passed CI test coverage for level 4 or honestly report level 2/3 (unproven).",
+          );
+        }
+        const out = await options.runProbe({
+          ticketID: run.ticketId,
+          reviewID: run.reviewId,
+          attemptID: run.attemptId,
+          commitSha: run.commitSha,
+          command: call.arguments.command,
+        });
+        return formatText(`Exit code: ${out.exitCode}\n${out.output}`);
       }
       await authorized(turnID, (tx, current) => saveReportIn(tx, current, call.arguments));
       return formatText(

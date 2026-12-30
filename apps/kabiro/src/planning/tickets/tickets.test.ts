@@ -139,7 +139,13 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
     change: ch({ headSha: SHA }),
     delivery: { verificationState: "succeeded", reviewState: "passed", openReviewThreads: 2 },
     openReviewThreads: 2,
-    revisionAction: { count: 2, disabled: false, sending: false, request: noop },
+    revisionAction: {
+      count: 2,
+      disabled: false,
+      sending: false,
+      canCarryApproval: true,
+      request: noop,
+    },
   });
   expect([revM.secondaryMenuActions.map((x) => x.id), revM.chromePrimaryAction?.id]).toEqual([
     ["ide"],

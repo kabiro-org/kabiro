@@ -20,6 +20,7 @@ import { waitForRuntimeCondition } from "../../coding/runtime/demand";
 import { declaredAppName, parseSpecSystemContract } from "../../coding/runtime/substrate-template";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
+import { recordUsageDuration } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import { createModelsController } from "../models/api";
@@ -469,8 +470,7 @@ export function createAgentController(
     );
   }
 
-  async function settleReviewSuccess(run: ActiveRun, signal: AbortSignal) {
-    await browser?.finishTurnRecording(run.id, signal);
+  async function settleReviewSuccess(run: ActiveRun) {
     if (!run.reviewId) return "Review completed.";
     const [row] = await database.db
       .select({ result: verification.reviewResult })
@@ -576,6 +576,7 @@ export function createAgentController(
       usage: {
         operationID: `turn:${run.id}`,
         projectID: run.projectId,
+        ticketID: run.ticketId ?? run.changeId ?? null,
         userID: run.userId,
         purpose: "coding",
         modelID: run.modelId,
@@ -688,6 +689,7 @@ export function createAgentController(
     dispatch?: () => Promise<unknown>,
   ) {
     const ticketID = run.changeId as string;
+    const startedAt = Date.now();
     await nativeSessions.execute(workspaceID, intent.sessionID, intent.promptID, {
       signal,
       ...(dispatch && { dispatch }),
@@ -697,6 +699,9 @@ export function createAgentController(
       onError: (cause) => failRun(run, ticketID, intent.isReview, cause),
       onObservationError: reportFailure("Coding observation is unavailable"),
       onSettled: async (result) => {
+        await recordUsageDuration(database, `turn:${run.id}`, Date.now() - startedAt).catch(
+          () => {},
+        );
         if (result.input?.type === "user" && !intent.userText && !intent.bootstrap) {
           intent.bootstrap = result.input.metadata?.["kabiroBootstrap"] === true;
           intent.userText = intent.bootstrap
@@ -711,7 +716,7 @@ export function createAgentController(
         if (result.state === "failed")
           return void (await failRun(run, ticketID, intent.isReview, result.error));
         const summary = intent.isReview
-          ? await settleReviewSuccess(run, signal)
+          ? await settleReviewSuccess(run)
           : ((await commitRun(run, workspaceID)).summary ??
             "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.");
         activeRuns.finish(run.id, {

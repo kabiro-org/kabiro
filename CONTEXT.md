@@ -55,5 +55,23 @@ Agentic Development Environment — the Workspace surface combining the Companio
 _Avoid_: Developer IDE, Code Tab
 
 **Artifact Feedback**:
-Human review feedback anchored directly to a code diff line, visual preview region, or recording timestamp, distinct from Companion Threads.
+Human review feedback anchored directly to a code diff line, visual preview region, or evidence screenshot region, distinct from Companion Threads.
 _Avoid_: Review Chat
+
+### Review & Delivery
+
+**Evidence Deck**:
+The screenshot-first review surface presenting a Ticket Change's verification scenarios, expected versus observed outcomes, thumbnail filmstrip, and live preview toggle.
+_Avoid_: QA Video Player, Recording Stage, Test Gallery
+
+**Safety Proof**:
+The single core invariant that makes a Ticket Change safe to ship, paired with an honest proof level from 1 (claimed) to 5 (reproduced in the live app) and concrete `file:line` risks.
+_Avoid_: Blast Radius Score, Risk Rating, File Count
+
+**Run Receipt**:
+The quiet single-line summary of estimated model cost and elapsed execution duration for a Ticket Change.
+_Avoid_: Usage Dashboard, Cost Widget, Telemetry Bar
+
+**Carried Approval**:
+Human delivery approval attached to minor review feedback that automatically ships the fixed commit when checks pass and safety invariants remain intact.
+_Avoid_: Auto-Merge Nit, Sticky Approval

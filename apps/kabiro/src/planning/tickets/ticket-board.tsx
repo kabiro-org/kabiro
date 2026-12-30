@@ -152,7 +152,7 @@ function StageGlyph(props: { stage: BoardStage | "done" }) {
   );
 }
 
-function VideoHoverBadge(props: { ticketId: string; recordingId: string | undefined }) {
+function EvidenceHoverBadge(props: { ticketId: string; mediaId: string | undefined }) {
   const [previewPos, setPreviewPos] = createSignal<{ x: number; y: number } | undefined>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const clear = () => {
@@ -168,26 +168,18 @@ function VideoHoverBadge(props: { ticketId: string; recordingId: string | undefi
     <span
       class={`${MICRO_META} cursor-pointer text-ink-muted hover:text-ink`}
       onPointerEnter={(e) => {
-        if (
-          !props.recordingId ||
-          e.pointerType !== "mouse" ||
-          window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-        )
-          return;
+        if (!props.mediaId || e.pointerType !== "mouse") return;
         const rect = e.currentTarget.getBoundingClientRect();
         const x = Math.max(12, Math.min(window.innerWidth - 260, rect.left - 40));
         const y = rect.top > 180 ? rect.top - 152 : rect.bottom + 8;
         clear();
-        timer = setTimeout(() => setPreviewPos({ x, y }), 450);
+        timer = setTimeout(() => setPreviewPos({ x, y }), 350);
       }}
       onPointerLeave={clear}
     >
-      <span class="text-[9px]" aria-hidden="true">
-        ▶
-      </span>
-      <span>{t("tickets.boardProofVideo")}</span>
-      <Show when={previewPos() && props.recordingId}>
-        {(recId) => {
+      <span>{t("tickets.boardProofEvidence")}</span>
+      <Show when={previewPos() && props.mediaId}>
+        {(mediaId) => {
           const pos = () => previewPos() as { x: number; y: number };
           return (
             <Portal>
@@ -195,16 +187,11 @@ function VideoHoverBadge(props: { ticketId: string; recordingId: string | undefi
                 class="glass-chrome pointer-events-none fixed z-40 w-[248px] overflow-hidden rounded-md border border-glass-border-strong p-1 shadow-float animate-[voice-bar-in_160ms_ease-out]"
                 style={{ left: `${pos().x}px`, top: `${pos().y}px` }}
               >
-                <video
-                  src={reviewMediaURL(props.ticketId, recId())}
-                  class="block aspect-video w-full rounded-xs bg-subpane object-cover"
-                  autoplay
-                  muted
-                  loop
-                  playsinline
-                  onLoadedData={(e) => {
-                    e.currentTarget.playbackRate = 2;
-                  }}
+                <img
+                  src={reviewMediaURL(props.ticketId, mediaId(), true)}
+                  alt=""
+                  decoding="async"
+                  class="block aspect-video w-full rounded-xs bg-subpane object-cover object-top"
                 />
               </div>
             </Portal>
@@ -289,8 +276,8 @@ function CardStageMeta(props: {
             <span>{t("tickets.boardProofCi")}</span>
           </span>
         </Show>
-        <Show when={props.change?.hasRecording}>
-          <VideoHoverBadge ticketId={props.ticket.id} recordingId={props.change?.recordingId} />
+        <Show when={props.change?.evidenceMediaId}>
+          <EvidenceHoverBadge ticketId={props.ticket.id} mediaId={props.change?.evidenceMediaId} />
         </Show>
         <Show when={props.change?.reviewDelivery === "human-required"}>
           <span class={`${MICRO_META} text-warning`}>
@@ -312,7 +299,7 @@ function CardStageMeta(props: {
           when={
             props.isReadyToPublish &&
             props.change?.verificationState !== "succeeded" &&
-            !props.change?.hasRecording
+            !props.change?.evidenceMediaId
           }
         >
           <span class={`${MICRO_META} text-ink-muted`}>

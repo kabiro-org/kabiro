@@ -1,11 +1,18 @@
-import { and, eq, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { notifyChangeById, notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { project, ticket as T, ticketConversation, verification as V, workspace } from "#db/schema";
+import {
+  project,
+  reviewFeedback as RF,
+  ticket as T,
+  ticketConversation,
+  verification as V,
+  workspace,
+} from "#db/schema";
 import { changeIdentity } from "#domain/digests";
 import type { CodingReasoning } from "#domain/models";
 import { isCompleteRequirement } from "#domain/requirement";
-import { candidateReviewResultInput } from "#domain/review";
+import { candidateReviewResultInput, evaluateCarriedApproval } from "#domain/review";
 import { ForgeConflictError, isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
@@ -15,6 +22,7 @@ import {
   projectAuthorityIn,
   projectDevelopmentAuthorityIn,
 } from "../../platform/access/authority";
+import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
@@ -172,16 +180,32 @@ async function admitTicketImplementationIn(
     .where(and(eq(ticketConversation.ticketId, ticketID), ne(ticketConversation.mode, "build")));
 }
 
-function buildReviewRepairPrompt(commitSHA: string | null, result: unknown): string {
+function buildReviewRepairPrompt(
+  commitSHA: string | null,
+  result: unknown,
+  scenarios?: readonly Record<string, unknown>[] | undefined,
+): string {
   const findings = candidateReviewResultInput
     .parse(result)
     .findings.filter((f) => f.severity === "blocking");
+  const failedScenarios = (scenarios ?? []).filter((s) => s["status"] === "failed");
   return [
     `Independent review of commit ${commitSHA} found these reproducible defects within the approved scope:`,
     ...findings.map(
       (f, i) =>
         `${i + 1}. ${f.title}${f.path ? ` (${f.path}${f.line ? `:${f.line}` : ""})` : ""}\n${f.explanation}\nReproduction: ${f.reproduction}`,
     ),
+    ...(failedScenarios.length
+      ? [
+          "Failed Evidence Deck scenarios:\n" +
+            failedScenarios
+              .map(
+                (s) =>
+                  `- ${String(s["title"] ?? "Scenario")}\n  Expected: ${String(s["expected"] ?? "")}\n  Observed: ${typeof s["observed"] === "string" ? s["observed"] : "(none)"}`,
+              )
+              .join("\n"),
+        ]
+      : []),
     "Add or extend regression coverage for each fixed defect where the existing test toolchain supports it. Do not replace failing checks with skipped or weaker tests.",
     "Fix these defects in the retained checkout, preserve unrelated human edits and run the relevant checks. Do not weaken tests, expand scope for cosmetic preferences, commit or push. Kabiro will submit the corrected candidate for new exact Verification and independent review.",
   ].join("\n\n");
@@ -387,6 +411,44 @@ export function createDeliveryController(
       .slice(0, 8_192);
   }
 
+  async function settleCarriedApproval(
+    state: DeliveryState,
+    verificationState: string,
+    review: NonNullable<DeliveryState["latestReview"]>,
+  ) {
+    const carried = state.carriedApproval;
+    if (!carried) return;
+    const openRows = await db
+      .select({ id: RF.id })
+      .from(RF)
+      .where(and(eq(RF.ticketId, state.id), ne(RF.state, "resolved")));
+    const parsedResult = review.result ? candidateReviewResultInput.safeParse(review.result) : null;
+    const verdict = evaluateCarriedApproval({
+      carried,
+      currentCommitSha: state.commitSHA,
+      requirementApprovedAt: state.requirementApprovedAt?.toISOString() ?? null,
+      verificationState,
+      reviewState: review.state,
+      reviewResult: parsedResult?.success ? parsedResult.data : null,
+      openFeedbackIds: openRows.map((r) => r.id),
+    });
+    if (verdict.eligible) {
+      if (carried.feedbackIds.length > 0) {
+        await db
+          .update(RF)
+          .set({ state: "resolved" })
+          .where(and(eq(RF.ticketId, state.id), inArray(RF.id, carried.feedbackIds)));
+      }
+      await patchTicket(db, eq(T.id, state.id), { carriedApproval: null }, state.id);
+      await api
+        .approve(state.id, carried.approvedBy)
+        .catch(reportFailure("Carried approval auto-delivery"));
+      return;
+    }
+    if (state.commitSHA && state.commitSHA !== carried.fromCommitSha)
+      await patchTicket(db, eq(T.id, state.id), { carriedApproval: null }, state.id);
+  }
+
   async function ensureCandidateReview(state: DeliveryState): Promise<void> {
     const v = state.verification;
     if (v?.state !== "succeeded" || v.commitSHA !== state.commitSHA || state.codingAdmission)
@@ -399,14 +461,21 @@ export function createDeliveryController(
       review.state = "running";
       return;
     }
-    if (isReviewReady(review)) return;
+    if (isReviewReady(review)) {
+      await settleCarriedApproval(state, v.state, review);
+      return;
+    }
     if (review.state !== "changes-requested") return;
     const prompted = await promptAutomaticRepair(db, agent, {
       ticketID: state.id,
       verificationID: v.id,
       userID: state.userID,
       commandID: review.id,
-      promptText: buildReviewRepairPrompt(state.commitSHA, review.result),
+      promptText: buildReviewRepairPrompt(
+        state.commitSHA,
+        review.result,
+        v.reviewScenarios as readonly Record<string, unknown>[] | undefined,
+      ),
       column: "reviewRepairPromptedAt",
       limitError:
         "Automatic correction paused after three failed candidates. Review the findings and resume Build manually.",
@@ -427,21 +496,27 @@ export function createDeliveryController(
       : { stop: true, state };
   }
 
+  async function stopInactiveDelivery(
+    initial: DeliveryState,
+    action: "cancel" | "noop",
+    repo: ReturnType<typeof forgeRepositoryFromURL>,
+  ) {
+    if (action === "cancel") {
+      await checks.cancel(initial.id, repo);
+      if (initial.verification)
+        Object.assign(initial.verification, { runnerID: null, actorState: "stopped" });
+    }
+    if (initial.mergeSha || initial.deliveredAt || initial.codingStoppedAt)
+      await checks.release(initial.id, repo);
+    return { progressed: action === "cancel", state: initial };
+  }
+
   async function runActiveReconcile(
     initial: DeliveryState,
   ): Promise<{ progressed: boolean; state: DeliveryState }> {
     const action = nextDeliveryAction(initial);
     const repo = forgeRepositoryFromURL(initial.repositoryURL);
-    if (action !== "verify-and-review") {
-      if (action === "cancel") {
-        await checks.cancel(initial.id, repo);
-        if (initial.verification)
-          Object.assign(initial.verification, { runnerID: null, actorState: "stopped" });
-      }
-      if (initial.mergeSha || initial.deliveredAt || initial.codingStoppedAt)
-        await checks.release(initial.id, repo);
-      return { progressed: action === "cancel", state: initial };
-    }
+    if (action !== "verify-and-review") return stopInactiveDelivery(initial, action, repo);
     await checks.cancel(initial.id, repo, initial.commitSHA);
     const { stop, state } = await syncBase(initial, repo);
     if (stop) return { progressed: true, state };
@@ -449,7 +524,8 @@ export function createDeliveryController(
     const pull = await ensurePullRequest(db, forge, state);
     const ensured = await checks.ensure(state, pull.repository, pull.pullRequest);
     if (ensured) {
-      state.verification = ensured.row;
+      const priorScenarios = state.verification ? state.verification.reviewScenarios : [];
+      state.verification = { ...ensured.row, reviewScenarios: priorScenarios };
       if (ensured.promptedRepair) state.hasActiveTurn = true;
     }
     if (pull.pullRequest.headSha === state.commitSHA && !pull.pullRequest.merged)

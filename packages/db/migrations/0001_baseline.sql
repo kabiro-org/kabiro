@@ -360,6 +360,7 @@ CREATE TABLE "kabiro"."ticket" (
 	"coding_transcript" jsonb,
 	"coding_admission" jsonb,
 	"delivery_approval" jsonb,
+	"carried_approval" jsonb,
 	"coding_stopped_at" timestamp with time zone,
 	"delivery_error" text,
 	"delivered_at" timestamp with time zone
@@ -390,6 +391,7 @@ CREATE TABLE "kabiro"."ticket_dependency" (
 CREATE TABLE "kabiro"."usage_operation" (
 	"id" text PRIMARY KEY,
 	"project_id" uuid,
+	"ticket_id" uuid,
 	"user_id" uuid,
 	"purpose" text NOT NULL,
 	"provider" text NOT NULL,
@@ -397,6 +399,7 @@ CREATE TABLE "kabiro"."usage_operation" (
 	"input_tokens" bigint DEFAULT 0 NOT NULL,
 	"output_tokens" bigint DEFAULT 0 NOT NULL,
 	"cache_read_tokens" bigint DEFAULT 0 NOT NULL,
+	"duration_ms" integer DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -501,6 +504,7 @@ CREATE INDEX "ticket_conversation_project_user_idx" ON "kabiro"."ticket_conversa
 CREATE UNIQUE INDEX "ticket_conversation_ticket_uidx" ON "kabiro"."ticket_conversation" ("ticket_id") WHERE "ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_dependency_prerequisite_idx" ON "kabiro"."ticket_dependency" ("project_id","prerequisite_id");
 CREATE INDEX "usage_operation_scope_time_idx" ON "kabiro"."usage_operation" ("project_id","created_at");
+CREATE INDEX "usage_operation_ticket_idx" ON "kabiro"."usage_operation" ("ticket_id");
 CREATE INDEX "usage_operation_user_time_idx" ON "kabiro"."usage_operation" ("user_id","created_at");
 CREATE INDEX "usage_operation_created_at_idx" ON "kabiro"."usage_operation" ("created_at");
 CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" ("user_id","created_at");
@@ -566,6 +570,7 @@ ALTER TABLE "kabiro"."ticket_dependency" ADD CONSTRAINT "ticket_dependency_ticke
 ALTER TABLE "kabiro"."ticket_dependency" ADD CONSTRAINT "ticket_dependency_prerequisite_id_ticket_id_fkey" FOREIGN KEY ("prerequisite_id") REFERENCES "kabiro"."ticket"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."ticket_dependency" ADD CONSTRAINT "ticket_dependency_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."usage_operation" ADD CONSTRAINT "usage_operation_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
+ALTER TABLE "kabiro"."usage_operation" ADD CONSTRAINT "usage_operation_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE SET NULL;
 ALTER TABLE "kabiro"."usage_operation" ADD CONSTRAINT "usage_operation_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."user_ssh_key" ADD CONSTRAINT "user_ssh_key_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id");

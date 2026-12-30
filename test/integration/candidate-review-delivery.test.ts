@@ -177,47 +177,15 @@ function createBuildBrowserFixture(
   database: Awaited<ReturnType<typeof candidateReviewFixture>>["database"],
   hub: RuntimeHub,
   secret: string,
-  media?: Parameters<typeof createBuildBrowserController>[3],
 ) {
-  return createBuildBrowserController(
-    database,
-    secret,
-    {
-      connectorURL: "https://kabiro.test/internal/runtime-ready",
-      prepare: async (_scope, signal) => void signal?.throwIfAborted(),
-      operation: (scope, operation) => hub.parentOperation(scope.attemptID, operation),
-      openRecordingStream: async (scope, maxBytes) => {
-        const raw = Buffer.from(
-          String(
-            (
-              await hub.parentOperation(scope.attemptID, {
-                operationId: uid(),
-                action: "browser-recording-download",
-                data: JSON.stringify({ maxBytes }),
-              })
-            )["data"] ?? "",
-          ),
-          "base64",
-        );
-        const bytes = new Uint8Array(new ArrayBuffer(raw.byteLength));
-        bytes.set(raw);
-        return {
-          body: new ReadableStream<Uint8Array<ArrayBuffer>>({
-            start(c) {
-              c.enqueue(bytes);
-              c.close();
-            },
-          }),
-          contentLength: bytes.byteLength,
-        };
-      },
-      close: async () => {},
-    },
-    media,
-  );
+  return createBuildBrowserController(database, secret, {
+    connectorURL: "https://kabiro.test/internal/runtime-ready",
+    prepare: async (_scope, signal) => void signal?.throwIfAborted(),
+    operation: (scope, operation) => hub.parentOperation(scope.attemptID, operation),
+    close: async () => {},
+  });
 }
 
-const webmHeader = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
 const sampleJpeg = () => {
   const b = new Uint8Array(32);
   b.set([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 1, 0, 1]);
@@ -241,6 +209,17 @@ const reviewResult = (
     ],
     findings,
     ui: "not-applicable",
+    ...(verdict === "passed"
+      ? {
+          safetyProof: {
+            fact: "Scoped change verified by CI tests.",
+            level: 4,
+            proof: "CI verification job passed on this commit.",
+            risks: [],
+            cleared: [],
+          },
+        }
+      : {}),
   });
 
 async function completeReview(
@@ -760,38 +739,31 @@ describe("Candidate review, visual review, integration, delivery & verification 
         ).rejects.toThrow();
         expect(await vTools.tools(turn.id)).toEqual([]);
 
-        const [browserSessionID, recID, orphanID] = [uid(), uid(), uid()];
-        await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,duration_ms,created_at) VALUES(${uid()},${f.changeID},${f.reviewID},'recording',${f.commit},'complete',1000,now() - interval '1 hour')`;
-        for (const mid of [recID, orphanID])
-          await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,browser_session_id,kind,commit_sha,state) VALUES(${mid},${f.changeID},${f.reviewID},${mid === recID ? browserSessionID : null},'recording',${f.commit},'intended')`;
-        const proof = await media.stage(recID, webmHeader);
-        await f.database.db.transaction((tx) =>
-          media.complete(proof, 8000, tx, "Unchanged frames shortened."),
-        );
+        const [browserSessionID, orphanID, jpeg] = [uid(), uid(), sampleJpeg()];
+        const savedStill = await media.saveScenarioStill({
+          ticketID: f.changeID,
+          reviewID: f.reviewID,
+          commitSha: f.commit,
+          workspaceID: f.attemptID,
+          scenarioId: "empty-form",
+          phase: "after",
+          page: "/checkout",
+          mediaType: "image/jpeg",
+          data: jpeg,
+        });
         expect([
-          (await media.read(f.changeID, f.userID, recID, null)).status,
-          (await media.read(f.changeID, f.userID, recID, "bytes=0-3")).status,
-          (await media.read(f.changeID, f.userID, recID, "bytes=999-1000")).status,
+          (await media.read(f.changeID, f.userID, savedStill.id, null)).status,
+          (await media.read(f.changeID, f.userID, savedStill.id, "bytes=0-3")).status,
+          (await media.read(f.changeID, f.userID, savedStill.id, "bytes=999-1000")).status,
         ]).toEqual([200, 206, 416]);
-        const [stillID, jpeg] = [uid(), sampleJpeg()];
-        await Promise.all(
-          [0, 1].map(() =>
-            media.still(
-              f.changeID,
-              f.userID,
-              { source: "recording", recordingId: recID, timestampMs: 1000 },
-              jpeg,
-              stillID,
-            ),
-          ),
-        );
-        await media.stage(orphanID, new Uint8Array([1, 2, 3]));
+        await sql`INSERT INTO kabiro.review_media(id,ticket_id,kind,commit_sha,state,created_at) VALUES(${orphanID},${f.changeID},'still',${f.commit},'complete',now() - interval '2 days')`;
         expect([
           await media.sweep(),
           (await media.read(f.changeID, f.userID, orphanID, null)).status,
         ]).toEqual([true, 404]);
 
-        await reviewCtl.call(turn.id, {
+        const reviewWithMedia = createCandidateReviewController(f.database, { media });
+        await reviewWithMedia.call(turn.id, {
           name: "review_scenario",
           arguments: {
             id: "empty-form",
@@ -802,52 +774,51 @@ describe("Candidate review, visual review, integration, delivery & verification 
             expected: "Inline validation",
           },
         });
-        await reviewCtl.observeBrowser(
-          turn.id,
-          { name: "browser_click", arguments: { uid: "@e1" } },
-          {
-            content: [{ type: "text", text: "ok" }],
-            structuredContent: {
-              sessionId: browserSessionID,
-              turnId: turn.id,
-              runtimeAttemptId: f.attemptID,
-              app: "app",
-              headCommit: f.commit,
-              workingTreeModified: false,
-              observedAt: new Date().toISOString(),
-              recordingTimeMs: 1200,
+        const imgB64 = Buffer.from(jpeg).toString("base64");
+        for (const pagePath of ["/checkout", "/checkout"]) {
+          await reviewWithMedia.observeBrowser(
+            turn.id,
+            { name: "browser_screenshot", arguments: {} },
+            {
+              content: [{ type: "image", mimeType: "image/jpeg", data: imgB64 }],
+              structuredContent: {
+                sessionId: browserSessionID,
+                turnId: turn.id,
+                runtimeAttemptId: f.attemptID,
+                app: "app",
+                page: pagePath,
+                headCommit: f.commit,
+                workingTreeModified: false,
+                observedAt: new Date().toISOString(),
+              },
             },
-          },
-        );
-        await reviewCtl.call(turn.id, {
+          );
+        }
+        await reviewWithMedia.call(turn.id, {
           name: "review_scenario_result",
           arguments: { id: "empty-form", status: "passed", observed: "Validation error." },
         });
-        expect((await visual.get(f.changeID, f.userID)).scenarios[0]).toMatchObject({
+        const sc0 = (await visual.get(f.changeID, f.userID)).scenarios[0];
+        expect(sc0).toMatchObject({
           id: "empty-form",
           status: "passed",
-          startedMs: 1200,
-          endedMs: 8000,
+          expected: "Inline validation",
+          observed: "Validation error.",
         });
+        expect(
+          Boolean(
+            sc0?.beforeMediaId && sc0?.afterMediaId && sc0.beforeMediaId !== sc0.afterMediaId,
+          ),
+        ).toBe(true);
 
         const recActions: string[] = [];
-        const clickRegion = { x: 0.42, y: 0.55, width: 0.14, height: 0.06 };
-        const fillRegion = { x: 0.25, y: 0.3, width: 0.32, height: 0.05 };
         f.hub.parentOperation = async (_a, op) => {
           recActions.push(op.action);
           const scope = JSON.parse(String(op["data"]));
           if (op.action === "browser-call") {
-            const callName = scope.call?.name as string | undefined;
             return {
               data: JSON.stringify({
                 content: [{ type: "text", text: "App" }],
-                ...(callName === "browser_click"
-                  ? { recordingTimeMs: 420, region: clickRegion, page: "/submitted" }
-                  : callName === "browser_fill"
-                    ? { recordingTimeMs: 850, region: fillRegion }
-                    : callName === "browser_open" && scope.call?.arguments?.path === "/checkout"
-                      ? { recordingTimeMs: 1200, page: "/checkout" }
-                      : {}),
                 structuredContent: {
                   sessionId: scope.sessionId,
                   turnId: scope.turnId,
@@ -860,17 +831,9 @@ describe("Candidate review, visual review, integration, delivery & verification 
               }),
             };
           }
-          if (op.action === "browser-recording-start")
-            return {
-              data: JSON.stringify({ startedAt: new Date(Date.now() + 1_000).toISOString() }),
-            };
-          if (op.action === "browser-recording-finish")
-            return { data: JSON.stringify({ bytes: webmHeader.length, durationMs: 1500 }) };
-          if (op.action === "browser-recording-download")
-            return { data: webmHeader.toString("base64") };
           return {};
         };
-        const browser = createBuildBrowserFixture(f.database, f.hub, "owned-secret", media);
+        const browser = createBuildBrowserFixture(f.database, f.hub, "owned-secret");
         const grant = await browser.prepare(turn.id);
         const auth = fixtureValue(
           await browser.authorizeRuntime(grant.attemptID, turn.id, `Bearer ${grant.runtimeBearer}`),
@@ -878,19 +841,8 @@ describe("Candidate review, visual review, integration, delivery & verification 
         );
         await browser.call(auth.session, { name: "browser_open", arguments: { app: "app" } });
         await browser.call(auth.session, { name: "browser_click", arguments: { uid: "@e2" } });
-        await browser.call(auth.session, {
-          name: "browser_fill",
-          arguments: { uid: "@e3", value: "demo" },
-        });
-        await browser.call(auth.session, {
-          name: "browser_open",
-          arguments: { app: "app", path: "/checkout" },
-        });
-        await browser.finishTurnRecording(turn.id);
         await browser.closeTurn(turn.id);
-        expect(recActions).toEqual(
-          expect.arrayContaining(["browser-recording-start", "browser-recording-finish"]),
-        );
+        expect(recActions).toEqual(["browser-call", "browser-call"]);
 
         // 3. Repair turn binds verification_read strictly to exact failed job + bootstrap/promotion retries.
         await sql`UPDATE kabiro.verification SET review_state='incomplete', updated_at=now() WHERE review_id=${f.reviewID}`;

@@ -23,6 +23,7 @@ export function PreviewReview(props: {
   frame(): HTMLIFrameElement | undefined;
   bridge: IframeBridge;
   active: boolean;
+  demoCredentials?: { username?: string | undefined; password?: string | undefined } | undefined;
   onOpenTicket?: (() => void) | undefined;
 }) {
   const review = useReviewFeedback({
@@ -134,6 +135,22 @@ export function PreviewReview(props: {
       ]}
     >
       <div class="pointer-events-auto absolute end-4 bottom-4 flex flex-wrap gap-2">
+        <Show when={props.demoCredentials?.username || props.demoCredentials?.password}>
+          <Button
+            variant="quiet"
+            size="md"
+            class="rounded-sm bg-popover shadow-float"
+            onClick={() =>
+              props.bridge.post({
+                type: "kabiro-preview-autofill",
+                username: props.demoCredentials?.username ?? "",
+                password: props.demoCredentials?.password ?? "",
+              })
+            }
+          >
+            {t("workspace.previewFillDemoLogin")}
+          </Button>
+        </Show>
         {props.onOpenTicket && (
           <Button
             variant="quiet"

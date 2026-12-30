@@ -16,6 +16,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { CodingAdmission } from "#domain/agent-execution";
+import type { CarriedApprovalRecord } from "#domain/review";
 import type { TicketState } from "#domain/ticket";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
@@ -89,6 +90,7 @@ export const ticket = kabiroSchema.table(
       approvedBy: string;
       approvedAt: string;
     } | null>(),
+    carriedApproval: jsonb("carried_approval").$type<CarriedApprovalRecord | null>(),
     codingStoppedAt: timestamp("coding_stopped_at", { withTimezone: true }),
     deliveryError: text("delivery_error"),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),

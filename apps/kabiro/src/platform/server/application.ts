@@ -480,7 +480,23 @@ async function createKabiroCore() {
     substrateBrowsers,
     buildBrowserEndpoint: createBuildBrowserEndpoint(
       buildBrowserController,
-      createCandidateReviewController(database),
+      createCandidateReviewController(database, {
+        media: reviewMedia,
+        runProbe: async ({ attemptID, commitSha, command }) => {
+          const op = await runtimeHub.parentOperation(attemptID, {
+            operationId: crypto.randomUUID(),
+            action: "review-probe",
+            data: JSON.stringify({ command, commitSha }),
+          });
+          const parsed = op.data
+            ? (JSON.parse(op.data) as { exitCode?: unknown; output?: unknown })
+            : {};
+          return {
+            exitCode: typeof parsed.exitCode === "number" ? parsed.exitCode : 1,
+            output: typeof parsed.output === "string" ? parsed.output : "",
+          };
+        },
+      }),
       createAttachmentTools(database, attachmentStore),
       createVerificationTools(database, forgeClient),
       { database },

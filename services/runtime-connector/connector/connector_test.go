@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -484,4 +485,69 @@ func TestLazyChannelProcessOwnership(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReviewProbeIsolatedDetachedCheckout(t *testing.T) {
+	dir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-q")
+	runGit("config", "user.email", "test@kabiro.local")
+	runGit("config", "user.name", "Kabiro Test")
+	testutil.Must(t, os.WriteFile(filepath.Join(dir, "proof.txt"), []byte("safe-invariant\n"), 0o600))
+	runGit("add", "proof.txt")
+	runGit("commit", "-q", "-m", "initial")
+	// Untracked pre-baked dependency directory (ignored by git, available to review_probe via symlink).
+	testutil.Must(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("node_modules/\n"), 0o600))
+	runGit("add", ".gitignore")
+	runGit("commit", "-q", "-m", "ignore node_modules")
+	head := runGit("rev-parse", "HEAD")
+	testutil.Must(t, os.MkdirAll(filepath.Join(dir, "node_modules", "demo"), 0o755))
+	testutil.Must(t, os.WriteFile(filepath.Join(dir, "node_modules", "demo", "ver.txt"), []byte("dep-ok"), 0o600))
+
+	assign := protocol.Assignment{WorkspaceFolder: dir, RuntimeAttemptID: "attempt-1"}
+	invoke := func(command, sha string) protocol.Message {
+		payload, _ := json.Marshal(map[string]string{"command": command, "commitSha": sha})
+		return handleSourceOperation(t.Context(), assign, protocol.Message{
+			OperationID: "probe-1",
+			Action:      "review-probe",
+			Data:        string(payload),
+		})
+	}
+
+	// 1. Clean checkout runs in isolated detached worktree with pre-baked node_modules; probe writes cannot dirty workspace.
+	okResp := invoke("cat proof.txt && cat node_modules/demo/ver.txt && echo scratch > probe-dirty.txt", head)
+	testutil.Check(t, okResp.Error == "", "clean probe succeeded: "+okResp.Error)
+	var okOut struct {
+		ExitCode int    `json:"exitCode"`
+		Output   string `json:"output"`
+	}
+	testutil.Must(t, json.Unmarshal([]byte(okResp.Data), &okOut))
+	testutil.Check(t, okOut.ExitCode == 0 && strings.Contains(okOut.Output, "safe-invariant") && strings.Contains(okOut.Output, "dep-ok"), "unexpected probe output")
+	_, statErr := os.Stat(filepath.Join(dir, "probe-dirty.txt"))
+	testutil.Check(t, os.IsNotExist(statErr), "probe must not mutate workspace checkout")
+
+	// 2. Non-zero exit codes return cleanly as evidence instead of transport errors.
+	failResp := invoke("echo boom && exit 7", head)
+	testutil.Check(t, failResp.Error == "", "non-zero exit returned structured result")
+	var failOut struct {
+		ExitCode int    `json:"exitCode"`
+		Output   string `json:"output"`
+	}
+	testutil.Must(t, json.Unmarshal([]byte(failResp.Data), &failOut))
+	testutil.Check(t, failOut.ExitCode == 7 && strings.Contains(failOut.Output, "boom"), "unexpected failure probe output")
+
+	// 3. Mismatched commit SHA and dirty workspace are rejected.
+	badSha := invoke("echo nope", strings.Repeat("0", 40))
+	testutil.Check(t, badSha.Error != "", "mismatched commitSha rejected")
+	testutil.Must(t, os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("x"), 0o600))
+	dirty := invoke("echo nope", head)
+	testutil.Check(t, dirty.Error != "", "dirty workspace rejected")
 }

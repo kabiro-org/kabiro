@@ -1,58 +1,21 @@
 import { z } from "zod";
-import { json, readBoundedRequestBody } from "../../platform/server/http";
-import { CommandError } from "../../shared/command-error";
 import type { createReviewMedia } from "./media";
 
-const ROUTE_RE = /^\/api\/changes\/([0-9a-f-]{36})\/review\/(stills|media\/([0-9a-f-]{36}))$/;
+const ROUTE_RE = /^\/api\/changes\/([0-9a-f-]{36})\/review\/media\/([0-9a-f-]{36})$/;
 
-export function createReviewMediaRoutes(
-  media: Pick<ReturnType<typeof createReviewMedia>, "read" | "still">,
-) {
+export function createReviewMediaRoutes(media: Pick<ReturnType<typeof createReviewMedia>, "read">) {
   return async (request: Request, userID: string): Promise<Response | undefined> => {
-    const route = ROUTE_RE.exec(new URL(request.url).pathname);
-    if (!route?.[1]) return undefined;
-    const changeID = z.uuid().parse(route[1]);
-    if (route[3] && request.method === "GET")
-      return media.read(
-        changeID,
-        userID,
-        z.uuid().parse(route[3]),
-        request.headers.get("range"),
-        request.headers.get("if-none-match"),
-      );
-    if (route[2] !== "stills" || request.method !== "POST")
-      return new Response(null, { status: 405 });
-    const body = await readBoundedRequestBody(request, { maxBytes: 2_162_688, timeoutMs: 5_000 });
-    if (!body.ok)
-      throw new CommandError(
-        "conflict",
-        body.reason === "too-large"
-          ? "Review request exceeds its size limit"
-          : body.reason === "timeout"
-            ? "Review upload timed out. No correction was started."
-            : "Review request body is required",
-      );
-    const form = await new Response(body.bytes, {
-      headers: { "content-type": request.headers.get("content-type") ?? "" },
-    }).formData();
-    const file = form.get("frame");
-    if (!(file instanceof File) || file.size > 2_097_152)
-      throw new CommandError("conflict", "Annotation frame exceeds the 2 MiB limit");
-    let context: unknown;
-    try {
-      context = JSON.parse(String(form.get("context")));
-    } catch {
-      throw new CommandError("conflict", "Annotation context is not valid JSON");
-    }
-    return json(
-      await media.still(
-        changeID,
-        userID,
-        context,
-        new Uint8Array(await file.arrayBuffer()),
-        z.uuid().parse(form.get("id")),
-      ),
-      201,
+    const url = new URL(request.url);
+    const route = ROUTE_RE.exec(url.pathname);
+    if (!route?.[1] || !route[2]) return undefined;
+    if (request.method !== "GET") return new Response(null, { status: 405 });
+    return media.read(
+      z.uuid().parse(route[1]),
+      userID,
+      z.uuid().parse(route[2]),
+      request.headers.get("range"),
+      request.headers.get("if-none-match"),
+      url.searchParams.get("thumb") === "1",
     );
   };
 }

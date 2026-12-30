@@ -1,4 +1,9 @@
-import type { CandidateReviewResult } from "#domain/review";
+import type {
+  CandidateReviewResult,
+  CarriedApprovalRecord,
+  ReviewSafetyProof,
+} from "#domain/review";
+import type { RunReceipt } from "#domain/usage";
 
 type VerificationJobStatus =
   "success" | "failure" | "cancelled" | "skipped" | "pending" | "unknown";
@@ -18,9 +23,11 @@ export type DeliveryView = {
   checksRetryAttemptId?: string | undefined;
   reviewId?: string | undefined;
   reviewState?: string | undefined;
+  reviewDelivery?: "ordinary" | "human-required" | "unverified" | undefined;
   reviewSummary?: string | undefined;
   reviewCriteria?: CandidateReviewResult["criteria"] | undefined;
   reviewFindings?: CandidateReviewResult["findings"] | undefined;
+  reviewSafetyProof?: ReviewSafetyProof | undefined;
   pullRequestNumber?: number | undefined;
   pullRequestUrl?: string | undefined;
   verificationState?: string | undefined;
@@ -29,6 +36,8 @@ export type DeliveryView = {
   correctionState?: string | undefined;
   actionRunUrl?: string | undefined;
   approvedAt?: string | undefined;
+  carriedApproval?: CarriedApprovalRecord | null | undefined;
+  runReceipt?: RunReceipt | null | undefined;
 };
 
 export type TicketDeliverySummary = {
@@ -54,8 +63,7 @@ export type TicketDeliverySummary = {
   reviewState?: string | undefined;
   reviewDelivery?: "ordinary" | "human-required" | "unverified" | undefined;
   openReviewThreads?: number | undefined;
-  hasRecording?: boolean | undefined;
-  recordingId?: string | undefined;
+  evidenceMediaId?: string | undefined;
   buildTurnState?: "running" | undefined;
   buildTurnPurpose?: "review" | "implementation" | undefined;
 };

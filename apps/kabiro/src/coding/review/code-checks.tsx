@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { isSafetyProofUnproven, type ReviewSafetyProof } from "#domain/review";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
@@ -9,7 +10,7 @@ import type { ChangeCodeDiff, DeliveryView } from "../delivery/contracts";
 import type { ReviewCriterionItem } from "./panel-state";
 
 export type ChangeGuideDelivery = DeliveryView;
-export type CodeChecksDrawerTab = "ci" | "criteria";
+export type CodeChecksDrawerTab = "ci" | "criteria" | "safety";
 
 const MARK: Record<string, string> = {
   success: "✓ text-success",
@@ -88,6 +89,81 @@ function ciBadge(d: DeliveryView | undefined): { label: string; tone: keyof type
     : { label: t("workspace.guideBadgeInProgress"), tone: "neutral" };
 }
 
+function SafetyProofBody(props: { proof: ReviewSafetyProof; canDevelop?: boolean | undefined }) {
+  const unproven = () => isSafetyProofUnproven(props.proof);
+  return (
+    <div class="grid gap-3 text-xs">
+      <div class="grid gap-1 rounded-sm border border-line-subtle bg-chrome/60 px-3 py-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <span
+            class={`rounded-pill px-2 py-0.5 font-mono text-[10.5px] font-semibold ${unproven() ? "bg-warning-soft text-warning" : "bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-success"}`}
+          >
+            {unproven()
+              ? t("workspace.safetyProofLevelUnproven", { level: props.proof.level })
+              : t("workspace.safetyProofLevelBadge", { level: props.proof.level })}
+          </span>
+          <strong class="font-medium text-ink">{props.proof.fact}</strong>
+        </div>
+        <p class="m-0 text-ink-muted">{props.proof.proof}</p>
+      </div>
+      <Show when={props.proof.risks.length > 0}>
+        <div class="grid gap-1.5">
+          <span class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] text-ink-faint">
+            {t("workspace.safetyProofRisksHeading")}
+          </span>
+          <ul class={LIST}>
+            <For each={props.proof.risks} keyed={(r) => `${r.path}:${r.line ?? ""}:${r.title}`}>
+              {(risk) => (
+                <li class="grid gap-1 py-2 first:pt-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <strong class="font-medium text-ink">{risk().title}</strong>
+                    <Show when={props.canDevelop !== false}>
+                      <span class="font-mono text-[11px] text-ink-faint">
+                        {risk().path}
+                        {risk().line ? `:${risk().line}` : ""}
+                      </span>
+                    </Show>
+                    <span class="rounded-xs bg-subpane px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                      {risk().likelihood}/{risk().impact}
+                    </span>
+                  </div>
+                  <p class="m-0 text-ink-soft">{risk().detail}</p>
+                  <Show when={risk().check}>
+                    {(chk) => (
+                      <p class="m-0 text-ink-muted">
+                        <strong>{t("workspace.guideCheckLabel")}</strong> {chk()}
+                      </p>
+                    )}
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        </div>
+      </Show>
+      <Show when={props.proof.cleared.length > 0}>
+        <div class="grid gap-1">
+          <span class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] text-ink-faint">
+            {t("workspace.safetyProofClearedHeading")}
+          </span>
+          <ul class="m-0 grid list-none gap-1 p-0 text-ink-muted">
+            <For each={props.proof.cleared} keyed={(c) => c}>
+              {(item) => (
+                <li class="flex items-start gap-1.5">
+                  <span class="font-mono text-success" aria-hidden="true">
+                    ✓
+                  </span>
+                  <span>{item()}</span>
+                </li>
+              )}
+            </For>
+          </ul>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
 function ChecksBody(props: {
   tab: CodeChecksDrawerTab;
   delivery: DeliveryView | undefined;
@@ -97,125 +173,136 @@ function ChecksBody(props: {
 }) {
   return (
     <Show
-      when={props.tab !== "criteria"}
+      when={props.tab !== "safety"}
       fallback={
-        <ul class={LIST}>
-          <For each={props.criteria} keyed={(i) => i.index}>
-            {(item) => (
-              <li class="grid grid-cols-[18px_minmax(0,1fr)] items-start gap-2 py-2.5 text-xs first:pt-0">
-                <StatusGlyph status={item().status} />
-                <div class="grid min-w-0 gap-1">
-                  <span>{item().text}</span>
-                  {item().evidence && (
-                    <Collapsible>
-                      <CollapsibleTrigger class="cursor-pointer text-[11px] font-medium text-ink-faint hover:text-ink-muted">
-                        {t("workspace.guideEvidence")}
-                      </CollapsibleTrigger>
-                      <CollapsiblePanel>
-                        <p class="m-0 mt-1 rounded-md bg-subpane px-2.5 py-1.5 text-[11.5px] text-ink-muted">
-                          {item().evidence}
-                        </p>
-                      </CollapsiblePanel>
-                    </Collapsible>
-                  )}
-                </div>
-              </li>
-            )}
-          </For>
-        </ul>
+        <Show when={props.delivery?.reviewSafetyProof}>
+          {(proof) => <SafetyProofBody proof={proof()} canDevelop={props.canDevelop} />}
+        </Show>
       }
     >
-      <div class="grid gap-3">
-        {props.canDevelop !== false && (
-          <ExtLink
-            href={forgejoSsoURL(props.delivery?.actionRunUrl)}
-            label={t("common.viewCiLogs")}
-          />
-        )}
-        {(props.delivery?.verificationJobs?.length ?? 0) > 0 && (
+      <Show
+        when={props.tab !== "criteria"}
+        fallback={
           <ul class={LIST}>
-            <For each={props.delivery?.verificationJobs ?? []} keyed={(j) => j.id}>
-              {(job) => (
-                <li class="py-2 first:pt-0">
-                  <Collapsible defaultOpen={job().status === "failure"}>
-                    <CollapsibleTrigger
-                      class="flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs"
-                      disabled={!job().steps.length && !job().failureOutput}
-                    >
-                      <StatusGlyph status={job().status} />
-                      <span class="min-w-0 flex-1 truncate font-medium text-ink">{job().name}</span>
-                      {job().failedStepName && (
-                        <span class="truncate font-mono text-[11px] text-ink-muted">
-                          {job().failedStepName}
-                        </span>
-                      )}
-                    </CollapsibleTrigger>
-                    {(job().steps.length > 0 || job().failureOutput) && (
-                      <CollapsiblePanel class="mt-2 grid gap-2 ps-5">
-                        <ol class="m-0 grid list-none gap-1 p-0">
-                          <For each={job().steps} keyed={(s) => `${s.number}:${s.name}`}>
-                            {(s) => (
-                              <li class="flex items-center gap-2 text-[11.5px] text-ink-muted">
-                                <StatusGlyph status={s().status} />
-                                <span>{s().name}</span>
-                              </li>
-                            )}
-                          </For>
-                        </ol>
-                        {job().failureOutput && (
-                          <pre class="m-0 max-h-60 overflow-auto whitespace-pre-wrap rounded-md border border-line-subtle px-3 py-2 font-mono text-[11px] text-ink-soft">
-                            {job().failureOutput}
-                          </pre>
-                        )}
-                      </CollapsiblePanel>
-                    )}
-                  </Collapsible>
-                </li>
-              )}
-            </For>
-          </ul>
-        )}
-        {props.delivery?.verificationSummary && (
-          <p class="m-0 text-xs text-ink-muted">{props.delivery.verificationSummary}</p>
-        )}
-        {props.showFindings && (props.delivery?.reviewFindings?.length ?? 0) > 0 && (
-          <ul class={LIST}>
-            <For
-              each={props.delivery?.reviewFindings ?? []}
-              keyed={(f) => `${f.severity}:${f.title}:${f.path ?? ""}:${f.line ?? ""}`}
-            >
-              {(f) => (
-                <li class="grid gap-1 py-2 text-xs">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span
-                      class={`rounded-xs px-1.5 py-0.5 font-mono text-[10px] uppercase ${f().severity === "blocking" ? "bg-danger-surface text-danger" : "bg-subpane text-ink-muted"}`}
-                    >
-                      {t(
-                        f().severity === "blocking"
-                          ? "workspace.guideSeverityBlocking"
-                          : "workspace.guideSeverityAdvisory",
-                      )}
-                    </span>
-                    <strong class="font-medium text-ink">{f().title}</strong>
-                    {props.canDevelop !== false && f().path && (
-                      <span class="font-mono text-[11px] text-ink-faint">
-                        {f().path}
-                        {f().line ? `:${f().line}` : ""}
-                      </span>
+            <For each={props.criteria} keyed={(i) => i.index}>
+              {(item) => (
+                <li class="grid grid-cols-[18px_minmax(0,1fr)] items-start gap-2 py-2.5 text-xs first:pt-0">
+                  <StatusGlyph status={item().status} />
+                  <div class="grid min-w-0 gap-1">
+                    <span>{item().text}</span>
+                    {item().evidence && (
+                      <Collapsible>
+                        <CollapsibleTrigger class="cursor-pointer text-[11px] font-medium text-ink-faint hover:text-ink-muted">
+                          {t("workspace.guideEvidence")}
+                        </CollapsibleTrigger>
+                        <CollapsiblePanel>
+                          <p class="m-0 mt-1 rounded-md bg-subpane px-2.5 py-1.5 text-[11.5px] text-ink-muted">
+                            {item().evidence}
+                          </p>
+                        </CollapsiblePanel>
+                      </Collapsible>
                     )}
                   </div>
-                  <p class="m-0 text-ink-soft">{f().explanation}</p>
-                  {f().reproduction && (
-                    <p class="m-0 text-ink-muted">
-                      <strong>{t("workspace.guideCheckLabel")}</strong> {f().reproduction}
-                    </p>
-                  )}
                 </li>
               )}
             </For>
           </ul>
-        )}
-      </div>
+        }
+      >
+        <div class="grid gap-3">
+          {props.canDevelop !== false && (
+            <ExtLink
+              href={forgejoSsoURL(props.delivery?.actionRunUrl)}
+              label={t("common.viewCiLogs")}
+            />
+          )}
+          {(props.delivery?.verificationJobs?.length ?? 0) > 0 && (
+            <ul class={LIST}>
+              <For each={props.delivery?.verificationJobs ?? []} keyed={(j) => j.id}>
+                {(job) => (
+                  <li class="py-2 first:pt-0">
+                    <Collapsible defaultOpen={job().status === "failure"}>
+                      <CollapsibleTrigger
+                        class="flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs"
+                        disabled={!job().steps.length && !job().failureOutput}
+                      >
+                        <StatusGlyph status={job().status} />
+                        <span class="min-w-0 flex-1 truncate font-medium text-ink">
+                          {job().name}
+                        </span>
+                        {job().failedStepName && (
+                          <span class="truncate font-mono text-[11px] text-ink-muted">
+                            {job().failedStepName}
+                          </span>
+                        )}
+                      </CollapsibleTrigger>
+                      {(job().steps.length > 0 || job().failureOutput) && (
+                        <CollapsiblePanel class="mt-2 grid gap-2 ps-5">
+                          <ol class="m-0 grid list-none gap-1 p-0">
+                            <For each={job().steps} keyed={(s) => `${s.number}:${s.name}`}>
+                              {(s) => (
+                                <li class="flex items-center gap-2 text-[11.5px] text-ink-muted">
+                                  <StatusGlyph status={s().status} />
+                                  <span>{s().name}</span>
+                                </li>
+                              )}
+                            </For>
+                          </ol>
+                          {job().failureOutput && (
+                            <pre class="m-0 max-h-60 overflow-auto whitespace-pre-wrap rounded-md border border-line-subtle px-3 py-2 font-mono text-[11px] text-ink-soft">
+                              {job().failureOutput}
+                            </pre>
+                          )}
+                        </CollapsiblePanel>
+                      )}
+                    </Collapsible>
+                  </li>
+                )}
+              </For>
+            </ul>
+          )}
+          {props.delivery?.verificationSummary && (
+            <p class="m-0 text-xs text-ink-muted">{props.delivery.verificationSummary}</p>
+          )}
+          {props.showFindings && (props.delivery?.reviewFindings?.length ?? 0) > 0 && (
+            <ul class={LIST}>
+              <For
+                each={props.delivery?.reviewFindings ?? []}
+                keyed={(f) => `${f.severity}:${f.title}:${f.path ?? ""}:${f.line ?? ""}`}
+              >
+                {(f) => (
+                  <li class="grid gap-1 py-2 text-xs">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span
+                        class={`rounded-xs px-1.5 py-0.5 font-mono text-[10px] uppercase ${f().severity === "blocking" ? "bg-danger-surface text-danger" : "bg-subpane text-ink-muted"}`}
+                      >
+                        {t(
+                          f().severity === "blocking"
+                            ? "workspace.guideSeverityBlocking"
+                            : "workspace.guideSeverityAdvisory",
+                        )}
+                      </span>
+                      <strong class="font-medium text-ink">{f().title}</strong>
+                      {props.canDevelop !== false && f().path && (
+                        <span class="font-mono text-[11px] text-ink-faint">
+                          {f().path}
+                          {f().line ? `:${f().line}` : ""}
+                        </span>
+                      )}
+                    </div>
+                    <p class="m-0 text-ink-soft">{f().explanation}</p>
+                    {f().reproduction && (
+                      <p class="m-0 text-ink-muted">
+                        <strong>{t("workspace.guideCheckLabel")}</strong> {f().reproduction}
+                      </p>
+                    )}
+                  </li>
+                )}
+              </For>
+            </ul>
+          )}
+        </div>
+      </Show>
     </Show>
   );
 }
@@ -289,6 +376,30 @@ export function CodeChecksStrip(props: {
                     })}
                   </button>
                 )}
+                <Show when={props.delivery.reviewSafetyProof}>
+                  {(proof) => {
+                    const unproven = () => isSafetyProofUnproven(proof());
+                    return (
+                      <button
+                        type="button"
+                        class={`${BTN} max-w-[26rem] ${unproven() ? "text-warning" : "text-ink-muted hover:text-ink"}`}
+                        aria-expanded={props.activeDrawer === "safety" ? "true" : "false"}
+                        onClick={() => props.onToggleDrawer?.("safety")}
+                      >
+                        <span
+                          class={`size-1.5 flex-none rounded-full ${unproven() ? "bg-warning" : "bg-success"}`}
+                          aria-hidden="true"
+                        />
+                        <span class="flex-none font-mono text-[11px]">
+                          {unproven()
+                            ? t("workspace.safetyProofLevelUnproven", { level: proof().level })
+                            : t("workspace.safetyProofLevelBadge", { level: proof().level })}
+                        </span>
+                        <span class="min-w-0 truncate">{proof().fact}</span>
+                      </button>
+                    );
+                  }}
+                </Show>
               </>
             )}
             {props.diffMeta && (
@@ -404,6 +515,11 @@ export function CodeChecksPanel(props: {
             {props.criteria.length > 0 && (
               <Toggle value="criteria" class={TAB}>
                 {t("workspace.codeDrawerTabCriteria")}
+              </Toggle>
+            )}
+            {props.delivery?.reviewSafetyProof && (
+              <Toggle value="safety" class={TAB}>
+                {t("workspace.codeDrawerTabSafety")}
               </Toggle>
             )}
           </ToggleGroup>

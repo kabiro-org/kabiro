@@ -25,6 +25,7 @@ import type { VerificationDiagnosis, VerificationReceipt } from "#domain/agent-e
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
+import { loadTicketRunReceipt } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import {
@@ -209,6 +210,7 @@ type ReviewResultShape = {
   delivery?: "ordinary" | "human-required" | "unverified" | null;
   criteria?: DeliveryView["reviewCriteria"] | null;
   findings?: DeliveryView["reviewFindings"] | null;
+  safetyProof?: DeliveryView["reviewSafetyProof"] | null;
 } | null;
 
 export const makeReviewSummary = (
@@ -237,6 +239,25 @@ export const verificationColumns = {
   reviewId: V.reviewId,
   reviewState: V.reviewState,
   reviewResult: V.reviewResult,
+  reviewScenarios: V.reviewScenarios,
+};
+
+const verificationSummaryColumns = {
+  id: V.id,
+  commitSHA: V.commitSha,
+  actionRunID: V.actionRunId,
+  cancelledAt: V.cancelledAt,
+  executionError: V.executionError,
+  runnerID: query<string | null>`${V.runnerId}::text`.as("ver_runner_id"),
+  runnerUUID: V.runnerUuid,
+  runnerToken: V.runnerToken,
+  reviewId: V.reviewId,
+  reviewState: V.reviewState,
+  reviewResult:
+    query<unknown>`CASE WHEN ${V.reviewResult} IS NULL THEN NULL ELSE jsonb_build_object('delivery', ${V.reviewResult}->>'delivery') END`.as(
+      "ver_review_summary",
+    ),
+  reviewScenarios: query<Array<Record<string, unknown>>>`'[]'::jsonb`.as("ver_review_scenarios"),
 };
 
 export async function observeCandidateChecks(
@@ -378,6 +399,8 @@ async function loadDeliveryStates(
       prNumber: T.prNumber,
       mergeSha: T.mergeSha,
       deliveryApproval: T.deliveryApproval,
+      carriedApproval: T.carriedApproval,
+      requirementApprovedAt: T.requirementApprovedAt,
       codingStoppedAt: T.codingStoppedAt,
       codingAdmission: T.codingAdmission,
       deliveryError: T.deliveryError,
@@ -386,10 +409,10 @@ async function loadDeliveryStates(
       defaultBranch: project.defaultBranch,
       workspace: WORKSPACE_COLUMNS,
       openReviewThreads: query<number>`(SELECT count(*)::int FROM kabiro.review_feedback rf WHERE rf.ticket_id=${T.id} AND rf.state<>'resolved')`,
-      recordingId: query<
+      evidenceMediaId: query<
         string | null
-      >`(SELECT rm.id::text FROM kabiro.review_media rm WHERE rm.ticket_id=${T.id} AND rm.kind='recording' AND rm.state='complete' AND rm.commit_sha=${T.headSha} ORDER BY rm.created_at DESC, rm.id DESC LIMIT 1)`,
-      candidate: verificationColumns,
+      >`(SELECT rm.id::text FROM kabiro.review_media rm WHERE rm.ticket_id=${T.id} AND rm.kind='still' AND rm.review_id IS NOT NULL AND rm.state='complete' AND rm.commit_sha=${T.headSha} ORDER BY rm.created_at DESC, rm.id DESC LIMIT 1)`,
+      candidate: evidence ? verificationColumns : verificationSummaryColumns,
       verificationActor: {
         id: vw.id,
         projectID: vw.projectId,
@@ -438,8 +461,21 @@ async function loadDeliveryStates(
           .catch(() => []),
       );
     });
+  const loadPull = (r: (typeof rows)[number]) =>
+    evidence && r.branchName
+      ? Promise.resolve()
+          .then(() =>
+            forge.getPullRequest(
+              forgeRepositoryFromURL(r.repositoryURL),
+              r.defaultBranch,
+              r.branchName ?? "",
+            ),
+          )
+          .catch(() => null)
+      : null;
+
   const projectState = async (r: (typeof rows)[number]) => {
-    const [compute, verCompute, checks, pull] = await Promise.all([
+    const [compute, verCompute, checks, pull, runReceipt] = await Promise.all([
       r.workspace ? computes.get(r.workspace.id) : null,
       evidence && r.verificationActor?.id ? computes.get(r.verificationActor.id) : null,
       r.candidate
@@ -451,21 +487,13 @@ async function loadDeliveryStates(
             evidence || !r.mergeSha,
           )
         : null,
-      evidence && r.branchName
-        ? Promise.resolve()
-            .then(() =>
-              forge.getPullRequest(
-                forgeRepositoryFromURL(r.repositoryURL),
-                r.defaultBranch,
-                r.branchName ?? "",
-              ),
-            )
-            .catch(() => null)
-        : null,
+      loadPull(r),
+      evidence ? loadTicketRunReceipt(db, r.id, r.projectID).catch(() => null) : null,
     ]);
     const activeRun = activeRuns.byChange(r.id) ?? null;
     const result = {
       ...r,
+      runReceipt,
       activeRun,
       hasActiveTurn: Boolean(r.codingAdmission || activeRun),
       workspaceID: r.workspace?.id ?? null,
@@ -532,7 +560,7 @@ function toSummary(row: DeliveryState): TicketDeliverySummary {
       ? { reviewDelivery: row.latestReview.result.delivery }
       : {}),
     ...(row.openReviewThreads > 0 ? { openReviewThreads: row.openReviewThreads } : {}),
-    ...(row.recordingId ? { hasRecording: true, recordingId: row.recordingId } : {}),
+    ...(row.evidenceMediaId ? { evidenceMediaId: row.evidenceMediaId } : {}),
     ...(run
       ? {
           buildTurnState: "running" as const,
@@ -690,13 +718,17 @@ export function buildDeliveryView(s: DeliveryState): DeliveryView {
     actionRunUrl: opt(v?.actionRunUrl),
     reviewId: opt(r?.id),
     reviewState: opt(r?.state),
+    reviewDelivery: opt(r?.result?.delivery),
     reviewSummary: opt(r?.result?.summary),
     reviewCriteria: opt(r?.result?.criteria),
     reviewFindings: opt(r?.result?.findings),
+    reviewSafetyProof: opt(r?.result?.safetyProof),
     pullRequestNumber: prNum(s.prNumber),
     pullRequestUrl: opt(s.prUrl),
     correctionState: s.activeRun?.kind === "repair" ? "running" : undefined,
     approvedAt: s.deliveredAt?.toISOString(),
+    carriedApproval: s.carriedApproval ?? null,
+    runReceipt: s.runReceipt ?? null,
   };
 }
 

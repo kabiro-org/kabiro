@@ -1,5 +1,4 @@
 import { createMemo, createSignal, For, onCleanup, Show, useContext } from "solid-js";
-import { z } from "zod";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { formatDateTime, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
@@ -10,14 +9,13 @@ import { attachmentText, replaceAttachmentText } from "../../planning/attachment
 import { TextareaAttachments } from "../../planning/attachments/ui";
 import { markdownHTML } from "../../planning/editor/markdown";
 import { rpc } from "../../platform/rpc/client";
-import { APIRequestError, protocolRequest } from "../../shared/api-client";
+import { APIRequestError } from "../../shared/api-client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { createSettingsAction } from "../../shared/settings-action";
-import { buildFeedbackAnnotation, type PanelReviewCapture, reviewTime } from "./panel-state";
+import { buildFeedbackAnnotation, type PanelReviewCapture } from "./panel-state";
 
 type ReviewAnnotation = NonNullable<ReviewFeedback["annotation"]>;
 type CreateFeedbackInput = Parameters<typeof rpc.createReviewFeedback>[0]["input"];
-const stillSchema = z.object({ id: z.uuid(), page: z.string().optional() });
 
 export function useReviewFeedback(options: {
   changeID: () => string;
@@ -50,14 +48,15 @@ export function useReviewFeedback(options: {
   });
 
   const runMutation = async (
-    kind: "feedback" | "update" | "send",
+    kind: "feedback" | "update" | "send" | "sendCarry",
     execute: () => Promise<void>,
   ) => {
     const scope = action.disposed() ? "" : scopeKey();
-    if (kind === "send") setSendingRevision(true);
+    if (kind === "send" || kind === "sendCarry") setSendingRevision(true);
     const notices = {
       feedback: t("workspace.reviewFeedbackSavedNotice"),
       send: t("workspace.reviewRevisionRequestedNotice"),
+      sendCarry: t("workspace.reviewCarriedRevisionNotice"),
       update: undefined,
     };
     return (
@@ -70,7 +69,7 @@ export function useReviewFeedback(options: {
           cause.status >= 400 &&
           cause.status < 500 &&
           void query.reload().catch(() => {}),
-        onFinally: () => kind === "send" && setSendingRevision(false),
+        onFinally: () => (kind === "send" || kind === "sendCarry") && setSendingRevision(false),
       })
     ).ok;
   };
@@ -95,24 +94,11 @@ export function useReviewFeedback(options: {
     }) =>
       runMutation("feedback", async () => {
         const changeID = options.changeID();
-        let annotation = input.annotation;
-        if (!annotation && input.capture) {
-          let media: { id: string; page?: string | undefined } | undefined;
-          if (input.capture.frame) {
-            const form = new FormData();
-            form.set("id", input.capture.id);
-            form.set("frame", input.capture.frame, "frame.jpg");
-            form.set("context", JSON.stringify(input.capture.context));
-            media = await protocolRequest(stillSchema, `/api/changes/${changeID}/review/stills`, {
-              method: "POST",
-              body: form,
-            });
-          }
-          annotation = buildFeedbackAnnotation(
-            input.capture,
-            media,
-          ) as CreateFeedbackInput["annotation"];
-        }
+        const annotation =
+          input.annotation ??
+          (input.capture
+            ? (buildFeedbackAnnotation(input.capture) as CreateFeedbackInput["annotation"])
+            : undefined);
         await rpc.createReviewFeedback({
           id: changeID,
           input: {
@@ -138,12 +124,15 @@ export function useReviewFeedback(options: {
           })
           .then(() => {}),
       ),
-    sendRevision: (pending: readonly Pick<ReviewFeedback, "id">[]) =>
-      runMutation("send", () =>
+    sendRevision: (pending: readonly Pick<ReviewFeedback, "id">[], carryApproval = false) =>
+      runMutation(carryApproval ? "sendCarry" : "send", () =>
         rpc
           .sendReviewRevision({
             id: options.changeID(),
-            input: { feedback: pending.map((i) => ({ id: i.id })) },
+            input: {
+              feedback: pending.map((i) => ({ id: i.id })),
+              ...(carryApproval ? { carryApproval: true } : {}),
+            },
           })
           .then(() => {}),
       ),
@@ -302,8 +291,8 @@ export function FeedbackItem(props: {
   readOnly: boolean;
   reply: string;
   onReply(value: string): void;
-  canSeek: boolean;
-  onSeek(): void;
+  canJump: boolean;
+  onJump(): void;
   busy: boolean;
   onAction(action: "reply" | "resolve" | "reopen", body?: string): Promise<boolean>;
 }) {
@@ -336,28 +325,19 @@ export function FeedbackItem(props: {
               fallback={
                 <>
                   <div class="flex flex-wrap items-center gap-2 text-xs text-river-deep">
-                    <Show when={props.canSeek && a().source === "recording"}>
+                    <Show when={props.canJump && a().source === "evidence"}>
                       <button
                         type="button"
-                        class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 font-mono text-[11px] text-ink [&>svg]:size-2.5"
-                        onClick={() => props.onSeek()}
+                        class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 font-mono text-[11px] text-ink"
+                        onClick={() => props.onJump()}
                       >
-                        <Icon name="play" />
-                        {t("workspace.feedbackVideoTime", {
-                          time: reviewTime(
-                            (a().source === "recording"
-                              ? (a() as Extract<ReviewAnnotation, { source: "recording" }>)
-                                  .timestampMs
-                              : 0) / 1000,
-                            true,
-                          ),
-                        })}
+                        {(a() as Extract<ReviewAnnotation, { source: "evidence" }>).scenarioId}
                       </button>
                     </Show>
                     <Show
                       when={
-                        a().source === "recording"
-                          ? (a() as Extract<ReviewAnnotation, { source: "recording" }>).mediaId
+                        a().source === "evidence"
+                          ? (a() as Extract<ReviewAnnotation, { source: "evidence" }>).mediaId
                           : undefined
                       }
                     >
@@ -386,8 +366,8 @@ export function FeedbackItem(props: {
                   </div>
                   <Show
                     when={
-                      frameOpen() && a().source === "recording"
-                        ? (a() as Extract<ReviewAnnotation, { source: "recording" }>).mediaId
+                      frameOpen() && a().source === "evidence"
+                        ? (a() as Extract<ReviewAnnotation, { source: "evidence" }>).mediaId
                         : undefined
                     }
                   >
