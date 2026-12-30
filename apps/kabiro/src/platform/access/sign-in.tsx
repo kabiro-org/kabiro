@@ -57,7 +57,9 @@ export function SignIn(props: {
         <h1 class="m-0 mb-6 max-w-[16ch] font-display text-[length:var(--text-display)] leading-[0.98] font-normal tracking-[var(--tracking-tight)] italic max-[760px]:text-[length:var(--text-title-mobile)]">
           {t("common.signInHeroTitle")}
         </h1>
-        <p class="max-w-[36rem] text-lg leading-[1.6] text-ink">{t("common.signInHeroSubtitle")}</p>
+        <p class="max-w-[36rem] text-lg leading-[var(--leading-body)] text-ink">
+          {t("common.signInHeroSubtitle")}
+        </p>
       </section>
       <section class="signin-form glass-window flex min-h-0 flex-col justify-center rounded-xl border-glass-border-strong [background-image:var(--glass-sheen)] p-8">
         <form
@@ -80,7 +82,9 @@ export function SignIn(props: {
           <h2 class="mt-1 mb-0 font-display text-[length:var(--text-title)] leading-[1.05] font-normal italic">
             {t("common.signIn")}
           </h2>
-          <p class="signin-copy m-0 mb-4 leading-[1.6] text-ink-muted">{t("common.signInCopy")}</p>
+          <p class="signin-copy m-0 mb-4 leading-[var(--leading-body)] text-ink-muted">
+            {t("common.signInCopy")}
+          </p>
           <Show when={props.companySignIn && !emergency()}>
             <Button
               variant="primary"
@@ -153,7 +157,7 @@ export function SignIn(props: {
               </p>
             )}
           </Show>
-          <p class="managed-access mt-4 mb-0 border-t border-line-subtle pt-4 text-xs leading-[1.6] text-ink-muted">
+          <p class="managed-access mt-4 mb-0 border-t border-line-subtle pt-4 text-xs leading-[var(--leading-body)] text-ink-muted">
             {props.companySignIn
               ? t("common.signInManagedEmergencyNotice")
               : t("common.signInManagedAdminNotice")}

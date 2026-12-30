@@ -261,7 +261,7 @@ export function SystemStudioWorkspace(props: {
           <Show when={activeTab() === "topology"}>
             <button
               type="button"
-              class="inline-flex h-7 min-h-0 cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink [&_svg]:size-3.5"
+              class="inline-flex h-7 min-h-0 cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted hover:bg-row-hover hover:text-ink [&_svg]:size-3.5"
               onClick={() => void studioQuery.reload()}
             >
               <Icon name="refresh" />

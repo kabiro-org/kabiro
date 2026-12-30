@@ -248,7 +248,7 @@ export function ReviewPanel(props: {
   return (
     <section
       ref={surface}
-      class="visual-review relative mb-3 min-w-0 font-sans text-sm leading-[1.5] text-ink"
+      class="visual-review relative mb-3 min-w-0 font-sans text-sm leading-normal text-ink"
       aria-label={t("workspace.reviewSectionAria")}
     >
       {review.action.error() && (

@@ -71,7 +71,7 @@ export const readDockSplitPayload = (e: DragEvent): DockSplitPayload | undefined
 const ACCOUNT_ITEM_CLASS =
   "dock-account-item flex min-h-[var(--control-height)] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-[var(--duration-fast)] ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
 const DOCK_FLAT_BTN =
-  "relative border border-transparent bg-transparent shadow-none transition-[background-color,color,scale,box-shadow] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] active:not-disabled:scale-[var(--glass-press-scale)]";
+  "relative border border-transparent bg-transparent shadow-none transition-[background-color,color,scale,box-shadow] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-row-hover active:not-disabled:scale-[var(--glass-press-scale)]";
 const DOCK_ITEM_CLASS = (compact: boolean) =>
   `dock-app-item ${DOCK_FLAT_BTN} relative z-10 inline-grid ${
     compact ? "size-7" : "size-8"
@@ -436,7 +436,7 @@ function DockProfileMenu(p: {
                     aria-label={t(o.label)}
                     data-tip={t(o.label)}
                     data-tip-speed="quick"
-                    class="dock-appearance-option inline-flex h-6 min-h-6 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-2 text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-[var(--duration-fast)] ease-standard hover:not-aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-aria-pressed:text-ink aria-pressed:bg-segment-active aria-pressed:text-ink aria-pressed:shadow-segment-active [&_svg]:size-3.5"
+                    class="dock-appearance-option inline-flex h-6 min-h-6 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-2 text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-[var(--duration-fast)] ease-standard hover:not-aria-pressed:bg-row-hover hover:not-aria-pressed:text-ink aria-pressed:bg-segment-active aria-pressed:text-ink aria-pressed:shadow-segment-active [&_svg]:size-3.5"
                   >
                     <Icon name={o.icon} />
                   </Toggle>

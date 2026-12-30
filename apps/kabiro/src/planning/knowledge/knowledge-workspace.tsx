@@ -457,7 +457,7 @@ export function KnowledgeWorkspace(props: { projectID: string; pageID?: string |
                 </Show>
                 <Show when={!openDocument() && validationHint()}>
                   <span
-                    class="knowledge-validation-hint mt-1 block text-sm leading-[1.35] text-ink-muted"
+                    class="knowledge-validation-hint mt-1 block text-sm leading-[var(--leading-label)] text-ink-muted"
                     role="status"
                     aria-live="polite"
                   >

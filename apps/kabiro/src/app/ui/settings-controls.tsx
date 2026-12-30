@@ -102,7 +102,7 @@ export const SettingsScopeTabs = <T extends string>(p: {
         {(o) => (
           <Toggle
             value={o().id}
-            class="settings-segment inline-flex min-h-7 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-3 py-1 font-sans text-xs font-medium leading-[1.25] whitespace-nowrap text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-[var(--duration-fast)] ease-standard hover:not-disabled:not-data-[active=true]:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-disabled:not-data-[active=true]:text-ink aria-pressed:bg-segment-active aria-pressed:font-semibold aria-pressed:text-ink aria-pressed:shadow-segment-active data-[active=true]:bg-segment-active data-[active=true]:font-semibold data-[active=true]:text-ink data-[active=true]:shadow-segment-active pointer-coarse:min-h-9 pointer-coarse:px-3"
+            class="settings-segment inline-flex min-h-7 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-3 py-1 font-sans text-xs font-medium leading-tight whitespace-nowrap text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-[var(--duration-fast)] ease-standard hover:not-disabled:not-data-[active=true]:bg-row-hover hover:not-disabled:not-data-[active=true]:text-ink aria-pressed:bg-segment-active aria-pressed:font-semibold aria-pressed:text-ink aria-pressed:shadow-segment-active data-[active=true]:bg-segment-active data-[active=true]:font-semibold data-[active=true]:text-ink data-[active=true]:shadow-segment-active pointer-coarse:min-h-9 pointer-coarse:px-3"
             data-active={p.value === o().id ? "true" : "false"}
             disabled={Boolean(p.disabled)}
             title={o().hint}

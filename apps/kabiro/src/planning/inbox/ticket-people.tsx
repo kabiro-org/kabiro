@@ -78,7 +78,7 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
               }}
             >
               <PopoverTrigger
-                class="ticket-person-trigger inline-flex h-7 min-h-7 max-w-36 items-center gap-1.5 rounded-pill border-0 bg-transparent px-2 text-xs font-medium text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink aria-disabled:opacity-55"
+                class="ticket-person-trigger inline-flex h-7 min-h-7 max-w-36 items-center gap-1.5 rounded-pill border-0 bg-transparent px-2 text-xs font-medium text-ink-muted hover:bg-row-hover hover:text-ink aria-disabled:opacity-55"
                 aria-label={
                   current().responsibleId
                     ? t("knowledge.inboxResponsibleAria", { name: name() })

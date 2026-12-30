@@ -63,7 +63,7 @@ export const Feedback = (p: {
   return (
     <span
       class={[
-        "interaction-feedback inline-flex min-h-[1.35em] max-w-full items-baseline gap-1.5 text-sm leading-[1.35] text-ink-muted [overflow-wrap:anywhere] data-[feedback=error]:text-danger data-[feedback=success]:text-success",
+        "interaction-feedback inline-flex min-h-[1.35em] max-w-full items-baseline gap-1.5 text-sm leading-[var(--leading-label)] text-ink-muted [overflow-wrap:anywhere] data-[feedback=error]:text-danger data-[feedback=success]:text-success",
         p.class,
       ]}
       data-feedback={p.state}
@@ -143,7 +143,7 @@ export function CopyButton(p: {
       </span>
       {clipboard.state() === "error" && (
         <span
-          class="copy-feedback-error text-sm leading-[1.35] text-danger [overflow-wrap:anywhere]"
+          class="copy-feedback-error text-sm leading-[var(--leading-label)] text-danger [overflow-wrap:anywhere]"
           role="alert"
         >
           {p.errorMessage ?? t("common.copyError")}

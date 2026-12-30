@@ -64,7 +64,7 @@ export const WorkspaceNavigationToggle = (props: {
 }) => (
   <button
     type="button"
-    class="workspace-navigation-trigger hidden min-h-[var(--control-height)] min-w-0 max-w-full items-center gap-1 rounded-xs border-0 bg-transparent py-1 text-left font-sans text-lg font-medium leading-[1.35] text-ink shadow-none hover:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-focus pointer-coarse:min-h-11 [&>span]:truncate [&>svg]:size-4 [&>svg]:flex-none"
+    class="workspace-navigation-trigger hidden min-h-[var(--control-height)] min-w-0 max-w-full items-center gap-1 rounded-xs border-0 bg-transparent py-1 text-left font-sans text-lg font-medium leading-[var(--leading-label)] text-ink shadow-none hover:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-focus pointer-coarse:min-h-11 [&>span]:truncate [&>svg]:size-4 [&>svg]:flex-none"
     aria-label={t("common.navToggleAria", {
       title: props.title,
       label:

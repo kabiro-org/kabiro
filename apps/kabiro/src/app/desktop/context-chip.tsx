@@ -34,8 +34,8 @@ export const ContextChip = (p: {
       p.inline
         ? "border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] px-2 py-0.5 text-2xs text-ink [&_svg]:size-3 [&_svg]:text-river-deep"
         : p.passive
-          ? "border-line-subtle bg-subpane/85 py-0.5 pl-2 pr-1 text-2xs leading-[1.25] text-ink-muted [&_svg]:size-3 [&_svg]:text-ink-muted"
-          : "border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] py-0.5 pl-2 pr-1 text-2xs leading-[1.25] text-ink [&_svg]:size-3 [&_svg]:text-river-deep",
+          ? "border-line-subtle bg-subpane/85 py-0.5 pl-2 pr-1 text-2xs leading-tight text-ink-muted [&_svg]:size-3 [&_svg]:text-ink-muted"
+          : "border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] py-0.5 pl-2 pr-1 text-2xs leading-tight text-ink [&_svg]:size-3 [&_svg]:text-river-deep",
     ]}
   >
     <Icon name={contextItemIcon(p.item.kind)} />

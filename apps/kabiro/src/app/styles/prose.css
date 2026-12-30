@@ -272,7 +272,7 @@
       @apply size-6 min-h-6 min-w-6 rounded-full p-0;
     }
     .voice-pill-cancel {
-      @apply bg-transparent text-ink-muted hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] hover:not-disabled:text-ink;
+      @apply bg-transparent text-ink-muted hover:not-disabled:bg-row-hover hover:not-disabled:text-ink;
     }
     .voice-pill-done {
       @apply bg-river-deep text-ink-inverse hover:not-disabled:bg-[color-mix(in_srgb,var(--color-river-deep)_88%,var(--color-ink))] hover:not-disabled:text-ink-inverse;

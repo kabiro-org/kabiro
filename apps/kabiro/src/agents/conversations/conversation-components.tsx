@@ -183,7 +183,7 @@ export function ChangeAgentMessage(props: {
             onOpenChange={(o) => props.onActivityToggle?.(o)}
           >
             <CollapsibleTrigger
-              class={`agent-activity-heading w-fit max-w-full border border-line-subtle/60 bg-subpane/75 leading-[1.25] [&>svg]:text-ink-faint group-data-[open]/activity:[&>svg]:rotate-0 ${ROW_CLS}${status() === "error" ? " border-line-danger bg-danger-surface" : ""}`}
+              class={`agent-activity-heading w-fit max-w-full border border-line-subtle/60 bg-subpane/75 leading-tight [&>svg]:text-ink-faint group-data-[open]/activity:[&>svg]:rotate-0 ${ROW_CLS}${status() === "error" ? " border-line-danger bg-danger-surface" : ""}`}
             >
               <Icon name="chevron" />
               <Show when={props.message.text !== activity().name}>
@@ -619,7 +619,7 @@ export function ConversationEntryCard(props: CardProps) {
                   </span>
                 </Show>
                 <Show when={c().title}>
-                  <h3 class="spec-proposal-title flex-[1_1_100%] mt-0.5 mb-0 mx-0 text-ink font-sans text-md font-semibold leading-[1.35] [overflow-wrap:anywhere]">
+                  <h3 class="spec-proposal-title flex-[1_1_100%] mt-0.5 mb-0 mx-0 text-ink font-sans text-md font-semibold leading-[var(--leading-label)] [overflow-wrap:anywhere]">
                     {c().title}
                   </h3>
                 </Show>

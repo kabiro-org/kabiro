@@ -39,7 +39,7 @@ interface VoiceInputButtonProps {
 }
 
 export const VOICE_TRIGGER_BTN_CLASS =
-  "voice-trigger-button inline-grid size-[var(--control-height)] min-h-[var(--control-height)] min-w-[var(--control-height)] cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted shadow-none transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] hover:not-disabled:text-ink disabled:cursor-default disabled:opacity-45 [&_svg]:size-4";
+  "voice-trigger-button inline-grid size-[var(--control-height)] min-h-[var(--control-height)] min-w-[var(--control-height)] cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted shadow-none transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-row-hover hover:not-disabled:text-ink disabled:cursor-default disabled:opacity-45 [&_svg]:size-4";
 const STATUS_PILL_CLASS =
   "voice-transcribing-pill inline-flex h-[var(--control-height)] items-center whitespace-nowrap rounded-pill bg-accent px-2.5 font-sans text-xs font-medium leading-none text-river-deep";
 const POPOVER_BASE =
@@ -214,7 +214,7 @@ export function VoiceComposerBar(props: {
     >
       <button
         type="button"
-        class={`${ACTION_BASE} voice-pill-cancel border-0 bg-transparent text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink`}
+        class={`${ACTION_BASE} voice-pill-cancel border-0 bg-transparent text-ink-muted hover:bg-row-hover hover:text-ink`}
         aria-label={t("voice.ariaCancel")}
         data-tip={t("voice.cancelTitle")}
         data-tip-kbd="Esc"
@@ -349,7 +349,7 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
             />
             <button
               type="button"
-              class="voice-pill-action voice-pill-cancel inline-grid size-6 min-h-6 min-w-6 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-ink-muted shadow-none hover:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] hover:text-ink [&_svg]:size-[13px]"
+              class="voice-pill-action voice-pill-cancel inline-grid size-6 min-h-6 min-w-6 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-ink-muted shadow-none hover:bg-row-hover hover:text-ink [&_svg]:size-[13px]"
               aria-label={t("voice.ariaCancel")}
               title={t("voice.cancelTitle")}
               onClick={voice.cancel}
@@ -367,7 +367,7 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
             <CompactVoiceMeter levels={voice.levels()} />
             <button
               type="button"
-              class="voice-pill-action voice-pill-cancel inline-grid size-6 min-h-6 min-w-6 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-ink-muted shadow-none hover:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] hover:text-ink [&_svg]:size-[13px]"
+              class="voice-pill-action voice-pill-cancel inline-grid size-6 min-h-6 min-w-6 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-ink-muted shadow-none hover:bg-row-hover hover:text-ink [&_svg]:size-[13px]"
               aria-label={t("voice.ariaCancel")}
               title={t("voice.cancelTitle")}
               onClick={voice.cancel}

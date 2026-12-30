@@ -88,7 +88,7 @@ export function OpeningFallback(props: {
           </>
         }
       >
-        <div class="loading-error glass-chrome relative z-10 grid max-w-[min(28rem,calc(100vw-var(--space-8)))] justify-items-center gap-3 rounded-lg p-5 text-center font-sans text-md leading-[1.6] font-normal tracking-normal text-ink normal-case [&>p]:m-0">
+        <div class="loading-error glass-chrome relative z-10 grid max-w-[min(28rem,calc(100vw-var(--space-8)))] justify-items-center gap-3 rounded-lg p-5 text-center font-sans text-md leading-[var(--leading-body)] font-normal tracking-normal text-ink normal-case [&>p]:m-0">
           <p role="alert">
             {props.cause instanceof Error
               ? plainErrorFor(props.cause)

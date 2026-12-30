@@ -92,11 +92,11 @@ export function KabiroToastHost() {
           <>
             <div class="flex min-w-0 flex-col items-start gap-0.5">
               {meta()?.badge && (
-                <span class="max-w-full truncate rounded-pill bg-river-soft px-1.5 py-px font-mono text-2xs font-semibold leading-[1.35] text-river-deep">
+                <span class="max-w-full truncate rounded-pill bg-river-soft px-1.5 py-px font-mono text-2xs font-semibold leading-[var(--leading-label)] text-river-deep">
                   {meta()?.badge}
                 </span>
               )}
-              <ToastTitle class="min-w-0 font-sans text-sm font-medium leading-[1.35] text-ink [overflow-wrap:anywhere]" />
+              <ToastTitle class="min-w-0 font-sans text-sm font-medium leading-[var(--leading-label)] text-ink [overflow-wrap:anywhere]" />
             </div>
             {toastItem.description && (
               <ToastDescription class="line-clamp-2 text-xs leading-[1.45] text-ink-muted [overflow-wrap:anywhere]" />
@@ -141,7 +141,7 @@ export function KabiroToastHost() {
                 )}
                 {toastItem.dismissible !== false && (
                   <ToastClose
-                    class="inline-grid size-6 min-h-0 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:min-h-11 pointer-coarse:min-w-11 [&_svg]:size-[13px]"
+                    class="inline-grid size-6 min-h-0 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:bg-row-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:min-h-11 pointer-coarse:min-w-11 [&_svg]:size-[13px]"
                     aria-label={t("common.dismiss")}
                   >
                     <Icon name="close" />

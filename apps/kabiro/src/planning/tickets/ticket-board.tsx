@@ -687,7 +687,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
           onClick={(e) => openTicket(p.ticket.id, attention(), e.altKey)}
         >
           <div class="flex min-w-0 items-start justify-between gap-2">
-            <strong class="line-clamp-2 min-w-0 flex-1 text-sm font-medium leading-[1.35] text-ink">
+            <strong class="line-clamp-2 min-w-0 flex-1 text-sm font-medium leading-[var(--leading-label)] text-ink">
               {p.ticket.title}
             </strong>
             <Show when={p.ticket.responsibleName}>
@@ -1041,7 +1041,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
                       >
                         <div class="glass-card flex flex-col items-start gap-2.5 p-3.5">
                           <p
-                            class="lane-empty m-0 text-xs leading-[1.5] text-ink-muted"
+                            class="lane-empty m-0 text-xs leading-normal text-ink-muted"
                             role="status"
                           >
                             {t("tickets.boardEmpty")}

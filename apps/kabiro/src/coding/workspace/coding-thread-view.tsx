@@ -69,7 +69,7 @@ function CodingEmptyState(props: {
     <div class="my-auto flex flex-col items-center gap-3 px-4 py-8 text-center">
       <div class="flex flex-col items-center gap-1.5">
         <p class="m-0 text-sm font-medium text-ink">{t("desktop.codingEmptyIdeTitle")}</p>
-        <p class="m-0 max-w-[260px] text-xs leading-[1.5] text-ink-muted">
+        <p class="m-0 max-w-[260px] text-xs leading-normal text-ink-muted">
           {props.available ? t("desktop.codingEmptyIdeBody") : t("desktop.openingWorkspace")}
         </p>
       </div>
@@ -114,7 +114,7 @@ function CodingEmptyState(props: {
             ] as const
           ).map(([kbd, label]) => (
             <span class="inline-flex items-center gap-1">
-              <kbd class="rounded-xs border border-line-subtle bg-subpane px-1 py-px font-mono text-[10px] leading-none text-ink-muted">
+              <kbd class="rounded-xs border border-line-subtle bg-subpane px-1 py-px font-mono text-3xs leading-none text-ink-muted">
                 {kbd}
               </kbd>
               <span>{label}</span>
