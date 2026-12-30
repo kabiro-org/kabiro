@@ -44,7 +44,7 @@ export const CommandGroupLabel = (props: ComponentProps<typeof PrimitiveCommandG
   <PrimitiveCommandGroupLabel
     {...omit(props, "class")}
     class={mergePartClass(
-      "px-2.5 pt-2 pb-1 first:pt-1 font-mono text-[10px] font-semibold leading-[1.2] tracking-[0.08em] text-ink-faint uppercase",
+      "px-2.5 pt-2 pb-1 first:pt-1 font-mono text-3xs font-semibold leading-[1.2] tracking-[var(--tracking-wide)] text-ink-faint uppercase",
       props.class,
     )}
   />

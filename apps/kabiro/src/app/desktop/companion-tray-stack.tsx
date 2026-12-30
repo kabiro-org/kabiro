@@ -537,9 +537,7 @@ function SheetRow(props: {
           />
           <Show when={props.item.badge}>
             {(badge) => (
-              <span class="flex-none font-mono text-[11px] font-medium text-ink-muted">
-                {badge()}
-              </span>
+              <span class="flex-none font-mono text-2xs font-medium text-ink-muted">{badge()}</span>
             )}
           </Show>
           <span class={["min-w-0 truncate text-ink", props.item.pulse ? "text-shimmer" : ""]}>
@@ -551,7 +549,7 @@ function SheetRow(props: {
           <Show when={props.item.actionLabel && props.item.onOpen}>
             <button
               type="button"
-              class="min-h-0 cursor-pointer border-0 bg-transparent px-1 py-0.5 text-[11.5px] font-medium text-river-deep transition-opacity hover:underline"
+              class="min-h-0 cursor-pointer border-0 bg-transparent px-1 py-0.5 text-xs font-medium text-river-deep transition-opacity hover:underline"
               onClick={() => props.item.onOpen?.()}
             >
               {props.item.actionLabel}
@@ -560,7 +558,7 @@ function SheetRow(props: {
           <Show when={hasChecklist()}>
             <span
               class={[
-                "inline-grid size-4 place-items-center text-ink-faint transition-transform duration-150 [&_svg]:size-3",
+                "inline-grid size-4 place-items-center text-ink-faint transition-transform duration-[var(--duration-fast)] [&_svg]:size-3",
                 props.checklistOpen ? "rotate-180" : "",
               ]}
               aria-hidden="true"
@@ -607,7 +605,7 @@ function SheetRow(props: {
                     <span class="inline-flex min-w-0 flex-1 items-center gap-2">
                       <span
                         class={[
-                          "inline-grid size-4 flex-none place-items-center rounded-pill border text-[10px] [&_svg]:size-2.5",
+                          "inline-grid size-4 flex-none place-items-center rounded-pill border text-3xs [&_svg]:size-2.5",
                           step().done
                             ? "border-line-accent bg-accent text-river-deep"
                             : "border-line-default text-transparent",
@@ -621,7 +619,7 @@ function SheetRow(props: {
                       </span>
                     </span>
                     <Show when={interactive() && step().actionLabel}>
-                      <span class="flex-none text-[11px] font-medium text-river-deep">
+                      <span class="flex-none text-2xs font-medium text-river-deep">
                         {step().actionLabel}
                       </span>
                     </Show>
@@ -740,7 +738,7 @@ export function CompanionTrayStack(props: {
                     <Show when={props.items.length > 1}>
                       <button
                         type="button"
-                        class="flex flex-none cursor-pointer items-center border-0 border-b border-line-subtle/60 bg-subpane/60 px-2.5 font-mono text-[11px] font-semibold text-ink-muted transition-colors hover:bg-row-hover hover:text-ink"
+                        class="flex flex-none cursor-pointer items-center border-0 border-b border-line-subtle/60 bg-subpane/60 px-2.5 font-mono text-2xs font-semibold text-ink-muted transition-colors hover:bg-row-hover hover:text-ink"
                         aria-expanded={expanded() ? "true" : "false"}
                         aria-label={
                           expanded()
@@ -809,7 +807,7 @@ export function CompanionTrayStack(props: {
                         />
                         <Show when={top().badge}>
                           {(badge) => (
-                            <span class="flex-none font-mono text-[11px] font-medium text-ink-muted">
+                            <span class="flex-none font-mono text-2xs font-medium text-ink-muted">
                               {badge()}
                             </span>
                           )}
@@ -826,7 +824,7 @@ export function CompanionTrayStack(props: {
                       <Show when={top().actionLabel && top().onOpen}>
                         <button
                           type="button"
-                          class="min-h-0 flex-none cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-medium text-river-deep hover:underline"
+                          class="min-h-0 flex-none cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
                           onClick={() => top().onOpen?.()}
                         >
                           {top().actionLabel}
@@ -847,7 +845,7 @@ export function CompanionTrayStack(props: {
                     <Show when={props.items.length > 1}>
                       <button
                         type="button"
-                        class="glass-sheet glass-lift inline-grid size-7 min-h-0 flex-none cursor-pointer place-items-center rounded-pill font-mono text-[11px] font-semibold text-ink tabular-nums pointer-coarse:size-[var(--touch-target)]"
+                        class="glass-sheet glass-lift inline-grid size-7 min-h-0 flex-none cursor-pointer place-items-center rounded-pill font-mono text-2xs font-semibold text-ink tabular-nums pointer-coarse:size-[var(--touch-target)]"
                         aria-expanded="false"
                         aria-label={t("onboarding.checklistExpand")}
                         onClick={() => openFloatingSheet()}

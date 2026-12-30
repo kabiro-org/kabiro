@@ -314,7 +314,7 @@ export function SettingsWorkspace(p: {
                   }
                   data-settings-scope={group().id}
                 >
-                  <h3 class="m-0 mb-1.5 px-2 text-xs font-semibold tracking-[0.06em] text-ink-faint uppercase [overflow-wrap:anywhere]">
+                  <h3 class="m-0 mb-1.5 px-2 text-xs font-semibold tracking-[var(--tracking-wide)] text-ink-faint uppercase [overflow-wrap:anywhere]">
                     {group().label}
                   </h3>
                   <For each={group().categories} keyed={(v) => v}>

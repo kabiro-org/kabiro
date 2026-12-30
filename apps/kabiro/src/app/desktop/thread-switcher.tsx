@@ -6,6 +6,7 @@ import type { InboxItem } from "../../planning/inbox/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { formatPlural, formatRelativeTime, t } from "../i18n/client";
 import { Button } from "../ui/button";
+import { KBD_CLASS } from "../ui/client";
 import { Icon, IconBox, type IconName } from "../ui/icon";
 import { Input } from "../ui/input";
 import { HEADER_SWITCHER_TRIGGER_CLASS } from "../ui/menu";
@@ -21,7 +22,7 @@ const matchesQuery = (query: string, ...fields: readonly (string | undefined | n
 const ROW_CLASS =
   "chat-thread-row flex min-w-0 flex-1 items-center gap-2.5 py-1.5 px-2.5 rounded-menu-item bg-transparent text-ink text-left cursor-pointer hover:bg-transparent data-[active=true]:text-river-deep";
 const META_CLASS =
-  "chat-thread-meta flex flex-col gap-0.5 min-w-0 flex-auto text-left [&>strong]:flex [&>strong]:items-center [&>strong]:gap-1.5 [&>strong]:min-w-0 [&>strong]:text-[13px] [&>strong]:font-medium [&>strong]:text-ink [&>strong>span:first-child]:truncate [&>small]:truncate [&>small]:text-xs [&>small]:text-ink-faint [&>small]:font-normal";
+  "chat-thread-meta flex flex-col gap-0.5 min-w-0 flex-auto text-left [&>strong]:flex [&>strong]:items-center [&>strong]:gap-1.5 [&>strong]:min-w-0 [&>strong]:text-sm [&>strong]:font-medium [&>strong]:text-ink [&>strong>span:first-child]:truncate [&>small]:truncate [&>small]:text-xs [&>small]:text-ink-faint [&>small]:font-normal";
 const ROW_ACTION_CLASS =
   "size-6 min-h-0 min-w-0 flex-none rounded-pill text-ink-faint pointer-coarse:size-8 pointer-coarse:min-h-8 pointer-coarse:min-w-8";
 const RUN_DOT = "is-running bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]";
@@ -208,7 +209,7 @@ function SwitcherRow(p: { item: ThreadRow }) {
               ].join(" ")}
             >
               {p.item.time && (
-                <time class="font-sans text-[11px] leading-none tabular-nums text-ink-faint select-none">
+                <time class="font-sans text-2xs leading-none tabular-nums text-ink-faint select-none">
                   {p.item.time}
                 </time>
               )}
@@ -497,15 +498,13 @@ export function ThreadSwitcher(p: {
               filterRef = el;
             }}
             type="search"
-            class="h-6 min-h-6 min-w-0 flex-1 border-0 bg-transparent px-0 py-0 text-[13px] text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none"
+            class="h-6 min-h-6 min-w-0 flex-1 border-0 bg-transparent px-0 py-0 text-sm text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none"
             aria-label={t("desktop.filterThreadsAria")}
             placeholder={t("desktop.filterThreadsPlaceholder")}
             value={query()}
             onValueChange={setQuery}
           />
-          <kbd class="flex-none rounded-xs border border-line-subtle bg-subpane px-1.5 py-0.5 font-mono text-[10px] leading-none text-ink-faint">
-            {formatShortcut("mod+j")}
-          </kbd>
+          <kbd class={KBD_CLASS}>{formatShortcut("mod+j")}</kbd>
         </div>
         <div class="chat-thread-list flex min-h-0 max-h-[min(52vh,380px)] flex-1 flex-col gap-0.5 overflow-y-auto p-1.5">
           {showMain() && (
@@ -524,7 +523,7 @@ export function ThreadSwitcher(p: {
           <For each={groups()} keyed={(g) => g.id}>
             {(group) => (
               <div class="chat-thread-group mt-1.5 flex flex-col gap-0.5 border-t border-line-subtle/65 pt-1.5 first:mt-0 first:border-t-0 first:pt-0">
-                <div class="chat-thread-group-label flex items-center justify-between gap-2 px-2.5 py-0.5 font-sans text-[11px] font-medium leading-[1.2] text-ink-faint">
+                <div class="chat-thread-group-label flex items-center justify-between gap-2 px-2.5 py-0.5 font-sans text-2xs font-medium leading-[1.2] text-ink-faint">
                   <span>{group().label}</span>
                 </div>
                 <For each={group().items} keyed={(i) => i.id}>
@@ -537,7 +536,7 @@ export function ThreadSwitcher(p: {
             <div class="chat-thread-group mt-1.5 flex flex-col gap-0.5 border-t border-line-subtle/65 pt-1.5">
               <button
                 type="button"
-                class="flex min-h-0 w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent px-2.5 py-1 text-left font-sans text-[11px] font-medium text-ink-faint hover:text-ink-muted [&_svg]:size-3"
+                class="flex min-h-0 w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent px-2.5 py-1 text-left font-sans text-2xs font-medium text-ink-faint hover:text-ink-muted [&_svg]:size-3"
                 aria-expanded={settledOpen() ? "true" : "false"}
                 onClick={() => setSettledOpen((v) => !v)}
               >
@@ -639,7 +638,7 @@ export const CompanionCollapsedPill = (p: {
           : t("desktop.kabiroAssistant")}
     </span>
     {p.needsYouCount > 0 && (
-      <span class="inline-flex min-w-4 items-center justify-center rounded-pill bg-warning px-1 font-mono text-[10px] font-semibold text-ink-inverse tabular-nums">
+      <span class="inline-flex min-w-4 items-center justify-center rounded-pill bg-warning px-1 font-mono text-3xs font-semibold text-ink-inverse tabular-nums">
         {p.needsYouCount}
       </span>
     )}

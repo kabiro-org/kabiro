@@ -853,10 +853,7 @@ export function TicketHandoverBar(p: {
             }
           >
             <span class="flex min-w-0 items-center gap-1.5 font-medium text-ink">
-              <span
-                class="size-1.5 flex-none rounded-full bg-[var(--color-success)]"
-                aria-hidden="true"
-              />
+              <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
               <span class="truncate">
                 {(state() as Extract<ReturnType<typeof state>, { kind: "human" }>).label}
               </span>

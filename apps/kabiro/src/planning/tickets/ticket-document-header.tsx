@@ -61,7 +61,7 @@ export function TicketBuildStatusCard(props: { status: BuildStatusView }) {
       </div>
       <Show when={todos().length > 0}>
         <div class="grid gap-2">
-          <span class="font-mono text-[11px] font-medium text-ink-faint tabular-nums">
+          <span class="font-mono text-2xs font-medium text-ink-faint tabular-nums">
             {t("tickets.buildPlanProgress", {
               done: todos().filter((i) => i.status === "completed").length,
               total: todos().length,
@@ -252,7 +252,7 @@ export function TicketDocumentHeader(props: {
       <Show when={editLock()}>
         {(lock) => (
           <span
-            class="ticket-readonly-badge inline-flex h-6 flex-none items-center gap-1 rounded-pill border border-line-subtle bg-subpane px-2.5 text-[11px] font-medium text-ink-muted whitespace-nowrap [&_svg]:size-3"
+            class="ticket-readonly-badge inline-flex h-6 flex-none items-center gap-1 rounded-pill border border-line-subtle bg-subpane px-2.5 text-2xs font-medium text-ink-muted whitespace-nowrap [&_svg]:size-3"
             role="status"
           >
             <Icon name="lock" />
@@ -319,7 +319,7 @@ export function TicketDocumentHeader(props: {
     <>
       <Show when={props.carriedApprovalActive}>
         <span
-          class="inline-flex h-5 flex-none items-center rounded-pill bg-river-soft/70 px-2 text-[11px] font-medium text-river-deep"
+          class="inline-flex h-5 flex-none items-center rounded-pill bg-river-soft/70 px-2 text-2xs font-medium text-river-deep"
           role="status"
         >
           {t("tickets.carriedApprovalActive")}
@@ -328,7 +328,7 @@ export function TicketDocumentHeader(props: {
       <Show when={receiptLabel()}>
         {(text) => (
           <span
-            class="ticket-run-receipt flex-none font-mono text-[11px] tabular-nums text-ink-faint"
+            class="ticket-run-receipt flex-none font-mono text-2xs tabular-nums text-ink-faint"
             title={t("tickets.runReceiptTitle")}
           >
             {text()}

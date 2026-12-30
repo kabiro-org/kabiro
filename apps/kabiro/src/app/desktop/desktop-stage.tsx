@@ -495,7 +495,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
               style={{ "--resizable-panel-size": `${sidebarRatio()}%` }}
             />
             <ResizableHandle
-              class="tiled-split-divider pointer-events-auto relative grid h-full w-[var(--desktop-gutter)] flex-none cursor-col-resize touch-none place-items-center bg-transparent outline-none after:h-11 after:w-1 after:rounded-pill after:bg-[color-mix(in_srgb,var(--color-ink)_16%,transparent)] after:transition-[background-color,height,box-shadow] after:duration-150 after:ease-standard hover:after:h-[72px] hover:after:bg-river-deep focus-visible:after:h-[72px] focus-visible:after:bg-river-deep focus-visible:after:shadow-focus data-[dragging]:after:h-[72px] data-[dragging]:after:bg-river-deep"
+              class="tiled-split-divider pointer-events-auto relative grid h-full w-[var(--desktop-gutter)] flex-none cursor-col-resize touch-none place-items-center bg-transparent outline-none after:h-11 after:w-1 after:rounded-pill after:bg-[color-mix(in_srgb,var(--color-ink)_16%,transparent)] after:transition-[background-color,height,box-shadow] after:duration-[var(--duration-fast)] after:ease-standard hover:after:h-[72px] hover:after:bg-river-deep focus-visible:after:h-[72px] focus-visible:after:bg-river-deep focus-visible:after:shadow-focus data-[dragging]:after:h-[72px] data-[dragging]:after:bg-river-deep"
               aria-label={t("desktop.resizePanesAria", {
                 primary: companionLabel(),
                 secondary: stageLabel(),

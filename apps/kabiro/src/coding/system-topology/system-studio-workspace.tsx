@@ -221,7 +221,7 @@ export function SystemStudioWorkspace(props: {
           <nav
             aria-label={t("desktop.systemNavAria")}
             class={[
-              "flex h-[42px] min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+              "flex h-[var(--pane-header-height)] min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
               orchestratorOpen() ? "gap-3.5" : "gap-5",
             ]}
           >
@@ -242,7 +242,7 @@ export function SystemStudioWorkspace(props: {
                       {(b) => (
                         <span
                           class={[
-                            "font-mono text-[10.5px] tabular-nums",
+                            "font-mono text-2xs tabular-nums",
                             b().danger ? "font-semibold text-danger" : "text-ink-faint",
                           ]}
                         >
@@ -297,17 +297,17 @@ export function SystemStudioWorkspace(props: {
                           class="flex flex-wrap items-center justify-center gap-2 text-xs text-ink-faint select-none"
                           aria-hidden="true"
                         >
-                          <span class="inline-flex items-center gap-1.5 rounded-sm border border-dashed border-line-default bg-subpane/70 px-3 py-1.5 font-mono text-[11px]">
+                          <span class="inline-flex items-center gap-1.5 rounded-sm border border-dashed border-line-default bg-subpane/70 px-3 py-1.5 font-mono text-2xs">
                             <Icon name="preview" />
                             <span>{t("desktop.systemKindApp")}</span>
                           </span>
                           <span class="opacity-60">→</span>
-                          <span class="inline-flex items-center gap-1.5 rounded-sm border border-dashed border-line-default bg-subpane/70 px-3 py-1.5 font-mono text-[11px]">
+                          <span class="inline-flex items-center gap-1.5 rounded-sm border border-dashed border-line-default bg-subpane/70 px-3 py-1.5 font-mono text-2xs">
                             <Icon name="ide" />
                             <span>{t("desktop.systemKindService")}</span>
                           </span>
                           <span class="opacity-60">→</span>
-                          <span class="inline-flex items-center gap-1.5 rounded-sm border border-dashed border-line-default bg-subpane/70 px-3 py-1.5 font-mono text-[11px]">
+                          <span class="inline-flex items-center gap-1.5 rounded-sm border border-dashed border-line-default bg-subpane/70 px-3 py-1.5 font-mono text-2xs">
                             <Icon name="database" />
                             <span>{t("desktop.systemKindDatastore")}</span>
                           </span>
@@ -421,7 +421,7 @@ export function SystemStudioWorkspace(props: {
             <div class="mx-auto flex w-full max-w-[var(--settings-canvas-max,52rem)] flex-col gap-6 px-6 pt-5 pb-24 max-[760px]:px-4">
               <ol class="m-0 grid list-none grid-cols-1 gap-2 border-b border-line-subtle p-0 pb-5 sm:grid-cols-3">
                 <li class="grid gap-0.5 rounded-sm border border-line-subtle bg-subpane px-3 py-2">
-                  <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
+                  <span class="font-mono text-3xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint">
                     01 · {t("desktop.systemFlowStepPublishTitle")}
                   </span>
                   <span class="text-xs text-ink-muted">
@@ -429,7 +429,7 @@ export function SystemStudioWorkspace(props: {
                   </span>
                 </li>
                 <li class="grid gap-0.5 rounded-sm border border-line-subtle bg-subpane px-3 py-2">
-                  <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
+                  <span class="font-mono text-3xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint">
                     02 · {t("desktop.systemFlowStepDeployTitle")}
                   </span>
                   <span class="text-xs text-ink-muted">
@@ -437,7 +437,7 @@ export function SystemStudioWorkspace(props: {
                   </span>
                 </li>
                 <li class="grid gap-0.5 rounded-sm border border-line-subtle bg-subpane px-3 py-2">
-                  <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
+                  <span class="font-mono text-3xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint">
                     03 · {t("desktop.systemFlowStepObserveTitle")}
                   </span>
                   <span class="text-xs text-ink-muted">
@@ -447,10 +447,10 @@ export function SystemStudioWorkspace(props: {
               </ol>
               <section class="grid gap-2.5 border-b border-line-subtle pb-5">
                 <div class="flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 class="m-0 font-sans text-md font-semibold leading-[var(--leading-label)] tracking-[-0.015em] text-ink">
+                  <h2 class="m-0 font-sans text-md font-semibold leading-[var(--leading-label)] tracking-[var(--tracking-heading)] text-ink">
                     {t("desktop.systemObservedVersionsTitle")}
                   </h2>
-                  <span class="font-mono text-[10.5px] font-medium uppercase tracking-[0.04em] text-ink-faint">
+                  <span class="font-mono text-2xs font-medium uppercase tracking-[var(--tracking-wide)] text-ink-faint">
                     {t("desktop.systemEnvMatrixTitle")}
                   </span>
                 </div>
@@ -476,7 +476,7 @@ export function SystemStudioWorkspace(props: {
                       {(group) => (
                         <div class="flex flex-wrap items-center justify-between gap-4 px-2 py-3 text-xs hover:bg-row-hover">
                           <div class="flex min-w-0 flex-wrap items-center gap-2.5">
-                            <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-river-deep">
+                            <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-3xs font-medium text-river-deep">
                               {group().environment}
                             </span>
                             <For
@@ -484,13 +484,11 @@ export function SystemStudioWorkspace(props: {
                               keyed={(svc) => `${svc.name}:${svc.version ?? ""}`}
                             >
                               {(svc) => (
-                                <span class="inline-flex items-center gap-1.5 rounded-xs border border-line-subtle bg-subpane px-2 py-0.5 font-mono text-[11px] text-ink">
+                                <span class="inline-flex items-center gap-1.5 rounded-xs border border-line-subtle bg-subpane px-2 py-0.5 font-mono text-2xs text-ink">
                                   <span
                                     class={[
                                       "size-1.5 rounded-full",
-                                      svc().errors > 0
-                                        ? "bg-[var(--color-warning)]"
-                                        : "bg-[var(--color-success)]",
+                                      svc().errors > 0 ? "bg-warning" : "bg-success",
                                     ]}
                                   />
                                   <span>{svc().name}</span>
@@ -503,7 +501,7 @@ export function SystemStudioWorkspace(props: {
                           </div>
                           <Show when={group().services[0]?.lastSeenAt}>
                             {(at) => (
-                              <span class="font-mono text-[11px] tabular-nums text-ink-faint">
+                              <span class="font-mono text-2xs tabular-nums text-ink-faint">
                                 {formatTime(at())}
                               </span>
                             )}

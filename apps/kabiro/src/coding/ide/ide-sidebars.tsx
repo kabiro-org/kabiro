@@ -179,7 +179,7 @@ export function IDESearchSidebar() {
         actions={
           <>
             <Show when={results().length > 0}>
-              <span class="me-1 font-mono text-[10px] tabular-nums text-ink-faint">
+              <span class="me-1 font-mono text-3xs tabular-nums text-ink-faint">
                 {results().reduce((s, f) => s + f.matches.length, 0)} hits
               </span>
             </Show>
@@ -231,7 +231,7 @@ export function IDESearchSidebar() {
               tip={tip}
               active={get()}
               pressed={get()}
-              class={`px-1 py-0 text-[10.5px] ${get() ? "" : "text-ink-faint"}`}
+              class={`px-1 py-0 text-2xs ${get() ? "" : "text-ink-faint"}`}
               onClick={() => {
                 set((v) => !v);
                 void runSearch();
@@ -248,7 +248,7 @@ export function IDESearchSidebar() {
               type="text"
               aria-label="Replace with"
               placeholder="Replace with…"
-              class="h-6 min-h-0 min-w-0 flex-1 rounded-sm border border-line-subtle bg-input px-2 py-0 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
+              class="h-6 min-h-0 min-w-0 flex-1 rounded-sm border border-line-subtle bg-input px-2 py-0 font-mono text-2xs text-ink outline-none focus:border-line-accent"
               value={replaceText()}
               onValueChange={(n) => {
                 setReplaceText(n);
@@ -264,7 +264,7 @@ export function IDESearchSidebar() {
                   disabled={replacing() || !results().length}
                   data-tip="Replace across all matching files"
                   data-tip-speed="quick"
-                  class="h-6 min-h-0 flex-none px-2 text-[11px]"
+                  class="h-6 min-h-0 flex-none px-2 text-2xs"
                   onClick={() => setConfirmReplaceAll(true)}
                 >
                   All
@@ -295,7 +295,7 @@ export function IDESearchSidebar() {
               type="text"
               aria-label={aria}
               placeholder={ph}
-              class="h-6 min-h-0 rounded-sm border border-line-subtle bg-input px-2 py-0 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
+              class="h-6 min-h-0 rounded-sm border border-line-subtle bg-input px-2 py-0 font-mono text-2xs text-ink outline-none focus:border-line-accent"
               value={get()}
               onValueChange={(n) => {
                 set(n);
@@ -334,10 +334,10 @@ export function IDESearchSidebar() {
                     >
                       <Icon name="chevron" />
                     </span>
-                    <span class="truncate font-mono text-[11px] font-medium text-ink">
+                    <span class="truncate font-mono text-2xs font-medium text-ink">
                       {baseName(file().path)}
                     </span>
-                    <span class="truncate font-mono text-[10px] text-ink-faint">
+                    <span class="truncate font-mono text-3xs text-ink-faint">
                       {parentDir(file().path)}
                     </span>
                   </button>
@@ -351,7 +351,7 @@ export function IDESearchSidebar() {
                       Replace
                     </IDETinyBtn>
                   </Show>
-                  <span class="flex-none font-mono text-[10px] tabular-nums text-ink-faint">
+                  <span class="flex-none font-mono text-3xs tabular-nums text-ink-faint">
                     {file().matches.length}
                   </span>
                 </div>
@@ -367,7 +367,7 @@ export function IDESearchSidebar() {
                       <Button
                         variant="ghost"
                         size="xs"
-                        class="flex h-auto min-h-0 w-full justify-start gap-1.5 rounded-none px-2.5 py-0.5 text-left font-mono text-[11px] font-normal"
+                        class="flex h-auto min-h-0 w-full justify-start gap-1.5 rounded-none px-2.5 py-0.5 text-left font-mono text-2xs font-normal"
                         onClick={() =>
                           void ide.openFile(file().path, undefined, {
                             line: m().line,
@@ -375,7 +375,7 @@ export function IDESearchSidebar() {
                           })
                         }
                       >
-                        <span class="w-7 flex-none text-right text-[10px] tabular-nums text-ink-faint">
+                        <span class="w-7 flex-none text-right text-3xs tabular-nums text-ink-faint">
                           {m().line}
                         </span>
                         <span class="min-w-0 flex-1 truncate">
@@ -390,7 +390,7 @@ export function IDESearchSidebar() {
           }}
         </For>
         <Show when={truncated()}>
-          <p class="m-0 px-2.5 py-2 text-[11px] text-ink-faint">Showing first 200 matches.</p>
+          <p class="m-0 px-2.5 py-2 text-2xs text-ink-faint">Showing first 200 matches.</p>
         </Show>
       </div>
     </div>
@@ -408,7 +408,7 @@ function GitSection(props: {
     <div class={props.borderTop ? "mt-1.5 border-t border-line-subtle pt-1.5" : undefined}>
       <div class="flex items-center justify-between gap-2 px-2.5 py-1">
         <span
-          class={`min-w-0 truncate font-mono text-[10px] font-semibold uppercase tracking-[0.05em] ${props.titleClass ?? "text-ink-faint"}`}
+          class={`min-w-0 truncate font-mono text-3xs font-semibold uppercase tracking-[var(--tracking-wide)] ${props.titleClass ?? "text-ink-faint"}`}
         >
           {props.title}
         </span>
@@ -433,13 +433,13 @@ function GitFileRow(props: {
     <div class="group/git flex min-h-[26px] items-center gap-1 px-2.5 py-0.5 text-xs hover:bg-row-hover">
       <button
         type="button"
-        class={`min-h-0 min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent py-0.5 text-left font-mono text-[11.5px] ${props.nameClass ?? "text-ink"}`}
+        class={`min-h-0 min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent py-0.5 text-left font-mono text-2xs ${props.nameClass ?? "text-ink"}`}
         data-tip={props.path}
         onClick={() => props.onPrimaryClick()}
       >
         {baseName(props.path)}
         <Show when={props.showParent !== false && parentDir(props.path)}>
-          {(d) => <span class="ms-1 text-[10px] text-ink-faint">{d()}</span>}
+          {(d) => <span class="ms-1 text-3xs text-ink-faint">{d()}</span>}
         </Show>
       </button>
       <Show when={props.onOpenFile}>
@@ -454,7 +454,7 @@ function GitFileRow(props: {
           />
         )}
       </Show>
-      <span class={`font-mono text-[10px] font-semibold ${props.badgeClass}`}>{props.badge}</span>
+      <span class={`font-mono text-3xs font-semibold ${props.badgeClass}`}>{props.badge}</span>
       {props.actions}
     </div>
   );
@@ -561,7 +561,7 @@ export function IDEGitSidebar() {
       />
 
       <Show when={confirmDefaultPush()}>
-        <div class="flex flex-none items-center justify-between gap-2 border-b border-line-danger/40 bg-danger-surface/50 px-2.5 py-1.5 text-[11px] text-ink">
+        <div class="flex flex-none items-center justify-between gap-2 border-b border-line-danger/40 bg-danger-surface/50 px-2.5 py-1.5 text-2xs text-ink">
           <span class="truncate">Push directly to {status()?.branch}?</span>
           <InlineConfirm
             confirmLabel="Push"
@@ -588,7 +588,7 @@ export function IDEGitSidebar() {
                     (st().branches?.length ?? 0) > 1
                   }
                   fallback={
-                    <span class="truncate font-mono text-[11px] font-medium text-ink">
+                    <span class="truncate font-mono text-2xs font-medium text-ink">
                       {st().branch || "HEAD (detached)"}
                     </span>
                   }
@@ -596,7 +596,7 @@ export function IDEGitSidebar() {
                   <ChoiceSelect
                     variant="ghost"
                     size="compact"
-                    class="min-w-0 flex-1 font-mono text-[11px]"
+                    class="min-w-0 flex-1 font-mono text-2xs"
                     aria-label="Switch branch"
                     disabled={busy()}
                     value={st().branch}
@@ -616,7 +616,7 @@ export function IDEGitSidebar() {
               <Show when={st().workspaceKind === "personal" && ide.canWrite()}>
                 <IDETinyBtn
                   tip="Create new branch"
-                  class="h-6 flex-none px-1.5 text-[10.5px]"
+                  class="h-6 flex-none px-1.5 text-2xs"
                   onClick={() => setShowBranchInput((v) => !v)}
                 >
                   + Branch
@@ -650,7 +650,7 @@ export function IDEGitSidebar() {
                   <IDETinyBtn
                     tip={tip}
                     disabled={busy()}
-                    class="h-6 w-full justify-center border border-line-subtle/80 text-[10.5px] tabular-nums text-ink-muted hover:border-line-default hover:text-ink"
+                    class="h-6 w-full justify-center border border-line-subtle/80 text-2xs tabular-nums text-ink-muted hover:border-line-default hover:text-ink"
                     onClick={onClick}
                   >
                     {typeof lbl === "function" ? lbl() : lbl}
@@ -682,7 +682,7 @@ export function IDEGitSidebar() {
           <Input
             type="text"
             placeholder="feat/new-branch"
-            class="h-6 min-h-0 min-w-0 flex-1 rounded-sm border border-line-subtle bg-input px-2 py-0 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
+            class="h-6 min-h-0 min-w-0 flex-1 rounded-sm border border-line-subtle bg-input px-2 py-0 font-mono text-2xs text-ink outline-none focus:border-line-accent"
             value={newBranch()}
             onValueChange={setNewBranch}
           />
@@ -691,7 +691,7 @@ export function IDEGitSidebar() {
             variant="primary"
             size="xs"
             disabled={busy()}
-            class="h-6 min-h-0 px-2.5 text-[11px]"
+            class="h-6 min-h-0 px-2.5 text-2xs"
           >
             Create
           </Button>
@@ -721,7 +721,7 @@ export function IDEGitSidebar() {
               }
             }}
           />
-          <div class="flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] text-ink-faint">
+          <div class="flex flex-wrap items-center justify-between gap-1 font-mono text-3xs text-ink-faint">
             <div class="flex items-center gap-1">
               <Show when={status()?.head}>
                 <IDETinyBtn
@@ -979,9 +979,7 @@ export function IDEGitSidebar() {
             title={t("workspace.ideGitGraph")}
             borderTop
             action={
-              <span class="font-mono text-[10px] tabular-nums text-ink-faint">
-                {commits().length}
-              </span>
+              <span class="font-mono text-3xs tabular-nums text-ink-faint">{commits().length}</span>
             }
           >
             <For each={commits()} keyed={(c) => c.sha}>
@@ -1007,10 +1005,10 @@ export function IDEGitSidebar() {
                         aria-hidden="true"
                       />
                       <div class="flex min-w-0 flex-1 flex-col">
-                        <span class="truncate text-[11.5px] font-medium text-ink">
+                        <span class="truncate text-2xs font-medium text-ink">
                           {commit().subject}
                         </span>
-                        <div class="flex min-w-0 items-center gap-1 font-mono text-[10px] text-ink-faint">
+                        <div class="flex min-w-0 items-center gap-1 font-mono text-3xs text-ink-faint">
                           <span>{sha().slice(0, 7)}</span>
                           <span>·</span>
                           <span class="truncate">{commit().relativeDate}</span>
@@ -1027,7 +1025,7 @@ export function IDEGitSidebar() {
                     <Show when={isExpanded()}>
                       <div class="border-y border-line-subtle/60 bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)] py-1 ps-5 pe-2.5">
                         <Show when={loadingCommit() === sha()}>
-                          <p class="m-0 py-1 font-mono text-[10.5px] text-ink-faint">
+                          <p class="m-0 py-1 font-mono text-2xs text-ink-faint">
                             Loading commit files…
                           </p>
                         </Show>
@@ -1036,7 +1034,7 @@ export function IDEGitSidebar() {
                             <Show
                               when={d().files.length > 0}
                               fallback={
-                                <p class="m-0 py-1 font-mono text-[10.5px] text-ink-faint">
+                                <p class="m-0 py-1 font-mono text-2xs text-ink-faint">
                                   No file changes.
                                 </p>
                               }
@@ -1045,7 +1043,7 @@ export function IDEGitSidebar() {
                                 {(f) => (
                                   <button
                                     type="button"
-                                    class="flex min-h-0 w-full cursor-pointer items-center justify-between gap-1.5 rounded-xs border-0 bg-transparent px-1.5 py-0.5 text-left font-mono text-[11px] text-ink-soft hover:bg-row-hover hover:text-ink"
+                                    class="flex min-h-0 w-full cursor-pointer items-center justify-between gap-1.5 rounded-xs border-0 bg-transparent px-1.5 py-0.5 text-left font-mono text-2xs text-ink-soft hover:bg-row-hover hover:text-ink"
                                     data-tip={f().path}
                                     onClick={() =>
                                       void ide.openCommitFileDiff(
@@ -1061,7 +1059,7 @@ export function IDEGitSidebar() {
                                       {baseName(f().path)}
                                     </span>
                                     <span
-                                      class={`flex-none text-[10px] font-semibold ${f().status.trim() === "D" ? "text-danger" : f().status.trim() === "A" ? "text-success" : "text-warning"}`}
+                                      class={`flex-none text-3xs font-semibold ${f().status.trim() === "D" ? "text-danger" : f().status.trim() === "A" ? "text-success" : "text-warning"}`}
                                     >
                                       {f().status.trim()}
                                     </span>

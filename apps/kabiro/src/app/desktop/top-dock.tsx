@@ -5,7 +5,7 @@ import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import type { BesidePane } from "../navigation/params";
 import { Button } from "../ui/button";
-import { createClipboardFeedback, signOutSession } from "../ui/client";
+import { createClipboardFeedback, KBD_CLASS, signOutSession } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon, IconBox } from "../ui/icon";
 import { Input } from "../ui/input";
@@ -69,18 +69,17 @@ export const readDockSplitPayload = (e: DragEvent): DockSplitPayload | undefined
 };
 
 const ACCOUNT_ITEM_CLASS =
-  "dock-account-item flex min-h-[var(--control-height)] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
+  "dock-account-item flex min-h-[var(--control-height)] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-[var(--duration-fast)] ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
 const DOCK_FLAT_BTN =
-  "relative border border-transparent bg-transparent shadow-none transition-[background-color,color,scale,box-shadow] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] active:not-disabled:scale-[var(--glass-press-scale)]";
+  "relative border border-transparent bg-transparent shadow-none transition-[background-color,color,scale,box-shadow] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] active:not-disabled:scale-[var(--glass-press-scale)]";
 const DOCK_ITEM_CLASS = (compact: boolean) =>
   `dock-app-item ${DOCK_FLAT_BTN} relative z-10 inline-grid ${
     compact ? "size-7" : "size-8"
   } min-h-0 flex-none place-items-center rounded-pill p-0 text-ink-muted hover:not-disabled:not-data-[active=true]:text-ink focus-visible:outline-offset-0 disabled:opacity-38 data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-[15px] [&_svg]:flex-none`;
 const DOCK_RAIL_GLASS_CIRCLE =
-  "glass-chrome relative transition-[background-color,border-color,color,scale,box-shadow] duration-150 ease-standard hover:not-disabled:bg-chrome-hover active:not-disabled:scale-[var(--glass-press-scale)]";
-const SECTION_LABEL_CLASS = "p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase";
-const KBD_CLASS =
-  "dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted";
+  "glass-chrome relative transition-[background-color,border-color,color,scale,box-shadow] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-chrome-hover active:not-disabled:scale-[var(--glass-press-scale)]";
+const SECTION_LABEL_CLASS =
+  "p-0 text-xs font-semibold tracking-[var(--tracking-wide)] text-ink-faint uppercase";
 
 const userInitials = (name: string) => {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -139,7 +138,7 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
           class={[
             "dock-project-trigger group inline-grid min-h-0 min-w-0 flex-none place-items-center rounded-full p-0 text-xs font-semibold text-ink data-[active=true]:border-line-accent data-[active=true]:text-river-deep",
             p.horizontal
-              ? "relative size-8 border border-line-default bg-segment-active shadow-xs transition-[background-color,border-color,color,scale] duration-150 ease-standard hover:not-disabled:border-line-accent hover:not-disabled:bg-accent hover:not-disabled:text-river-deep active:not-disabled:scale-[var(--glass-press-scale)] data-[active=true]:bg-accent-strong"
+              ? "relative size-8 border border-line-default bg-segment-active shadow-xs transition-[background-color,border-color,color,scale] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-line-accent hover:not-disabled:bg-accent hover:not-disabled:text-river-deep active:not-disabled:scale-[var(--glass-press-scale)] data-[active=true]:bg-accent-strong"
               : `${DOCK_RAIL_GLASS_CIRCLE} size-9 data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control),var(--glass-rim),var(--shadow-selection-ring)]`,
           ]}
           aria-label={t("desktop.openProjectMenu", {
@@ -153,7 +152,7 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
           }
           data-tip-side={p.side}
         >
-          <span class="dock-project-name font-mono text-[11px] font-bold tracking-tight text-current">
+          <span class="dock-project-name font-mono text-2xs font-bold tracking-tight text-current">
             {userInitials(s.board.selectedProject()?.name ?? "K")}
           </span>
         </PopoverTrigger>
@@ -191,7 +190,7 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
                 filterRef = el;
               }}
               type="search"
-              class="h-6 min-h-6 min-w-0 flex-1 border-0 bg-transparent px-0 py-0 text-[13px] text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none"
+              class="h-6 min-h-6 min-w-0 flex-1 border-0 bg-transparent px-0 py-0 text-sm text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none"
               aria-label={t("desktop.filterProjectsAria")}
               placeholder={t("desktop.filterProjectsPlaceholder")}
               value={query()}
@@ -396,12 +395,12 @@ function DockProfileMenu(p: {
           <div class="dock-mcp-section grid min-w-0 gap-1 border-t border-line-subtle pt-1.5">
             <span class={SECTION_LABEL_CLASS}>{t("workspace.localAgentMcpUrlLabel")}</span>
             <div class="flex min-w-0 items-center gap-1.5 rounded-md border border-line-subtle bg-subpane px-2 py-1">
-              <code class="min-w-0 flex-1 truncate font-mono text-[11px] text-ink" title={mcpURL()}>
+              <code class="min-w-0 flex-1 truncate font-mono text-2xs text-ink" title={mcpURL()}>
                 {mcpURL()}
               </code>
               <button
                 type="button"
-                class="min-h-0 flex-none cursor-pointer rounded-pill border border-line-default bg-chrome px-2 py-0.5 text-[11px] font-medium text-ink transition-colors hover:bg-chrome-hover"
+                class="min-h-0 flex-none cursor-pointer rounded-pill border border-line-default bg-chrome px-2 py-0.5 text-2xs font-medium text-ink transition-colors hover:bg-chrome-hover"
                 onClick={() => void mcpClipboard.copy(mcpURL())}
               >
                 {mcpClipboard.state() === "success" ? t("common.copied") : t("common.copyUrl")}
@@ -414,7 +413,7 @@ function DockProfileMenu(p: {
               {s.board.selectedProject() &&
                 (s.windowState.savingBackground() || !s.permissions.canManageProject()) && (
                   <small
-                    class="dock-wallpaper-lock text-[11px] text-ink-muted"
+                    class="dock-wallpaper-lock text-2xs text-ink-muted"
                     role={s.windowState.savingBackground() ? "status" : undefined}
                   >
                     {t(s.windowState.savingBackground() ? "common.saving" : "desktop.managersOnly")}
@@ -437,7 +436,7 @@ function DockProfileMenu(p: {
                     aria-label={t(o.label)}
                     data-tip={t(o.label)}
                     data-tip-speed="quick"
-                    class="dock-appearance-option inline-flex h-6 min-h-6 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-2 text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-150 ease-standard hover:not-aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-aria-pressed:text-ink aria-pressed:bg-segment-active aria-pressed:text-ink aria-pressed:shadow-segment-active [&_svg]:size-3.5"
+                    class="dock-appearance-option inline-flex h-6 min-h-6 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-2 text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-[var(--duration-fast)] ease-standard hover:not-aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-aria-pressed:text-ink aria-pressed:bg-segment-active aria-pressed:text-ink aria-pressed:shadow-segment-active [&_svg]:size-3.5"
                   >
                     <Icon name={o.icon} />
                   </Toggle>
@@ -457,7 +456,7 @@ function DockProfileMenu(p: {
                       return (
                         <button
                           type="button"
-                          class="dock-wallpaper-swatch relative block aspect-[16/10] min-h-0 w-full cursor-pointer overflow-hidden rounded-xs border-[1.5px] border-line-subtle bg-code p-0 shadow-none transition-[transform,border-color,box-shadow] duration-150 ease-standard hover:not-disabled:-translate-y-px hover:not-disabled:border-line-strong data-[selected=true]:border-river-deep data-[selected=true]:shadow-[0_0_0_2px_color-mix(in_srgb,var(--color-river-deep)_24%,transparent)]"
+                          class="dock-wallpaper-swatch relative block aspect-[16/10] min-h-0 w-full cursor-pointer overflow-hidden rounded-xs border-[1.5px] border-line-subtle bg-code p-0 shadow-none transition-[transform,border-color,box-shadow] duration-[var(--duration-fast)] ease-standard hover:not-disabled:-translate-y-px hover:not-disabled:border-line-strong data-[selected=true]:border-river-deep data-[selected=true]:shadow-[0_0_0_2px_color-mix(in_srgb,var(--color-river-deep)_24%,transparent)]"
                           aria-label={t("desktop.wallpaperByArtist", {
                             title: bg.title,
                             artist: bg.artist,
@@ -476,7 +475,7 @@ function DockProfileMenu(p: {
                           />
                           {selected() && (
                             <span
-                              class="dock-wallpaper-check absolute right-1 bottom-1 grid size-4 place-items-center rounded-full bg-river-deep text-[10px] font-semibold leading-none text-ink-inverse"
+                              class="dock-wallpaper-check absolute right-1 bottom-1 grid size-4 place-items-center rounded-full bg-river-deep text-3xs font-semibold leading-none text-ink-inverse"
                               aria-hidden="true"
                             >
                               ✓
@@ -488,7 +487,7 @@ function DockProfileMenu(p: {
                   </For>
                 </div>
                 {activeBg() && (
-                  <p class="dock-wallpaper-caption m-0 truncate text-[11px] text-ink-muted">
+                  <p class="dock-wallpaper-caption m-0 truncate text-2xs text-ink-muted">
                     <strong class="font-medium text-ink">{activeBg()?.title}</strong> ·{" "}
                     {activeBg()?.artist}
                   </p>
@@ -498,7 +497,7 @@ function DockProfileMenu(p: {
           </div>
           <button
             type="button"
-            class="dock-signout-button min-h-[var(--control-height)] w-full rounded-popover-item border border-line-danger bg-danger-surface px-3 py-1 text-sm font-medium text-danger shadow-none transition-[background-color,border-color] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-danger)_14%,transparent)]"
+            class="dock-signout-button min-h-[var(--control-height)] w-full rounded-popover-item border border-line-danger bg-danger-surface px-3 py-1 text-sm font-medium text-danger shadow-none transition-[background-color,border-color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-danger)_14%,transparent)]"
             disabled={signingOut()}
             onClick={async () => {
               if (signingOut()) return;
@@ -596,7 +595,7 @@ function DockOpenTicketsPopover(p: { side: "bottom" | "right"; compact: boolean 
           }
         >
           <div class="flex items-center justify-between gap-2 border-b border-line-subtle px-2 pb-1.5">
-            <span class="font-mono text-[11px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
+            <span class="font-mono text-2xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint">
               {t("desktop.railOpenTicketsTitle")}
             </span>
             <Button

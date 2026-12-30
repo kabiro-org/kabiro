@@ -331,12 +331,12 @@ export function ReviewPanel(props: {
                     <div class="inline-flex items-center gap-2">
                       <h3 class="m-0 text-xs font-semibold text-ink">{t("common.feedback")}</h3>
                       {openItems().length > 0 && (
-                        <span class="rounded-pill bg-metadata px-1.5 font-mono text-[11px] tabular-nums text-ink-muted">
+                        <span class="rounded-pill bg-metadata px-1.5 font-mono text-2xs tabular-nums text-ink-muted">
                           {openItems().length}
                         </span>
                       )}
                       {review.readOnly() && (
-                        <span class="rounded-pill border border-line-subtle bg-subpane px-2 py-0.5 text-[11px] text-ink-faint">
+                        <span class="rounded-pill border border-line-subtle bg-subpane px-2 py-0.5 text-2xs text-ink-faint">
                           {t("common.readOnly")}
                         </span>
                       )}

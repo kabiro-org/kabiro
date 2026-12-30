@@ -283,7 +283,7 @@ export function EmptyIDEState(props: {
         {props.error || props.message}
       </p>
       <Show when={props.subtext && !props.error}>
-        <p class="m-0 max-w-md font-mono text-[11px] text-ink-faint">{props.subtext}</p>
+        <p class="m-0 max-w-md font-mono text-2xs text-ink-faint">{props.subtext}</p>
       </Show>
       <Show when={props.error}>
         <div class="flex flex-wrap items-center justify-center gap-2">
@@ -333,7 +333,7 @@ export function IDEStatusBar(props: {
   };
 
   return (
-    <footer class="flex h-6 flex-none items-center justify-between gap-2 overflow-hidden border-t border-line-subtle bg-subpane px-2 font-mono text-[10.5px] text-ink-muted">
+    <footer class="flex h-6 flex-none items-center justify-between gap-2 overflow-hidden border-t border-line-subtle bg-subpane px-2 font-mono text-2xs text-ink-muted">
       <div class="flex min-w-0 items-center gap-1.5 overflow-hidden">
         <span class="flex flex-none items-center gap-1.5 px-1">
           <span class={`size-1.5 rounded-full ${props.writerBadge.dot}`} />

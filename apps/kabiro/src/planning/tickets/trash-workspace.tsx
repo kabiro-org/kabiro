@@ -65,7 +65,7 @@ export function TrashWorkspace(props: {
                     <Icon name="check" />
                     <span>{t("tickets.boardArchive")}</span>
                     <Show when={props.completedCount !== undefined}>
-                      <span class="font-mono text-[11px] tabular-nums text-ink-faint">
+                      <span class="font-mono text-2xs tabular-nums text-ink-faint">
                         {props.completedCount}
                       </span>
                     </Show>

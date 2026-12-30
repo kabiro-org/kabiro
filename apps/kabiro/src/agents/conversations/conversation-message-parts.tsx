@@ -32,7 +32,7 @@ function splitInlineCode(text: string): Array<{ code: boolean; text: string }> {
 }
 
 export const MARKDOWN_BODY_CLASS =
-  "markdown-body min-w-0 max-w-full text-sm leading-[1.55] text-ink [overflow-wrap:anywhere] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_:is(h1,h2,h3,h4,h5,h6)]:mt-3 [&_:is(h1,h2,h3,h4,h5,h6)]:mb-1 [&_:is(h1,h2,h3,h4,h5,h6)]:font-sans [&_:is(h1,h2,h3,h4,h5,h6)]:text-sm [&_:is(h1,h2,h3,h4,h5,h6)]:font-semibold [&_:is(h1,h2,h3,h4,h5,h6)]:leading-[var(--leading-body)] [&_:is(h1,h2,h3,h4,h5,h6)]:tracking-normal [&_:is(p,ul,ol,blockquote)]:my-1.5 [&_:is(ul,ol)]:ps-5 [&_li+li]:mt-1 [&_a]:text-river-deep [&_a]:underline-offset-[0.16em] [&_blockquote]:mx-0 [&_blockquote]:ps-3 [&_blockquote]:border-s [&_blockquote]:border-line-default [&_blockquote]:text-ink-muted [&_code]:text-xs [&_:not(pre)>code]:py-[1px] [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:border-0 [&_:not(pre)>code]:rounded-[5px] [&_:not(pre)>code]:bg-code/85 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.875em] [&_pre]:relative [&_pre]:max-w-full [&_pre]:my-2 [&_pre]:py-2 [&_pre]:px-3 [&_pre]:border [&_pre]:border-line-subtle [&_pre]:rounded-md [&_pre]:bg-code [&_pre]:overflow-x-auto [&_pre]:whitespace-pre [&_pre]:[overflow-wrap:normal] [&_pre:has(.reader-code-controls)]:pt-8 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:whitespace-nowrap [&_table]:[overflow-wrap:normal] [&_.inline-citation]:inline-flex [&_.inline-citation]:items-center [&_.inline-citation]:align-super [&_.inline-citation]:whitespace-nowrap [&_.inline-citation]:ms-0.5 [&_.inline-citation]:min-w-0 [&_.inline-citation]:min-h-0 [&_.inline-citation]:py-0 [&_.inline-citation]:px-1 [&_.inline-citation]:border-0 [&_.inline-citation]:rounded-[4px] [&_.inline-citation]:text-ink-muted [&_.inline-citation]:bg-code/80 [&_.inline-citation]:font-mono [&_.inline-citation]:text-[10px] [&_.inline-citation]:leading-[1.4]";
+  "markdown-body min-w-0 max-w-full text-sm leading-[1.55] text-ink [overflow-wrap:anywhere] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_:is(h1,h2,h3,h4,h5,h6)]:mt-3 [&_:is(h1,h2,h3,h4,h5,h6)]:mb-1 [&_:is(h1,h2,h3,h4,h5,h6)]:font-sans [&_:is(h1,h2,h3,h4,h5,h6)]:text-sm [&_:is(h1,h2,h3,h4,h5,h6)]:font-semibold [&_:is(h1,h2,h3,h4,h5,h6)]:leading-[var(--leading-body)] [&_:is(h1,h2,h3,h4,h5,h6)]:tracking-normal [&_:is(p,ul,ol,blockquote)]:my-1.5 [&_:is(ul,ol)]:ps-5 [&_li+li]:mt-1 [&_a]:text-river-deep [&_a]:underline-offset-[0.16em] [&_blockquote]:mx-0 [&_blockquote]:ps-3 [&_blockquote]:border-s [&_blockquote]:border-line-default [&_blockquote]:text-ink-muted [&_code]:text-xs [&_:not(pre)>code]:py-[1px] [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:border-0 [&_:not(pre)>code]:rounded-[5px] [&_:not(pre)>code]:bg-code/85 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.875em] [&_pre]:relative [&_pre]:max-w-full [&_pre]:my-2 [&_pre]:py-2 [&_pre]:px-3 [&_pre]:border [&_pre]:border-line-subtle [&_pre]:rounded-md [&_pre]:bg-code [&_pre]:overflow-x-auto [&_pre]:whitespace-pre [&_pre]:[overflow-wrap:normal] [&_pre:has(.reader-code-controls)]:pt-8 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:whitespace-nowrap [&_table]:[overflow-wrap:normal] [&_.inline-citation]:inline-flex [&_.inline-citation]:items-center [&_.inline-citation]:align-super [&_.inline-citation]:whitespace-nowrap [&_.inline-citation]:ms-0.5 [&_.inline-citation]:min-w-0 [&_.inline-citation]:min-h-0 [&_.inline-citation]:py-0 [&_.inline-citation]:px-1 [&_.inline-citation]:border-0 [&_.inline-citation]:rounded-[4px] [&_.inline-citation]:text-ink-muted [&_.inline-citation]:bg-code/80 [&_.inline-citation]:font-mono [&_.inline-citation]:text-3xs [&_.inline-citation]:leading-[1.4]";
 
 const USER_BUBBLE_SURFACE =
   "user-bubble-surface relative py-2 px-3.5 rounded-md rounded-br-xs bg-[var(--material-message-user)] text-ink transition-[background-color] duration-[var(--duration-fast)] ease-standard";
@@ -42,7 +42,7 @@ export const ASSISTANT_BUBBLE_BASE =
 const USER_BUBBLE_BASE =
   "agent-message user group/msg relative min-w-0 shrink-0 block box-border w-fit max-w-[85%] self-end p-0 border-0 animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
 const BUBBLE_TIME_CLASS =
-  "chat-bubble-time inline-block font-sans text-[11px] leading-none tabular-nums text-ink-faint select-none";
+  "chat-bubble-time inline-block font-sans text-2xs leading-none tabular-nums text-ink-faint select-none";
 const BUBBLE_FLOATING_COPY_CLASS =
   "pointer-events-none absolute -top-2.5 z-10 opacity-0 transition-opacity duration-[var(--duration-fast)] ease-standard group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100";
 export const BUBBLE_CHOICE_CARD_CLASS =
@@ -54,7 +54,7 @@ const TRUNCATION_NOTE_CLASS =
 const MESSAGE_ACTIONS_CLASS =
   "agent-message-actions select-none inline-flex flex-wrap items-center gap-x-1.5 text-ink-muted [&_.copy-feedback-error]:basis-full";
 const MESSAGE_COPY_BUTTON_CLASS =
-  "quiet-button min-w-0 min-h-5 pointer-coarse:min-h-9 pointer-coarse:px-2.5 py-0.5 px-2 rounded-pill border border-glass-border-strong bg-popover/95 shadow-control text-[11px] font-medium text-ink-muted translate-none hover:not-disabled:bg-chrome-hover hover:not-disabled:text-ink [&>.feedback-mark]:hidden [&_.copy-feedback-label::after]:hidden";
+  "quiet-button min-w-0 min-h-5 pointer-coarse:min-h-9 pointer-coarse:px-2.5 py-0.5 px-2 rounded-pill border border-glass-border-strong bg-popover/95 shadow-control text-2xs font-medium text-ink-muted translate-none hover:not-disabled:bg-chrome-hover hover:not-disabled:text-ink [&>.feedback-mark]:hidden [&_.copy-feedback-label::after]:hidden";
 
 export const InlineCodeText = (props: { text: string }) => (
   <For
@@ -154,7 +154,7 @@ export function BubbleChoiceList(props: {
             onClick={() => props.onSelect(opt())}
           >
             <span
-              class="inline-grid size-5 flex-none place-items-center rounded-pill border border-line-subtle bg-chrome/80 font-mono text-[11px] font-medium text-ink-faint select-none"
+              class="inline-grid size-5 flex-none place-items-center rounded-pill border border-line-subtle bg-chrome/80 font-mono text-2xs font-medium text-ink-faint select-none"
               aria-hidden="true"
             >
               {idx() + 1}
@@ -383,7 +383,7 @@ export function ChatMessageBubble(props: {
                 <p class={TRUNCATION_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
               </Show>
               <Show when={props.error}>
-                {(err) => <p class="m-0 mt-1 text-xs text-[var(--color-danger)]">{err()}</p>}
+                {(err) => <p class="m-0 mt-1 text-xs text-danger">{err()}</p>}
               </Show>
               <Show
                 when={

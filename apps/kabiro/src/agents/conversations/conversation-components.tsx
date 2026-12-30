@@ -160,7 +160,7 @@ export function ChangeAgentMessage(props: {
                 <div class="mt-0.5 flex justify-end px-1">
                   <button
                     type="button"
-                    class="inline-flex min-h-0 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-ink-faint opacity-0 transition-opacity group-hover/cmsg:opacity-100 focus-visible:opacity-100 hover:text-ink [&_svg]:size-3"
+                    class="inline-flex min-h-0 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-2xs text-ink-faint opacity-0 transition-opacity group-hover/cmsg:opacity-100 focus-visible:opacity-100 hover:text-ink [&_svg]:size-3"
                     aria-label={t("workspace.ideAgentRevertHere")}
                     data-tip={t("workspace.ideAgentRevertHere")}
                     onClick={() => props.onRewind?.(props.message.id)}
@@ -190,12 +190,12 @@ export function ChangeAgentMessage(props: {
                 <span class="activity-name sr-only">{activity().name}</span>
               </Show>
               <span
-                class="activity-command min-w-0 overflow-hidden text-ink-muted font-mono text-[11.5px] leading-[1.3] text-ellipsis whitespace-nowrap"
+                class="activity-command min-w-0 overflow-hidden text-ink-muted font-mono text-2xs leading-[1.3] text-ellipsis whitespace-nowrap"
                 title={props.message.text}
               >
                 {props.message.text}
               </span>
-              <span class="activity-status inline-flex items-center gap-1 text-ink-faint font-sans text-[11px] leading-[1.2] whitespace-nowrap">
+              <span class="activity-status inline-flex items-center gap-1 text-ink-faint font-sans text-2xs leading-[1.2] whitespace-nowrap">
                 <span
                   class={[
                     "activity-indicator size-[6px] flex-none rounded-full",
@@ -283,7 +283,7 @@ export function ChangeAgentActivityGroup(props: {
         <button
           type="button"
           class={[
-            "activity-group-toggle w-fit max-w-full border border-line-subtle/60 bg-subpane/75 text-ink-faint text-left font-[inherit] text-[11.5px] transition-[background-color,color,border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default hover:text-ink-muted [&>svg]:flex-none aria-expanded:[&>svg]:rotate-0",
+            "activity-group-toggle w-fit max-w-full border border-line-subtle/60 bg-subpane/75 text-ink-faint text-left font-[inherit] text-2xs transition-[background-color,color,border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default hover:text-ink-muted [&>svg]:flex-none aria-expanded:[&>svg]:rotate-0",
             ROW_CLS,
           ]}
           aria-expanded={expanded() ? "true" : "false"}
@@ -297,7 +297,7 @@ export function ChangeAgentActivityGroup(props: {
           >
             {activityGroupSummary(props.messages)}
           </span>
-          <span class="activity-group-state shrink-0 ms-auto text-[11px]">
+          <span class="activity-group-state shrink-0 ms-auto text-2xs">
             {activityGroupState(props.messages, props.stopped)}
           </span>
         </button>

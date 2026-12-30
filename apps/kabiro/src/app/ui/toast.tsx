@@ -92,7 +92,7 @@ export function KabiroToastHost() {
           <>
             <div class="flex min-w-0 flex-col items-start gap-0.5">
               {meta()?.badge && (
-                <span class="max-w-full truncate rounded-pill bg-river-soft px-1.5 py-px font-mono text-[10.5px] font-semibold leading-[1.35] text-river-deep">
+                <span class="max-w-full truncate rounded-pill bg-river-soft px-1.5 py-px font-mono text-2xs font-semibold leading-[1.35] text-river-deep">
                   {meta()?.badge}
                 </span>
               )}

@@ -32,10 +32,10 @@ export const ContextChip = (p: {
     class={[
       "inline-flex max-w-full flex-none items-center gap-1 rounded-pill border font-medium transition-colors duration-[var(--duration-fast)] ease-standard [&_svg]:shrink-0",
       p.inline
-        ? "border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] px-2 py-0.5 text-[11px] text-ink [&_svg]:size-3 [&_svg]:text-river-deep"
+        ? "border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] px-2 py-0.5 text-2xs text-ink [&_svg]:size-3 [&_svg]:text-river-deep"
         : p.passive
-          ? "border-line-subtle bg-subpane/85 py-0.5 pl-2 pr-1 text-[11px] leading-[1.25] text-ink-muted [&_svg]:size-3 [&_svg]:text-ink-muted"
-          : "border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] py-0.5 pl-2 pr-1 text-[11px] leading-[1.25] text-ink [&_svg]:size-3 [&_svg]:text-river-deep",
+          ? "border-line-subtle bg-subpane/85 py-0.5 pl-2 pr-1 text-2xs leading-[1.25] text-ink-muted [&_svg]:size-3 [&_svg]:text-ink-muted"
+          : "border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] py-0.5 pl-2 pr-1 text-2xs leading-[1.25] text-ink [&_svg]:size-3 [&_svg]:text-river-deep",
     ]}
   >
     <Icon name={contextItemIcon(p.item.kind)} />
@@ -43,7 +43,7 @@ export const ContextChip = (p: {
       {p.item.label}
     </span>
     {!p.inline && p.item.subtitle && p.item.subtitle.trim() !== p.item.label.trim() && (
-      <span class="max-w-[100px] truncate font-mono text-[10px] text-ink-muted">
+      <span class="max-w-[100px] truncate font-mono text-3xs text-ink-muted">
         · {p.item.subtitle}
       </span>
     )}

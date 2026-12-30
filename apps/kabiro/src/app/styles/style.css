@@ -23,6 +23,7 @@
   --color-ink-faint: var(--color-ink-faint);
   --color-ink-inverse: var(--color-ink-inverse);
   --color-paper: var(--color-paper);
+  --color-paper-cool: var(--color-paper-cool);
   --color-river: var(--color-river);
   --color-river-deep: var(--color-river-deep);
   --color-river-soft: var(--color-river-soft);
@@ -85,6 +86,7 @@
   --shadow-focus: var(--shadow-focus);
   --shadow-segment-active: var(--shadow-segment-active);
 
+  --text-3xs: var(--text-3xs);
   --text-2xs: var(--text-2xs);
   --text-xs: var(--text-xs);
   --text-sm: var(--text-sm);
@@ -204,7 +206,7 @@
     text-rendering: optimizeLegibility;
   }
   body {
-    @apply m-0 min-h-dvh min-w-[320px] bg-[var(--color-paper-cool)];
+    @apply m-0 min-h-dvh min-w-[320px] bg-paper-cool;
   }
   dt,
   .eyebrow {
@@ -282,7 +284,7 @@
   }
   /* Kabiro desktop & painting backdrop */
   .kabiro-desktop {
-    @apply relative isolate overflow-x-clip bg-[var(--color-paper-cool)] text-ink;
+    @apply relative isolate overflow-x-clip bg-paper-cool text-ink;
     &[data-space] {
       --top-dock-height: 44px;
       @apply flex h-dvh min-h-0 w-full flex-row items-stretch gap-[var(--desktop-gutter)] overflow-clip max-[640px]:flex-col max-[640px]:[--top-dock-height:40px];

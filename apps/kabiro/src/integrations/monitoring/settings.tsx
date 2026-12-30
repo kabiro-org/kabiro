@@ -146,7 +146,7 @@ export function MonitoringSettings(props: {
           <Show when={props.embedded} fallback={props.navigation}>
             <header class="mb-5 grid gap-3 border-b border-line-subtle pb-4">
               <div>
-                <h2 class="m-0 font-sans text-md font-semibold leading-[var(--leading-label)] tracking-[-0.015em] text-ink">
+                <h2 class="m-0 font-sans text-md font-semibold leading-[var(--leading-label)] tracking-[var(--tracking-heading)] text-ink">
                   {t("common.inputsAndPublishing")}
                 </h2>
                 <p class="m-0 mt-1 max-w-[70ch] text-xs leading-relaxed text-ink-muted">
@@ -155,23 +155,19 @@ export function MonitoringSettings(props: {
               </div>
               <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <div class="grid gap-0.5 rounded-sm border border-line-subtle bg-subpane px-3 py-2">
-                  <span class="font-mono text-[10.5px] font-semibold text-ink">
-                    OTLP /v1/traces
-                  </span>
+                  <span class="font-mono text-2xs font-semibold text-ink">OTLP /v1/traces</span>
                   <span class="text-xs text-ink-muted">
                     {t("settingsOps.monitoringPillarTopology")}
                   </span>
                 </div>
                 <div class="grid gap-0.5 rounded-sm border border-line-subtle bg-subpane px-3 py-2">
-                  <span class="font-mono text-[10.5px] font-semibold text-ink">
-                    service.version
-                  </span>
+                  <span class="font-mono text-2xs font-semibold text-ink">service.version</span>
                   <span class="text-xs text-ink-muted">
                     {t("settingsOps.monitoringPillarReleases")}
                   </span>
                 </div>
                 <div class="grid gap-0.5 rounded-sm border border-line-subtle bg-subpane px-3 py-2">
-                  <span class="font-mono text-[10.5px] font-semibold text-ink">JSON Webhooks</span>
+                  <span class="font-mono text-2xs font-semibold text-ink">JSON Webhooks</span>
                   <span class="text-xs text-ink-muted">
                     {t("settingsOps.monitoringPillarIncidents")}
                   </span>
@@ -327,7 +323,7 @@ export function MonitoringSettings(props: {
                                 <span
                                   class={[
                                     "size-2 flex-none rounded-full",
-                                    hook().enabled ? "bg-[var(--color-success)]" : "bg-ink-faint",
+                                    hook().enabled ? "bg-success" : "bg-ink-faint",
                                   ]}
                                   title={t(hook().enabled ? "common.enabled" : "common.disabled")}
                                 />

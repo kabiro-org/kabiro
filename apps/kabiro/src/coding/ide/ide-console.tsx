@@ -480,7 +480,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
             >
               <span>{label}</span>
               <Show when={count() > 0}>
-                <span class="rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] px-1.5 py-px font-mono text-[10px] tabular-nums text-ink-soft">
+                <span class="rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] px-1.5 py-px font-mono text-3xs tabular-nums text-ink-soft">
                   {count()}
                 </span>
               </Show>
@@ -493,7 +493,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                 {(term) => (
                   <div
                     class={[
-                      "inline-flex h-6 flex-none items-center gap-1 rounded-sm border px-1.5 font-mono text-[11px] transition-colors",
+                      "inline-flex h-6 flex-none items-center gap-1 rounded-sm border px-1.5 font-mono text-2xs transition-colors",
                       activeTermID() === term().id
                         ? "border-line-default bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] text-ink"
                         : "border-transparent bg-transparent text-ink-muted hover:bg-row-hover hover:text-ink",
@@ -501,7 +501,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                   >
                     <button
                       type="button"
-                      class="inline-flex min-h-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-mono text-[11px] text-inherit"
+                      class="inline-flex min-h-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-mono text-2xs text-inherit"
                       onClick={() => {
                         setActiveTermID(term().id);
                         termHandles.get(term().id)?.focus();
@@ -543,7 +543,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                 aria-label={t("workspace.ideRunScript")}
                 data-tip={t("workspace.ideRunScript")}
                 data-tip-speed="quick"
-                class="me-0.5 inline-flex h-6 min-h-0 cursor-pointer items-center gap-1 rounded-sm border border-line-subtle bg-transparent px-2 font-mono text-[10.5px] font-medium text-ink-muted transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3"
+                class="me-0.5 inline-flex h-6 min-h-0 cursor-pointer items-center gap-1 rounded-sm border border-line-subtle bg-transparent px-2 font-mono text-2xs font-medium text-ink-muted transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3"
               >
                 <Icon name="play" />
                 <span>Scripts</span>
@@ -577,7 +577,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
             <Button
               variant="pill"
               size="xs"
-              class="me-1 h-6 min-h-0 gap-1 px-2 text-[11px] text-river-deep"
+              class="me-1 h-6 min-h-0 gap-1 px-2 text-2xs text-river-deep"
               onClick={() => termHandles.get(activeTermID())?.reconnect()}
             >
               <Icon name="refresh" />
@@ -633,7 +633,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                 {(["all", "error", "warning"] as const).map((k) => (
                   <IDETinyBtn
                     active={problemFilter() === k}
-                    class={`px-2 text-[10.5px] capitalize ${problemFilter() === k ? "" : "text-ink-muted"}`}
+                    class={`px-2 text-2xs capitalize ${problemFilter() === k ? "" : "text-ink-muted"}`}
                     onClick={() => setProblemFilter(k)}
                   >
                     {k === "all"
@@ -654,7 +654,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                       <Button
                         variant="ghost"
                         size="xs"
-                        class="flex min-w-0 flex-1 justify-start gap-2 rounded-xs px-1.5 py-1 text-left font-mono text-[11.5px] font-normal hover:bg-transparent"
+                        class="flex min-w-0 flex-1 justify-start gap-2 rounded-xs px-1.5 py-1 text-left font-mono text-2xs font-normal hover:bg-transparent"
                         onClick={() =>
                           void ide.openFile(d().path, undefined, {
                             line: d().line,
@@ -676,7 +676,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                           />
                         </span>
                         <span class="min-w-0 flex-1 truncate text-ink">{d().message}</span>
-                        <span class="flex-none text-[10.5px] tabular-nums text-ink-faint">
+                        <span class="flex-none text-2xs tabular-nums text-ink-faint">
                           {d().path}:{d().line}:{d().column}
                         </span>
                       </Button>
@@ -739,7 +739,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                         <strong class="truncate font-medium text-ink">
                           {svc().label ?? svc().name}
                         </strong>
-                        <span class="font-mono text-[10.5px] text-ink-faint">
+                        <span class="font-mono text-2xs text-ink-faint">
                           {svc().state}
                           {svc().exitCode !== undefined ? ` (exit ${svc().exitCode})` : ""}
                         </span>
@@ -768,7 +768,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                           type="text"
                           aria-label="Filter service logs"
                           placeholder="Filter logs…"
-                          class="h-6 min-h-0 w-32 rounded-xs border border-line-subtle bg-input px-2 py-0 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
+                          class="h-6 min-h-0 w-32 rounded-xs border border-line-subtle bg-input px-2 py-0 font-mono text-2xs text-ink outline-none focus:border-line-accent"
                           value={serviceFilter()}
                           onValueChange={setServiceFilter}
                         />
@@ -796,7 +796,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                           <Button
                             variant="pill"
                             size="xs"
-                            class="h-6 min-h-6 px-2 text-[11px]"
+                            class="h-6 min-h-6 px-2 text-2xs"
                             onClick={() => ide.openPreview(svc().name, svc().label ?? svc().name)}
                           >
                             <span>{t("common.preview")}</span>
@@ -808,7 +808,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                             variant="ghost"
                             size="xs"
                             disabled={busyProcess() === svc().name}
-                            class="h-6 min-h-6 px-2 text-[11px]"
+                            class="h-6 min-h-6 px-2 text-2xs"
                             onClick={() =>
                               void runService(
                                 svc(),
@@ -826,7 +826,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                             variant="ghost"
                             size="xs"
                             disabled={busyProcess() === svc().name}
-                            class="h-6 min-h-6 px-2 text-[11px]"
+                            class="h-6 min-h-6 px-2 text-2xs"
                             onClick={() => void runService(svc(), "restart")}
                           >
                             Restart
@@ -840,7 +840,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                         const el = e.currentTarget;
                         stickToBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
                       }}
-                      class="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap p-3 font-mono text-[11.5px] leading-relaxed text-ink-soft"
+                      class="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap p-3 font-mono text-2xs leading-relaxed text-ink-soft"
                     >
                       <For each={serviceSpans()} keyed={(s) => s.key}>
                         {(span) => <span class={span().cls}>{linkify(span().text)}</span>}

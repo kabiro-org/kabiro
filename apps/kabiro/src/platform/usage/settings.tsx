@@ -514,7 +514,7 @@ export function UsageSettings(props: {
                         : "—"}
                     </strong>
                     <Show when={current().metrics.unpricedOperations > 0}>
-                      <span class="text-[11px] text-ink-muted">
+                      <span class="text-2xs text-ink-muted">
                         {t("settingsCore.usageMetricUnpricedHint", {
                           count: formatNumber(current().metrics.unpricedOperations),
                         })}
@@ -533,7 +533,7 @@ export function UsageSettings(props: {
                             )
                           : "—"}
                       </strong>
-                      <span class="text-[11px] tabular-nums text-ink-muted">
+                      <span class="text-2xs tabular-nums text-ink-muted">
                         {t("settingsCore.usageMetricDeliveredCount", {
                           count: formatNumber(current().metrics.deliveredTickets),
                         })}
@@ -549,7 +549,7 @@ export function UsageSettings(props: {
                           : "—"}
                       </strong>
                       <Show when={current().metrics.firstPassEligibleTickets > 0}>
-                        <span class="text-[11px] tabular-nums text-ink-muted">
+                        <span class="text-2xs tabular-nums text-ink-muted">
                           {current().metrics.firstPassVerifiedTickets} /{" "}
                           {current().metrics.firstPassEligibleTickets}
                         </span>
@@ -563,7 +563,7 @@ export function UsageSettings(props: {
                     <strong class="text-lg font-semibold tabular-nums text-ink">
                       {formatNumber(totalTok())}
                     </strong>
-                    <span class="text-[11px] tabular-nums text-ink-muted">
+                    <span class="text-2xs tabular-nums text-ink-muted">
                       {formatNumber(inputTokens(current().totalTokens))} /{" "}
                       {formatNumber(Number(current().totalTokens.output))}
                       <Show when={Number(current().totalTokens.cacheRead) > 0}>

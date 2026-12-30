@@ -24,9 +24,9 @@ const KIND_META: Record<SystemNodeKind, readonly [IconName, TranslationKey]> = {
   pipeline: ["release", "desktop.systemKindPipeline"],
 };
 const HEALTH_META: Record<SystemNodeHealth, readonly [string, TranslationKey]> = {
-  healthy: ["bg-[var(--color-success)]", "desktop.systemHealthHealthy"],
-  error: ["bg-[var(--color-danger)]", "desktop.systemHealthError"],
-  degraded: ["bg-[var(--color-warning)]", "desktop.systemHealthDegraded"],
+  healthy: ["bg-success", "desktop.systemHealthHealthy"],
+  error: ["bg-danger", "desktop.systemHealthError"],
+  degraded: ["bg-warning", "desktop.systemHealthDegraded"],
   unknown: ["bg-ink-faint", "desktop.systemHealthObserved"],
 };
 const formatMs = (ms: number) =>
@@ -57,7 +57,7 @@ export function SystemArchitectureStack(props: {
       {(props.snapshot?.summary.openIncidents ?? 0) > 0 && (
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-danger/60 bg-danger-surface/65 px-4 py-2.5 text-xs">
           <div class="flex items-center gap-2 text-danger">
-            <span class="size-2 flex-none rounded-full bg-[var(--color-danger)]" />
+            <span class="size-2 flex-none rounded-full bg-danger" />
             <strong class="font-medium">
               {props.snapshot?.summary.openIncidents} {t("desktop.systemStatIncidents")}
             </strong>
@@ -83,28 +83,28 @@ export function SystemArchitectureStack(props: {
             <div class="flex flex-wrap items-center gap-2">
               <strong class="font-semibold text-ink">{props.projectName}</strong>
               {props.snapshot?.latestRelease && (
-                <span class="font-mono text-[11px] text-ink-muted">
+                <span class="font-mono text-2xs text-ink-muted">
                   · v{props.snapshot.latestRelease.version} (
                   {props.snapshot.latestRelease.commitSha.slice(0, 7)})
                 </span>
               )}
               <For each={tools()}>
                 {(tool) => (
-                  <span class="rounded-pill border border-line-subtle bg-subpane px-2 py-0.5 font-mono text-[10px] text-ink-muted">
+                  <span class="rounded-pill border border-line-subtle bg-subpane px-2 py-0.5 font-mono text-3xs text-ink-muted">
                     {tool}
                   </span>
                 )}
               </For>
               <button
                 type="button"
-                class="inline-flex min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-subpane px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-river-deep"
+                class="inline-flex min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-subpane px-2 py-0.5 text-2xs font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-river-deep"
                 onClick={() => props.onOpenSignals()}
               >
                 <span
                   class={[
                     "size-1.5 flex-none rounded-full",
                     (props.snapshot?.observedServices.length ?? 0) > 0
-                      ? "bg-[var(--color-success)]"
+                      ? "bg-success"
                       : "bg-ink-faint",
                   ]}
                   aria-hidden="true"
@@ -125,7 +125,7 @@ export function SystemArchitectureStack(props: {
           {props.onOpenIDE && props.snapshot?.mode === "declared" && (
             <button
               type="button"
-              class="inline-flex min-h-0 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-mono text-[11px] text-ink-muted hover:text-ink [&_svg]:size-3"
+              class="inline-flex min-h-0 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-mono text-2xs text-ink-muted hover:text-ink [&_svg]:size-3"
               onClick={() => props.onOpenIDE?.({ path: ".kabiro/system.json" })}
             >
               <Icon name="ide" />
@@ -146,8 +146,10 @@ export function SystemArchitectureStack(props: {
                   },
                 ]}
               >
-                <div class="flex items-center justify-between gap-2 font-mono text-[10.5px] text-ink-faint">
-                  <span class="font-semibold uppercase tracking-[0.05em]">{tier().label}</span>
+                <div class="flex items-center justify-between gap-2 font-mono text-2xs text-ink-faint">
+                  <span class="font-semibold uppercase tracking-[var(--tracking-wide)]">
+                    {tier().label}
+                  </span>
                   <span class="tabular-nums">{tier().nodes.length}</span>
                 </div>
                 <div
@@ -175,23 +177,23 @@ export function SystemArchitectureStack(props: {
                               </span>
                               <div class="grid min-w-0 gap-0.5">
                                 <div class="flex min-w-0 items-center gap-1.5">
-                                  <strong class="truncate text-[13px] font-medium text-ink">
+                                  <strong class="truncate text-sm font-medium text-ink">
                                     {node().label}
                                   </strong>
                                   {node().tech && (
-                                    <span class="flex-none rounded-xs bg-code px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                                    <span class="flex-none rounded-xs bg-code px-1.5 py-0.5 font-mono text-3xs text-ink-muted">
                                       {node().tech}
                                     </span>
                                   )}
                                 </div>
-                                <span class="line-clamp-2 text-[11.5px] leading-snug text-ink-muted">
+                                <span class="line-clamp-2 text-xs leading-snug text-ink-muted">
                                   {node().subtitle ||
                                     node().version ||
                                     t(KIND_META[node().kind][1])}
                                 </span>
                               </div>
                             </div>
-                            <div class="mt-1 flex flex-none items-center gap-1.5 font-mono text-[11px] tabular-nums text-ink-muted">
+                            <div class="mt-1 flex flex-none items-center gap-1.5 font-mono text-2xs tabular-nums text-ink-muted">
                               {node().metrics.openIncidents > 0 ? (
                                 <span class="font-semibold text-danger">
                                   {node().metrics.openIncidents} err
@@ -202,7 +204,7 @@ export function SystemArchitectureStack(props: {
                                 )
                               )}
                               <span
-                                class="inline-flex items-center gap-1.5 text-[11px] font-sans text-ink-faint"
+                                class="inline-flex items-center gap-1.5 text-2xs font-sans text-ink-faint"
                                 title={t(health()[1])}
                               >
                                 <span class={["size-2 flex-none rounded-full", health()[0]]} />
@@ -219,7 +221,7 @@ export function SystemArchitectureStack(props: {
                                 {(c) => (
                                   <span
                                     title={`${c().targetLabel}${c().detail ? ` · ${c().detail}` : ""}`}
-                                    class="inline-flex max-w-full min-w-0 items-center gap-1 whitespace-nowrap rounded-xs bg-code px-1.5 py-0.5 font-mono text-[10px] text-ink-muted"
+                                    class="inline-flex max-w-full min-w-0 items-center gap-1 whitespace-nowrap rounded-xs bg-code px-1.5 py-0.5 font-mono text-3xs text-ink-muted"
                                   >
                                     <span class="flex-none opacity-65">→</span>
                                     <span class="flex-none font-medium text-ink-soft">
@@ -283,7 +285,7 @@ export function NodeInspectorDrawer(props: {
             <h2 class="m-0 truncate font-sans text-sm font-semibold text-ink">
               {props.node.label}
             </h2>
-            <div class="flex items-center gap-1.5 text-[11px] text-ink-muted">
+            <div class="flex items-center gap-1.5 text-2xs text-ink-muted">
               <span class={["size-1.5 flex-none rounded-full", health()[0]]} />
               <span>{t(health()[1])}</span>
               <span>·</span>
@@ -311,7 +313,7 @@ export function NodeInspectorDrawer(props: {
             <For each={facts()} keyed={(f) => f.label}>
               {(f) => (
                 <div>
-                  <dt class="text-[11px] text-ink-faint">{f().label}</dt>
+                  <dt class="text-2xs text-ink-faint">{f().label}</dt>
                   <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
                     {f().value}
                   </dd>
@@ -322,21 +324,21 @@ export function NodeInspectorDrawer(props: {
         )}
         {props.node.evidencePaths.length > 0 && (
           <div class="grid gap-1.5 border-b border-line-subtle pb-4">
-            <span class="text-[11px] text-ink-faint">{t("desktop.systemFieldSource")}</span>
+            <span class="text-2xs text-ink-faint">{t("desktop.systemFieldSource")}</span>
             <div class="grid gap-1">
               <For each={props.node.evidencePaths}>
                 {(path) =>
                   props.onOpenIDE ? (
                     <button
                       type="button"
-                      class="flex min-h-0 w-full cursor-pointer items-center gap-1.5 truncate rounded-xs border border-line-subtle bg-subpane px-2 py-1 text-left font-mono text-[11px] text-ink hover:border-line-accent hover:text-river-deep [&_svg]:size-3 [&_svg]:flex-none"
+                      class="flex min-h-0 w-full cursor-pointer items-center gap-1.5 truncate rounded-xs border border-line-subtle bg-subpane px-2 py-1 text-left font-mono text-2xs text-ink hover:border-line-accent hover:text-river-deep [&_svg]:size-3 [&_svg]:flex-none"
                       onClick={() => props.onOpenIDE?.({ path })}
                     >
                       <Icon name="ide" />
                       <span class="truncate">{path}</span>
                     </button>
                   ) : (
-                    <code class="truncate rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
+                    <code class="truncate rounded-xs bg-code px-2 py-1 font-mono text-2xs text-ink">
                       {path}
                     </code>
                   )
@@ -347,7 +349,7 @@ export function NodeInspectorDrawer(props: {
         )}
         {props.node.recentIncidents.length > 0 && (
           <div class="grid gap-1.5 border-b border-line-subtle pb-4">
-            <span class="text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-faint">
+            <span class="text-2xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint">
               {t("desktop.systemRecentIncidents")}
             </span>
             <div class="divide-y divide-line-subtle">
@@ -356,12 +358,12 @@ export function NodeInspectorDrawer(props: {
                   <div class="grid gap-1 py-2 text-xs">
                     <div class="flex items-start justify-between gap-2">
                       <span class="font-medium text-ink">{inc().title}</span>
-                      <span class="font-mono text-[10px] text-ink-faint">
+                      <span class="font-mono text-3xs text-ink-faint">
                         {formatTime(inc().createdAt)}
                       </span>
                     </div>
                     {(inc().route || inc().version) && (
-                      <span class="font-mono text-[10.5px] text-ink-muted">
+                      <span class="font-mono text-2xs text-ink-muted">
                         {[inc().version, inc().route].filter(Boolean).join(" · ")}
                       </span>
                     )}

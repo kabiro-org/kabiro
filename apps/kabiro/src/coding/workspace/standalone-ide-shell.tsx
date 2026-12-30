@@ -221,7 +221,7 @@ export function StandaloneIDEShell(props: {
   });
 
   return (
-    <main class="flex h-dvh w-screen flex-row gap-[var(--desktop-gutter)] overflow-hidden bg-[var(--color-paper-cool)] p-[var(--desktop-gutter)] text-ink">
+    <main class="flex h-dvh w-screen flex-row gap-[var(--desktop-gutter)] overflow-hidden bg-paper-cool p-[var(--desktop-gutter)] text-ink">
       <Show when={props.allowed && companionOpen()}>
         <aside
           data-companion-mode={

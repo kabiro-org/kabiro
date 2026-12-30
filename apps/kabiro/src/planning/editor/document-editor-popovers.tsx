@@ -338,8 +338,8 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
                       role="presentation"
                       class={
                         index() > 0
-                          ? "mt-1 border-t border-line-subtle px-2 pt-1.5 pb-0.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] text-ink-faint select-none"
-                          : "px-2 pt-1 pb-0.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] text-ink-faint select-none"
+                          ? "mt-1 border-t border-line-subtle px-2 pt-1.5 pb-0.5 font-mono text-2xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint select-none"
+                          : "px-2 pt-1 pb-0.5 font-mono text-2xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint select-none"
                       }
                     >
                       {t(key())}
@@ -361,7 +361,7 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
                     <Show when={glyph()}>
                       {(g) => (
                         <span
-                          class="inline-grid size-5 flex-none place-items-center rounded-xs bg-subpane text-[10.5px] font-semibold text-ink-muted group-data-[highlighted]:bg-accent-strong/40 group-data-[highlighted]:text-river-deep [&_svg]:size-3.5"
+                          class="inline-grid size-5 flex-none place-items-center rounded-xs bg-subpane text-2xs font-semibold text-ink-muted group-data-[highlighted]:bg-accent-strong/40 group-data-[highlighted]:text-river-deep [&_svg]:size-3.5"
                           aria-hidden="true"
                         >
                           <Show when={g().icon} fallback={g().text}>
@@ -375,7 +375,7 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
                   <Show when={item().command}>
                     {(cmd) => (
                       <span
-                        class="slash-command-hint flex-none font-mono text-[11px] text-ink-faint group-data-[highlighted]:text-river-deep/80"
+                        class="slash-command-hint flex-none font-mono text-2xs text-ink-faint group-data-[highlighted]:text-river-deep/80"
                         aria-hidden="true"
                       >
                         {cmd()}

@@ -144,7 +144,7 @@ export function useReviewFeedback(options: {
 }
 
 const TEXT_ACT =
-  "inline-flex min-h-0 items-center gap-1 p-0 border-0 bg-transparent text-[11px] leading-none text-ink-faint cursor-pointer hover:text-ink";
+  "inline-flex min-h-0 items-center gap-1 p-0 border-0 bg-transparent text-2xs leading-none text-ink-faint cursor-pointer hover:text-ink";
 const authorInitial = (name: string) => name.trim().slice(0, 1).toLocaleUpperCase() || "?";
 const Markdown = (p: { body: string }) => {
   const html = createMemo(() => markdownHTML(p.body));
@@ -362,14 +362,14 @@ export function FeedbackItem(props: {
     >
       <header class="flex min-h-5 flex-wrap items-center gap-2">
         <span
-          class="grid size-5 flex-none place-items-center rounded-pill bg-accent text-[10px] font-semibold text-ink"
+          class="grid size-5 flex-none place-items-center rounded-pill bg-accent text-3xs font-semibold text-ink"
           aria-hidden="true"
         >
           {authorInitial(props.item.author)}
         </span>
         <strong class="text-xs font-medium text-ink">{props.item.author}</strong>
         <time
-          class="text-[11px] tabular-nums text-ink-faint"
+          class="text-2xs tabular-nums text-ink-faint"
           datetime={props.item.createdAt}
           title={formatDateTime(props.item.createdAt)}
         >
@@ -384,7 +384,7 @@ export function FeedbackItem(props: {
                   <Show when={props.canJump && a().source === "evidence"}>
                     <button
                       type="button"
-                      class="inline-flex min-h-0 cursor-pointer items-center rounded-xs border-0 bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-ink-muted hover:text-ink"
+                      class="inline-flex min-h-0 cursor-pointer items-center rounded-xs border-0 bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-1.5 py-0.5 font-mono text-2xs leading-none text-ink-muted hover:text-ink"
                       onClick={() => props.onJump()}
                     >
                       {(a() as Extract<ReviewAnnotation, { source: "evidence" }>).scenarioId}
@@ -405,7 +405,7 @@ export function FeedbackItem(props: {
                         onClick={() => setFrameOpen((v) => !v)}
                       >
                         <img
-                          class="h-4 w-5.5 rounded-[3px] bg-subpane object-cover"
+                          class="h-4 w-5.5 rounded-xs bg-subpane object-cover"
                           src={props.mediaURL(mediaID())}
                           alt=""
                           loading="lazy"
@@ -414,7 +414,7 @@ export function FeedbackItem(props: {
                     )}
                   </Show>
                   <Show when={a().source === "preview"}>
-                    <span class="text-[11px] text-ink-faint">
+                    <span class="text-2xs text-ink-faint">
                       {(a() as Extract<ReviewAnnotation, { source: "preview" }>).element ??
                         t("workspace.feedbackLivePreview")}
                     </span>
@@ -425,7 +425,7 @@ export function FeedbackItem(props: {
               {(codeAnn) => {
                 const c = () => codeAnn() as Extract<ReviewAnnotation, { source: "code" }>;
                 return (
-                  <span class="rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-ink-muted">
+                  <span class="rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-1.5 py-0.5 font-mono text-2xs leading-none text-ink-muted">
                     {c().path}
                     {c().line ? `:L${c().line}` : ""}
                   </span>
@@ -434,7 +434,7 @@ export function FeedbackItem(props: {
             </Show>
           )}
         </Show>
-        <div class="ms-auto flex items-center gap-2.5 text-[11px]">
+        <div class="ms-auto flex items-center gap-2.5 text-2xs">
           {props.item.state === "resolved" && (
             <span class="rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-2 py-0.5 text-ink-muted">
               {t("common.resolved")}
@@ -651,7 +651,7 @@ export function FeedbackItem(props: {
                       </span>
                       <strong class="font-medium text-ink">{m().author}</strong>
                       <time
-                        class="text-[11px] tabular-nums text-ink-faint"
+                        class="text-2xs tabular-nums text-ink-faint"
                         datetime={m().createdAt}
                         title={formatDateTime(m().createdAt)}
                       >

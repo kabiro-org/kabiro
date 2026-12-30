@@ -324,7 +324,7 @@ export function ProjectBoard() {
               >
                 <Icon name="check" weight={archiveTab() === "completed" ? "duotone" : "regular"} />
                 <span>{t("tickets.boardArchive")}</span>
-                <span class="font-mono text-[11px] tabular-nums text-ink-muted">
+                <span class="font-mono text-2xs tabular-nums text-ink-muted">
                   {s.board.historyTickets().length}
                 </span>
               </button>

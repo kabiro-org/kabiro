@@ -3,6 +3,7 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
+import { KBD_INLINE_CLASS } from "../../app/ui/client";
 import { Icon } from "../../app/ui/icon";
 import { bindSurfaceLayer } from "../../app/ui/popover";
 import { createChangeEffect } from "../../shared/change-effect";
@@ -25,7 +26,7 @@ const STAGE_ACTION_BTN =
   "inline-flex h-6 min-h-0 cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-row-hover hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] aria-pressed:text-ink disabled:opacity-40 [&>svg]:size-3";
 
 const GALLERY_ARROW =
-  "absolute top-1/2 z-[3] grid size-8 -translate-y-1/2 cursor-pointer place-items-center rounded-full border border-line-default bg-chrome/90 text-sm font-medium text-ink shadow-float backdrop-blur-sm transition-[opacity,transform,background-color] duration-150 opacity-75 hover:opacity-100 hover:bg-chrome focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-focus";
+  "absolute top-1/2 z-[3] grid size-8 -translate-y-1/2 cursor-pointer place-items-center rounded-full border border-line-default bg-chrome/90 text-sm font-medium text-ink shadow-float backdrop-blur-sm transition-[opacity,transform,background-color] duration-[var(--duration-fast)] opacity-75 hover:opacity-100 hover:bg-chrome focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-focus";
 
 const isTypingTarget = (target: EventTarget | null) => {
   const el = target as HTMLElement | null;
@@ -332,7 +333,7 @@ export function EvidenceDeckStage(props: {
                   <Show when={alertLabel()}>
                     {(label) => (
                       <span
-                        class={`rounded-pill px-2 py-0.5 text-[11px] font-medium ${sc().status === "failed" ? "bg-danger-surface text-danger" : "bg-warning-soft text-warning"}`}
+                        class={`rounded-pill px-2 py-0.5 text-2xs font-medium ${sc().status === "failed" ? "bg-danger-surface text-danger" : "bg-warning-soft text-warning"}`}
                       >
                         {label()}
                       </span>
@@ -382,9 +383,7 @@ export function EvidenceDeckStage(props: {
                         )}
                       </span>
                       <Show when={pin().kind !== "pinning"}>
-                        <kbd class="rounded-[3px] border border-current/25 px-1 font-mono text-[10px] leading-none opacity-65">
-                          C
-                        </kbd>
+                        <kbd class={KBD_INLINE_CLASS}>C</kbd>
                       </Show>
                     </Button>
                   </Show>
@@ -523,13 +522,13 @@ export function EvidenceDeckStage(props: {
               >
                 <div class="grid gap-4 pt-1 text-xs sm:grid-cols-2">
                   <div class="grid gap-0.5">
-                    <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
+                    <span class="font-mono text-3xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint">
                       {t("workspace.evidenceExpected")}
                     </span>
                     <p class="m-0 leading-relaxed text-ink">{sc().expected || "—"}</p>
                   </div>
                   <div class="grid gap-0.5">
-                    <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
+                    <span class="font-mono text-3xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint">
                       {t("workspace.evidenceObserved")}
                     </span>
                     <p

@@ -12,7 +12,11 @@ export const MentionContext = createContext<MentionBinder | null>(null);
 export const FLOATING_SURFACE_CLASS =
   "m-0 overflow-y-auto overscroll-contain outline-none origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 motion-reduce:transition-none";
 export const FLOATING_MENU_ITEM_CLASS =
-  "group flex min-h-[var(--control-height)] w-full cursor-pointer items-center gap-2 rounded-menu-item border-0 bg-transparent py-1.5 text-left font-sans text-sm leading-[1.25] text-ink shadow-none outline-none transition-[background-color,color] duration-150 ease-standard data-[highlighted]:bg-accent data-[highlighted]:text-river-deep data-[disabled]:cursor-default data-[disabled]:opacity-45";
+  "group flex min-h-[var(--control-height)] w-full cursor-pointer items-center gap-2 rounded-menu-item border-0 bg-transparent py-1.5 text-left font-sans text-sm leading-[1.25] text-ink shadow-none outline-none transition-[background-color,color] duration-[var(--duration-fast)] ease-standard data-[highlighted]:bg-accent data-[highlighted]:text-river-deep data-[disabled]:cursor-default data-[disabled]:opacity-45";
+export const KBD_CLASS =
+  "inline-flex flex-none items-center justify-center rounded-xs border border-line-subtle bg-subpane px-1.5 py-0.5 font-mono text-3xs font-medium leading-none text-ink-muted";
+export const KBD_INLINE_CLASS =
+  "inline-flex flex-none items-center justify-center rounded-xs border border-current/30 px-1 py-px font-mono text-3xs leading-none opacity-75";
 
 export type FeedbackState = "idle" | "pending" | "success" | "error";
 export type SaveFeedbackState = "idle" | "dirty" | "saving" | "saved" | "error";

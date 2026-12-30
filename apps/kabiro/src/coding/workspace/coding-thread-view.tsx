@@ -209,7 +209,7 @@ export function CodingThreadView(props: {
       <ChatScrollViewport resetKey={props.coding.sessionKey()} ariaLive="polite">
         <Show when={props.coding.ui.shippedResult}>
           {(shipped) => (
-            <div class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-subtle bg-success-soft px-3 py-1.5 text-xs text-[var(--color-success)]">
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-subtle bg-success-soft px-3 py-1.5 text-xs text-success">
               <span>
                 {t("desktop.workspaceShippedReview")} ({shipped().branch})
               </span>
@@ -231,7 +231,7 @@ export function CodingThreadView(props: {
 
         <Show when={view()?.state === "failed" && props.coding.lastError()}>
           {(err) => (
-            <div class="mb-2 flex items-start gap-2 rounded-sm border border-[var(--color-danger)]/35 bg-danger-surface px-3 py-2 text-xs text-[var(--color-danger)]">
+            <div class="mb-2 flex items-start gap-2 rounded-sm border border-danger/35 bg-danger-surface px-3 py-2 text-xs text-danger">
               <span class="min-w-0 flex-1">{err()}</span>
             </div>
           )}
@@ -261,7 +261,7 @@ export function CodingThreadView(props: {
                         <span>{t("workspace.ideAgentThinking")}</span>
                       </CollapsibleTrigger>
                       <CollapsiblePanel>
-                        <pre class="mt-1.5 mb-0 max-h-48 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-[1.45] text-ink-muted">
+                        <pre class="mt-1.5 mb-0 max-h-48 overflow-auto whitespace-pre-wrap font-mono text-2xs leading-[1.45] text-ink-muted">
                           {(r() as Extract<PersonalThreadItem, { kind: "reasoning" }>).text}
                         </pre>
                       </CollapsiblePanel>
@@ -311,7 +311,7 @@ export function CodingThreadView(props: {
                               <div class="mt-0.5 flex justify-end px-1">
                                 <button
                                   type="button"
-                                  class="inline-flex min-h-0 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-ink-faint opacity-0 transition-opacity group-hover/cmsg:opacity-100 focus-visible:opacity-100 hover:text-ink [&_svg]:size-3"
+                                  class="inline-flex min-h-0 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-2xs text-ink-faint opacity-0 transition-opacity group-hover/cmsg:opacity-100 focus-visible:opacity-100 hover:text-ink [&_svg]:size-3"
                                   aria-label={t("workspace.ideAgentRevertHere")}
                                   data-tip={t("workspace.ideAgentRevertHere")}
                                   onClick={() =>

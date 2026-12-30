@@ -226,7 +226,7 @@ export const NotificationBadge = (p: {
   <Show when={p.count > 0}>
     <span
       class={[
-        "inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-pill px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse",
+        "inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-pill px-1 font-mono text-3xs font-semibold leading-none text-ink-inverse",
         p.tone === "accent" ? "bg-river-deep" : "bg-warning",
         p.class,
       ]}

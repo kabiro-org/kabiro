@@ -364,7 +364,7 @@ export function IDEExplorer() {
             el.select();
           })
         }
-        class="h-6 min-h-0 min-w-0 flex-1 rounded-xs border border-line-accent bg-input px-1.5 py-0 font-mono text-[11.5px] text-ink outline-none"
+        class="h-6 min-h-0 min-w-0 flex-1 rounded-xs border border-line-accent bg-input px-1.5 py-0 font-mono text-2xs text-ink outline-none"
         placeholder={p.placeholder}
         value={inlineValue()}
         onValueChange={setInlineValue}
@@ -534,7 +534,7 @@ export function IDEExplorer() {
             type="text"
             aria-label="Filter explorer files"
             placeholder="Filter visible files…"
-            class="h-6 min-h-0 min-w-0 flex-1 rounded-xs border border-line-subtle bg-input px-2 py-0 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
+            class="h-6 min-h-0 min-w-0 flex-1 rounded-xs border border-line-subtle bg-input px-2 py-0 font-mono text-2xs text-ink outline-none focus:border-line-accent"
             value={treeFilter()}
             onValueChange={setTreeFilter}
             onKeyDown={(e) => {
@@ -549,13 +549,13 @@ export function IDEExplorer() {
 
       <Show when={uploadProgress()}>
         {(prog) => (
-          <div class="flex flex-none items-center gap-2 border-b border-line-subtle bg-accent/40 px-2.5 py-1 text-[11px] tabular-nums text-ink">
+          <div class="flex flex-none items-center gap-2 border-b border-line-subtle bg-accent/40 px-2.5 py-1 text-2xs tabular-nums text-ink">
             <span class="flex-none">
               Uploading {prog().done}/{prog().total}…
             </span>
             <div class="h-1 min-w-0 flex-1 overflow-hidden rounded-pill bg-line-subtle">
               <div
-                class="h-full bg-river-deep transition-[width] duration-150"
+                class="h-full bg-river-deep transition-[width] duration-[var(--duration-fast)]"
                 style={{ width: `${Math.round((prog().done / Math.max(1, prog().total)) * 100)}%` }}
               />
             </div>
@@ -643,7 +643,7 @@ export function IDEExplorer() {
                     data-ide-kind={row().entry.kind}
                     draggable={canMutate() ? "true" : "false"}
                     class={[
-                      "group/row flex h-[26px] cursor-pointer select-none items-center gap-1.5 pe-2 text-[12px] transition-colors focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-focus",
+                      "group/row flex h-[26px] cursor-pointer select-none items-center gap-1.5 pe-2 text-xs transition-colors focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-focus",
                       companionSectionClass(row().fullPath),
                       isActive()
                         ? "bg-accent/70 font-medium text-ink"
@@ -692,7 +692,7 @@ export function IDEExplorer() {
                       when={isDir()}
                       fallback={
                         <span
-                          class={`w-4 flex-none text-center font-mono text-[9.5px] font-semibold tracking-tighter ${lang().badgeClass}`}
+                          class={`w-4 flex-none text-center font-mono text-3xs font-semibold tracking-tighter ${lang().badgeClass}`}
                           aria-hidden="true"
                         >
                           {lang().badge}
@@ -709,10 +709,10 @@ export function IDEExplorer() {
                         <Icon name="chevron" />
                       </span>
                     </Show>
-                    <span class="min-w-0 flex-1 truncate font-mono text-[11.5px]">
+                    <span class="min-w-0 flex-1 truncate font-mono text-2xs">
                       {row().entry.name}
                       <Show when={row().entry.kind === "symlink"}>
-                        <span class="ms-1 text-[10px] text-ink-faint">↗</span>
+                        <span class="ms-1 text-3xs text-ink-faint">↗</span>
                       </Show>
                     </span>
                     <Show when={row().fullPath === "@repos"}>
@@ -723,7 +723,7 @@ export function IDEExplorer() {
                     <Show when={gitCode()}>
                       {(code) => (
                         <span
-                          class={`flex-none font-mono text-[10px] font-semibold ${gitColor(code())}`}
+                          class={`flex-none font-mono text-3xs font-semibold ${gitColor(code())}`}
                         >
                           {code()}
                         </span>

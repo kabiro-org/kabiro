@@ -10,6 +10,7 @@ import {
 import { latestAgentToolActivity } from "../../app/desktop/kabiro-agent-state";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
+import { KBD_INLINE_CLASS } from "../../app/ui/client";
 import { SaveFeedback } from "../../app/ui/feedback";
 import { Icon, type IconName } from "../../app/ui/icon";
 import {
@@ -126,7 +127,7 @@ function TicketHeaderSwitcher(props: {
         }
       >
         <div class="flex items-center justify-between gap-2 border-b border-line-subtle px-2 pb-1.5">
-          <span class="font-mono text-[11px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
+          <span class="font-mono text-2xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint">
             {t("desktop.railOpenTicketsTitle")}
           </span>
           <Button
@@ -606,9 +607,7 @@ function TicketDocument(props: { current: TicketDetail }) {
             </Show>
             <span>{deliverLabel()}</span>
             <Show when={isReviewTab() && action().id === "deliver"}>
-              <kbd class="rounded-[3px] border border-current/35 px-1 font-mono text-[10px] leading-none opacity-75">
-                A
-              </kbd>
+              <kbd class={KBD_INLINE_CLASS}>A</kbd>
             </Show>
           </Button>
         }
@@ -669,7 +668,7 @@ function TicketDocument(props: { current: TicketDetail }) {
             <div
               role="tablist"
               aria-label={t("tickets.reviewTabsAria")}
-              class={`flex h-[42px] min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${chatSplitOpen() ? "gap-3.5" : "gap-5"}`}
+              class={`flex h-[var(--pane-header-height)] min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${chatSplitOpen() ? "gap-3.5" : "gap-5"}`}
             >
               <For each={tabs()} keyed={(tab) => tab.id}>
                 {(tab) => {
@@ -697,9 +696,7 @@ function TicketDocument(props: { current: TicketDetail }) {
                       </Show>
                       <Show when={tab().badge}>
                         {(b) => (
-                          <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
-                            {b()}
-                          </span>
+                          <span class="font-mono text-2xs tabular-nums text-ink-faint">{b()}</span>
                         )}
                       </Show>
                       <Show when={selected()}>
@@ -713,7 +710,7 @@ function TicketDocument(props: { current: TicketDetail }) {
           ) : undefined
         }
         actions={
-          <div class="ticket-chrome-actions flex min-w-0 items-center gap-1.5 [&_.save-feedback]:min-w-0 [&_.save-feedback]:bg-transparent [&_.save-feedback]:p-0 [&_.save-feedback]:text-[11px] [&_.save-feedback]:text-ink-faint [&>.save-feedback:has(>span:last-child:empty)]:hidden [&_.workspace-menu-trigger]:size-7 [&_.workspace-menu-trigger]:min-h-7 [&_.workspace-menu-trigger]:rounded-pill [&_.workspace-menu-trigger]:border-0 [&_.workspace-menu-trigger]:bg-transparent [&_.workspace-menu-trigger]:p-1 [&_.workspace-menu-trigger]:text-ink-muted [&_.workspace-menu-trigger:hover]:bg-row-hover [&_.workspace-menu-trigger:hover]:text-ink">
+          <div class="ticket-chrome-actions flex min-w-0 items-center gap-1.5 [&_.save-feedback]:min-w-0 [&_.save-feedback]:bg-transparent [&_.save-feedback]:p-0 [&_.save-feedback]:text-2xs [&_.save-feedback]:text-ink-faint [&>.save-feedback:has(>span:last-child:empty)]:hidden [&_.workspace-menu-trigger]:size-7 [&_.workspace-menu-trigger]:min-h-7 [&_.workspace-menu-trigger]:rounded-pill [&_.workspace-menu-trigger]:border-0 [&_.workspace-menu-trigger]:bg-transparent [&_.workspace-menu-trigger]:p-1 [&_.workspace-menu-trigger]:text-ink-muted [&_.workspace-menu-trigger:hover]:bg-row-hover [&_.workspace-menu-trigger:hover]:text-ink">
             <SaveFeedback state={saveFeedback()} />
             <Show when={buildStatus()}>
               <button
@@ -760,7 +757,7 @@ function TicketDocument(props: { current: TicketDetail }) {
             <Show when={statusPill()}>
               {(pill) => (
                 <span
-                  class="inline-flex h-6 flex-none items-center rounded-pill border border-line-subtle bg-subpane px-2.5 text-[11px] font-medium text-ink-muted whitespace-nowrap"
+                  class="inline-flex h-6 flex-none items-center rounded-pill border border-line-subtle bg-subpane px-2.5 text-2xs font-medium text-ink-muted whitespace-nowrap"
                   role="status"
                 >
                   {pill()}

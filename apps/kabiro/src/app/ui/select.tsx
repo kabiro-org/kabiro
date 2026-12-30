@@ -75,7 +75,7 @@ export const ChoiceSelect = (p: {
         </span>
         <IconBox
           name="chevron"
-          class="size-3.5 text-ink-muted transition-transform duration-150 ease-spring group-aria-expanded/select:rotate-180 [&_svg]:size-3.5"
+          class="size-3.5 text-ink-muted transition-transform duration-[var(--duration-fast)] ease-spring group-aria-expanded/select:rotate-180 [&_svg]:size-3.5"
         />
       </PrimitiveSelectTrigger>
       <PrimitiveSelectContent

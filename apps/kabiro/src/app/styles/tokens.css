@@ -195,6 +195,7 @@
   --document-tail-space: max(var(--space-8), 28vh);
   --palette-top-offset: min(13vh, 108px);
 
+  --text-3xs: 10px;
   --text-2xs: 11px;
   --text-xs: 12px;
   --text-sm: 13px;
@@ -209,6 +210,7 @@
   --leading-label: 1.35;
   --leading-body: 1.6;
   --tracking-tight: -0.035em;
+  --tracking-heading: -0.015em;
   --tracking-label: 0.1em;
   --tracking-wide: 0.06em;
 
@@ -227,6 +229,7 @@
   --glass-lift-scale: 1.024;
   --glass-press-scale: 0.965;
 
+  --pane-header-height: 42px;
   --window-control-size: 28px;
   --window-control-icon-size: 14px;
   --document-width: 46rem;

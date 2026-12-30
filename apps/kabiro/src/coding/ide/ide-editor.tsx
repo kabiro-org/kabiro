@@ -3,6 +3,7 @@ import type * as MonacoNS from "monaco-editor";
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
+import { KBD_CLASS } from "../../app/ui/client";
 import { Icon } from "../../app/ui/icon";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "../../app/ui/menu";
 import { MarkdownReader } from "../../planning/editor/markdown-reader";
@@ -150,7 +151,7 @@ function ImagePreviewSurface(props: {
                 }
               />
             </div>
-            <div class="flex items-center gap-3 font-mono text-[11px] tabular-nums text-ink-muted">
+            <div class="flex items-center gap-3 font-mono text-2xs tabular-nums text-ink-muted">
               <span>{baseName(props.path)}</span>
               <Show when={dims()}>
                 {(d) => (
@@ -664,7 +665,7 @@ export function IDEEditorPane(props: {
                   draggable="true"
                   data-tip={tab().path}
                   class={[
-                    "group/tab relative flex h-full max-w-[16rem] flex-none cursor-pointer select-none items-center gap-1.5 border-e border-line-subtle px-2.5 font-mono text-[11.5px] transition-colors",
+                    "group/tab relative flex h-full max-w-[16rem] flex-none cursor-pointer select-none items-center gap-1.5 border-e border-line-subtle px-2.5 font-mono text-2xs transition-colors",
                     isActive()
                       ? "bg-transparent font-medium text-ink shadow-[inset_0_-1.5px_0_var(--color-river-deep)]"
                       : "bg-transparent text-ink-muted hover:bg-row-hover hover:text-ink",
@@ -700,19 +701,17 @@ export function IDEEditorPane(props: {
                     if (from && from !== tab().id) ide.reorderTab(props.pane, from, tab().id);
                   }}
                 >
-                  <span class={`text-[9.5px] font-semibold ${lang().badgeClass}`}>
-                    {lang().badge}
-                  </span>
+                  <span class={`text-3xs font-semibold ${lang().badgeClass}`}>{lang().badge}</span>
                   <span class={["truncate", isGitDirty() && !isActive() ? "text-warning" : ""]}>
                     {baseName(tab().path)}
                   </span>
                   <Show when={disambig()}>
                     {(f) => (
-                      <span class="flex-none text-[10px] font-normal text-ink-faint">{f()}</span>
+                      <span class="flex-none text-3xs font-normal text-ink-faint">{f()}</span>
                     )}
                   </Show>
                   <Show when={tab().diff}>
-                    <span class="rounded-xs bg-accent px-1 text-[9.5px] text-river-deep">
+                    <span class="rounded-xs bg-accent px-1 text-3xs text-river-deep">
                       {tab().diff?.label ?? "Diff"}
                     </span>
                   </Show>
@@ -783,7 +782,7 @@ export function IDEEditorPane(props: {
             <IDETinyBtn
               tip={isPreviewOpen() ? "Edit source" : "Preview"}
               active={isPreviewOpen()}
-              class="h-6 text-[10.5px]"
+              class="h-6 text-2xs"
               onClick={() => {
                 const id = activeTab()?.id;
                 if (id) setPreviewTabs((p) => ({ ...p, [id]: !p[id] }));
@@ -807,7 +806,7 @@ export function IDEEditorPane(props: {
             />
             <IDETinyBtn
               tip={t(inlineDiff() ? "workspace.ideSideBySideDiff" : "workspace.ideInlineDiff")}
-              class="h-6 text-[10.5px]"
+              class="h-6 text-2xs"
               onClick={() => setInlineDiff((v) => !v)}
             >
               {inlineDiff() ? "Split" : "Inline"}
@@ -894,7 +893,7 @@ export function IDEEditorPane(props: {
 
       <Show when={activeTab()}>
         {(tab) => (
-          <div class="flex h-6 flex-none items-center justify-between gap-2 border-b border-line-subtle/70 px-2 font-mono text-[11px] text-ink-faint">
+          <div class="flex h-6 flex-none items-center justify-between gap-2 border-b border-line-subtle/70 px-2 font-mono text-2xs text-ink-faint">
             <div class="flex min-w-0 items-center gap-0.5 overflow-hidden">
               <div class="me-1 flex flex-none items-center gap-0.5">
                 <IDEIconBtn
@@ -925,14 +924,14 @@ export function IDEEditorPane(props: {
                       <Show
                         when={!isLast()}
                         fallback={
-                          <span class="truncate px-1 py-0.5 font-mono text-[11px] font-medium text-ink-soft">
+                          <span class="truncate px-1 py-0.5 font-mono text-2xs font-medium text-ink-soft">
                             {seg().name}
                           </span>
                         }
                       >
                         <button
                           type="button"
-                          class="min-h-0 cursor-pointer truncate rounded-xs border-0 bg-transparent px-1 py-0.5 font-mono text-[11px] text-ink-faint transition-colors hover:bg-row-hover hover:text-ink"
+                          class="min-h-0 cursor-pointer truncate rounded-xs border-0 bg-transparent px-1 py-0.5 font-mono text-2xs text-ink-faint transition-colors hover:bg-row-hover hover:text-ink"
                           onClick={() => ide.revealInExplorer(seg().dirPath)}
                         >
                           {seg().name}
@@ -943,18 +942,18 @@ export function IDEEditorPane(props: {
                 }}
               </For>
               <Show when={tab().diff?.readOnly}>
-                <span class="ms-2 rounded-xs bg-code px-1 text-[10px] text-ink-muted">
+                <span class="ms-2 rounded-xs bg-code px-1 text-3xs text-ink-muted">
                   Read-only diff
                 </span>
               </Show>
             </div>
-            <div class="flex flex-none items-center gap-2 text-[10.5px]">
+            <div class="flex flex-none items-center gap-2 text-2xs">
               <Show when={tab().saving}>
                 <span class="text-river-deep">Saving…</span>
               </Show>
               <Show when={tab().kind === "file" && tab().dirty && !tab().saving}>
                 <IDETinyBtn
-                  class="text-[10.5px] text-river-deep"
+                  class="text-2xs text-river-deep"
                   onClick={() => void ide.saveFile(tab().path)}
                 >
                   Save {formatShortcut("mod+s")}
@@ -984,7 +983,7 @@ export function IDEEditorPane(props: {
               <Button
                 variant="primary"
                 size="xs"
-                class="h-5 min-h-0 px-2 text-[10.5px]"
+                class="h-5 min-h-0 px-2 text-2xs"
                 onClick={() => {
                   ide.patchState({ pendingDiscardTabId: undefined });
                   ide.saveAndCloseTab(tab().id, props.pane);
@@ -1015,7 +1014,7 @@ export function IDEEditorPane(props: {
             <Button
               variant="quiet"
               size="xs"
-              class="h-6 min-h-0 px-2 text-[11px]"
+              class="h-6 min-h-0 px-2 text-2xs"
               onClick={() =>
                 activeTab()?.kind === "file" && void ide.reloadFile(activeTab()?.path ?? "")
               }
@@ -1026,7 +1025,7 @@ export function IDEEditorPane(props: {
               <Button
                 variant="danger"
                 size="xs"
-                class="h-6 min-h-0 px-2 text-[11px]"
+                class="h-6 min-h-0 px-2 text-2xs"
                 onClick={() =>
                   activeTab()?.kind === "file" && void ide.saveFile(activeTab()?.path ?? "", true)
                 }
@@ -1044,9 +1043,7 @@ export function IDEEditorPane(props: {
           <Button variant="pill" size="sm" onClick={() => ide.openQuickOpen("files")}>
             <Icon name="search" />
             <span>{t("workspace.ideQuickOpen")}</span>
-            <kbd class="ms-1 rounded-xs border border-line-subtle bg-chrome px-1 py-px font-mono text-[10px] text-ink-muted">
-              {formatShortcut("mod+p")}
-            </kbd>
+            <kbd class={`${KBD_CLASS} ms-1`}>{formatShortcut("mod+p")}</kbd>
           </Button>
         </div>
       </Show>

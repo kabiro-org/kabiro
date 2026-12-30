@@ -11,7 +11,7 @@ export interface StudioWindowChrome {
 }
 
 export const WINDOW_HEADER_TAB_CLASS =
-  "relative -mb-px inline-flex h-[42px] flex-none cursor-pointer items-center gap-1.5 rounded-none border-0 bg-transparent px-0 text-xs font-medium text-ink-muted shadow-none transition-colors hover:text-ink aria-[current=page]:text-ink [&_svg]:size-3.5";
+  "relative -mb-px inline-flex h-[var(--pane-header-height)] flex-none cursor-pointer items-center gap-1.5 rounded-none border-0 bg-transparent px-0 text-xs font-medium text-ink-muted shadow-none transition-colors hover:text-ink aria-[current=page]:text-ink [&_svg]:size-3.5";
 export const WINDOW_HEADER_TAB_INDICATOR_CLASS =
   "pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] bg-ink";
 
@@ -52,7 +52,7 @@ export function WindowChromeBar(p: {
   return (
     <header
       class={[
-        "desktop-pane-header h-[42px] min-h-[42px] flex-none items-center gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5",
+        "desktop-pane-header h-[var(--pane-header-height)] min-h-[var(--pane-header-height)] flex-none items-center gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5",
         p.center ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]" : "flex justify-between",
         p.class,
       ]}

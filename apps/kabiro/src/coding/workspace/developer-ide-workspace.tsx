@@ -1689,7 +1689,7 @@ function WorkspaceIDESession(
                     data-tip-kbd={kbd ? formatShortcut(kbd) : undefined}
                     data-tip-speed="quick"
                     aria-pressed={props.sidebarTab() === id ? "true" : "false"}
-                    class={`relative h-6 min-h-0 justify-center gap-1 rounded-sm px-1.5 text-[11px] font-medium [&_svg]:size-3.5 ${props.sidebarTab() === id ? "bg-accent text-river-deep" : "text-ink-muted"}`}
+                    class={`relative h-6 min-h-0 justify-center gap-1 rounded-sm px-1.5 text-2xs font-medium [&_svg]:size-3.5 ${props.sidebarTab() === id ? "bg-accent text-river-deep" : "text-ink-muted"}`}
                     onClick={() => (id === "search" ? openSearch() : props.setSidebarTab(id))}
                   >
                     <Icon name={icon} />

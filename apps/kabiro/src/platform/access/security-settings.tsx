@@ -465,7 +465,7 @@ export function SecuritySettings(props: {
             <div class="grid min-w-0 gap-0.5">
               <div class="flex items-center gap-2">
                 <span class="truncate text-sm font-medium text-ink">{item().title}</span>
-                <span class="rounded bg-metadata px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
+                <span class="rounded-xs bg-metadata px-1.5 py-0.5 font-mono text-2xs text-ink-muted">
                   {item().keyType}
                 </span>
               </div>
@@ -500,7 +500,7 @@ export function SecuritySettings(props: {
               {(raw) => (
                 <div class="grid gap-2 rounded-md border border-line-subtle bg-metadata/40 p-3 text-xs">
                   <p class="m-0 font-medium text-ink">{t("settingsCore.patCreatedOnce")}</p>
-                  <code class="break-all rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
+                  <code class="break-all rounded-xs bg-code px-2 py-1 font-mono text-2xs text-ink">
                     {raw()}
                   </code>
                   <div class="flex justify-end">
@@ -529,7 +529,7 @@ export function SecuritySettings(props: {
           summary={(item) => (
             <div class="grid gap-0.5 text-xs">
               <span class="font-medium text-ink">{item().name}</span>
-              <code class="font-mono text-[11px] text-ink-muted">{item().prefix}…</code>
+              <code class="font-mono text-2xs text-ink-muted">{item().prefix}…</code>
             </div>
           )}
         />

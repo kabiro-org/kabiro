@@ -25,7 +25,7 @@ const CARD_BASE =
 const CARD_SELECTED =
   " selected border-line-accent bg-[var(--material-board-card-hover)] shadow-card-hover";
 const MICRO_META =
-  "inline-flex flex-none items-center gap-1 text-[11px] font-medium leading-none whitespace-nowrap";
+  "inline-flex flex-none items-center gap-1 text-2xs font-medium leading-none whitespace-nowrap";
 const STAGE_KEYS: Readonly<Record<BoardStage, TranslationKey>> = {
   ideas: "common.ideas",
   requirements: "common.specs",
@@ -229,7 +229,7 @@ function CardStageMeta(props: {
     <div class="flex min-w-0 flex-nowrap items-center gap-2 overflow-hidden">
       <Show when={props.attention}>
         {(item) => (
-          <span class="ticket-needs-you-badge inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-pill bg-warning-soft px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-warning">
+          <span class="ticket-needs-you-badge inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-pill bg-warning-soft px-1.5 py-0.5 text-2xs font-semibold leading-none text-warning">
             <span class="size-1.5 rounded-full bg-warning" aria-hidden="true" />
             <span>
               {t(
@@ -687,7 +687,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
           onClick={(e) => openTicket(p.ticket.id, attention(), e.altKey)}
         >
           <div class="flex min-w-0 items-start justify-between gap-2">
-            <strong class="line-clamp-2 min-w-0 flex-1 text-[13px] font-medium leading-[1.35] text-ink">
+            <strong class="line-clamp-2 min-w-0 flex-1 text-sm font-medium leading-[1.35] text-ink">
               {p.ticket.title}
             </strong>
             <Show when={p.ticket.responsibleName}>
@@ -714,7 +714,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
             {(pr) => (
               <div class="grid grid-rows-[0fr] transition-[grid-template-rows] duration-[var(--duration-fast)] ease-standard group-hover/card:grid-rows-[1fr] group-focus-within/card:grid-rows-[1fr]">
                 <div class="overflow-hidden">
-                  <div class="flex min-w-0 items-center gap-1.5 pt-0.5 font-mono text-[10.5px] text-ink-muted">
+                  <div class="flex min-w-0 items-center gap-1.5 pt-0.5 font-mono text-2xs text-ink-muted">
                     <Show when={pr().total > 0}>
                       <span class="flex-none tabular-nums text-ink-faint">
                         {pr().done}/{pr().total}
@@ -750,7 +750,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
               {(rt) => (
                 <span
                   class={[
-                    "font-mono text-[10.5px] tabular-nums text-ink-faint",
+                    "font-mono text-2xs tabular-nums text-ink-faint",
                     quickAction()
                       ? "group-hover/card:invisible group-focus-within/card:invisible"
                       : "",
@@ -766,7 +766,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
                   type="button"
                   draggable={false}
                   class={[
-                    "ticket-card-quick-action pointer-events-none relative z-10 inline-flex h-5 min-h-0 cursor-pointer items-center rounded-pill border px-2 font-sans text-[10.5px] font-medium whitespace-nowrap opacity-0 transition-opacity duration-[var(--duration-fast)] ease-standard group-hover/card:pointer-events-auto group-hover/card:opacity-100 group-focus-within/card:pointer-events-auto group-focus-within/card:opacity-100",
+                    "ticket-card-quick-action pointer-events-none relative z-10 inline-flex h-5 min-h-0 cursor-pointer items-center rounded-pill border px-2 font-sans text-2xs font-medium whitespace-nowrap opacity-0 transition-opacity duration-[var(--duration-fast)] ease-standard group-hover/card:pointer-events-auto group-hover/card:opacity-100 group-focus-within/card:pointer-events-auto group-focus-within/card:opacity-100",
                     act().tone === "success"
                       ? "border-success/35 bg-success text-ink-inverse hover:brightness-105"
                       : "border-line-subtle bg-popover text-ink hover:border-line-accent",
@@ -788,7 +788,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
             <button
               type="button"
               draggable={false}
-              class="dependency-link relative z-10 flex min-h-0 w-full items-center gap-1 border-0 border-t border-line-subtle/70 bg-transparent pt-1.5 text-left text-[11px] text-ink-muted hover:text-ink"
+              class="dependency-link relative z-10 flex min-h-0 w-full items-center gap-1 border-0 border-t border-line-subtle/70 bg-transparent pt-1.5 text-left text-2xs text-ink-muted hover:text-ink"
               disabled={props.pending}
               onClick={() => openTicket(first().id)}
             >
@@ -977,7 +977,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
                     void props.onMoveToStage?.(tk, stage.id);
                   }}
                 >
-                  <header class="lane-heading glass-chrome relative z-[2] mb-2 inline-flex h-7 min-h-7 w-fit max-w-full flex-none items-center gap-1.5 rounded-pill px-2.5 py-0 text-xs font-semibold uppercase tracking-[0.06em] text-ink shadow-control">
+                  <header class="lane-heading glass-chrome relative z-[2] mb-2 inline-flex h-7 min-h-7 w-fit max-w-full flex-none items-center gap-1.5 rounded-pill px-2.5 py-0 text-xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink shadow-control">
                     <StageGlyph stage={stage.id} />
                     <h2 class="m-0 inline-flex items-center [font:inherit]">
                       {t(STAGE_KEYS[stage.id])}
@@ -1109,7 +1109,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
               <div class="flex min-h-0 flex-1 flex-col @max-[1080px]/board:hidden @max-[900px]/board:flex max-[760px]:flex">
                 <button
                   type="button"
-                  class="lane-heading glass-chrome relative z-[2] mb-2 inline-flex h-7 min-h-7 w-fit max-w-full flex-none cursor-pointer items-center gap-1.5 rounded-pill px-2.5 py-0 text-xs font-semibold uppercase tracking-[0.06em] text-ink-muted shadow-control transition-[color,scale] duration-[var(--duration-fast)] ease-[var(--ease-spatial)] hover:text-ink active:scale-[var(--glass-press-scale)]"
+                  class="lane-heading glass-chrome relative z-[2] mb-2 inline-flex h-7 min-h-7 w-fit max-w-full flex-none cursor-pointer items-center gap-1.5 rounded-pill px-2.5 py-0 text-xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-muted shadow-control transition-[color,scale] duration-[var(--duration-fast)] ease-[var(--ease-spatial)] hover:text-ink active:scale-[var(--glass-press-scale)]"
                   aria-label={t("tickets.boardArchiveAria")}
                   onClick={() => props.onOpenArchive?.("completed")}
                 >
@@ -1196,7 +1196,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
                     data-tip={t("tickets.boardArchiveAria")}
                     onClick={() => openArchive()("completed")}
                   >
-                    <span class="font-mono text-[11px] tabular-nums">
+                    <span class="font-mono text-2xs tabular-nums">
                       {props.archivedTickets.length}
                     </span>
                     <Icon name="chevron-right" />
@@ -1252,7 +1252,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
       <Dialog open={Boolean(selected())} onOpenChange={(next) => !next && props.onEpic("")}>
         <DialogBackdrop />
         <DialogContent
-          class="epic-folder box-border max-h-[min(80vh,720px)] w-[min(920px,calc(100vw-48px))] overflow-auto rounded-lg p-6 max-[760px]:p-4"
+          class="epic-folder box-border max-h-[min(80vh,720px)] w-[min(920px,calc(100vw-48px))] overflow-auto rounded-window p-6 max-[760px]:p-4"
           aria-labelledby="epic-folder-title"
         >
           <Show when={selected()}>
@@ -1295,7 +1295,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
                             {epic().title}
                           </h2>
                           <Show when={isRunning()}>
-                            <span class="inline-flex items-center gap-1 rounded-pill border border-line-accent bg-accent/20 px-2 py-0.5 text-[11px] font-semibold text-ink">
+                            <span class="inline-flex items-center gap-1 rounded-pill border border-line-accent bg-accent/20 px-2 py-0.5 text-2xs font-semibold text-ink">
                               <span class="size-1.5 rounded-full bg-success" aria-hidden="true" />
                               <span>{t("tickets.epicRunActive")}</span>
                             </span>

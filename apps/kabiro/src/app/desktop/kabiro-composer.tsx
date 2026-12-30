@@ -360,7 +360,7 @@ export function KabiroComposer(p: {
         </For>
         <For each={p.images?.items ?? []} keyed={(img) => img.id}>
           {(img) => (
-            <span class="inline-flex items-center gap-1 rounded-pill border border-line-subtle bg-subpane p-0.5 pr-1.5 text-[var(--text-2xs)] text-ink-muted">
+            <span class="inline-flex items-center gap-1 rounded-pill border border-line-subtle bg-subpane p-0.5 pr-1.5 text-2xs text-ink-muted">
               <img
                 src={img().dataUrl}
                 alt={img().name ?? "image"}
@@ -416,7 +416,7 @@ export function KabiroComposer(p: {
                 <Icon name={contextItemIcon(item().kind)} />
                 <span class="min-w-0 flex-1 truncate font-medium">{item().label}</span>
                 {item().subtitle && (
-                  <span class="max-w-[120px] flex-none truncate font-mono text-[10.5px] text-ink-faint">
+                  <span class="max-w-[120px] flex-none truncate font-mono text-2xs text-ink-faint">
                     {item().subtitle}
                   </span>
                 )}
@@ -467,7 +467,7 @@ export function KabiroComposer(p: {
                       isEditing() ? "-mx-1.5 rounded-xs bg-accent/45 px-1.5" : "",
                     ]}
                   >
-                    <span class="mt-0.5 flex-none rounded-pill bg-accent px-1.5 py-0.5 font-mono text-[var(--text-2xs)] leading-none font-semibold text-river-deep">
+                    <span class="mt-0.5 flex-none rounded-pill bg-accent px-1.5 py-0.5 font-mono text-2xs leading-none font-semibold text-river-deep">
                       {index() === 0 ? t("desktop.composerQueuedBadge") : `#${index() + 1}`}
                     </span>
                     <button
@@ -486,7 +486,7 @@ export function KabiroComposer(p: {
                           )}
                       </span>
                       {files() > 0 && (
-                        <span class="ml-1 inline-flex items-center gap-0.5 rounded-pill bg-chrome-hover px-1.5 py-0.5 align-middle font-mono text-[var(--text-2xs)] leading-none text-ink-muted [&_svg]:size-2.5">
+                        <span class="ml-1 inline-flex items-center gap-0.5 rounded-pill bg-chrome-hover px-1.5 py-0.5 align-middle font-mono text-2xs leading-none text-ink-muted [&_svg]:size-2.5">
                           <Icon name="attachment" />
                           {files()}
                         </span>
@@ -674,7 +674,7 @@ export function KabiroComposer(p: {
                 {(restore) => (
                   <button
                     type="button"
-                    class="composer-restore-context inline-flex h-6 min-h-0 cursor-pointer items-center gap-1 rounded-pill border border-dashed border-line-default/80 bg-transparent px-1.5 text-[11px] font-medium text-ink-faint transition-colors hover:border-line-accent hover:bg-chrome-hover hover:text-ink [&_svg]:size-3"
+                    class="composer-restore-context inline-flex h-6 min-h-0 cursor-pointer items-center gap-1 rounded-pill border border-dashed border-line-default/80 bg-transparent px-1.5 text-2xs font-medium text-ink-faint transition-colors hover:border-line-accent hover:bg-chrome-hover hover:text-ink [&_svg]:size-3"
                     aria-label={t("desktop.restoreContextTip", { label: restore().item.label })}
                     data-tip={t("desktop.restoreContextTip", { label: restore().item.label })}
                     onClick={() => restore().onRestore()}

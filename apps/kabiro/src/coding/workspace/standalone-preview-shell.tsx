@@ -144,7 +144,7 @@ export function StandalonePreviewShell(props: {
   );
 
   return (
-    <main class="flex h-dvh w-screen flex-col overflow-hidden bg-[var(--color-paper-cool)] p-[var(--desktop-gutter)] text-ink">
+    <main class="flex h-dvh w-screen flex-col overflow-hidden bg-paper-cool p-[var(--desktop-gutter)] text-ink">
       <section
         aria-label={t("common.preview")}
         class="workspace-window workspace-window-preview flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"

@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { KBD_CLASS } from "../../app/ui/client";
 import {
   Command,
   CommandEmpty,
@@ -237,14 +238,12 @@ export function IDEQuickOpen(props: {
             />
             <Show when={mode() === "files" && parsedFile().line}>
               {(ln) => (
-                <span class="flex-none rounded-xs bg-accent px-1.5 py-0.5 font-mono text-[10.5px] text-river-deep">
+                <span class="flex-none rounded-xs bg-accent px-1.5 py-0.5 font-mono text-2xs text-river-deep">
                   :{ln()}
                 </span>
               )}
             </Show>
-            <kbd class="flex-none rounded-xs border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] px-1.5 py-0.5 font-mono text-[11px] font-medium leading-[1.2] text-ink-muted">
-              Esc
-            </kbd>
+            <kbd class={KBD_CLASS}>Esc</kbd>
           </div>
           <CommandEmpty class="m-0 hidden px-4 py-6 text-center text-xs text-ink-muted data-[empty]:block">
             {mode() === "symbols"
@@ -277,12 +276,12 @@ export function IDEQuickOpen(props: {
                       }}
                     >
                       <span
-                        class={`w-5 flex-none text-center text-[10px] font-semibold ${lang().badgeClass}`}
+                        class={`w-5 flex-none text-center text-3xs font-semibold ${lang().badgeClass}`}
                       >
                         {lang().badge}
                       </span>
                       <span class="flex-none font-medium text-ink">{baseName(path())}</span>
-                      <span class="min-w-0 flex-1 truncate text-[11px] text-ink-faint">
+                      <span class="min-w-0 flex-1 truncate text-2xs text-ink-faint">
                         {parentDir(path())}
                       </span>
                     </CommandItem>
@@ -298,18 +297,16 @@ export function IDEQuickOpen(props: {
                     label={sym().name}
                     class="min-h-8 gap-2 px-2.5 py-1.5 font-mono text-xs"
                   >
-                    <span class="w-8 flex-none rounded-xs bg-accent/70 text-center text-[9.5px] font-semibold uppercase text-river-deep">
+                    <span class="w-8 flex-none rounded-xs bg-accent/70 text-center text-3xs font-semibold uppercase text-river-deep">
                       {sym().kind}
                     </span>
                     <span class="flex-none font-medium text-ink">{sym().name}</span>
                     <Show when={sym().container}>
                       {(c) => (
-                        <span class="min-w-0 flex-1 truncate text-[11px] text-ink-faint">
-                          {c()}
-                        </span>
+                        <span class="min-w-0 flex-1 truncate text-2xs text-ink-faint">{c()}</span>
                       )}
                     </Show>
-                    <span class="ms-auto flex-none text-[10.5px] tabular-nums text-ink-faint">
+                    <span class="ms-auto flex-none text-2xs tabular-nums text-ink-faint">
                       :{sym().line}
                     </span>
                   </CommandItem>
@@ -327,16 +324,14 @@ export function IDEQuickOpen(props: {
                     label={sym().name}
                     class="min-h-8 gap-2 px-2.5 py-1.5 font-mono text-xs"
                   >
-                    <span class="w-8 flex-none rounded-xs bg-accent/70 text-center text-[9.5px] font-semibold uppercase text-river-deep">
+                    <span class="w-8 flex-none rounded-xs bg-accent/70 text-center text-3xs font-semibold uppercase text-river-deep">
                       {sym().kind}
                     </span>
                     <span class="min-w-0 truncate font-medium text-ink">{sym().name}</span>
                     <Show when={sym().container}>
-                      {(c) => (
-                        <span class="min-w-0 truncate text-[11px] text-ink-faint">{c()}</span>
-                      )}
+                      {(c) => <span class="min-w-0 truncate text-2xs text-ink-faint">{c()}</span>}
                     </Show>
-                    <span class="ms-auto min-w-0 truncate text-[11px] text-ink-muted">
+                    <span class="ms-auto min-w-0 truncate text-2xs text-ink-muted">
                       {baseName(sym().path)}{" "}
                       <span class="text-ink-faint">{parentDir(sym().path)}</span>
                     </span>
@@ -361,25 +356,19 @@ export function IDEQuickOpen(props: {
                     </Show>
                     <Show when={cmd().category}>
                       {(cat) => (
-                        <span class="flex-none font-mono text-[10.5px] text-ink-faint">
-                          {cat()}:
-                        </span>
+                        <span class="flex-none font-mono text-2xs text-ink-faint">{cat()}:</span>
                       )}
                     </Show>
                     <span class="min-w-0 flex-1 truncate font-medium text-ink">{cmd().label}</span>
                     <Show when={cmd().shortcut}>
-                      {(kbd) => (
-                        <kbd class="ms-auto flex-none rounded-xs border border-line-subtle bg-chrome px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                          {kbd()}
-                        </kbd>
-                      )}
+                      {(kbd) => <kbd class={`${KBD_CLASS} ms-auto`}>{kbd()}</kbd>}
                     </Show>
                   </CommandItem>
                 )}
               </For>
             </Show>
           </CommandList>
-          <div class="flex items-center justify-between border-t border-line-subtle px-3.5 py-1.5 font-mono text-[10px] text-ink-faint">
+          <div class="flex items-center justify-between border-t border-line-subtle px-3.5 py-1.5 font-mono text-3xs text-ink-faint">
             <span>
               <span class="text-ink-muted">@</span> symbols · <span class="text-ink-muted">#</span>{" "}
               workspace symbols · <span class="text-ink-muted">&gt;</span> commands ·{" "}

@@ -133,7 +133,7 @@ export function ChatSkillPicker(props: {
                   <Show when={matchedActions().length > 0}>
                     <div
                       role="presentation"
-                      class="px-2 pt-1 pb-0.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] text-ink-faint"
+                      class="px-2 pt-1 pb-0.5 font-mono text-2xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint"
                     >
                       {t("desktop.slashActionsGroup")}
                     </div>
@@ -163,7 +163,7 @@ export function ChatSkillPicker(props: {
                     <Show when={matchedActions().length > 0}>
                       <div
                         role="presentation"
-                        class="mt-1 border-t border-line-subtle px-2 pt-1.5 pb-0.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] text-ink-faint"
+                        class="mt-1 border-t border-line-subtle px-2 pt-1.5 pb-0.5 font-mono text-2xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint"
                       >
                         {t("common.skills")}
                       </div>

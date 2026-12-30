@@ -102,7 +102,7 @@ function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => vo
         <For each={sections()} keyed={([title]) => title}>
           {(section) => (
             <section class="grid gap-1">
-              <h3 class="m-0 px-2 font-sans text-[var(--text-2xs)] font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint">
+              <h3 class="m-0 px-2 font-sans text-2xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint">
                 {section()[0]}
               </h3>
               <ul class="m-0 grid list-none divide-y divide-line-subtle border-y border-line-subtle p-0">
@@ -113,7 +113,7 @@ function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => vo
                       <span class="shortcuts-keys inline-flex flex-none items-center gap-1">
                         <For each={entry()[1]}>
                           {(key) => (
-                            <kbd class="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-xs border border-line-default bg-chrome px-1.5 font-mono text-[var(--text-2xs)] font-semibold leading-none tracking-[var(--tracking-wide)] text-ink-soft">
+                            <kbd class="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-xs border border-line-default bg-chrome px-1.5 font-mono text-2xs font-semibold leading-none tracking-[var(--tracking-wide)] text-ink-soft">
                               {key}
                             </kbd>
                           )}

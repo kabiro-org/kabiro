@@ -501,7 +501,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                 >
                   <Input
                     type="text"
-                    class="h-6 min-h-0 w-full min-w-0 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-input)_78%,transparent)] px-2.5 py-0 font-mono text-[11.5px] text-ink shadow-none outline-none transition-[border-color,background-color] duration-150 focus:border-line-accent focus:bg-input"
+                    class="h-6 min-h-0 w-full min-w-0 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-input)_78%,transparent)] px-2.5 py-0 font-mono text-2xs text-ink shadow-none outline-none transition-[border-color,background-color] duration-[var(--duration-fast)] focus:border-line-accent focus:bg-input"
                     aria-label={t("workspace.runtimePreviewPathAria")}
                     value={routeDraft() ?? frameState().routePath}
                     onFocus={(e) => {
@@ -530,7 +530,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                     <button
                       type="button"
                       class={[
-                        "inline-flex h-6 min-h-0 flex-none cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle px-2 py-0 text-[11px] font-medium transition-colors hover:opacity-90",
+                        "inline-flex h-6 min-h-0 flex-none cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle px-2 py-0 text-2xs font-medium transition-colors hover:opacity-90",
                         procState() === "starting"
                           ? "bg-chrome text-ink-muted hover:text-ink"
                           : "border-line-danger bg-danger-soft text-danger",

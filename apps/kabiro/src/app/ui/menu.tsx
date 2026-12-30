@@ -7,7 +7,13 @@ import {
   MenuTrigger,
 } from "@ui-sdk/solid/menu";
 import { type ComponentProps, For, omit, Show } from "solid-js";
-import { FLOATING_MENU_ITEM_CLASS, FLOATING_SURFACE_CLASS, mergePartClass } from "./client";
+import {
+  FLOATING_MENU_ITEM_CLASS,
+  FLOATING_SURFACE_CLASS,
+  KBD_CLASS,
+  KBD_INLINE_CLASS,
+  mergePartClass,
+} from "./client";
 import { Icon } from "./icon";
 
 export { Menu, MenuItemIcon, MenuTrigger } from "@ui-sdk/solid/menu";
@@ -15,7 +21,7 @@ export { Menu, MenuItemIcon, MenuTrigger } from "@ui-sdk/solid/menu";
 export const HEADER_SWITCHER_TRIGGER_CLASS =
   "group inline-flex h-7 min-h-7 max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-transparent bg-transparent px-2 text-left font-sans text-sm font-medium leading-none text-ink transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] data-[open]:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-expanded:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus pointer-coarse:min-h-9";
 export const HEADER_TRIGGER_CHEVRON_CLASS =
-  "inline-grid size-3 flex-none place-items-center text-ink-faint transition-transform duration-150 ease-spring group-data-[open]:rotate-180 group-aria-expanded:rotate-180 group-data-[single=true]:opacity-45 [&_svg]:size-3";
+  "inline-grid size-3 flex-none place-items-center text-ink-faint transition-transform duration-[var(--duration-fast)] ease-spring group-data-[open]:rotate-180 group-aria-expanded:rotate-180 group-data-[single=true]:opacity-45 [&_svg]:size-3";
 
 export const MenuContent = (props: ComponentProps<typeof PrimitiveMenuContent>) => (
   <PrimitiveMenuContent
@@ -96,13 +102,7 @@ export function SplitButton(props: {
         onClick={() => props.onClick()}
       >
         <span>{props.label}</span>
-        <Show when={props.shortcut}>
-          {(key) => (
-            <kbd class="rounded-[3px] border border-current/35 px-1 font-mono text-[10px] leading-none opacity-75">
-              {key()}
-            </kbd>
-          )}
-        </Show>
+        <Show when={props.shortcut}>{(key) => <kbd class={KBD_INLINE_CLASS}>{key()}</kbd>}</Show>
       </PrimitiveButton>
       <Menu>
         <MenuTrigger
@@ -125,17 +125,11 @@ export function SplitButton(props: {
               >
                 <span class="flex w-full items-center justify-between gap-2 text-xs font-medium text-ink">
                   <span>{opt().label}</span>
-                  <Show when={opt().shortcut}>
-                    {(key) => (
-                      <kbd class="rounded-[3px] border border-line-subtle px-1 font-mono text-[10px] leading-none text-ink-faint">
-                        {key()}
-                      </kbd>
-                    )}
-                  </Show>
+                  <Show when={opt().shortcut}>{(key) => <kbd class={KBD_CLASS}>{key()}</kbd>}</Show>
                 </span>
                 <Show when={opt().description}>
                   {(desc) => (
-                    <span class="text-[11px] font-normal leading-snug text-ink-muted whitespace-normal">
+                    <span class="text-2xs font-normal leading-snug text-ink-muted whitespace-normal">
                       {desc()}
                     </span>
                   )}

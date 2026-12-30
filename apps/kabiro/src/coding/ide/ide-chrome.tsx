@@ -5,6 +5,7 @@ import { createContext, For, Show, useContext } from "solid-js";
 import type { ContextItem } from "#domain/conversation";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
+import { KBD_CLASS } from "../../app/ui/client";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import type {
@@ -223,7 +224,7 @@ export function IDETinyBtn(props: {
       data-tip={props.tip}
       data-tip-kbd={props.kbd}
       data-tip-speed="quick"
-      class={`h-5 min-h-0 rounded-xs px-1.5 font-mono text-[10px] font-normal ${props.active ? "bg-accent text-river-deep" : ""} ${props.class ?? ""}`}
+      class={`h-5 min-h-0 rounded-xs px-1.5 font-mono text-3xs font-normal ${props.active ? "bg-accent text-river-deep" : ""} ${props.class ?? ""}`}
       onClick={props.onClick}
     >
       {props.children}
@@ -234,7 +235,7 @@ export function IDETinyBtn(props: {
 export function IDEPanelHeader(props: { title: string; actions?: JSX.Element }) {
   return (
     <div class="flex h-9 flex-none items-center justify-between gap-2 border-b border-line-subtle px-2.5">
-      <span class="min-w-0 truncate font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
+      <span class="min-w-0 truncate font-mono text-2xs font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint">
         {props.title}
       </span>
       <div class="flex flex-none items-center gap-0.5">{props.actions}</div>
@@ -255,7 +256,7 @@ export function InlineConfirm(props: {
         variant="danger"
         size="xs"
         disabled={Boolean(props.disabled)}
-        class="h-5 min-h-0 px-1.5 text-[10px]"
+        class="h-5 min-h-0 px-1.5 text-3xs"
         onClick={(e) => {
           e.stopPropagation();
           props.onConfirm();
@@ -308,14 +309,12 @@ export function IDEChromeCenterPill(props: {
           data-tip={t("workspace.ideQuickOpen")}
           data-tip-kbd={formatShortcut("mod+p")}
           data-tip-speed="quick"
-          class={`h-7 ${props.maxWidthClass ?? "max-w-[min(320px,38vw)]"} gap-2 px-2.5 font-mono text-[11.5px] font-normal text-ink-muted [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-faint`}
+          class={`h-7 ${props.maxWidthClass ?? "max-w-[min(320px,38vw)]"} gap-2 px-2.5 font-mono text-2xs font-normal text-ink-muted [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-faint`}
           onClick={() => c().openQuickOpen()}
         >
           <Icon name="search" />
           <span class="min-w-0 truncate">{t("workspace.ideSearchFilesPlaceholder")}</span>
-          <kbd class="ms-0.5 hidden flex-none rounded-xs border border-line-subtle bg-chrome px-1 py-px font-mono text-[10px] leading-none text-ink-faint sm:inline-flex">
-            {formatShortcut("mod+p")}
-          </kbd>
+          <kbd class={`${KBD_CLASS} ms-0.5 max-sm:hidden`}>{formatShortcut("mod+p")}</kbd>
         </Button>
       )}
     </Show>
@@ -337,7 +336,7 @@ export function IDEChromeLayoutToggles(props: { chrome: IDEChromeState | undefin
                   aria-label={t("workspace.ideLivePreview")}
                   data-tip={t("workspace.ideLivePreview")}
                   data-tip-speed="quick"
-                  class="me-1 h-6 min-h-6 gap-1.5 px-2 text-[11px] font-medium text-ink"
+                  class="me-1 h-6 min-h-6 gap-1.5 px-2 text-2xs font-medium text-ink"
                   onClick={() => c().openLivePreview?.()}
                 >
                   <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
@@ -368,7 +367,7 @@ export function IDEChromeLayoutToggles(props: { chrome: IDEChromeState | undefin
               size="xs"
               data-tip={`View logs for ${c().failedServiceLabel}`}
               data-tip-speed="quick"
-              class="me-1 h-6 min-h-6 gap-1.5 border-line-danger/50 bg-danger-surface/60 px-2 text-[11px] font-medium text-danger"
+              class="me-1 h-6 min-h-6 gap-1.5 border-line-danger/50 bg-danger-surface/60 px-2 text-2xs font-medium text-danger"
               onClick={() => c().openFailedServiceLogs?.()}
             >
               <span class="size-1.5 flex-none rounded-full bg-danger" aria-hidden="true" />

@@ -24,7 +24,7 @@ const AssistantThread = definePanel(
 );
 
 const islandTriggerClass = (open: boolean) =>
-  `kabiro-island-trigger relative inline-flex h-7 min-h-7 flex-none cursor-pointer items-center justify-center gap-1.5 rounded-pill border px-2 text-xs font-semibold transition-[background-color,border-color,color,scale] duration-150 ease-standard active:scale-[var(--glass-press-scale)] [&_svg]:size-3.5 ${
+  `kabiro-island-trigger relative inline-flex h-7 min-h-7 flex-none cursor-pointer items-center justify-center gap-1.5 rounded-pill border px-2 text-xs font-semibold transition-[background-color,border-color,color,scale] duration-[var(--duration-fast)] ease-standard active:scale-[var(--glass-press-scale)] [&_svg]:size-3.5 ${
     open
       ? "border-line-accent bg-accent-strong text-river-deep"
       : "border-transparent bg-transparent text-ink-muted hover:border-line-subtle hover:bg-row-hover hover:text-ink"
@@ -250,7 +250,7 @@ function KabiroIslandBody() {
                         <Button
                           variant="ghost"
                           size="xs"
-                          class="h-6 min-h-6 rounded-pill px-2 text-[11px] font-medium text-ink-muted hover:text-ink"
+                          class="h-6 min-h-6 rounded-pill px-2 text-2xs font-medium text-ink-muted hover:text-ink"
                           onClick={() => setShowPeekHistory((v) => !v)}
                         >
                           {showPeekHistory()

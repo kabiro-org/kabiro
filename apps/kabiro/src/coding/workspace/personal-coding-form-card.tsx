@@ -17,9 +17,9 @@ import type {
 
 export type PersonalCodingFormAnswer = Record<string, string | number | boolean | string[]>;
 const LINK_BTN =
-  "min-h-0 cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-muted hover:text-ink disabled:opacity-45";
+  "min-h-0 cursor-pointer border-0 bg-transparent p-0 text-2xs font-medium text-ink-muted hover:text-ink disabled:opacity-45";
 const DANGER_LINK =
-  "min-h-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-[10.5px] text-ink-faint hover:text-danger disabled:opacity-45";
+  "min-h-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-2xs text-ink-faint hover:text-danger disabled:opacity-45";
 
 function parseScalarField(type: PersonalCodingFormField["type"], raw: unknown) {
   const trimmed = typeof raw === "string" ? raw.trim() : "";
@@ -128,11 +128,11 @@ export function PersonalCodingFormCard(props: {
                     )}
                   </span>
                   {!field().required && (
-                    <span class="text-[10.5px] text-ink-faint">{t("common.optional")}</span>
+                    <span class="text-2xs text-ink-faint">{t("common.optional")}</span>
                   )}
                 </div>
                 {field().description && (
-                  <p class="m-0 text-[11px] text-ink-muted">{field().description}</p>
+                  <p class="m-0 text-2xs text-ink-muted">{field().description}</p>
                 )}
                 <Show when={field().options?.length}>
                   <Show
@@ -319,7 +319,7 @@ export function PersonalCodingChangeReceipt(props: {
             })}
           </span>
           <Show when={totals().additions > 0 || totals().deletions > 0}>
-            <span class="inline-flex gap-1.5 text-[11px] tabular-nums">
+            <span class="inline-flex gap-1.5 text-2xs tabular-nums">
               <span class="text-success">+{totals().additions}</span>
               <span class="text-danger">-{totals().deletions}</span>
             </span>
@@ -342,7 +342,7 @@ export function PersonalCodingChangeReceipt(props: {
           <button
             type="button"
             disabled={props.shipping || props.actionBusy}
-            class="inline-flex h-6 min-h-0 cursor-pointer items-center rounded-pill border border-line-accent bg-river-deep px-2.5 text-[11px] font-medium text-ink-inverse disabled:opacity-45"
+            class="inline-flex h-6 min-h-0 cursor-pointer items-center rounded-pill border border-line-accent bg-river-deep px-2.5 text-2xs font-medium text-ink-inverse disabled:opacity-45"
             onClick={() => props.onShipToReview()}
           >
             {t(props.shipping ? "desktop.workspaceShipping" : "desktop.workspaceShipToReview")}
@@ -364,7 +364,7 @@ export function PersonalCodingChangeReceipt(props: {
           <For each={props.dirtyFiles} keyed={(f) => f.path}>
             {(file) => (
               <div class="grid gap-1">
-                <div class="flex items-center justify-between gap-2 rounded-[5px] px-2 py-1 font-mono text-[11px] hover:bg-code/70">
+                <div class="flex items-center justify-between gap-2 rounded-xs px-2 py-1 font-mono text-2xs hover:bg-code/70">
                   <button
                     type="button"
                     class="min-h-0 min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-ink"
@@ -399,7 +399,7 @@ export function PersonalCodingChangeReceipt(props: {
                     <Show
                       when={!props.diffLoading && props.activeDiff?.diff}
                       fallback={
-                        <div class="rounded-[6px] border border-line-subtle bg-code px-2.5 py-1.5 font-mono text-[10.5px] text-ink-muted">
+                        <div class="rounded-xs border border-line-subtle bg-code px-2.5 py-1.5 font-mono text-2xs text-ink-muted">
                           {t(
                             props.diffLoading
                               ? "desktop.workspaceLoadingDiff"

@@ -40,7 +40,7 @@ const ExtLink = (p: { href?: string | undefined; label: string }) => (
   <Show when={p.href}>
     {(href) => (
       <a
-        class="px-2 font-mono text-[11px] text-ink-muted no-underline hover:text-ink"
+        class="px-2 font-mono text-2xs text-ink-muted no-underline hover:text-ink"
         href={href()}
         target="_blank"
         rel="noopener noreferrer"
@@ -54,7 +54,7 @@ const ExtLink = (p: { href?: string | undefined; label: string }) => (
 const StatusGlyph = (p: { status: string }) => {
   const parts = () => (MARK[p.status] ?? "○ text-ink-muted").split(" ");
   return (
-    <span class={`font-mono text-[11px] font-semibold ${parts()[1]}`} aria-hidden="true">
+    <span class={`font-mono text-2xs font-semibold ${parts()[1]}`} aria-hidden="true">
       {parts()[0]}
     </span>
   );
@@ -132,7 +132,7 @@ function SafetyProofBody(props: { proof: ReviewSafetyProof; canDevelop?: boolean
       <div class="grid gap-1.5">
         <div class="flex flex-wrap items-center gap-2">
           <span
-            class={`inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-[11px] font-medium ${verdict() === "safe" ? "bg-[color-mix(in_srgb,var(--color-success)_13%,transparent)] text-success" : "bg-warning-soft text-warning"}`}
+            class={`inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-2xs font-medium ${verdict() === "safe" ? "bg-[color-mix(in_srgb,var(--color-success)_13%,transparent)] text-success" : "bg-warning-soft text-warning"}`}
           >
             <Show when={verdict() === "safe"}>
               <span aria-hidden="true">✓</span>
@@ -144,7 +144,7 @@ function SafetyProofBody(props: { proof: ReviewSafetyProof; canDevelop?: boolean
                 : t("workspace.safetyMergeNeedsCheck")}
           </span>
         </div>
-        <strong class="text-[13px] font-semibold leading-snug text-ink">{props.proof.fact}</strong>
+        <strong class="text-sm font-semibold leading-snug text-ink">{props.proof.fact}</strong>
         <p class="m-0 leading-relaxed text-ink-muted">{props.proof.proof}</p>
         <Show when={verdict() === "unverified"}>
           <p class="m-0 leading-relaxed text-warning">{t("workspace.safetyMergeUnverifiedNote")}</p>
@@ -153,7 +153,7 @@ function SafetyProofBody(props: { proof: ReviewSafetyProof; canDevelop?: boolean
 
       <Show when={hasRisks()}>
         <div class="grid gap-1.5 border-t border-line-subtle pt-3">
-          <span class="text-[11px] font-medium text-ink-muted">
+          <span class="text-2xs font-medium text-ink-muted">
             {verdict() === "safe"
               ? t("workspace.safetyNotesHeading")
               : t("workspace.safetyWatchHeading")}
@@ -167,7 +167,7 @@ function SafetyProofBody(props: { proof: ReviewSafetyProof; canDevelop?: boolean
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <strong class="font-medium text-ink">{risk().title}</strong>
                       <span
-                        class={`rounded-pill px-2 py-0.5 text-[10.5px] font-medium ${level() === "high" ? "bg-danger-surface text-danger" : level() === "medium" ? "bg-warning-soft text-warning" : "bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] text-ink-muted"}`}
+                        class={`rounded-pill px-2 py-0.5 text-2xs font-medium ${level() === "high" ? "bg-danger-surface text-danger" : level() === "medium" ? "bg-warning-soft text-warning" : "bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] text-ink-muted"}`}
                       >
                         {t(RISK_LABEL[level()])}
                       </span>
@@ -175,7 +175,7 @@ function SafetyProofBody(props: { proof: ReviewSafetyProof; canDevelop?: boolean
                     <p class="m-0 leading-relaxed text-ink-soft">{risk().detail}</p>
                     <Show when={risk().check}>
                       {(chk) => (
-                        <p class="m-0 text-[11px] text-ink-muted">
+                        <p class="m-0 text-2xs text-ink-muted">
                           <span class="font-medium text-ink-soft">
                             {t("workspace.guideCheckLabel")}
                           </span>{" "}
@@ -193,14 +193,14 @@ function SafetyProofBody(props: { proof: ReviewSafetyProof; canDevelop?: boolean
 
       <Show when={props.proof.cleared.length > 0}>
         <div class="grid gap-1.5 border-t border-line-subtle pt-3">
-          <span class="text-[11px] font-medium text-ink-muted">
+          <span class="text-2xs font-medium text-ink-muted">
             {t("workspace.safetyCheckedHeading")}
           </span>
           <ul class="m-0 grid list-none gap-1 p-0">
             <For each={props.proof.cleared} keyed={(c) => c}>
               {(item) => (
                 <li class="flex items-start gap-1.5 text-ink-soft">
-                  <span class="mt-0.5 font-mono text-[11px] text-success" aria-hidden="true">
+                  <span class="mt-0.5 font-mono text-2xs text-success" aria-hidden="true">
                     ✓
                   </span>
                   <span>{item()}</span>
@@ -214,10 +214,10 @@ function SafetyProofBody(props: { proof: ReviewSafetyProof; canDevelop?: boolean
       <Show when={props.canDevelop !== false}>
         <div class="border-t border-line-subtle pt-2">
           <Collapsible>
-            <CollapsibleTrigger class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium leading-none text-ink-faint hover:text-ink-muted">
+            <CollapsibleTrigger class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-2xs font-medium leading-none text-ink-faint hover:text-ink-muted">
               {t("workspace.safetyTechnicalDetails")}
             </CollapsibleTrigger>
-            <CollapsiblePanel class="mt-1.5 grid gap-1 font-mono text-[11px] text-ink-muted">
+            <CollapsiblePanel class="mt-1.5 grid gap-1 font-mono text-2xs text-ink-muted">
               <span>{t("workspace.safetyProofDepth", { level: props.proof.level })}</span>
               <For
                 each={props.proof.risks}
@@ -267,7 +267,7 @@ function ChecksBody(props: {
                     <div class="grid min-w-0 gap-0.5">
                       <span class="leading-snug text-ink">{item().text}</span>
                       {item().evidence && (
-                        <p class="m-0 text-[11px] leading-snug text-ink-muted">{item().evidence}</p>
+                        <p class="m-0 text-2xs leading-snug text-ink-muted">{item().evidence}</p>
                       )}
                     </div>
                   </li>
@@ -278,7 +278,7 @@ function ChecksBody(props: {
               <div class="flex items-center justify-end border-t border-line-subtle pt-2">
                 <button
                   type="button"
-                  class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium leading-none text-ink-muted hover:text-ink"
+                  class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-2xs font-medium leading-none text-ink-muted hover:text-ink"
                   onClick={() => props.onOpenSpec?.()}
                 >
                   {t("tickets.chapterProduct")} →
@@ -304,7 +304,7 @@ function ChecksBody(props: {
                           {job().name}
                         </span>
                         {job().failedStepName && (
-                          <span class="truncate font-mono text-[11px] text-ink-muted">
+                          <span class="truncate font-mono text-2xs text-ink-muted">
                             {job().failedStepName}
                           </span>
                         )}
@@ -314,7 +314,7 @@ function ChecksBody(props: {
                           <ol class="m-0 grid list-none gap-1 p-0">
                             <For each={job().steps} keyed={(s) => `${s.number}:${s.name}`}>
                               {(s) => (
-                                <li class="flex items-center gap-2 text-[11.5px] text-ink-muted">
+                                <li class="flex items-center gap-2 text-xs text-ink-muted">
                                   <StatusGlyph status={s().status} />
                                   <span>{s().name}</span>
                                 </li>
@@ -322,7 +322,7 @@ function ChecksBody(props: {
                             </For>
                           </ol>
                           {job().failureOutput && (
-                            <pre class="m-0 max-h-60 overflow-auto whitespace-pre-wrap rounded-md border border-line-subtle px-3 py-2 font-mono text-[11px] text-ink-soft">
+                            <pre class="m-0 max-h-60 overflow-auto whitespace-pre-wrap rounded-md border border-line-subtle px-3 py-2 font-mono text-2xs text-ink-soft">
                               {job().failureOutput}
                             </pre>
                           )}
@@ -349,7 +349,7 @@ function ChecksBody(props: {
                   <li class="grid gap-1 py-2 text-xs">
                     <div class="flex flex-wrap items-center gap-2">
                       <span
-                        class={`rounded-xs px-1.5 py-0.5 font-mono text-[10px] uppercase ${f().severity === "blocking" ? "bg-danger-surface text-danger" : "bg-subpane text-ink-muted"}`}
+                        class={`rounded-xs px-1.5 py-0.5 font-mono text-3xs uppercase ${f().severity === "blocking" ? "bg-danger-surface text-danger" : "bg-subpane text-ink-muted"}`}
                       >
                         {t(
                           f().severity === "blocking"
@@ -359,7 +359,7 @@ function ChecksBody(props: {
                       </span>
                       <strong class="font-medium text-ink">{f().title}</strong>
                       {props.canDevelop !== false && f().path && (
-                        <span class="font-mono text-[11px] text-ink-faint">
+                        <span class="font-mono text-2xs text-ink-faint">
                           {f().path}
                           {f().line ? `:${f().line}` : ""}
                         </span>
@@ -380,7 +380,7 @@ function ChecksBody(props: {
             {(href) => (
               <div class="flex items-center justify-end border-t border-line-subtle pt-2">
                 <a
-                  class="text-[11px] font-medium leading-none text-ink-muted no-underline hover:text-ink"
+                  class="text-2xs font-medium leading-none text-ink-muted no-underline hover:text-ink"
                   href={href()}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -491,7 +491,7 @@ export function CodeChecksStrip(props: {
               </>
             )}
             {props.diffMeta && (
-              <span class="hidden items-center gap-1.5 font-mono text-[11px] tabular-nums sm:inline-flex">
+              <span class="hidden items-center gap-1.5 font-mono text-2xs tabular-nums sm:inline-flex">
                 <span class="text-success">+{props.diffMeta.totalAdditions}</span>
                 <span class="text-danger">-{props.diffMeta.totalDeletions}</span>
               </span>

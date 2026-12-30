@@ -159,7 +159,7 @@
   .reader-code-controls {
     @apply absolute inset-x-0 top-0 flex items-center justify-between gap-2 border-b border-line-subtle bg-subpane py-1 pr-2 pl-3 font-sans text-xs text-ink-muted;
     button {
-      @apply min-h-0 cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 font-[inherit] text-[11px] font-medium text-ink-muted transition-colors hover:bg-accent hover:text-ink;
+      @apply min-h-0 cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 font-[inherit] text-2xs font-medium text-ink-muted transition-colors hover:bg-accent hover:text-ink;
     }
   }
 

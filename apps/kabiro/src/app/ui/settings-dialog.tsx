@@ -30,13 +30,13 @@ export function SettingsDialog(p: {
     >
       <DialogBackdrop />
       <DialogContent
-        class="settings-dialog flex max-h-[min(86dvh,48rem)] w-[min(34rem,calc(100vw-var(--space-6)))] max-w-[calc(100vw-var(--space-6))] flex-col overflow-hidden rounded-lg p-0 data-[wide=true]:w-[min(48rem,calc(100vw-var(--space-6)))] max-[600px]:max-h-[90dvh] max-[600px]:w-[calc(100vw-var(--space-4))] max-[600px]:max-w-[calc(100vw-var(--space-4))]"
+        class="settings-dialog flex max-h-[min(86dvh,48rem)] w-[min(34rem,calc(100vw-var(--space-6)))] max-w-[calc(100vw-var(--space-6))] flex-col overflow-hidden rounded-window p-0 data-[wide=true]:w-[min(48rem,calc(100vw-var(--space-6)))] max-[600px]:max-h-[90dvh] max-[600px]:w-[calc(100vw-var(--space-4))] max-[600px]:max-w-[calc(100vw-var(--space-4))]"
         data-wide={p.wide ? "true" : undefined}
       >
         <Show when={p.open}>
           <header class="settings-dialog-header flex flex-none items-start justify-between gap-4 border-b border-line-subtle px-5 pt-5 pb-4 max-[600px]:px-4">
             <div class="settings-dialog-title grid min-w-0 gap-1">
-              <DialogTitle class="m-0 font-sans text-lg font-semibold leading-[var(--leading-label)] tracking-[-0.015em] text-ink [overflow-wrap:anywhere]">
+              <DialogTitle class="m-0 font-sans text-lg font-semibold leading-[var(--leading-label)] tracking-[var(--tracking-heading)] text-ink [overflow-wrap:anywhere]">
                 {p.title}
               </DialogTitle>
               {p.subtitle && (

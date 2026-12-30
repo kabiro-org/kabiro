@@ -212,7 +212,7 @@ export function SmartTooltipHost() {
               <span class="inline-flex items-center gap-0.5" aria-hidden="true">
                 <For each={tip().shortcuts}>
                   {(key) => (
-                    <kbd class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-xs border border-line-subtle bg-chrome px-1 font-mono text-[10px] font-semibold leading-none text-ink-muted">
+                    <kbd class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-xs border border-line-subtle bg-chrome px-1 font-mono text-3xs font-semibold leading-none text-ink-muted">
                       {key}
                     </kbd>
                   )}

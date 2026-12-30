@@ -154,7 +154,7 @@ export const SettingsCard = (p: {
         <header class="settings-card-header flex min-w-0 flex-wrap items-start justify-between gap-x-4 gap-y-2 pb-3">
           <div class="settings-card-heading grid min-w-0 flex-[1_1_16rem] gap-0.5">
             {p.title && (
-              <h3 class="m-0 font-sans text-md font-semibold leading-[var(--leading-label)] tracking-[-0.015em] text-ink">
+              <h3 class="m-0 font-sans text-md font-semibold leading-[var(--leading-label)] tracking-[var(--tracking-heading)] text-ink">
                 {p.title}
               </h3>
             )}
@@ -294,7 +294,7 @@ export const SecretRevealField = (p: {
     <Input
       id={p.label ? inputId : undefined}
       type={p.onToggleReveal && !p.revealed ? "password" : "text"}
-      class={p.inputClass ?? "h-9 min-w-[240px] flex-1 font-mono text-xs"}
+      class={p.inputClass ?? "min-w-[240px] flex-1 font-mono text-xs"}
       readonly
       value={p.value}
       autocomplete="off"
@@ -306,7 +306,8 @@ export const SecretRevealField = (p: {
       {p.onToggleReveal && (
         <Button
           variant="quiet"
-          class="h-9 px-3 text-xs"
+          size="md"
+          class="text-xs"
           aria-pressed={p.revealed ? "true" : "false"}
           onClick={() => p.onToggleReveal?.()}
         >
@@ -318,7 +319,7 @@ export const SecretRevealField = (p: {
         label={p.copyLabel}
         accessibleLabel={p.copyAria}
         scope={p.copyScope}
-        class={p.copyClass ?? "quiet-button h-9 px-3 text-xs"}
+        class={p.copyClass ?? "quiet-button text-xs"}
         {...(p.copySuccessMessage !== undefined ? { successMessage: p.copySuccessMessage } : {})}
         {...(p.copyErrorMessage !== undefined ? { errorMessage: p.copyErrorMessage } : {})}
       />

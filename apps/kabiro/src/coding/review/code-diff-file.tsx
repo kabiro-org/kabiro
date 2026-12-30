@@ -148,7 +148,7 @@ export function CodeDiffFileBlock(props: {
                   )}
                 </span>
                 <strong class="font-medium text-ink">{f().title}</strong>
-                {f().line && <span class="font-mono text-[11px] text-ink-faint">L{f().line}</span>}
+                {f().line && <span class="font-mono text-2xs text-ink-faint">L{f().line}</span>}
               </div>
               <p class="m-0 text-ink-muted">{f().explanation}</p>
             </div>
@@ -163,7 +163,7 @@ export function CodeDiffFileBlock(props: {
         <For each={items} keyed={(c) => c.id}>
           {(c) => (
             <div class={CARD}>
-              <div class="flex items-center justify-between gap-2 text-[11px] text-ink-muted">
+              <div class="flex items-center justify-between gap-2 text-2xs text-ink-muted">
                 <span>
                   {c().author || t(c().resolved ? "common.resolved" : "workspace.codeCommentSaved")}
                   {c().line ? ` · L${c().line}` : ""}
@@ -171,7 +171,7 @@ export function CodeDiffFileBlock(props: {
                 {props.onOpenReview && (
                   <button
                     type="button"
-                    class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-[11px] text-ink-muted hover:text-ink"
+                    class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-2xs text-ink-muted hover:text-ink"
                     onClick={() => props.onOpenReview?.()}
                   >
                     {t("workspace.codeCommentViewInReview")}
@@ -201,18 +201,18 @@ export function CodeDiffFileBlock(props: {
           >
             <Icon name="chevron" />
           </span>
-          <span class={`font-mono text-[11px] font-semibold ${BADGE[props.file.status][1]}`}>
+          <span class={`font-mono text-2xs font-semibold ${BADGE[props.file.status][1]}`}>
             {BADGE[props.file.status][0]}
           </span>
           <span class="truncate font-mono text-xs font-medium text-ink">{name()}</span>
-          {dir() && <span class="truncate font-mono text-[11px] text-ink-faint">{dir()}</span>}
+          {dir() && <span class="truncate font-mono text-2xs text-ink-faint">{dir()}</span>}
           {props.findings.length > 0 && (
-            <span class="rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] px-1.5 font-mono text-[10.5px] text-ink-muted">
+            <span class="rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] px-1.5 font-mono text-2xs text-ink-muted">
               {props.findings.length}
             </span>
           )}
         </button>
-        <span class="font-mono text-[11px] tabular-nums">
+        <span class="font-mono text-2xs tabular-nums">
           {props.file.additions > 0 && <span class="text-success">+{props.file.additions}</span>}{" "}
           {props.file.deletions > 0 && <span class="text-danger">-{props.file.deletions}</span>}
         </span>
@@ -229,12 +229,12 @@ export function CodeDiffFileBlock(props: {
               </p>
             }
           >
-            <div class="mt-2 overflow-x-auto rounded-md border border-line-subtle/60 bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)] font-mono text-[11.5px] leading-[1.55]">
+            <div class="mt-2 overflow-x-auto rounded-md border border-line-subtle/60 bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)] font-mono text-2xs leading-[1.55]">
               <For each={hunks()} keyed={(h) => h.key}>
                 {(hunk, hi) => (
                   <div class={hi() > 0 ? "border-t border-line-subtle/60" : undefined}>
                     {(hunk().context || hi() > 0) && (
-                      <div class="flex gap-2 bg-[color-mix(in_srgb,var(--color-ink)_3.5%,transparent)] px-3 py-1 text-[11px] text-ink-faint">
+                      <div class="flex gap-2 bg-[color-mix(in_srgb,var(--color-ink)_3.5%,transparent)] px-3 py-1 text-2xs text-ink-faint">
                         <span>L{hunk().newStart}</span>
                         <span class="truncate">{hunk().context}</span>
                       </div>
@@ -248,15 +248,15 @@ export function CodeDiffFileBlock(props: {
                             <div
                               class={`group/line grid grid-cols-[2.25rem_2.25rem_1.25rem_minmax(0,1fr)] items-stretch ${style()[0]}`}
                             >
-                              <span class="select-none px-1.5 text-end text-[10.5px] tabular-nums text-ink-faint/70">
+                              <span class="select-none px-1.5 text-end text-2xs tabular-nums text-ink-faint/70">
                                 {line().oldLine ?? ""}
                               </span>
-                              <span class="relative select-none border-e border-line-subtle/45 px-1.5 text-end text-[10.5px] tabular-nums text-ink-faint/70">
+                              <span class="relative select-none border-e border-line-subtle/45 px-1.5 text-end text-2xs tabular-nums text-ink-faint/70">
                                 {line().newLine ?? ""}
                                 {!props.readOnly && ln() !== undefined && (
                                   <button
                                     type="button"
-                                    class="absolute inset-y-0 start-0.5 my-auto inline-grid size-4 min-h-0 cursor-pointer place-items-center rounded-pill border-0 bg-river-deep p-0 font-sans text-[11px] font-semibold text-ink-inverse opacity-0 group-hover/line:opacity-100 focus-visible:opacity-100"
+                                    class="absolute inset-y-0 start-0.5 my-auto inline-grid size-4 min-h-0 cursor-pointer place-items-center rounded-pill border-0 bg-river-deep p-0 font-sans text-2xs font-semibold text-ink-inverse opacity-0 group-hover/line:opacity-100 focus-visible:opacity-100"
                                     aria-label={t("workspace.codeCommentLineAria", {
                                       line: ln() ?? 0,
                                     })}
@@ -333,7 +333,7 @@ export function CodeDiffFileBlock(props: {
                 )}
               </For>
               {props.file.truncated && (
-                <div class="border-t border-line-subtle/60 px-3 py-1.5 text-[11px] text-ink-faint">
+                <div class="border-t border-line-subtle/60 px-3 py-1.5 text-2xs text-ink-faint">
                   {t("workspace.codeDiffTruncated")}
                 </div>
               )}

@@ -9,6 +9,7 @@ import {
   type TranslationKey,
   t,
 } from "../i18n/client";
+import { KBD_CLASS } from "../ui/client";
 import {
   Command,
   CommandEmpty,
@@ -339,9 +340,7 @@ export function CommandPalette(props: Props) {
               autocomplete="off"
               spellcheck={false}
             />
-            <kbd class="command-palette-esc flex-none rounded-xs border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] px-1.5 py-0.5 font-mono text-[11px] font-medium leading-[1.2] text-ink-muted">
-              Esc
-            </kbd>
+            <kbd class={`command-palette-esc ${KBD_CLASS}`}>Esc</kbd>
           </div>
           <CommandEmpty class="command-palette-empty m-0 hidden px-4 py-6 text-center text-sm text-ink-muted data-[empty]:block">
             {t("desktop.paletteNoMatches", { query: query().trim() })}
@@ -375,9 +374,7 @@ export function CommandPalette(props: Props) {
                           </span>
                         )}
                         {item().shortcut && (
-                          <kbd class="command-palette-kbd flex-none rounded-xs border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] px-1.5 py-0.5 font-mono text-[11px] font-medium leading-[1.2] text-ink-muted">
-                            {item().shortcut}
-                          </kbd>
+                          <kbd class={`command-palette-kbd ${KBD_CLASS}`}>{item().shortcut}</kbd>
                         )}
                       </CommandItem>
                     )}

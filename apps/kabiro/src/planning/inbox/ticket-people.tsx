@@ -89,7 +89,7 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
               >
                 <Show when={current().responsibleId} fallback={<Icon name="plus" />}>
                   <span
-                    class="ticket-person-initial grid size-4 flex-none place-items-center rounded-pill bg-accent text-[10px] font-semibold text-ink"
+                    class="ticket-person-initial grid size-4 flex-none place-items-center rounded-pill bg-accent text-3xs font-semibold text-ink"
                     aria-hidden="true"
                   >
                     {name().trim().slice(0, 1).toLocaleUpperCase()}
