@@ -261,7 +261,7 @@ export function ProjectBoard() {
           <div class="home-history-bar-wrap mx-auto flex w-[min(1240px,100%)] flex-wrap items-center justify-between gap-2 px-6 pt-3 max-[760px]:px-3">
             <button
               type="button"
-              class="home-history-return glass-chrome inline-flex h-7 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 text-xs font-medium text-ink-muted shadow-control transition-[color,background-color] duration-[var(--duration-fast)] ease-standard hover:text-ink [&_svg]:size-3.5"
+              class="home-history-return glass-chrome inline-flex h-7 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 text-xs font-medium text-ink-muted shadow-control transition-[color,background-color,scale] duration-[var(--duration-fast)] ease-[var(--ease-spatial)] hover:text-ink active:scale-[var(--glass-press-scale)] [&_svg]:size-3.5"
               onClick={() =>
                 s.setStore((st) => {
                   st.boardArchiveTab = "closed";
@@ -279,14 +279,14 @@ export function ProjectBoard() {
                 type="button"
                 aria-current={archiveTab() === "completed" ? "page" : undefined}
                 data-active={archiveTab() === "completed" ? "true" : "false"}
-                class="inline-flex h-6 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-3"
+                class="home-history-tab inline-flex h-6 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-[background-color,color,box-shadow,scale] duration-[var(--duration-fast)] ease-[var(--ease-spatial)] hover:text-ink active:scale-[var(--glass-press-scale)] data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-3"
                 onClick={() =>
                   s.setStore((st) => {
                     st.boardArchiveTab = "completed";
                   })
                 }
               >
-                <Icon name="check" />
+                <Icon name="check" weight={archiveTab() === "completed" ? "duotone" : "regular"} />
                 <span>{t("tickets.boardArchive")}</span>
                 <span class="font-mono text-[11px] tabular-nums text-ink-muted">
                   {s.board.historyTickets().length}
@@ -296,14 +296,14 @@ export function ProjectBoard() {
                 type="button"
                 aria-current={archiveTab() === "trash" ? "page" : undefined}
                 data-active={archiveTab() === "trash" ? "true" : "false"}
-                class="inline-flex h-6 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-3"
+                class="home-history-tab inline-flex h-6 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-[background-color,color,box-shadow,scale] duration-[var(--duration-fast)] ease-[var(--ease-spatial)] hover:text-ink active:scale-[var(--glass-press-scale)] data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-3"
                 onClick={() =>
                   s.setStore((st) => {
                     st.boardArchiveTab = "trash";
                   })
                 }
               >
-                <Icon name="trash" />
+                <Icon name="trash" weight={archiveTab() === "trash" ? "duotone" : "regular"} />
                 <span>{t("common.trash")}</span>
               </button>
             </nav>

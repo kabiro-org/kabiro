@@ -208,7 +208,7 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
         <section
           aria-label={t("desktop.kabiroAssistant")}
           class={[
-            "kabiro-island-shell pointer-events-auto flex flex-col overflow-hidden rounded-window text-ink animate-[island-bloom-in_var(--duration-normal)_var(--ease-spring)] focus-within:border-line-accent/70",
+            "kabiro-island-shell pointer-events-auto relative flex flex-col overflow-hidden rounded-window text-ink animate-[island-bloom-in_var(--duration-normal)_var(--ease-spring)] focus-within:border-line-accent/70",
             mode() === "idle"
               ? "glass-chrome w-[min(540px,100%)] focus-within:bg-chrome-hover"
               : "glass-sheet w-[min(640px,100%)]",

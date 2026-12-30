@@ -43,7 +43,7 @@
   @apply glass-sheet rounded-[var(--popover-radius)] text-ink [box-shadow:var(--shadow-window),var(--glass-rim)];
 }
 @utility glass-window {
-  @apply rounded-window border border-line-subtle bg-window text-ink shadow-window [backdrop-filter:var(--backdrop-window)];
+  @apply rounded-window border border-line-subtle bg-window text-ink [box-shadow:var(--shadow-window),var(--window-rim)];
 }
 @utility glass-card {
   @apply rounded-md border border-line-subtle bg-[var(--material-board-card)] text-ink shadow-card;
@@ -80,22 +80,10 @@
       &:not(.lane-add-ticket, .primary-button, .danger-button, [data-active="true"]) {
         border-color: var(--glass-border-strong);
         box-shadow: var(--shadow-control-hover);
-        background-image:
-          radial-gradient(
-            120px circle at var(--glass-px, 50%) var(--glass-py, 20%),
-            var(--glass-specular-glow-strong) 0%,
-            transparent 68%
-          ),
-          var(--glass-sheen-hover);
+        background-image: var(--glass-sheen-hover);
       }
       &.primary-button {
-        background-image:
-          radial-gradient(
-            120px circle at var(--glass-px, 50%) var(--glass-py, 20%),
-            rgb(255 255 255 / 24%) 0%,
-            transparent 68%
-          ),
-          var(--material-primary-sheen-hover);
+        background-image: var(--material-primary-sheen-hover);
       }
     }
   }
@@ -132,7 +120,6 @@
       translate 200ms var(--ease-glass-spring),
       background-color var(--duration-fast) var(--ease-standard),
       border-color var(--duration-fast) var(--ease-standard),
-      box-shadow 180ms var(--ease-standard),
       opacity var(--duration-fast) var(--ease-standard);
     @media (hover: hover) and (pointer: fine) {
       &:hover:not([data-dragging="true"]) {
@@ -149,18 +136,10 @@
   @keyframes ai-aura-breathe {
     0%,
     100% {
-      border-color: color-mix(in srgb, var(--color-river-deep) 40%, var(--glass-outline));
-      box-shadow:
-        var(--shadow-float),
-        var(--glass-rim),
-        0 0 20px -4px color-mix(in srgb, var(--color-river-deep) 28%, transparent);
+      opacity: 0.35;
     }
     50% {
-      border-color: color-mix(in srgb, var(--color-moss) 46%, var(--glass-outline));
-      box-shadow:
-        var(--shadow-float),
-        var(--glass-rim),
-        0 0 24px -4px color-mix(in srgb, var(--color-river) 32%, transparent);
+      opacity: 1;
     }
   }
 
@@ -213,19 +192,54 @@
     }
   }
   @media (hover: hover) and (pointer: fine) {
-    /* Specular hover sheen reserved exclusively for floating Liquid Glass chrome */
+    /* GPU-composited cursor-following specular highlight: painted ONCE, moved via translate3d only */
     :is(
+      .glass-lift,
+      [data-glass-interactive="lift"],
+      .primary-button,
+      .quiet-button,
+      .dock-app-item,
+      .dock-project-trigger,
+      .dock-avatar-trigger,
       [data-glass-interactive="sheen"],
-      .top-dock-pill,
       .kabiro-island-shell
-    )[data-glass-hover="true"] {
-      background-image:
-        radial-gradient(
-          260px circle at var(--glass-px, 50%) var(--glass-py, 0%),
-          var(--glass-specular-glow-strong) 0%,
-          transparent 68%
-        ),
-        var(--glass-sheen);
+    ):not(.lane-add-ticket, .danger-button, [role="menuitem"], .translate-none) {
+      position: relative;
+      isolation: isolate;
+      overflow: clip;
+      &::before {
+        content: "";
+        pointer-events: none;
+        position: absolute;
+        top: 0;
+        left: 0;
+        z-index: -1;
+        width: var(--glass-glow-size, 180px);
+        height: var(--glass-glow-size, 180px);
+        border-radius: 50%;
+        background: radial-gradient(circle, var(--glass-specular-glow-strong) 0%, transparent 68%);
+        opacity: 0;
+        transform: translate3d(
+          calc(var(--glass-px, 50%) - var(--glass-glow-size, 180px) * 0.5),
+          calc(var(--glass-py, 20%) - var(--glass-glow-size, 180px) * 0.5),
+          0
+        );
+        transition: opacity var(--duration-fast) var(--ease-standard);
+      }
+      &.primary-button::before {
+        background: radial-gradient(circle, rgb(255 255 255 / 26%) 0%, transparent 68%);
+      }
+      &.kabiro-island-shell {
+        --glass-glow-size: 320px;
+      }
+      &[data-glass-hover="true"]:not(
+        :disabled,
+        [aria-disabled="true"],
+        [data-active="true"]
+      )::before {
+        opacity: 1;
+        will-change: transform, opacity;
+      }
     }
   }
   .kabiro-island-drawer {
@@ -252,10 +266,29 @@
 
 @layer utilities {
   [data-ai-working="true"] {
-    animation: ai-aura-breathe 3.2s ease-in-out infinite;
+    position: relative;
+    border-color: color-mix(in srgb, var(--color-river-deep) 44%, var(--glass-outline));
+    box-shadow:
+      var(--shadow-float),
+      var(--glass-rim),
+      0 0 18px -4px color-mix(in srgb, var(--color-river-deep) 24%, transparent);
+    &::after {
+      content: "";
+      pointer-events: none;
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      box-shadow:
+        inset 0 0 0 1px color-mix(in srgb, var(--color-river) 42%, transparent),
+        inset 0 0 18px -2px color-mix(in srgb, var(--color-river) 22%, transparent);
+      animation: ai-aura-breathe 3.2s ease-in-out infinite;
+    }
     @media (prefers-reduced-motion: reduce) {
-      animation: none;
       border-color: var(--line-accent);
+      &::after {
+        animation: none;
+        opacity: 0.65;
+      }
     }
   }
 }
