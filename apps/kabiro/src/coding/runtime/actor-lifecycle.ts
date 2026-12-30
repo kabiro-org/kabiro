@@ -160,6 +160,28 @@ export async function observeWorkspaceCompute(
   return toRuntimeAttempt(row, actor);
 }
 
+export type RequestActorLister = Pick<SubstrateControl, "listActors">;
+
+export function createRequestScopedActorLister(
+  control?: RequestActorLister | null,
+): RequestActorLister | undefined {
+  const configuration = configuredSubstrateInstallation();
+  const base =
+    control ?? (configuration ? cachedPersistentControl(configuration.connection) : null);
+  if (!base) return undefined;
+  const inflight = new Map<string, Promise<NativeActor[]>>();
+  return {
+    listActors(atespace, options) {
+      let pending = inflight.get(atespace);
+      if (!pending) {
+        pending = base.listActors(atespace, options);
+        inflight.set(atespace, pending);
+      }
+      return pending;
+    },
+  };
+}
+
 export async function observeWorkspaceComputes(
   rows: readonly WorkspaceActorRow[],
   control?: Pick<SubstrateControl, "listActors">,
@@ -344,8 +366,8 @@ export function createActorLifecycle(deps: {
       const observed = await observeWorkspaceCompute(row, editor);
       return { ...observed, connected: hub.connected(id) };
     },
-    async getMany(rows: readonly WorkspaceActorRow[]) {
-      const observed = await observeWorkspaceComputes(rows, editor);
+    async getMany(rows: readonly WorkspaceActorRow[], actorControl?: RequestActorLister) {
+      const observed = await observeWorkspaceComputes(rows, actorControl ?? editor);
       return new Map(
         rows.map((row) => [
           row.id,

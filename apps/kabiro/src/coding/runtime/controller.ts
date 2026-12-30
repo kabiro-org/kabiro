@@ -53,6 +53,7 @@ import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 import {
   createActorLifecycle,
+  type RequestActorLister,
   selectWorkspace,
   WORKSPACE_COLUMNS,
   type WorkspaceActorRow,
@@ -1030,7 +1031,11 @@ export function createRuntimeController(
       return stopped;
     },
     get: actors.get,
-    async list(projectID: string | undefined, userID: string): Promise<RuntimeAttempt[]> {
+    async list(
+      projectID: string | undefined,
+      userID: string,
+      actorControl?: RequestActorLister,
+    ): Promise<RuntimeAttempt[]> {
       const rows = await database.db
         .select({
           ...WORKSPACE_COLUMNS,
@@ -1068,7 +1073,7 @@ export function createRuntimeController(
           ),
         )
         .orderBy(desc(workspace.createdAt));
-      const observed = await actors.getMany(rows);
+      const observed = await actors.getMany(rows, actorControl);
       return rows.flatMap((row) => {
         const attempt = observed.get(row.id);
         return attempt ? [{ ...attempt, currentStaging: row.currentStaging }] : [];

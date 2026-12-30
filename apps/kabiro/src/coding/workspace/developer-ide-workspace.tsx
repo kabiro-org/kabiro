@@ -318,9 +318,10 @@ function WorkspaceIDESession(
   const directoryReads = new Map<string, Promise<SourceEntry[]>>();
   const loadDirectory = (rawPath: string) => {
     const path = normalizePath(rawPath);
-    const pending = directoryReads.get(path);
-    if (pending) return pending;
     const revision = state.refreshToken;
+    const cacheKey = `${revision}\0${path}`;
+    const pending = directoryReads.get(cacheKey);
+    if (pending) return pending;
     const request = c
       .list(path)
       .then((entries) => {
@@ -331,9 +332,9 @@ function WorkspaceIDESession(
         return entries;
       })
       .finally(() => {
-        if (directoryReads.get(path) === request) directoryReads.delete(path);
+        if (directoryReads.get(cacheKey) === request) directoryReads.delete(cacheKey);
       });
-    directoryReads.set(path, request);
+    directoryReads.set(cacheKey, request);
     return request;
   };
   const refreshGit = async () => {
@@ -607,6 +608,7 @@ function WorkspaceIDESession(
   createChangeEffect(isReady, (ready) => {
     if (!ready) return;
     if (props.active && props.allowed && !props.monaco) props.onEnsureMonaco();
+    directoryReads.clear();
     setState((s) => {
       s.refreshToken += 1;
     });
@@ -750,10 +752,50 @@ function WorkspaceIDESession(
     }
   };
 
+  const parentDirOf = (path: string) => {
+    const clean = normalizePath(path);
+    const idx = clean.lastIndexOf("/");
+    return idx >= 0 ? clean.slice(0, idx) : "";
+  };
+  const invalidateDirectory = (path: string, removeSubtree: boolean) => {
+    const parent = parentDirOf(path);
+    const target = normalizePath(path);
+    const matchesSubtree = (dir: string) =>
+      removeSubtree && target !== "" && (dir === target || dir.startsWith(`${target}/`));
+    for (const key of [...directoryReads.keys()]) {
+      const sep = key.indexOf("\0");
+      const dir = sep >= 0 ? key.slice(sep + 1) : key;
+      if (dir === parent || matchesSubtree(dir)) directoryReads.delete(key);
+    }
+    setState((s) => {
+      const next = { ...s.directoryEntries };
+      delete next[parent];
+      if (removeSubtree && target) {
+        for (const key of Object.keys(next)) if (matchesSubtree(key)) delete next[key];
+      }
+      s.directoryEntries = next;
+      s.refreshToken += 1;
+    });
+  };
+  const pendingTreeTargets = new Set<{ path: string; isDir: boolean }>();
   const onFileEvent = (ev: SourceChange) => {
-    if (ev.kind === "resync" || ev.kind === "added" || ev.kind === "deleted") {
+    if (ev.kind === "resync") {
+      pendingTreeTargets.clear();
       debounce("sse-tree", 250, () => {
         refreshFilesAndGit();
+      });
+    } else if (ev.kind === "added" || ev.kind === "deleted") {
+      pendingTreeTargets.add({ path: ev.path, isDir: Boolean(ev.isDir) && ev.kind === "deleted" });
+      debounce("sse-tree", 250, () => {
+        const batch = [...pendingTreeTargets];
+        pendingTreeTargets.clear();
+        if (batch.length > 24) {
+          refreshFilesAndGit();
+          return;
+        }
+        for (const item of batch) invalidateDirectory(item.path, item.isDir);
+        void filesRead.reload();
+        scheduleGitRefresh();
       });
     } else scheduleGitRefresh();
     syncTabForFileEvent(ev);

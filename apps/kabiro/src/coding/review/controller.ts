@@ -16,7 +16,9 @@ import {
   feedbackCreateInput,
   feedbackDispatchInput,
   feedbackUpdateInput,
+  mergeBlastRadius,
   pendingReviewThreads,
+  readReportedBlastRadius,
   type ReviewFeedback,
   type VisualReview,
 } from "#domain/review";
@@ -284,13 +286,17 @@ async function saveCarriedApprovalIn(
       "Carried approval requires an approved specification and verified commit.",
     );
   const [rev] = await tx
-    .select({ reviewResult: V.reviewResult })
+    .select({ reviewResult: V.reviewResult, blastRadius: V.blastRadius })
     .from(V)
     .where(and(eq(V.ticketId, ticketID), eq(V.commitSha, cur.commitSHA)))
     .orderBy(desc(V.createdAt))
     .limit(1);
   const parsed = rev?.reviewResult ? candidateReviewResultInput.safeParse(rev.reviewResult) : null;
-  if (parsed?.success && parsed.data.delivery === "human-required")
+  const reportedBlast = parsed?.success ? readReportedBlastRadius(parsed.data) : undefined;
+  const effectiveBlast = rev?.blastRadius
+    ? mergeBlastRadius(rev.blastRadius, reportedBlast)
+    : reportedBlast;
+  if (effectiveBlast === "high" || (parsed?.success && parsed.data.delivery === "human-required"))
     throw new CommandError(
       "conflict",
       "Changes requiring human review cannot use Fix & auto-deliver.",

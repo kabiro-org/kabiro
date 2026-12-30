@@ -21,6 +21,9 @@ import {
 import { kabiroBuildDirectory } from "./build-directory";
 import { logFailure, reportFailure } from "./failure-log";
 import {
+  acceptsGzip,
+  compressedJson,
+  compressResponse,
   kabiroRequestURL,
   readBoundedJSON,
   readBoundedRequestBody,
@@ -276,5 +279,53 @@ describe("static-assets, origin, bounded reads, and compression", () => {
     await expect(
       readBoundedRequestBody(stalled(), { maxBytes: 64, signal: ac.signal }),
     ).rejects.toThrow("cancelled");
+  });
+
+  test.each([
+    ["gzip", true],
+    ["br, gzip;q=0.8", true],
+    ["x-gzip", true],
+    ["gzip;q=0", false],
+    ["gzip; q=0.0, br", false],
+    ["deflate, br", false],
+    ["", false],
+  ] as const)("acceptsGzip(%s) -> %s", (header, expected) => {
+    const req = new Request(
+      `${ORIGIN}/api`,
+      header ? { headers: { "accept-encoding": header } } : {},
+    );
+    expect(acceptsGzip(req)).toBe(expected);
+  });
+
+  test("compressedJson and compressResponse compress text/json asynchronously and skip binary/q=0", async () => {
+    const big = { text: "kabiro ".repeat(600) };
+    const reqGzip = new Request(`${ORIGIN}/api`, { headers: { "accept-encoding": "gzip" } });
+    const reqNoGzip = new Request(`${ORIGIN}/api`, { headers: { "accept-encoding": "gzip;q=0" } });
+
+    const res = await compressedJson(reqGzip, big);
+    expect(res.headers.get("content-encoding")).toBe("gzip");
+    expect(JSON.parse(gunzipSync(Buffer.from(await res.arrayBuffer())).toString("utf8"))).toEqual(
+      big,
+    );
+
+    const plain = await compressedJson(reqNoGzip, big);
+    expect(plain.headers.get("content-encoding")).toBeNull();
+
+    const textResp = await compressResponse(
+      reqGzip,
+      new Response("const x = 1;\n".repeat(400), {
+        headers: { "content-type": "text/plain; charset=utf-8", etag: '"v1"' },
+      }),
+    );
+    expect(textResp.headers.get("content-encoding")).toBe("gzip");
+    expect(textResp.headers.get("etag")).toBe('"v1"');
+
+    const binResp = await compressResponse(
+      reqGzip,
+      new Response(new Uint8Array(4096), {
+        headers: { "content-type": "application/octet-stream" },
+      }),
+    );
+    expect(binResp.headers.get("content-encoding")).toBeNull();
   });
 });

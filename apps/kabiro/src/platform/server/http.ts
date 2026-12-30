@@ -1,3 +1,5 @@
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import { z } from "zod";
 import { AttachmentBindingError } from "#db/attachment-binding";
 import { SystemContractError } from "#domain/system-contract";
@@ -11,38 +13,53 @@ import { logFailure } from "./failure-log";
 
 export const maximumHTTPRequestBytes = 128 * 1024 * 1024;
 const GZIP_MIN_BYTES = 1536;
+const gzipAsync = promisify(gzip);
 export const json = (value: unknown, status = 200, headers?: HeadersInit) =>
   Response.json(value, headers ? { status, headers } : { status });
 
-const gzipBytes = (
+export function acceptsGzip(request: Request): boolean {
+  const header = request.headers.get("accept-encoding");
+  if (!header) return false;
+  for (const part of header.split(",")) {
+    const [rawEnc, ...params] = part.split(";");
+    const enc = rawEnc?.trim().toLowerCase();
+    if (enc !== "gzip" && enc !== "x-gzip") continue;
+    let q = 1;
+    for (const param of params) {
+      const [k, v] = param.split("=").map((s) => s.trim().toLowerCase());
+      if (k === "q" && v !== undefined) {
+        const parsed = Number(v);
+        if (Number.isFinite(parsed)) q = parsed;
+      }
+    }
+    if (q > 0) return true;
+  }
+  return false;
+}
+
+const gzipBytes = async (
   request: Request,
   raw: Uint8Array<ArrayBuffer>,
   headers: Headers,
-): Uint8Array<ArrayBuffer> => {
-  if (
-    raw.byteLength < GZIP_MIN_BYTES ||
-    !/\bgzip\b/i.test(request.headers.get("accept-encoding") ?? "")
-  )
-    return raw;
-  const compressed = Bun.gzipSync(raw);
+): Promise<Uint8Array<ArrayBuffer>> => {
+  if (raw.byteLength < GZIP_MIN_BYTES || !acceptsGzip(request)) return raw;
+  const compressed = new Uint8Array(await gzipAsync(raw));
   if (compressed.byteLength >= raw.byteLength) return raw;
   headers.set("content-encoding", "gzip");
   headers.append("vary", "Accept-Encoding");
   return compressed;
 };
 
-export function compressedJson(
+export async function compressedJson(
   request: Request,
   value: unknown,
   status = 200,
   headers?: HeadersInit,
-): Response {
+): Promise<Response> {
   const out = new Headers(headers);
   out.set("content-type", "application/json; charset=utf-8");
-  return new Response(gzipBytes(request, new TextEncoder().encode(JSON.stringify(value)), out), {
-    status,
-    headers: out,
-  });
+  const body = await gzipBytes(request, new TextEncoder().encode(JSON.stringify(value)), out);
+  return new Response(body, { status, headers: out });
 }
 
 export async function compressResponse(request: Request, response: Response): Promise<Response> {
@@ -51,7 +68,7 @@ export async function compressResponse(request: Request, response: Response): Pr
     response.status === 204 ||
     response.status === 304 ||
     response.headers.has("content-encoding") ||
-    !/\bgzip\b/i.test(request.headers.get("accept-encoding") ?? "")
+    !acceptsGzip(request)
   )
     return response;
   const ct = (response.headers.get("content-type") ?? "").toLowerCase();
@@ -59,7 +76,8 @@ export async function compressResponse(request: Request, response: Response): Pr
   const raw = new Uint8Array(await response.arrayBuffer());
   const out = new Headers(response.headers);
   out.delete("content-length");
-  return new Response(gzipBytes(request, raw, out), { status: response.status, headers: out });
+  const body = await gzipBytes(request, raw, out);
+  return new Response(body, { status: response.status, headers: out });
 }
 
 export type ClassifiedCommandFailure = {

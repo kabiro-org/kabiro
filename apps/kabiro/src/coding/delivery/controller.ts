@@ -32,6 +32,7 @@ import { policyIn } from "../../platform/usage/policy";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
+import type { RequestActorLister } from "../runtime/api";
 import type { ChangeCodeDiff, DeliveryView, TicketDeliverySummary } from "./contracts";
 import {
   advanceQueueHead,
@@ -485,6 +486,7 @@ export function createDeliveryController(
       verificationState,
       reviewState: review.state,
       reviewResult: parsedResult?.success ? parsedResult.data : null,
+      blastRadius: state.blastRadius ?? null,
       openFeedbackIds: openRows.map((r) => r.id),
     });
     if (verdict.eligible) {
@@ -826,12 +828,17 @@ export function createDeliveryController(
     get: (ticketID: string) => getDeliveryView(database, ticketID, forge),
     getLifecycle: async (ticketID: string): Promise<TicketDeliverySummary | null> =>
       (await loadDeliverySummaries(db, forge, eq(T.id, ticketID)))[0] ?? null,
-    listLifecycle: async (projectID?: string): Promise<TicketDeliverySummary[]> =>
+    listLifecycle: async (
+      projectID?: string,
+      actorControl?: RequestActorLister,
+    ): Promise<TicketDeliverySummary[]> =>
       loadDeliverySummaries(
         db,
         forge,
         projectID == null ? undefined : eq(T.projectId, projectID),
         true,
+        undefined,
+        actorControl,
       ),
     async view(userID: string, ticketID: string): Promise<DeliveryView> {
       const state = await loadDeliveryState(db, ticketID, forge, { includeOverlaps: true });
@@ -840,22 +847,37 @@ export function createDeliveryController(
       return buildDeliveryView(state);
     },
     async diff(userID: string, ticketID: string): Promise<ChangeCodeDiff> {
-      const state = await requireState(ticketID);
-      if (!state.branchName) throw new CommandError("not-found", "Change not found");
-      await projectDevelopmentAuthorityIn(db, userID, state.projectID);
-      const repo = forgeRepositoryFromURL(state.repositoryURL);
-      const existingPr = prNum(state.prNumber);
+      const [row] = await db
+        .select({
+          projectID: T.projectId,
+          branchName: T.branchName,
+          prNumber: T.prNumber,
+          commitSHA: T.headSha,
+          repositoryURL: project.repositoryUrl,
+          defaultBranch: project.defaultBranch,
+        })
+        .from(T)
+        .innerJoin(project, eq(project.id, T.projectId))
+        .where(eq(T.id, ticketID))
+        .limit(1);
+      if (!row?.branchName) throw new CommandError("not-found", "Change not found");
+      await projectDevelopmentAuthorityIn(db, userID, row.projectID);
+      const repo = forgeRepositoryFromURL(row.repositoryURL);
+      const existingPr = prNum(row.prNumber);
       const pr = existingPr
-        ? { number: existingPr, url: state.prUrl || undefined }
-        : await forge.getPullRequest(repo, state.defaultBranch, state.branchName);
+        ? {
+            number: existingPr,
+            url: `${row.repositoryURL.replace(/\.git$/, "")}/pulls/${existingPr}`,
+          }
+        : await forge.getPullRequest(repo, row.defaultBranch, row.branchName);
       const listed = pr?.number ? await forge.listPullRequestFiles(repo, pr.number) : null;
       const files = listed?.files ?? [];
       return {
         ...(pr?.number ? { pullRequestNumber: pr.number } : {}),
         ...(pr?.url ? { pullRequestUrl: pr.url } : {}),
-        baseBranch: state.defaultBranch,
-        headBranch: state.branchName,
-        ...(state.commitSHA ? { headSha: state.commitSHA } : {}),
+        baseBranch: row.defaultBranch,
+        headBranch: row.branchName,
+        ...(row.commitSHA ? { headSha: row.commitSHA } : {}),
         totalAdditions: files.reduce((s, f) => s + f.additions, 0),
         totalDeletions: files.reduce((s, f) => s + f.deletions, 0),
         truncated: Boolean(listed?.truncated),

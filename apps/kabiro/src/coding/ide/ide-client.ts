@@ -432,7 +432,11 @@ export function createWorkspaceIDEClient(workspaceID: string) {
       ),
     watchFiles: (onChange: (ev: SourceChange) => void) =>
       openWorkspaceStream(`${base}/source/events`, (src) => {
-        src.onopen = () => onChange({ path: "", kind: "resync" });
+        let opened = false;
+        src.onopen = () => {
+          if (opened) onChange({ path: "", kind: "resync" });
+          opened = true;
+        };
         for (const kind of ["added", "updated", "deleted", "resync"] as const)
           src.addEventListener(kind, (ev) => {
             try {

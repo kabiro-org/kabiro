@@ -235,7 +235,8 @@ function TicketDocument(props: { current: TicketDetail }) {
   const reviewActions = createMemo<ReviewActions | undefined>(() => {
     if (!reviewEligible()) return undefined;
     const pending = pendingReviewThreads(review.feedback());
-    const humanRequired = s.delivery()?.reviewDelivery === "human-required";
+    const humanRequired =
+      s.delivery()?.blastRadius === "high" || s.delivery()?.reviewDelivery === "human-required";
     const canCarryApproval = Boolean(canDevelop() && !humanRequired);
     return {
       revision:

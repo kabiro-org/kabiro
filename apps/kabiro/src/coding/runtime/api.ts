@@ -1,3 +1,7 @@
+export {
+  createRequestScopedActorLister,
+  type RequestActorLister,
+} from "./actor-lifecycle";
 export { type createRuntimeController, ensureWorkspaceRecord } from "./controller";
 export { createEnsureWorkspaceReady } from "./demand";
 export {

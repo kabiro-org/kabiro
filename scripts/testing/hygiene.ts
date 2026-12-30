@@ -106,6 +106,7 @@ const APP_RULES: readonly Rule[] = [
   ],
   [/\brequest\.formData\s*\(/, "unbounded request.formData() forbidden"],
   [/\brequest\.json\s*\(/, "unbounded request.json() forbidden"],
+  [/\bBun\.gzipSync\s*\(/, "synchronous Bun.gzipSync() forbidden (use async gzip in http.ts)"],
   [/\bcreateForgejoClient\s*\(/, "controller must receive Forgejo client from wiring", isAppCtrl],
   [
     /\bcreateEffect\s*\(/,
@@ -208,8 +209,21 @@ async function checkI18nAndCSS(app: readonly Entry[], v: string[]) {
   if (!existsSync(enP) || !existsSync(deP)) {
     v.push(`i18n missing ${!existsSync(enP) ? "en.json" : "de.json"}`);
   } else {
-    const readK = async (p: string) => new Set(Object.keys(JSON.parse(await readFile(p, "utf8"))));
-    const [enK, deK] = await Promise.all([readK(enP), readK(deP)]);
+    const readLocale = async (p: string) =>
+      JSON.parse(await readFile(p, "utf8")) as Record<string, string>;
+    const [enMap, deMap] = await Promise.all([readLocale(enP), readLocale(deP)]);
+    const [enK, deK] = [new Set(Object.keys(enMap)), new Set(Object.keys(deMap))];
+    for (const [locale, map] of [
+      ["en.json", enMap],
+      ["de.json", deMap],
+    ] as const) {
+      for (const [k, val] of Object.entries(map)) {
+        if (/\bopencode\b/i.test(val))
+          v.push(
+            `user-facing i18n must not leak internal harness name "OpenCode" (${locale}:${k})`,
+          );
+      }
+    }
     const corpus = app
       .filter((e) => !e.file.includes("i18n/locales/"))
       .map((e) => e.clean)
@@ -262,6 +276,9 @@ async function checkI18nAndCSS(app: readonly Entry[], v: string[]) {
       /(?:@import|from|import)\s+["'][^"']*ui\/controls\.css["']/.test(e.clean)
     )
       v.push(`ui/controls.css imported outside style.css: ${e.file}`);
+  for (const e of css)
+    if (/\bblur\((?:[2-9]\d|\d{3,})px\)/.test(e.clean))
+      v.push(`oversized backdrop/filter blur (>=20px) forbidden for GPU fluidity: ${e.file}`);
 }
 
 async function checkBoundaries(v: string[]) {

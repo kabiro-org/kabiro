@@ -130,6 +130,7 @@ async function observeOpenCodeWork(client: OpenCodeClient, root: string) {
     inbox,
     running: agentRunning || jobs.length > 0 || inbox.length > 0,
     activeSessionIDs: agentRunning ? [root] : [],
+    activeSessions: active,
   };
 }
 

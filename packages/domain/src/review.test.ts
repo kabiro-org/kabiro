@@ -160,6 +160,19 @@ test.each([
     false,
   ],
   ["new unapproved feedback rejected", { openFeedbackIds: ["fb-1", "fb-2"] }, false],
+  [
+    "high blastRadius on review result rejected even without legacy delivery flag",
+    { reviewResult: { ...passedResult, delivery: undefined, blastRadius: "high" as const } },
+    false,
+  ],
+  [
+    "high deterministic blastRadius rejected even when review reports low",
+    {
+      blastRadius: "high" as const,
+      reviewResult: { ...passedResult, delivery: undefined, blastRadius: "low" as const },
+    },
+    false,
+  ],
 ])("evaluateCarriedApproval: %s", (_label, patch, expected) => {
   const res = R.evaluateCarriedApproval({
     carried: baseCarried,

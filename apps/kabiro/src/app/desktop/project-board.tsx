@@ -129,7 +129,6 @@ export function ProjectBoard() {
           input: { feedback: pending.map((i) => ({ id: i.id })) },
         });
         notify.info(t("workspace.reviewRevisionRequestedNotice"));
-        await withViewTransition(() => s.planning.boardQuery.reload());
         return;
       }
     }

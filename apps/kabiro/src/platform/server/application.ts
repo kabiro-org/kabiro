@@ -34,6 +34,7 @@ import { createReviewMedia } from "../../coding/review/media";
 import { createReviewMediaRoutes } from "../../coding/review/media-routes";
 import {
   createProjectAppPreviews,
+  createRequestScopedActorLister,
   createRuntimeBootstrapEndpoint,
   createSubstrateBrowsers,
 } from "../../coding/runtime/api";
@@ -418,10 +419,11 @@ async function createKabiroCore() {
     runtime: runtimeController,
     async projectLifecycle(userID: string, projectID: string) {
       await projectAuthorityIn(database.db, userID, projectID);
+      const actorControl = createRequestScopedActorLister();
       const [changes, attempts, previewList] = await Promise.all([
-        deliveryController.listLifecycle(projectID),
-        runtimeController.list(projectID, userID),
-        previews(projectID, userID).catch(() => []),
+        deliveryController.listLifecycle(projectID, actorControl),
+        runtimeController.list(projectID, userID, actorControl),
+        previews(projectID, userID, actorControl).catch(() => []),
       ]);
       return { changes, attempts, previews: previewList };
     },

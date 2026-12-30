@@ -344,17 +344,23 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     ...((planning.tickets() as Ticket[] | undefined)?.slice(0, planning.ticketLimit()) ?? []),
     ...((planning.history() as Ticket[] | undefined)?.slice(0, planning.historyLimit()) ?? []),
   ]);
-  const ticketList = createMemo(() => {
-    const selected = detail()?.ticket;
-    return [
-      ...new Map(
+  const boardTicketIndex = createMemo(
+    () =>
+      new Map(
         [
           ...scopedTickets(),
           ...((planning.prerequisiteTickets() as Ticket[] | undefined) ?? []),
-          ...(selected ? [selected] : []),
         ].map((tk) => [tk.id, tk]),
-      ).values(),
-    ];
+      ),
+  );
+  const selectedExternalTicket = createMemo(() => {
+    const selected = detail()?.ticket;
+    return selected && !boardTicketIndex().has(selected.id) ? selected : undefined;
+  });
+  const ticketList = createMemo(() => {
+    const base = [...boardTicketIndex().values()];
+    const external = selectedExternalTicket();
+    return external ? [...base, external] : base;
   });
   const ticketIndex = createMemo(() => ({ byID: new Map(ticketList().map((tk) => [tk.id, tk])) }));
   const changesByTicket = createMemo(() => new Map(changes().map((c) => [c.id, c])));

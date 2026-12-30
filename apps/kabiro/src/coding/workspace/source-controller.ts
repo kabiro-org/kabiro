@@ -294,7 +294,7 @@ export function createWorkspaceSourceController(
           `/v1/workspaces/${workspaceID}/${operation}`,
         );
         if (operation !== "events" || !result.ok || !result.body)
-          return operation === "read" ? result : compressResponse(request, result);
+          return compressResponse(request, result);
         retained = true;
         const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
         void result.body

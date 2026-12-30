@@ -77,7 +77,13 @@ export async function executeKanikoWorkImageBuild(
     while (Date.now() < deadline) {
       const actor = await editor.getActor(ref);
       const state = actor?.status?.state;
-      if (state === "ACTOR_STATE_SUCCEEDED" || state === "ACTOR_STATE_STOPPED") return;
+      if (state === "ACTOR_STATE_SUCCEEDED") return;
+      if (state === "ACTOR_STATE_STOPPED") {
+        throw new CommandError(
+          "unavailable",
+          "Kaniko work-image build was stopped before completion.",
+        );
+      }
       if (state === "ACTOR_STATE_CRASHED" || state === "ACTOR_STATE_FAILED") {
         throw new CommandError(
           "unavailable",

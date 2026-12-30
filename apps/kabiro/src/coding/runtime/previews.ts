@@ -6,7 +6,11 @@ import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { observeWorkspaceComputes, WORKSPACE_COLUMNS } from "./actor-lifecycle";
+import {
+  observeWorkspaceComputes,
+  type RequestActorLister,
+  WORKSPACE_COLUMNS,
+} from "./actor-lifecycle";
 import { declaredAppName, parseSpecSystemContract } from "./substrate-template";
 
 export type PreviewProcess = { state: string; exitCode?: number };
@@ -60,7 +64,7 @@ export function createProjectAppPreviews(
     return p;
   };
 
-  return async (projectID: string, userID: string) => {
+  return async (projectID: string, userID: string, actorControl?: RequestActorLister) => {
     const { develop: canDevelop } = await projectAccessIn(database.db, userID, projectID);
     const db = database.db;
     const ticketPreview = and(eq(workspace.kind, "ticket"), isNull(ticket.trashedAt));
@@ -104,10 +108,10 @@ export function createProjectAppPreviews(
         .orderBy(desc(workspace.createdAt))
         .limit(100),
     ]);
-    const compute = await observeWorkspaceComputes([
-      ...workspaces,
-      ...(staging?.actor ? [staging.actor] : []),
-    ]);
+    const compute = await observeWorkspaceComputes(
+      [...workspaces, ...(staging?.actor ? [staging.actor] : [])],
+      actorControl,
+    );
 
     const stagingRead = staging
       ? (async () => {

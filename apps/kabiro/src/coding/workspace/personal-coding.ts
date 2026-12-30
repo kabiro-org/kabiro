@@ -695,26 +695,32 @@ export function createPersonalCoding(
     if (includeGit) gitStatusCache.delete(workspaceID);
   };
 
-  const readLiveWorkspaceData = (
+  const readLiveWorkspaceData = async (
     t: Target,
     active: Awaited<ReturnType<typeof loadSessions>>[number] | undefined,
-  ) =>
-    isReady(t, true)
-      ? Promise.all([
-          active
-            ? nativeSessions
-                .read(
-                  t.attemptID,
-                  active.opencodeSessionId,
-                  active.admission ? inputID(active.admission) : undefined,
-                )
-                .catch(() => null)
-            : null,
-          nativeSessions.active(t.attemptID).catch(() => null),
-          cachedGitStatus(t.workspaceID, t.userID, Boolean(active?.admission)),
-          cachedNativeList(t.attemptID),
-        ])
-      : Promise.resolve([null, null, null, []] as const);
+  ) => {
+    if (!isReady(t, true)) return [null, null, null, []] as const;
+    const [snapshot, fallbackActive, gitStatus, nativeList] = await Promise.all([
+      active
+        ? nativeSessions
+            .read(
+              t.attemptID,
+              active.opencodeSessionId,
+              active.admission ? inputID(active.admission) : undefined,
+            )
+            .catch(() => null)
+        : null,
+      active ? null : nativeSessions.active(t.attemptID).catch(() => null),
+      cachedGitStatus(t.workspaceID, t.userID, Boolean(active?.admission)),
+      cachedNativeList(t.attemptID),
+    ]);
+    return [
+      snapshot,
+      snapshot ? snapshot.work.activeSessions : fallbackActive,
+      gitStatus,
+      nativeList,
+    ] as const;
+  };
 
   async function buildView(
     t: Target,

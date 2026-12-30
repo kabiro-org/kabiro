@@ -185,11 +185,11 @@ function useProjectReadinessTrayItem(s: DesktopShellContextValue, active: () => 
   const [buildingWorkImage, setBuildingWorkImage] = createSignal(false);
   const projectID = () =>
     active() && s.permissions.canDevelopProject() ? s.selectedProjectID() : undefined;
-  const readinessQuery = createAsyncRead<ProjectReadinessView | undefined, string>({
+  const readinessQuery = createAsyncRead<ProjectReadinessView, string>({
     scope: projectID,
     readSource: (pid) => ({ projectId: pid, scope: "lifecycle", resourceId: pid }),
-    fetch: (pid, signal) => rpc.getProjectReadiness(pid, signal).catch(() => undefined),
-    fallbackError: "",
+    fetch: (pid, signal) => rpc.getProjectReadiness(pid, signal),
+    fallbackError: t("settingsCore.setupUnavailable"),
   });
   const isDismissed = (pid: string) =>
     Boolean(dismissedReadiness()[pid]) || readStorageFlag(`kabiro:readiness-dismissed:${pid}`);

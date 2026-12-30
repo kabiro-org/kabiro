@@ -157,6 +157,10 @@ function createReader(
 
 const [reader, documentReader] = [createReader(), createReader(true)];
 
+function parsePlainMarkdown(markdown: string, codeControls: boolean): string {
+  return (codeControls ? documentReader : reader).parse(markdown, { async: false });
+}
+
 export function markdownHTML(
   markdown: string,
   codeControls = false,
@@ -165,8 +169,7 @@ export function markdownHTML(
 ): string {
   const key = `${codeControls ? "1" : "0"}\0${citations.map((c) => `${c.reference}:${c.label}`).join("\x1f")}\0${wikiPages.map((p) => `${p.slug}:${p.title}`).join("\x1f")}\0${markdown}`;
   return cached(mdCache, key, () => {
-    if (!citations.length && !wikiPages.length)
-      return (codeControls ? documentReader : reader).parse(markdown, { async: false });
+    if (!citations.length && !wikiPages.length) return parsePlainMarkdown(markdown, codeControls);
     const refs = new Map<number, string | undefined>();
     for (const c of citations) refs.set(c.reference, refs.has(c.reference) ? undefined : c.label);
     return createReader(
@@ -199,8 +202,10 @@ export function streamingMarkdownHTML(markdown: string, codeControls = false): s
     } else if (marker[0] === open.char && marker.length >= open.len && !info.trim())
       open = undefined;
   }
-  if (!open) return markdownHTML(markdown, codeControls);
-  const prefix = open.start > 0 ? markdownHTML(markdown.slice(0, open.start), codeControls) : "";
+  // Never store unstable streaming prefixes in mdCache; completed messages render via markdownHTML().
+  if (!open) return parsePlainMarkdown(markdown, codeControls);
+  const prefix =
+    open.start > 0 ? parsePlainMarkdown(markdown.slice(0, open.start), codeControls) : "";
   const controls = codeControls ? renderCodeControls(open.lang) : "";
   return `${prefix}<pre${codeControls ? "" : ' tabindex="0"'}>${controls}<code class="language-${esc(open.lang)}">${esc(markdown.slice(open.bodyStart))}</code></pre>\n`;
 }

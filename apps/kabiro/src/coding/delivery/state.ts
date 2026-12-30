@@ -38,6 +38,7 @@ import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import {
   observeWorkspaceComputes,
+  type RequestActorLister,
   WORKSPACE_COLUMNS,
   type WorkspaceActorRow,
 } from "../runtime/actor-lifecycle";
@@ -458,6 +459,7 @@ async function loadDeliveryStates(
   evidence = true,
   signal?: AbortSignal,
   includeOverlaps = !evidence,
+  actorControl?: RequestActorLister,
 ) {
   const vw = alias(workspace, "verification_actor");
   const q = db
@@ -465,7 +467,7 @@ async function loadDeliveryStates(
       id: T.id,
       projectID: T.projectId,
       title: T.title,
-      description: T.description,
+      description: evidence ? T.description : query<string>`''`,
       ticketState: T.state,
       trashed: query<boolean>`(${T.trashedAt} IS NOT NULL)`,
       userID: T.createdBy,
@@ -595,7 +597,7 @@ async function loadDeliveryStates(
       ...(r.workspace ? [r.workspace] : []),
       ...(evidence && r.verificationActor?.id ? [r.verificationActor as WorkspaceActorRow] : []),
     ]),
-    undefined,
+    actorControl,
     signal,
   );
   if (!evidence)
@@ -734,8 +736,11 @@ export async function loadDeliverySummaries(
   filter?: SQL,
   listOrder = false,
   signal?: AbortSignal,
+  actorControl?: RequestActorLister,
 ): Promise<TicketDeliverySummary[]> {
-  return (await loadDeliveryStates(db, forge, filter, listOrder, false, signal)).map(toSummary);
+  return (
+    await loadDeliveryStates(db, forge, filter, listOrder, false, signal, undefined, actorControl)
+  ).map(toSummary);
 }
 
 export function nextDeliveryAction(s: DeliveryState): "cancel" | "noop" | "verify-and-review" {

@@ -268,18 +268,30 @@ export async function activeSandboxesIn(
         ? and(eq(workspace.projectId, projectID), isNotNull(workspace.actorUid))
         : isNotNull(workspace.actorUid),
     );
-  if (!rows.length) return 0;
+  const atespaces = rows.length
+    ? rows.map((r) => r.atespace)
+    : projectID
+      ? [`proj-${projectID.replaceAll("-", "")}`]
+      : [];
+  if (!atespaces.length) return 0;
   const installation = configuredSubstrateInstallation();
   const native =
     control ?? (installation ? cachedPersistentControl(installation.connection) : null);
   if (!native) throw new CommandError("unavailable", "Substrate compute status is unavailable.");
   let count = 0;
-  await runBounded(rows, 8, async (row) => {
-    const actors = await native.listActors(row.atespace);
+  await runBounded(atespaces, 8, async (atespace) => {
+    const actors = await native.listActors(atespace).catch((err) => {
+      if (!rows.length) return [];
+      throw err;
+    });
     count += actors.filter((actor) =>
-      ["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING", "ACTOR_STATE_SUSPENDING"].includes(
-        actor.status.state,
-      ),
+      [
+        "ACTOR_STATE_CREATING",
+        "ACTOR_STATE_STARTING",
+        "ACTOR_STATE_RUNNING",
+        "ACTOR_STATE_RESUMING",
+        "ACTOR_STATE_SUSPENDING",
+      ].includes(actor.status.state),
     ).length;
   });
   return count;

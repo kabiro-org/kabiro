@@ -803,12 +803,12 @@ export function createProjectSetupController(options: {
                       updatedAt: new Date().toISOString(),
                     },
                   });
+                  await saveUserPersonalSandbox(tx, userID, projectID);
                   await notifyInvalidation(tx, projectCreatedInvalidationEvents(projectID, userID));
                 },
               },
             );
           });
-          await saveUserPersonalSandbox(db, userID, projectID);
           await bootstrapProject(projectID, userID, slug, branch, true, locale);
           await options.onCreated?.(projectID, userID);
           return { projectID, name, slug, created: true };

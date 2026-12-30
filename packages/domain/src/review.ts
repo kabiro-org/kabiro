@@ -427,6 +427,7 @@ export function evaluateCarriedApproval(input: {
   verificationState: string | null | undefined;
   reviewState: string | null | undefined;
   reviewResult: CandidateReviewResult | null | undefined;
+  blastRadius?: BlastRadius | null | undefined;
   openFeedbackIds: readonly string[];
 }): { eligible: boolean; reason?: string } {
   const c = input.carried;
@@ -441,7 +442,11 @@ export function evaluateCarriedApproval(input: {
     return { eligible: false, reason: "Independent review has not passed" };
   if (input.reviewResult.findings.some((f) => f.severity === "blocking"))
     return { eligible: false, reason: "Blocking findings remain" };
-  if (input.reviewResult.delivery === "human-required")
+  const reportedBlast = readReportedBlastRadius(input.reviewResult);
+  const effectiveBlast = input.blastRadius
+    ? mergeBlastRadius(input.blastRadius, reportedBlast)
+    : reportedBlast;
+  if (effectiveBlast === "high" || input.reviewResult.delivery === "human-required")
     return { eligible: false, reason: "Fix requires human review" };
   const newLevel = input.reviewResult.safetyProof?.level ?? null;
   if (c.minSafetyLevel !== null && (newLevel === null || newLevel < c.minSafetyLevel))
