@@ -710,28 +710,132 @@ export async function ensureFactorySetupTicket(
   return { ticketID, created: true, active: false };
 }
 
-export async function seedStarterExampleTicket(
+export type StarterTicketLocale = "en" | "de";
+
+type SeedTicketSpec = {
+  readonly state: "inbox" | "ready";
+  readonly title: string;
+  readonly description: string;
+  readonly summary: string;
+  readonly acceptanceCriteria: readonly string[];
+  readonly nonGoals: readonly string[];
+};
+
+const SANDBOX_STARTER_TICKETS: Record<StarterTicketLocale, readonly SeedTicketSpec[]> = {
+  en: [
+    {
+      state: "inbox",
+      title: "Add Cmd+K quick launcher & dark mode",
+      description:
+        "Raw idea: let teammates jump straight to any Team Hub resource with Cmd+K and toggle between light and dark theme.",
+      summary:
+        "Raw idea to explore with the Companion: add a Cmd+K command palette to jump to any Team Hub resource by keyboard, plus a persisted light/dark mode switch in the header.",
+      acceptanceCriteria: [
+        "Pressing Cmd+K (or Ctrl+K) opens a keyboard-navigable quick launcher searching Team Hub resources by title, URL, and category.",
+        "Header includes a light/dark mode toggle that persists across reloads and respects system preference by default.",
+      ],
+      nonGoals: ["No custom keyboard-shortcut remapping UI is needed."],
+    },
+    {
+      state: "ready",
+      title: "Customize Team Hub branding & header",
+      description:
+        "Fast first Build: personalize the Team Hub title, subtitle, and accent badge, then inspect the result in Live Preview.",
+      summary:
+        "Update the Team Hub home header in `src/components/team-hub.tsx` with customizable team branding, a clear welcome subtitle, and a live resource count pill so teammates immediately recognize their internal portal.",
+      acceptanceCriteria: [
+        "Header displays a custom team title, concise welcome subtitle, and live count of available resources and pinned favorites.",
+        "The category filter bar stays responsive without horizontal overflow on narrow screens.",
+        "Existing authentication dialog and PostgreSQL resource listing tests continue to pass (`npm run check`).",
+      ],
+      nonGoals: ["Do not add a login wall on `/` or change the Better Auth session endpoints."],
+    },
+    {
+      state: "ready",
+      title: "Add expiring team announcements banner",
+      description:
+        "Full-stack Build: add a PostgreSQL table, validated Server Function, and dismissible announcement banner at the top of Team Hub.",
+      summary:
+        "Extend Team Hub with a lightweight internal announcement banner backed by PostgreSQL so signed-in teammates can post a short time-limited notice (for example maintenance windows or release freezes) that automatically hides after its expiry timestamp.",
+      acceptanceCriteria: [
+        "Add a Drizzle schema table and SQL migration for announcements with `id`, `message`, `expiresAt`, `createdBy`, and `createdAt`.",
+        "Expose Zod-validated TanStack Start server functions to read active announcements publicly and create/delete announcements only for authenticated users.",
+        "Display active announcements cleanly above the Team Hub search bar and verify with automated tests (`npm run check`).",
+      ],
+      nonGoals: ["No email or Slack push notifications are needed."],
+    },
+  ],
+  de: [
+    {
+      state: "inbox",
+      title: "Cmd+K Quick-Launcher & Dark-Mode ergänzen",
+      description:
+        "Rohe Idee: Teammitglieder springen per Cmd+K direkt zu jeder Team-Hub-Ressource und können zwischen hellem und dunklem Design wechseln.",
+      summary:
+        "Rohe Idee zum Verfeinern mit dem Companion: eine Cmd+K-Befehlspalette für direkten Tastatursprung zu jeder Team-Hub-Ressource sowie ein dauerhafter Light/Dark-Mode-Umschalter in der Kopfzeile.",
+      acceptanceCriteria: [
+        "Cmd+K (bzw. Strg+K) öffnet einen per Tastatur bedienbaren Quick-Launcher mit Suche über Titel, URL und Kategorie.",
+        "Die Kopfzeile enthält einen Light/Dark-Umschalter mit dauerhafter Speicherung und System-Standard.",
+      ],
+      nonGoals: ["Keine eigene Oberfläche zur freien Tastenbelegung nötig."],
+    },
+    {
+      state: "ready",
+      title: "Team-Hub-Branding & eigenen Header anpassen",
+      description:
+        "Schneller erster Build: Titel, Untertitel und Kennzahl-Badge im Team Hub personalisieren und direkt in der Live-Preview prüfen.",
+      summary:
+        "Personalisiere den Team-Hub-Header in `src/components/team-hub.tsx` mit eigenem Team-Namen, kurzem Willkommens-Untertitel und einer Live-Anzeige für vorhandene Ressourcen und angepinnte Favoriten.",
+      acceptanceCriteria: [
+        "Der Header zeigt einen eigenen Team-Titel, einen prägnanten Untertitel sowie die aktuelle Anzahl an Ressourcen und Favoriten.",
+        "Die Kategorie-Filterleiste bleibt auch auf schmalen Bildschirmen sauber ohne horizontalen Überlauf.",
+        "Alle bestehenden Auth- und PostgreSQL-Tests laufen grün (`npm run check`).",
+      ],
+      nonGoals: [
+        "Keine Login-Wand auf `/` einführen und Better-Auth-Endpunkte unverändert lassen.",
+      ],
+    },
+    {
+      state: "ready",
+      title: "Team-Ankündigungen mit Ablaufdatum ergänzen",
+      description:
+        "Full-Stack-Build: PostgreSQL-Tabelle, validierte Server Function und kompaktes Ankündigungs-Banner oben im Team Hub.",
+      summary:
+        "Erweitere den Team Hub um ein kompaktes internes Ankündigungs-Banner in PostgreSQL, über das eingeloggte Teammitglieder zeitlich begrenzte Hinweise (z. B. Wartungsfenster oder Release-Freeze) veröffentlichen können, die nach Ablauf automatisch verschwinden.",
+      acceptanceCriteria: [
+        "Drizzle-Schema und SQL-Migration für Ankündigungen mit `id`, `message`, `expiresAt`, `createdBy` und `createdAt` anlegen.",
+        "Zod-validierte TanStack-Start-Server-Functions bereitstellen: aktive Ankündigungen öffentlich lesbar, Erstellen/Löschen nur mit aktiver Better-Auth-Session.",
+        "Aktive Ankündigungen ruhig über der Suche im Team Hub anzeigen und mit Tests verifizieren (`npm run check`).",
+      ],
+      nonGoals: ["Kein E-Mail- oder Slack-Versand erforderlich."],
+    },
+  ],
+};
+
+export async function seedSandboxStarterTickets(
   db: DbExecutor,
   projectID: string,
   userID: string,
+  locale: StarterTicketLocale = "en",
 ): Promise<void> {
-  const canonical = canonicalRequirementContent({
-    summary:
-      "Review the pre-built Starter Web App, test the live preview, and customize the home page copy or add your first feature.",
-    acceptanceCriteria: [
-      "Open the live Main-Preview to confirm sign-up, sign-in, and the protected home screen work out of the box.",
-      "Refine this specification or create a new Ticket to let OpenCode implement your first custom change.",
-    ],
-    nonGoals: ["No production cloud hosting setup is needed inside Kabiro."],
-  });
-  await insertInitialTicketIn(db, {
-    id: crypto.randomUUID(),
-    projectId: projectID,
-    title: "Welcome: Inspect your Starter app and first Ticket",
-    description:
-      "A ready-to-explore Ticket showing Kabiro's spec-first workflow alongside the live Starter preview.",
-    currentContent: canonical,
-    state: "ready",
-    createdBy: userID,
-  });
+  const specs = SANDBOX_STARTER_TICKETS[locale] ?? SANDBOX_STARTER_TICKETS.en;
+  for (const spec of specs) {
+    const canonical =
+      spec.state === "ready"
+        ? canonicalRequirementContent({
+            summary: spec.summary,
+            acceptanceCriteria: [...spec.acceptanceCriteria],
+            nonGoals: [...spec.nonGoals],
+          })
+        : null;
+    await insertInitialTicketIn(db, {
+      id: crypto.randomUUID(),
+      projectId: projectID,
+      title: spec.title,
+      description: spec.description,
+      currentContent: canonical,
+      state: spec.state,
+      createdBy: userID,
+    });
+  }
 }

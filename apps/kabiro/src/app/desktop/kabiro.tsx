@@ -21,7 +21,7 @@ import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 import type { Bootstrap, BootstrapAttachmentLimits } from "../bootstrap/contracts";
-import { t } from "../i18n/client";
+import { resolvedLocale, t } from "../i18n/client";
 import { isUuid, type KabiroRouteView } from "../navigation/params";
 import { createAsyncRead, runOptimistic } from "../realtime/reads";
 import { notify } from "../ui/toast";
@@ -543,7 +543,7 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     if (openingSandbox()) return undefined;
     setOpeningSandbox(true);
     try {
-      const res = await rpc.openPersonalSandbox();
+      const res = await rpc.openPersonalSandbox({ locale: resolvedLocale() });
       void planning.projectsQuery.reload();
       return res.projectID;
     } catch (cause) {

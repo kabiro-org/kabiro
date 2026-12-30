@@ -1,4 +1,5 @@
 import solid from "@solidjs/vite-plugin";
+import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/solid-start/plugin/vite";
 import { nitro } from "nitro/vite";
 import { defineConfig } from "vite";
@@ -7,6 +8,7 @@ export default defineConfig(({ command }) => ({
   cacheDir: "/tmp/kabiro-starter-vite",
   base: command === "build" ? "./" : "/",
   plugins: [
+    tailwindcss(),
     tanstackStart({
       router: { basepath: "/" },
       serverFns: { base: "/_server" },
@@ -45,5 +47,5 @@ export default defineConfig(({ command }) => ({
     },
   },
   oxc: {},
-  ssr: { noExternal: [/^@tanstack\//] },
+  ssr: { noExternal: [/^@tanstack\//, /^@ui-sdk\//] },
 }));

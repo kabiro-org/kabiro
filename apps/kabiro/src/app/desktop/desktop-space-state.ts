@@ -94,16 +94,6 @@ export const createDesktopWorkspaceStore = () =>
     chatTarget: ChatTarget;
     session: SessionSelection;
     islandMode: "idle" | "peek";
-    islandNotification:
-      | {
-          readonly id: string;
-          readonly title: string;
-          readonly subtitle?: string | undefined;
-          readonly tone: "info" | "success" | "danger";
-          readonly badge?: string | undefined;
-          readonly onOpen?: (() => void) | undefined;
-        }
-      | undefined;
     crossProjectReturn:
       | { readonly projectID: string; readonly projectName: string; readonly target: ChatTarget }
       | undefined;
@@ -121,7 +111,6 @@ export const createDesktopWorkspaceStore = () =>
     chatTarget: { kind: "orchestrator" },
     session: { kind: "latest" },
     islandMode: "idle",
-    islandNotification: undefined,
     crossProjectReturn: undefined,
     ideNavigation: undefined,
     pendingInterviewAnswer: undefined,

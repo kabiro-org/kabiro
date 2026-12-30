@@ -106,7 +106,7 @@ export function createChangeAgentStop(
         if (result === "unconfirmed")
           throw new CommandError(
             "unavailable",
-            "OpenCode stop is not confirmed. Observe its native execution before stopping compute.",
+            "Coding agent stop is not confirmed. Observe its execution before stopping compute.",
           );
       }
     },

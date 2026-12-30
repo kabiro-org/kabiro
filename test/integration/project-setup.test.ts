@@ -16,6 +16,7 @@ import {
   withTempDir,
   withTestDb,
 } from "../fixtures/integration-helpers";
+import { eventually } from "../fixtures/kabiro-process";
 import { installControlledStarterCatalog } from "../fixtures/starter";
 
 const requestUrl = (input: string | URL | Request) =>
@@ -413,12 +414,38 @@ test(
 
           // Non-admin lazily provisions their own isolated Starter sandbox (idempotent on double-call).
           const [first, second] = await Promise.all([
-            controller.openPersonalSandbox(employeeID),
-            controller.openPersonalSandbox(employeeID),
+            controller.openPersonalSandbox(employeeID, "de"),
+            controller.openPersonalSandbox(employeeID, "de"),
           ]);
           expect(first.projectID).toBe(second.projectID);
           expect(first.name).toBe("My Sandbox");
           expect([first.created, second.created].sort()).toEqual([false, true]);
+
+          // Verify 3 localized Linear-style Starter Tickets (1 inbox + 2 ready, zero "OpenCode" mentions).
+          await eventually(
+            () =>
+              db.client<{ state: string; title: string; current_content: string | null }[]>`
+                SELECT state, title, current_content FROM kabiro.ticket
+                WHERE project_id = ${first.projectID}
+                ORDER BY created_at ASC
+              `,
+            (rows) => rows.length === 3,
+            "3 sandbox starter tickets seeded",
+          );
+          const seeded = await db.client<
+            { state: string; title: string; current_content: string | null }[]
+          >`
+            SELECT state, title, current_content FROM kabiro.ticket
+            WHERE project_id = ${first.projectID}
+            ORDER BY created_at ASC
+          `;
+          expect(seeded.map((r) => r.state).sort()).toEqual(["inbox", "ready", "ready"]);
+          expect(seeded.some((r) => r.title.includes("Cmd+K"))).toBe(true);
+          expect(
+            seeded.every(
+              (r) => !/opencode/i.test(r.title) && !/opencode/i.test(r.current_content ?? ""),
+            ),
+          ).toBe(true);
 
           // Verify strict RBAC (manageProject: false) and stamped ExecutionPolicy.
           const [membership] = await db.client<{ role: string; manage_project: boolean }[]>`

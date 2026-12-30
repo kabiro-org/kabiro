@@ -372,7 +372,12 @@ async function findVerificationRun(
   listed?: Awaited<ReturnType<ForgeClient["listActionRuns"]>>,
   exactLookup = true,
 ) {
-  const repo = forgeRepositoryFromURL(repositoryURL);
+  let repo: ReturnType<typeof forgeRepositoryFromURL>;
+  try {
+    repo = forgeRepositoryFromURL(repositoryURL);
+  } catch {
+    return undefined;
+  }
   const matches = (run: Awaited<ReturnType<ForgeClient["listActionRuns"]>>[number]) =>
     run.commitSha === candidate.commitSHA &&
     run.workflowID === "kabiro-verification.yml" &&

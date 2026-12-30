@@ -170,7 +170,7 @@ function projectPersonalSession(snapshot: NativeSessionView | null | undefined) 
     pendingForm: projectPendingForm(snapshot.forms),
     error:
       snapshot.outcome.state === "failed"
-        ? errMsg(snapshot.outcome.error, "OpenCode execution failed")
+        ? errMsg(snapshot.outcome.error, "Coding agent execution failed")
         : null,
   };
 }
@@ -1016,7 +1016,7 @@ export function createPersonalCoding(
         )
           throw new CommandError(
             "unavailable",
-            "OpenCode stop is not confirmed. Its execution remains observable.",
+            "Coding agent stop is not confirmed. Its execution remains observable.",
           );
         await tx
           .update(sess)

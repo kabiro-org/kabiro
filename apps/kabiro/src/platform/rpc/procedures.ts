@@ -374,7 +374,10 @@ export const kabiroProcedures = {
   getProjectReadiness: byId((k, a, i) => k.setup.controller.readiness(a, i)),
   startProjectFactorySetup: byId((k, a, i) => k.setup.controller.startFactorySetup(a, i)),
   buildProjectWorkImage: byId((k, a, i) => k.setup.controller.buildWorkImage(a, i)),
-  openPersonalSandbox: p(empty, (k, a) => k.setup.controller.openPersonalSandbox(a)),
+  openPersonalSandbox: p(
+    v(z.strictObject({ locale: z.enum(["en", "de"]).optional() }).optional()),
+    (k, a, d) => k.setup.controller.openPersonalSandbox(a, d?.locale ?? "en"),
+  ),
   getPersonalSandboxPolicy: p(empty, (k, a) => k.setup.controller.getPersonalSandboxPolicy(a)),
   savePersonalSandboxPolicy: p(v(personalSandboxPolicy), (k, a, d) =>
     k.setup.controller.savePersonalSandboxPolicy(a, d),

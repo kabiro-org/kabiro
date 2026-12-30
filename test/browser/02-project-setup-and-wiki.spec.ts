@@ -311,6 +311,13 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
       await expect(island).toBeVisible();
       await expect(island.getByText("Connect an AI model key before setup can run.")).toBeVisible();
       await expect(island.getByRole("button", { name: "Retry setup", exact: true })).toBeVisible();
+      // Sonner-style Tray Stack shows +1 for the P4 Onboarding checklist sitting behind Readiness.
+      await expect(island.getByRole("button", { name: "Expand stack", exact: true })).toBeVisible();
+      await island.getByRole("button", { name: "Expand stack", exact: true }).click();
+      await expect(island.getByText("Getting started")).toBeVisible();
+      await island.getByText("Getting started").click();
+      await expect(island.getByText("Invite your team")).toBeVisible();
+
       await page.keyboard.press("ControlOrMeta+j");
       const sidebarActivity = page.locator(".companion-live-activity");
       await expect(sidebarActivity).toBeVisible();
@@ -321,6 +328,9 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
       await expect(
         sidebarActivity.getByRole("button", { name: "Retry setup", exact: true }),
       ).toBeVisible();
+      // Dismiss Readiness -> Onboarding card surfaces cleanly next, then dismiss Onboarding too.
+      await sidebarActivity.getByRole("button", { name: "Dismiss", exact: true }).click();
+      await expect(sidebarActivity.getByText("Getting started")).toBeVisible();
       await sidebarActivity.getByRole("button", { name: "Dismiss", exact: true }).click();
       await expect(sidebarActivity).toBeHidden();
       await page.keyboard.press("ControlOrMeta+j");

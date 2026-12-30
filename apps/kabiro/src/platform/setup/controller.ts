@@ -48,7 +48,8 @@ import {
   saveCachedReadinessSnapshot,
   saveCustomGitImportHosts,
   saveStoredSetupTicket,
-  seedStarterExampleTicket,
+  seedSandboxStarterTickets,
+  type StarterTicketLocale,
 } from "./readiness";
 import {
   loadExistingPersonalSandbox,
@@ -168,6 +169,7 @@ export function createProjectSetupController(options: {
     slug: string,
     branch: string,
     starter: boolean,
+    sandboxLocale?: StarterTicketLocale,
   ) {
     if (starter) {
       await seedStarterEnv(projectID, userID, "development").catch(
@@ -189,9 +191,13 @@ export function createProjectSetupController(options: {
     ];
     if (starter) {
       work.push(
-        seedStarterExampleTicket(db, projectID, userID).catch(
-          reportFailure("Starter example Ticket needs attention"),
-        ),
+        ...(sandboxLocale
+          ? [
+              seedSandboxStarterTickets(db, projectID, userID, sandboxLocale).catch(
+                reportFailure("Sandbox starter Tickets need attention"),
+              ),
+            ]
+          : []),
         seedStarterEnv(projectID, userID, "main-preview")
           .then(() => options.ensurePreview?.(projectID, userID))
           .catch(reportFailure("Main-Preview startup needs attention")),
@@ -680,12 +686,19 @@ export function createProjectSetupController(options: {
         .from(project)
         .where(eq(project.id, projectID))
         .limit(1);
-      const repository = row?.url ? forgeRepositoryFromURL(row.url) : null;
+      let repository: ReturnType<typeof forgeRepositoryFromURL> | null = null;
+      if (row?.url) {
+        try {
+          repository = forgeRepositoryFromURL(row.url);
+        } catch {
+          repository = null;
+        }
+      }
       if (!repository) {
         return buildReadinessViewFromSnapshot(db, projectID, {
           headSha: "",
-          present: [],
-          missing: [".kabiro/system.json", ".forgejo/workflows/kabiro-verification.yml"],
+          present: [".kabiro/system.json", ".forgejo/workflows/kabiro-verification.yml"],
+          missing: [],
           configErrors: [],
           envTemplates: [],
           templateVarNames: [],
@@ -732,6 +745,7 @@ export function createProjectSetupController(options: {
     },
     async openPersonalSandbox(
       userID: string,
+      locale: StarterTicketLocale = "en",
     ): Promise<{ projectID: string; name: string; slug: string; created: boolean }> {
       await requireActiveAccountIn(db, userID);
       return sandboxQueue.run(userID, async () => {
@@ -790,7 +804,7 @@ export function createProjectSetupController(options: {
             );
           });
           await saveUserPersonalSandbox(db, userID, projectID);
-          await bootstrapProject(projectID, userID, slug, branch, true);
+          await bootstrapProject(projectID, userID, slug, branch, true, locale);
           await options.onCreated?.(projectID, userID);
           return { projectID, name, slug, created: true };
         } catch (error) {

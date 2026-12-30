@@ -141,8 +141,7 @@ export function KabiroDesktopShell(props: {
   const [commandPaletteOpen, setCommandPaletteOpen] = createSignal(false);
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
   const [gChordActive, setGChordActive] = createSignal(false);
-  let [pulseTimer, chordTimer, seenInboxKeys] = [
-    undefined as ReturnType<typeof setTimeout> | undefined,
+  let [chordTimer, seenInboxKeys] = [
     undefined as ReturnType<typeof setTimeout> | undefined,
     undefined as Set<string> | undefined,
   ];
@@ -152,7 +151,6 @@ export function KabiroDesktopShell(props: {
     chordTimer = undefined;
   };
   onCleanup(() => {
-    clearTimeout(pulseTimer);
     clearChord();
   });
 
@@ -202,40 +200,17 @@ export function KabiroDesktopShell(props: {
       top.preview.trim() ||
       t(isReview ? "desktop.notificationReadyForReview" : "desktop.notificationNeedsInput");
     playNotificationSound("attention");
-    if (
-      !untrack(s.windowState.agentOpen) &&
-      ["settings", "trash", "ide"].includes(untrack(s.windowState.desktopSpace))
-    ) {
-      (isReview ? notify.success : notify.info)(title, {
-        id: `kabiro:inbox:${top.id}`,
-        description: subtitle,
-        duration: 6_000,
-        dismissible: true,
-        action: {
-          label: t("desktop.openNotificationAction"),
-          onAction: () => void s.inbox.openCrossProject(top),
-        },
-        meta: { icon: isReview ? "check" : "agent", badge, role: "status" },
-      });
-      return;
-    }
-    const pulseID = `${top.id}:${top.eventId}`;
-    s.setStore((st) => {
-      st.islandNotification = {
-        id: pulseID,
-        title,
-        subtitle,
-        tone: isReview ? "success" : "info",
-        badge,
-        onOpen: () => void s.inbox.openCrossProject(top),
-      };
+    (isReview ? notify.success : notify.info)(title, {
+      id: `kabiro:inbox:${top.id}`,
+      description: subtitle,
+      duration: 6_000,
+      dismissible: true,
+      action: {
+        label: t("desktop.openNotificationAction"),
+        onAction: () => void s.inbox.openCrossProject(top),
+      },
+      meta: { icon: isReview ? "check" : "agent", badge, role: "status" },
     });
-    clearTimeout(pulseTimer);
-    pulseTimer = setTimeout(() => {
-      s.setStore((st) => {
-        if (st.islandNotification?.id === pulseID) st.islandNotification = undefined;
-      });
-    }, 6_000);
   };
 
   createChangeEffect(s.inbox.client.view, (inboxView) => {

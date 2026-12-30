@@ -1,7 +1,7 @@
 import { useSearch } from "@tanstack/solid-router";
 import { bindLayer } from "@ui-sdk/core";
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
-import { createMemo, createSignal, Errored, For, Show } from "solid-js";
+import { createMemo, createSignal, Errored, Show } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
 import { BOARD_CARD_MIME } from "../../planning/tickets/ticket-board";
 import { createChangeEffect } from "../../shared/change-effect";
@@ -11,14 +11,12 @@ import { Icon } from "../ui/icon";
 import { AssistantThread } from "./assistant-thread";
 import { buildOrchestratorSlashActions, companionDraftScope } from "./companion-context";
 import {
-  CompanionActivityBanner,
   CompanionComposer,
   CompanionThreadSwitcher,
   ticketTitleFor,
-  useCompanionBannerActivity,
   useCompanionSurface,
 } from "./companion-shared";
-import { ContextChip, contextItemKey } from "./context-chip";
+import { CompanionTrayStack, useCompanionTrayItems } from "./companion-tray-stack";
 import { useDesktopShell } from "./desktop-space-state";
 
 const islandTriggerClass = (open: boolean, needsCount: number) =>
@@ -82,7 +80,7 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
   const activeReply = createMemo(() => surface.activeReply(mode() === "peek"));
   const needsYouItems = () => s.inbox.allNeedsYou();
 
-  const liveActivity = useCompanionBannerActivity(
+  const trayItems = useCompanionTrayItems(
     s,
     () => setMode("peek"),
     () => visible(),
@@ -156,29 +154,15 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
           islandHostEl = el;
         }}
       >
-        <Show when={islandContextEntries().length > 0}>
-          <div
-            class={[
-              "kabiro-island-context-bubbles pointer-events-auto flex flex-wrap items-center gap-1.5 px-1 transition-[width] duration-[220ms] ease-sheet",
-              mode() === "idle" ? "w-[min(540px,100%)]" : "w-[min(640px,100%)]",
-            ]}
-          >
-            <For each={islandContextEntries()} keyed={(c) => contextItemKey(c.item)}>
-              {(entry) => (
-                <ContextChip
-                  item={entry().item}
-                  passive={entry().passive}
-                  floating
-                  onClear={() => {
-                    const key = contextItemKey(entry().item);
-                    s.studio.dismissPassiveContext(key);
-                    s.studio.removePinnedContextItem(key);
-                  }}
-                />
-              )}
-            </For>
-          </div>
-        </Show>
+        <CompanionTrayStack
+          items={trayItems()}
+          variant="floating"
+          compact={mode() === "peek"}
+          class={[
+            "kabiro-island-live-activity transition-[width] duration-[220ms] ease-sheet",
+            mode() === "idle" ? "w-[min(540px,100%)]" : "w-[min(640px,100%)]",
+          ].join(" ")}
+        />
 
         <section
           aria-label={t("desktop.kabiroAssistant")}
@@ -224,11 +208,6 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
             );
           }}
         >
-          <Show when={liveActivity()}>
-            {(act) => (
-              <CompanionActivityBanner activity={act()} class="kabiro-island-live-activity" />
-            )}
-          </Show>
           <div class="kabiro-island-drawer" data-open={mode() === "peek" ? "true" : "false"}>
             <div class="min-h-0 overflow-hidden">
               <Show when={mode() === "peek"}>
@@ -322,7 +301,7 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
             placeholder={placeholderText()}
             disabled={s.assistantContextLoading() || !s.selectedProjectID()}
             busy={s.assistantPending()}
-            contextItems={[]}
+            contextItems={islandContextEntries()}
             peopleMentions={Boolean(activeIslandTicketID())}
             attachments={{
               scopeKey: companionDraftScope(s),

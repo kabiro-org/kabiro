@@ -142,14 +142,11 @@ export function ProjectBoard() {
       const msg = plainErrorMessage(err instanceof Error ? err.message : String(err));
       if (msg.includes("specification")) {
         s.nav.selectTicket(tk.id);
-        return void s.setStore((st) => {
-          st.islandNotification = {
-            id: `spec-incomplete:${tk.id}:${Date.now()}`,
-            badge: ticketReference(tk.id),
-            title: t("tickets.incompleteRequirementsReason"),
-            tone: "info",
-          };
+        notify.info(t("tickets.incompleteRequirementsReason"), {
+          id: `spec-incomplete:${tk.id}`,
+          meta: { badge: ticketReference(tk.id), role: "status" },
         });
+        return;
       }
       throw err;
     }

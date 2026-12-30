@@ -3,7 +3,6 @@ import {
   type Accessor,
   type ComponentProps,
   createMemo,
-  createRoot,
   createSignal,
   For,
   Match,
@@ -18,7 +17,6 @@ import {
   unansweredClarification,
 } from "#domain/conversation";
 import { requirementContentInput } from "#domain/requirement";
-import type { ProjectReadinessView } from "#domain/project";
 import { asRecord } from "#domain/schema-primitives";
 import { AgentBlockers } from "../../agents/agent/configuration";
 import {
@@ -36,7 +34,6 @@ import {
 } from "../../agents/conversations/conversation-components";
 import { ChatMessageBubble } from "../../agents/conversations/conversation-message-parts";
 import { formatRequirementMarkdown } from "../../planning/tickets/ticket-workspace-draft";
-import { stageEnvironmentSecretPrefill } from "../../coding/environments/settings-state";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -46,7 +43,6 @@ import { Button } from "../ui/button";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
-import { notify } from "../ui/toast";
 import { interviewReplyLabel, projectConversationTimeline } from "./assistant-presentation";
 import { buildAgentActivityStopped, buildAgentHint } from "./kabiro-agent-state";
 import { ChatScrollViewport, ChatWorkingBubble, setTextareaValue } from "./chat-primitives";
@@ -81,329 +77,10 @@ import { ThreadSwitcher } from "./thread-switcher";
 
 export type { StandaloneConversationTarget };
 
-export type CompanionBannerActivity = {
-  readonly tone: "info" | "success" | "warning" | "danger";
-  readonly badge?: string | undefined;
-  readonly label: string;
-  readonly actionLabel?: string | undefined;
-  readonly pulse?: boolean | undefined;
-  readonly onOpen?: (() => void) | undefined;
-  readonly onDismiss?: (() => void) | undefined;
-};
-
-const TONE_BG = {
-  danger: "bg-danger-surface/80 text-danger",
-  warning: "bg-warning-soft/55 text-ink",
-  success: "bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] text-ink",
-  info: "bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] text-ink",
-} as const;
-const TONE_DOT = {
-  danger: "bg-danger",
-  warning: "bg-warning",
-  success: "bg-success",
-  info: "bg-river-deep",
-} as const;
-
-export const CompanionActivityBanner = (p: {
-  activity: CompanionBannerActivity;
-  class?: string | undefined;
-}) => (
-  <div
-    class={[
-      "flex flex-none items-center justify-between gap-2 border-b border-line-subtle/65 px-3.5 py-1.5 text-xs",
-      TONE_BG[p.activity.tone],
-      p.class,
-    ]}
-    role={p.activity.tone === "danger" ? "alert" : "status"}
-  >
-    <button
-      type="button"
-      class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs text-inherit"
-      onClick={() => p.activity.onOpen?.()}
-    >
-      <span
-        class={[
-          "size-2 flex-none rounded-full",
-          TONE_DOT[p.activity.tone],
-          p.activity.pulse ? "animate-pulse motion-reduce:animate-none" : "",
-        ]}
-        aria-hidden="true"
-      />
-      {p.activity.badge && (
-        <span class="flex-none font-mono font-semibold text-river-deep">{p.activity.badge}</span>
-      )}
-      <span class={["min-w-0 truncate font-medium", p.activity.pulse ? "text-shimmer" : ""]}>
-        {p.activity.label}
-      </span>
-    </button>
-    <div class="flex flex-none items-center gap-1.5">
-      {p.activity.actionLabel && p.activity.onOpen && (
-        <button
-          type="button"
-          class="cursor-pointer rounded-pill border border-line-accent/60 bg-accent px-2 py-0.5 text-[11px] font-semibold text-river-deep transition-colors hover:bg-river-deep hover:text-ink-inverse"
-          onClick={() => p.activity.onOpen?.()}
-        >
-          {p.activity.actionLabel}
-        </button>
-      )}
-      {p.activity.onDismiss && (
-        <button
-          type="button"
-          class="inline-grid size-5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted hover:text-ink [&_svg]:size-3"
-          aria-label={t("common.dismiss")}
-          onClick={() => p.activity.onDismiss?.()}
-        >
-          <Icon name="close" />
-        </button>
-      )}
-    </div>
-  </div>
-);
-
 export const ticketTitleFor = (s: DesktopShellContextValue, ticketID: string) =>
   s.detail()?.ticket.id === ticketID
     ? s.detail()?.ticket.title
     : s.board.ticketIndex().byID.get(ticketID)?.title;
-
-function notificationToBanner(
-  shell: DesktopShellContextValue,
-): CompanionBannerActivity | undefined {
-  const notif = shell.store.islandNotification;
-  if (!notif) return undefined;
-  const clear = () =>
-    shell.setStore((s) => {
-      s.islandNotification = undefined;
-    });
-  return {
-    tone: notif.tone,
-    badge: notif.badge,
-    label: notif.title,
-    actionLabel: notif.onOpen ? t("desktop.openNotificationAction") : undefined,
-    onOpen: notif.onOpen
-      ? () => {
-          const run = notif.onOpen;
-          clear();
-          run?.();
-        }
-      : undefined,
-    onDismiss: clear,
-  };
-}
-
-// Shared by both mounted surfaces, including when the Island is docked or restored.
-const [dismissedReadiness, setDismissedReadiness] = createRoot(() =>
-  createSignal<Record<string, boolean>>({}),
-);
-
-function buildReadinessBanner(
-  s: DesktopShellContextValue,
-  pid: string,
-  data: ProjectReadinessView,
-  opts: {
-    startingSetup: boolean;
-    buildingWorkImage: boolean;
-    onRunSetup: () => void;
-    onBuildWorkImage: () => void;
-    onDismiss: () => void;
-  },
-): CompanionBannerActivity {
-  const base = { badge: t("onboarding.readinessTitle"), onDismiss: opts.onDismiss };
-  const activeTicket = data.setupTicket?.active ? data.setupTicket : undefined;
-  if (data.workImageBuilding)
-    return {
-      ...base,
-      tone: "info",
-      label: t("onboarding.workImageBuilding"),
-      pulse: true,
-    };
-  if (activeTicket)
-    return {
-      ...base,
-      tone: "info",
-      label: t("onboarding.readinessRunning"),
-      actionLabel: t("onboarding.readinessViewSetup"),
-      pulse: true,
-      onOpen: () => s.nav.selectTicket(activeTicket.id),
-    };
-  if (data.hasWorkDockerfile && data.workImageBuildAvailable)
-    return {
-      ...base,
-      tone: "info",
-      label: t("onboarding.workImageReadyToBuild"),
-      actionLabel: opts.buildingWorkImage
-        ? t("onboarding.workImageBuilding")
-        : t("onboarding.workImageBuildAction"),
-      pulse: opts.buildingWorkImage,
-      onOpen: opts.onBuildWorkImage,
-    };
-  const needsModel = !s.bootstrap.modelRelayConfigured && s.bootstrap.session.systemManager;
-  if (needsModel && (data.setupTicket?.startError || !data.missingSecretNames.length))
-    return {
-      ...base,
-      tone: "warning",
-      label: t("onboarding.adminStepConnectModel"),
-      actionLabel: t("onboarding.adminModelsAction"),
-      onOpen: () => s.nav.openSettings({ scope: "system", category: "models" }),
-    };
-  if (data.setupTicket?.startError)
-    return {
-      ...base,
-      tone: "danger",
-      label: data.setupTicket.startError,
-      actionLabel: opts.startingSetup
-        ? t("onboarding.readinessRunning")
-        : t("onboarding.readinessRetrySetup"),
-      onOpen: opts.onRunSetup,
-    };
-  if (data.missingSecretNames.length > 0) {
-    const canManage = s.permissions.canManageSettingsProject(pid);
-    return {
-      ...base,
-      tone: "warning",
-      label: t("onboarding.readinessMissingSecrets", {
-        names: data.missingSecretNames.slice(0, 3).join(", "),
-      }),
-      ...(canManage
-        ? {
-            actionLabel: t("onboarding.readinessAddSecrets"),
-            onOpen: () => {
-              stageEnvironmentSecretPrefill(pid, data.missingSecretNames);
-              void s.nav.openSettings({ scope: "project", category: "environment" });
-            },
-          }
-        : {}),
-    };
-  }
-  return {
-    ...base,
-    tone: "info",
-    label: data.configErrors[0]?.message ?? t("onboarding.readinessIslandHint"),
-    actionLabel: opts.startingSetup
-      ? t("onboarding.readinessRunning")
-      : t("onboarding.readinessRunAutoSetup"),
-    onOpen: opts.onRunSetup,
-  };
-}
-
-function useProjectReadinessActivity(s: DesktopShellContextValue, active: () => boolean) {
-  const [startingSetup, setStartingSetup] = createSignal(false);
-  const [buildingWorkImage, setBuildingWorkImage] = createSignal(false);
-  const projectID = () =>
-    active() && s.permissions.canDevelopProject() ? s.selectedProjectID() : undefined;
-  const readinessQuery = createAsyncRead<ProjectReadinessView | undefined, string>({
-    scope: projectID,
-    readSource: (pid) => ({ projectId: pid, scope: "lifecycle", resourceId: pid }),
-    fetch: (pid, signal) => rpc.getProjectReadiness(pid, signal).catch(() => undefined),
-    fallbackError: "",
-  });
-  const isDismissed = (pid: string) => {
-    if (dismissedReadiness()[pid]) return true;
-    try {
-      return (
-        typeof localStorage !== "undefined" &&
-        localStorage.getItem(`kabiro:readiness-dismissed:${pid}`) === "1"
-      );
-    } catch {
-      return false;
-    }
-  };
-  const dismiss = (pid: string) => {
-    try {
-      if (typeof localStorage !== "undefined")
-        localStorage.setItem(`kabiro:readiness-dismissed:${pid}`, "1");
-    } catch {}
-    setDismissedReadiness((prev) => ({ ...prev, [pid]: true }));
-  };
-  const runSetup = async (pid: string) => {
-    if (startingSetup()) return;
-    setStartingSetup(true);
-    try {
-      const res = await rpc.startProjectFactorySetup(pid);
-      if (projectID() !== pid) return;
-      readinessQuery.mutate(res.readiness);
-      if (res.startError) notify.error(res.startError);
-    } catch {
-      notify.error(t("settingsCore.setupUnavailable"));
-    } finally {
-      setStartingSetup(false);
-    }
-  };
-  const runWorkImageBuild = async (pid: string) => {
-    if (buildingWorkImage()) return;
-    setBuildingWorkImage(true);
-    try {
-      const res = await rpc.buildProjectWorkImage(pid);
-      if (projectID() !== pid) return;
-      notify.success(t("onboarding.workImageBuiltNotice", { branch: res.branch }));
-      void readinessQuery.reload();
-    } catch (cause) {
-      notify.error(cause instanceof Error ? cause.message : t("settingsCore.setupUnavailable"));
-    } finally {
-      setBuildingWorkImage(false);
-    }
-  };
-  return (): CompanionBannerActivity | undefined => {
-    const pid = projectID();
-    const data = readinessQuery.data();
-    if (!pid || !data || data.ready || isDismissed(pid)) return undefined;
-    return buildReadinessBanner(s, pid, data, {
-      startingSetup: startingSetup(),
-      buildingWorkImage: buildingWorkImage(),
-      onRunSetup: () => void runSetup(pid),
-      onBuildWorkImage: () => void runWorkImageBuild(pid),
-      onDismiss: () => dismiss(pid),
-    });
-  };
-}
-
-/** One activity strip: acute notification, waiting question, chat turn, then readiness. */
-export function useCompanionBannerActivity(
-  s: DesktopShellContextValue,
-  onOpenChat: () => void,
-  active: () => boolean = () => true,
-) {
-  const readinessActivity = useProjectReadinessActivity(s, active);
-  return createMemo<CompanionBannerActivity | undefined>(() => {
-    const notification = notificationToBanner(s);
-    if (notification) return notification;
-    const contextualTicketID =
-      s.windowState.desktopSpace() === "ticket" ? s.selectedTicketID() : s.assistantTicketID();
-    const tid =
-      contextualTicketID && !s.studio.isPassiveDismissed(`ticket:${contextualTicketID}`)
-        ? contextualTicketID
-        : undefined;
-    const waiting = tid
-      ? s.inbox
-          .allNeedsYou()
-          .find(
-            (item) =>
-              item.projectId === s.selectedProjectID() &&
-              item.ticketId === tid &&
-              item.target === "conversation",
-          )
-      : undefined;
-    if (waiting && tid)
-      return {
-        tone: "warning",
-        label: t("desktop.islandQuestionWaiting", {
-          ref: ticketTitleFor(s, tid)?.trim() || t("desktop.ticket"),
-        }),
-        actionLabel: t("desktop.islandAnswerQuestion"),
-        onOpen: () => void s.inbox.open(waiting),
-      };
-    if (s.assistantPending()) {
-      const progress =
-        s.conversationState.liveProgress() ?? s.conversationState.current()?.turn?.progress;
-      return {
-        tone: "info",
-        label: progress?.step || t("desktop.progressPreparing"),
-        pulse: true,
-        onOpen: onOpenChat,
-      };
-    }
-    return readinessActivity();
-  });
-}
 
 export async function dispatchQueuedMessage(
   shell: DesktopShellContextValue,

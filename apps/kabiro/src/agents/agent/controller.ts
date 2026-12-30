@@ -708,7 +708,7 @@ export function createAgentController(
           if (c.workspaceState === "failed" || c.workspaceState === "stopped")
             throw new CommandError(
               "unavailable",
-              "Ticket Sandbox failed before OpenCode became ready",
+              "Ticket Sandbox failed before the coding agent became ready",
             );
           return c.workspaceState === "ready" && hub.connected(workspaceID) ? "done" : "wait";
         },
@@ -767,7 +767,7 @@ export function createAgentController(
     const summary = intent.isReview
       ? await settleReviewSuccess(run)
       : ((await commitRun(run, workspaceID)).summary ??
-        "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.");
+        "The coding agent ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.");
     activeRuns.finish(run.id, {
       scope: changeOutcomeScope(ticketID),
       observation: buildTurnObservation(run, "completed", summary),
@@ -1179,7 +1179,7 @@ export function createAgentController(
     if (!admitted?.id)
       throw new CommandError(
         "unavailable",
-        "Steering Note could not be confirmed by OpenCode. Your draft was retained.",
+        "Steering Note could not be confirmed by the coding agent. Your draft was retained.",
       );
     live.pendingSteers = [
       ...(live.pendingSteers ?? []),
