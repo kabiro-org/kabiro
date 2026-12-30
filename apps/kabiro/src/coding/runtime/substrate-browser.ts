@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { workspace } from "#db/schema";
@@ -265,7 +265,11 @@ export function createSubstrateBrowsers(
     const rows = await database.db
       .selectDistinct({ atespace: workspace.atespace })
       .from(workspace)
-      .where(attemptID ? eq(workspace.id, attemptID) : undefined);
+      .where(
+        attemptID
+          ? and(eq(workspace.id, attemptID), isNotNull(workspace.actorUid))
+          : isNotNull(workspace.actorUid),
+      );
     const signal = AbortSignal.timeout(PASSIVE_RPC_TIMEOUT_MS);
     const targets: Array<{ atespace: string; name: string }> = [];
     await runBounded(rows, 4, async ({ atespace }) => {
