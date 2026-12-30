@@ -193,7 +193,7 @@
   }
   @media (hover: hover) and (pointer: fine) {
     /* GPU-composited cursor-following specular highlight: painted ONCE, moved via translate3d only */
-    :is(
+    :where(
       .glass-lift,
       [data-glass-interactive="lift"],
       .primary-button,
@@ -203,7 +203,9 @@
       .dock-avatar-trigger,
       [data-glass-interactive="sheen"],
       .kabiro-island-shell
-    ):not(.lane-add-ticket, .danger-button, [role="menuitem"], .translate-none) {
+    ):where(
+      :not(.lane-add-ticket, .danger-button, .skip-to-board, [role="menuitem"], .translate-none)
+    ) {
       position: relative;
       isolation: isolate;
       overflow: clip;

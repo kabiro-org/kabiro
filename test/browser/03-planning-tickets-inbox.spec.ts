@@ -247,6 +247,11 @@ test("Board Ticket creation, People assignment, and Personal Inbox navigation pe
     await selectProjectFromMenu(page, projectSlug);
     await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
+    // Dock rail sits flush at the left desktop gutter (skip-to-board stays fixed out of flow).
+    const dockBox = await page.locator(".top-dock-bar").boundingBox();
+    expect(dockBox).not.toBeNull();
+    if (dockBox) expect(dockBox.x).toBeLessThanOrEqual(16);
+
     // Clicking the card footer area (outside title text) opens the Ticket cleanly via stretched link.
     const card = page.locator(".ticket-card").filter({ hasText: "Coordinate Q4 billing rollout" });
     await expect(card).toBeVisible();
