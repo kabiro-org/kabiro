@@ -163,7 +163,7 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
           compact={mode() === "peek"}
           class={[
             "kabiro-island-live-activity transition-[width] duration-[220ms] ease-sheet",
-            mode() === "idle" ? "w-[min(540px,100%)]" : "w-[min(640px,100%)]",
+            mode() === "idle" ? "w-[min(436px,calc(100%-32px))]" : "w-[min(520px,calc(100%-32px))]",
           ].join(" ")}
         />
 

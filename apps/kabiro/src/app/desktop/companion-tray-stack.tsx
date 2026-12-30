@@ -34,21 +34,21 @@ const TONE_DOT = {
   danger: "bg-danger",
   warning: "bg-warning",
   success: "bg-success",
-  info: "bg-river-deep",
+  info: "bg-river-deep/80",
 } as const;
 
 const FLOATING_TONE_BORDER = {
-  danger: "border-line-danger",
-  warning: "border-[color-mix(in_srgb,var(--color-warning)_36%,var(--glass-border))]",
-  success: "border-[color-mix(in_srgb,var(--color-success)_34%,var(--glass-border))]",
-  info: "",
+  danger: "border-line-danger/70",
+  warning: "border-[color-mix(in_srgb,var(--color-warning)_32%,var(--glass-border))]",
+  success: "border-[color-mix(in_srgb,var(--color-success)_28%,var(--glass-border))]",
+  info: "border-glass-border/75",
 } as const;
 
 const DOCKED_TONE_BG = {
-  danger: "bg-danger-surface/80 text-danger",
-  warning: "bg-warning-soft/55 text-ink",
-  success: "bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] text-ink",
-  info: "bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] text-ink",
+  danger: "bg-danger-surface/70 text-danger",
+  warning: "bg-warning-soft/45 text-ink",
+  success: "bg-[color-mix(in_srgb,var(--color-ink)_2.5%,transparent)] text-ink",
+  info: "bg-[color-mix(in_srgb,var(--color-ink)_2.5%,transparent)] text-ink",
 } as const;
 
 // Shared reactive dismissal/progress stores across Floating Island and Docked Sidebar.
@@ -484,9 +484,12 @@ export function useCompanionTrayItems(
 function TrayCardBody(props: {
   item: CompanionTrayItem;
   variant: "floating" | "docked";
-  extraCount: number;
+  totalCount: number;
+  activeIndex: number;
+  showStackControls: boolean;
   stackExpanded: boolean;
   onToggleStack: () => void;
+  onCycleNext: () => void;
   checklistOpen: boolean;
   onToggleChecklist: () => void;
 }) {
@@ -498,28 +501,30 @@ function TrayCardBody(props: {
   return (
     <div
       class={[
-        "flex flex-col overflow-hidden text-xs",
+        "flex flex-col overflow-hidden text-[11px] leading-[1.35] transition-[background-color,border-color,box-shadow] duration-150 ease-standard",
         props.variant === "floating"
           ? [
-              props.checklistOpen ? "glass-sheet" : "glass-chrome",
-              "rounded-[14px] text-ink shadow-chrome",
+              props.checklistOpen
+                ? "glass-sheet shadow-float"
+                : "border bg-[color-mix(in_srgb,var(--color-chrome)_74%,transparent)] backdrop-blur-md shadow-[0_2px_10px_color-mix(in_srgb,var(--color-ink)_7%,transparent)] hover:bg-[color-mix(in_srgb,var(--color-chrome)_88%,transparent)]",
+              "rounded-[11px] text-ink",
               FLOATING_TONE_BORDER[props.item.tone],
             ]
-          : ["border-b border-line-subtle/65", DOCKED_TONE_BG[props.item.tone]],
+          : ["border-b border-line-subtle/60", DOCKED_TONE_BG[props.item.tone]],
       ]}
       data-tray-kind={props.item.kind}
       role={props.item.tone === "danger" ? "alert" : "status"}
     >
-      <div class="flex items-center justify-between gap-2 px-3 py-1.5">
+      <div class="flex min-h-[28px] items-center justify-between gap-2 px-2.5 py-1">
         <button
           type="button"
-          class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs text-inherit"
+          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-[11px] text-inherit"
           aria-expanded={hasChecklist() ? (props.checklistOpen ? "true" : "false") : undefined}
           onClick={handlePrimaryClick}
         >
           <span
             class={[
-              "size-2 flex-none rounded-full",
+              "size-1.5 flex-none rounded-full",
               TONE_DOT[props.item.tone],
               props.item.pulse ? "animate-pulse motion-reduce:animate-none" : "",
             ]}
@@ -527,18 +532,25 @@ function TrayCardBody(props: {
           />
           <Show when={props.item.badge}>
             {(badge) => (
-              <span class="flex-none font-mono font-semibold text-river-deep">{badge()}</span>
+              <span class="flex-none font-mono text-[10.5px] font-medium text-ink-muted">
+                {badge()}
+              </span>
             )}
           </Show>
-          <span class={["min-w-0 truncate font-medium", props.item.pulse ? "text-shimmer" : ""]}>
+          <span
+            class={[
+              "min-w-0 truncate font-normal text-ink-soft",
+              props.item.pulse ? "text-shimmer" : "",
+            ]}
+          >
             {props.item.label}
           </span>
         </button>
-        <div class="flex flex-none items-center gap-1">
+        <div class="flex flex-none items-center gap-0.5">
           <Show when={props.item.actionLabel && props.item.onOpen}>
             <button
               type="button"
-              class="cursor-pointer rounded-pill border border-line-accent/60 bg-accent px-2 py-0.5 text-[11px] font-semibold text-river-deep transition-colors hover:bg-river-deep hover:text-ink-inverse"
+              class="cursor-pointer rounded-pill border-0 bg-transparent px-1.5 py-0.5 text-[11px] font-medium text-river-deep transition-colors hover:bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)]"
               onClick={() => props.item.onOpen?.()}
             >
               {props.item.actionLabel}
@@ -548,7 +560,7 @@ function TrayCardBody(props: {
             <button
               type="button"
               class={[
-                "inline-grid size-5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted transition-transform duration-150 hover:text-ink [&_svg]:size-3",
+                "inline-grid size-5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-[color,transform] duration-150 hover:text-ink [&_svg]:size-2.5",
                 props.checklistOpen ? "rotate-180" : "",
               ]}
               aria-label={
@@ -561,10 +573,10 @@ function TrayCardBody(props: {
               <Icon name="chevron" />
             </button>
           </Show>
-          <Show when={props.extraCount > 0}>
+          <Show when={props.showStackControls && props.totalCount > 1}>
             <button
               type="button"
-              class="cursor-pointer rounded-pill border border-line-subtle bg-subpane/85 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-ink-muted transition-colors hover:border-line-default hover:text-ink"
+              class="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-pill border-0 bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 font-mono text-[10px] font-medium text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_11%,transparent)] hover:text-ink"
               aria-expanded={props.stackExpanded ? "true" : "false"}
               aria-label={
                 props.stackExpanded
@@ -573,13 +585,23 @@ function TrayCardBody(props: {
               }
               onClick={() => props.onToggleStack()}
             >
-              {props.stackExpanded ? "−" : `+${props.extraCount}`}
+              {props.stackExpanded ? "−" : `${props.activeIndex + 1}/${props.totalCount}`}
             </button>
+            <Show when={!props.stackExpanded}>
+              <button
+                type="button"
+                class="inline-grid size-5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-colors hover:text-ink [&_svg]:size-2.5 [&_svg]:-rotate-90"
+                aria-label={t("onboarding.checklistCycleNext")}
+                onClick={() => props.onCycleNext()}
+              >
+                <Icon name="chevron" />
+              </button>
+            </Show>
           </Show>
           <Show when={props.item.onDismiss}>
             <button
               type="button"
-              class="inline-grid size-5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted hover:text-ink [&_svg]:size-3"
+              class="inline-grid size-5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-colors hover:text-ink [&_svg]:size-2.5"
               aria-label={t("common.dismiss")}
               onClick={() => props.item.onDismiss?.()}
             >
@@ -590,19 +612,19 @@ function TrayCardBody(props: {
       </div>
 
       <Show when={hasChecklist() && props.checklistOpen}>
-        <ol class="m-0 grid list-none gap-1 border-t border-line-subtle/60 px-3 py-2 text-xs">
+        <ol class="m-0 grid list-none gap-0.5 border-t border-line-subtle/50 px-2.5 py-1.5 text-[11.5px]">
           <For each={props.item.checklist ?? []} keyed={(step) => step.id}>
             {(step) => (
-              <li class="flex items-center justify-between gap-2 py-0.5">
+              <li class="flex items-center justify-between gap-2 rounded-xs px-1 py-0.5 transition-colors hover:bg-row-hover/60">
                 <span
                   class={[
                     "inline-flex min-w-0 flex-1 items-center gap-2",
-                    step().done ? "text-ink-muted line-through" : "font-medium text-ink",
+                    step().done ? "text-ink-muted line-through" : "text-ink",
                   ]}
                 >
                   <span
                     class={[
-                      "inline-grid size-4 flex-none place-items-center rounded-pill border text-[10px] [&_svg]:size-2.5",
+                      "inline-grid size-3.5 flex-none place-items-center rounded-pill border text-[9px] [&_svg]:size-2",
                       step().done
                         ? "border-line-accent bg-accent text-river-deep"
                         : "border-line-default text-transparent",
@@ -616,7 +638,7 @@ function TrayCardBody(props: {
                 <Show when={!step().done && step().actionLabel && step().onAction}>
                   <button
                     type="button"
-                    class="flex-none cursor-pointer rounded-pill border border-line-default bg-input px-2 py-0.5 text-[11px] font-medium text-ink transition-colors hover:border-river-deep hover:text-river-deep"
+                    class="flex-none cursor-pointer rounded-pill border-0 bg-transparent px-1.5 py-0.5 text-[11px] font-medium text-river-deep transition-colors hover:bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)]"
                     onClick={() => step().onAction?.()}
                   >
                     {step().actionLabel}
@@ -631,25 +653,49 @@ function TrayCardBody(props: {
   );
 }
 
-/** Homogeneous Sonner-style Tray Stack shared between Floating Island and Docked Sidebar. */
+/** Quiet, subordinate Sonner-style Tray Stack shared between Floating Island and Docked Sidebar. */
 export function CompanionTrayStack(props: {
   items: readonly CompanionTrayItem[];
   variant: "floating" | "docked";
   compact?: boolean | undefined;
   class?: string | undefined;
 }) {
-  const [expanded, setExpanded] = createSignal(false);
+  const [pinnedOpen, setPinnedOpen] = createSignal(false);
+  const [frontId, setFrontId] = createSignal<string | undefined>(undefined);
   const [openChecklistID, setOpenChecklistID] = createSignal<string | undefined>(undefined);
 
-  const isExpanded = () => !props.compact && expanded() && props.items.length > 1;
-  const visibleItems = () => (isExpanded() ? props.items : props.items.slice(0, 1));
-  const extraCount = () => Math.max(0, props.items.length - 1);
+  const activeIndex = createMemo(() => {
+    const id = frontId();
+    if (!id) return 0;
+    const found = props.items.findIndex((item) => item.id === id);
+    return Math.max(found, 0);
+  });
+
+  const orderedItems = createMemo(() => {
+    const idx = activeIndex();
+    if (idx <= 0 || idx >= props.items.length) return props.items;
+    const front = props.items[idx];
+    if (!front) return props.items;
+    return [front, ...props.items.slice(0, idx), ...props.items.slice(idx + 1)];
+  });
+
+  const isExpanded = () => !props.compact && props.items.length > 1 && pinnedOpen();
+  const visibleItems = () => (isExpanded() ? orderedItems() : orderedItems().slice(0, 1));
   const ghostCount = () =>
-    props.variant === "floating" && !isExpanded() && !props.compact ? Math.min(2, extraCount()) : 0;
+    props.variant === "floating" && !isExpanded() && !props.compact
+      ? Math.min(2, Math.max(0, props.items.length - 1))
+      : 0;
+
+  const cycleNext = () => {
+    if (props.items.length < 2) return;
+    const next = props.items[(activeIndex() + 1) % props.items.length];
+    if (next) setFrontId(next.id);
+  };
 
   return (
     <Show when={props.items.length > 0}>
-      <div
+      <section
+        aria-label={t("onboarding.readinessTitle")}
         class={[
           "companion-tray-stack relative",
           props.variant === "floating" ? "pointer-events-auto" : "w-full flex-none",
@@ -662,16 +708,16 @@ export function CompanionTrayStack(props: {
         <Show when={ghostCount() > 0}>
           <div class="pointer-events-none absolute inset-x-0 top-0" aria-hidden="true">
             <Show when={ghostCount() >= 2}>
-              <div class="glass-chrome mx-auto h-6 w-[90%] -translate-y-3 rounded-[14px] opacity-55 transition-transform duration-200 ease-enter motion-reduce:transition-none" />
+              <div class="mx-auto h-5 w-[88%] -translate-y-2 rounded-[11px] border border-glass-border/50 bg-[color-mix(in_srgb,var(--color-chrome)_45%,transparent)] backdrop-blur-sm transition-transform duration-200 ease-enter motion-reduce:transition-none" />
             </Show>
-            <div class="glass-chrome absolute inset-x-0 top-0 mx-auto h-7 w-[95%] -translate-y-2 rounded-[14px] opacity-80 transition-transform duration-200 ease-enter motion-reduce:transition-none" />
+            <div class="absolute inset-x-0 top-0 mx-auto h-6 w-[94%] -translate-y-1 rounded-[11px] border border-glass-border/60 bg-[color-mix(in_srgb,var(--color-chrome)_58%,transparent)] backdrop-blur-sm transition-transform duration-200 ease-enter motion-reduce:transition-none" />
           </div>
         </Show>
 
         <div
           class={[
-            "relative z-10 flex",
-            props.variant === "floating" ? "flex-col-reverse gap-1.5" : "flex-col",
+            "relative z-10 flex transition-all duration-200 ease-enter",
+            props.variant === "floating" ? "flex-col-reverse gap-1" : "flex-col",
           ]}
         >
           <For each={visibleItems()} keyed={(item) => item.id}>
@@ -679,9 +725,12 @@ export function CompanionTrayStack(props: {
               <TrayCardBody
                 item={item()}
                 variant={props.variant}
-                extraCount={idx() === 0 ? extraCount() : 0}
+                totalCount={props.items.length}
+                activeIndex={activeIndex()}
+                showStackControls={idx() === 0}
                 stackExpanded={isExpanded()}
-                onToggleStack={() => setExpanded((prev) => !prev)}
+                onToggleStack={() => setPinnedOpen((prev) => !prev)}
+                onCycleNext={cycleNext}
                 checklistOpen={openChecklistID() === item().id && !props.compact}
                 onToggleChecklist={() =>
                   setOpenChecklistID((prev) => (prev === item().id ? undefined : item().id))
@@ -690,7 +739,7 @@ export function CompanionTrayStack(props: {
             )}
           </For>
         </div>
-      </div>
+      </section>
     </Show>
   );
 }

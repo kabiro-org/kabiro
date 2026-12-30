@@ -55,8 +55,8 @@ export function ResourceDialog(props: {
         props.onOpenChange(next);
       }}
     >
-      <DialogBackdrop class="fixed inset-0 z-40 bg-slate-950/35 backdrop-blur-xs transition-opacity data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
-      <DialogContent class="fixed inset-0 z-50 m-auto h-fit w-[min(28rem,calc(100vw-2rem))] rounded-2xl border border-slate-200 bg-white p-6 shadow-xl outline-none transition-[opacity,scale] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0">
+      <DialogBackdrop class="fixed inset-0 z-40 bg-stone-950/30 backdrop-blur-xs transition-opacity data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
+      <DialogContent class="fixed inset-0 z-50 m-auto h-fit w-[min(27rem,calc(100vw-2rem))] rounded-2xl border border-stone-200/90 bg-white p-6 shadow-2xl outline-none transition-[opacity,scale] data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0">
         <div class="flex items-start justify-between gap-4">
           <div>
             <DialogTitle class="text-lg font-semibold tracking-tight text-slate-900">

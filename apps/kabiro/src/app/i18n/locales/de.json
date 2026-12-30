@@ -691,6 +691,7 @@
   "onboarding.adminStepTeamOrMcp": "Optional: lokale Agents per MCP verbinden oder Team einladen",
   "onboarding.adminTitle": "Richte deine Software Factory ein",
   "onboarding.checklistCollapse": "Stapel einklappen",
+  "onboarding.checklistCycleNext": "Nächster Eintrag im Stapel",
   "onboarding.checklistExpand": "Stapel aufklappen",
   "onboarding.checklistProgress": "{{ done }}/{{ total }}",
   "onboarding.checklistTitle": "Erste Schritte",

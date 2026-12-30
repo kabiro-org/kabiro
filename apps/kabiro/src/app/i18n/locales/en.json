@@ -691,6 +691,7 @@
   "onboarding.adminStepTeamOrMcp": "Optional: connect local agents via MCP or invite your team",
   "onboarding.adminTitle": "Set up your Software Factory",
   "onboarding.checklistCollapse": "Collapse stack",
+  "onboarding.checklistCycleNext": "Next item in stack",
   "onboarding.checklistExpand": "Expand stack",
   "onboarding.checklistProgress": "{{ done }}/{{ total }}",
   "onboarding.checklistTitle": "Getting started",

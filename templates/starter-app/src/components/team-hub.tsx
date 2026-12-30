@@ -1,6 +1,6 @@
 import { useServerFn } from "@tanstack/solid-start";
 import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import {
   RESOURCE_CATEGORIES,
   type ResourceCategory,
@@ -10,8 +10,8 @@ import { authClient, createSubmission } from "../lib/submission.ts";
 import { deleteResource, togglePinResource } from "../server-functions/resources.ts";
 import type { SessionUser } from "../web.tsx";
 import { AuthDialog } from "./auth-dialog.tsx";
-import { ResourceCard } from "./resource-card.tsx";
 import { ResourceDialog } from "./resource-dialog.tsx";
+import { PinnedTile, ResourceRow } from "./resource-row.tsx";
 
 type FilterValue = "all" | ResourceCategory;
 
@@ -38,6 +38,19 @@ export function TeamHub(props: {
   const [addOpen, setAddOpen] = createSignal(false);
   const [actionError, setActionError] = createSignal("");
   const [busyID, setBusyID] = createSignal<string | null>(null);
+  let searchInputEl: HTMLInputElement | undefined;
+
+  onSettled(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      e.preventDefault();
+      searchInputEl?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
 
   const signOut = createSubmission(
     async () => {
@@ -62,8 +75,11 @@ export function TeamHub(props: {
     });
   });
 
-  const pinnedItems = createMemo(() => filtered().filter((item) => item.pinned));
-  const regularItems = createMemo(() => filtered().filter((item) => !item.pinned));
+  const pinnedItems = createMemo(() => props.resources.filter((item) => item.pinned));
+  const showPinnedBar = () => !query().trim() && filter() === "all" && pinnedItems().length > 0;
+  const directoryItems = createMemo(() =>
+    showPinnedBar() ? filtered().filter((item) => !item.pinned) : filtered(),
+  );
 
   const handleTogglePin = async (id: string) => {
     if (busyID()) return;
@@ -94,94 +110,138 @@ export function TeamHub(props: {
   };
 
   return (
-    <div class="min-h-screen bg-slate-50 text-slate-900">
-      <header class="sticky top-0 z-20 border-b border-slate-200/80 bg-white/85 backdrop-blur-md">
-        <div class="mx-auto flex max-w-5xl items-center justify-between gap-4 px-5 py-3.5">
-          <div class="flex min-w-0 items-center gap-3">
-            <span class="inline-flex size-8 flex-none items-center justify-center rounded-lg bg-slate-900 text-xs font-semibold tracking-tight text-white">
-              TH
-            </span>
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <span class="truncate text-sm font-semibold tracking-tight text-slate-900">
-                  Team Hub
-                </span>
-                <span class="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 sm:inline-flex">
-                  <span class="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-                  PostgreSQL &amp; Auth ready
-                </span>
-              </div>
-            </div>
-          </div>
+    <div class="hub-canvas min-h-screen text-stone-900">
+      <header class="mx-auto flex max-w-3xl items-center justify-between gap-4 px-5 pt-6 pb-2">
+        <div class="flex items-center gap-2.5">
+          <span
+            class="inline-flex size-7 items-center justify-center rounded-lg bg-stone-900 text-white shadow-xs"
+            aria-hidden="true"
+          >
+            <svg viewBox="0 0 16 16" fill="none" class="size-3.5" aria-hidden="true">
+              <rect x="2" y="2" width="5" height="5" rx="1.2" fill="currentColor" />
+              <rect x="9" y="2" width="5" height="5" rx="1.2" fill="currentColor" opacity="0.45" />
+              <rect x="2" y="9" width="5" height="5" rx="1.2" fill="currentColor" opacity="0.45" />
+              <rect x="9" y="9" width="5" height="5" rx="1.2" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="text-sm font-semibold tracking-[-0.02em] text-stone-900">Team Hub</span>
+          <span
+            title="PostgreSQL & Better Auth connected"
+            class="size-1.5 rounded-full bg-emerald-500 ring-4 ring-emerald-500/15"
+            aria-hidden="true"
+          />
+        </div>
 
-          <div class="flex flex-none items-center gap-2">
-            <Show
-              when={props.session}
-              fallback={
+        <div class="flex items-center gap-2">
+          <Show
+            when={props.session}
+            fallback={
+              <button
+                type="button"
+                class="inline-flex h-8 cursor-pointer items-center justify-center rounded-full bg-stone-900 px-3.5 text-xs font-medium text-white shadow-2xs transition-colors hover:bg-stone-800"
+                onClick={() => setAuthOpen(true)}
+              >
+                Sign in
+              </button>
+            }
+          >
+            {(user) => (
+              <>
                 <button
                   type="button"
-                  class="inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-slate-900 px-3.5 text-sm font-medium text-white transition-colors hover:bg-slate-800"
-                  onClick={() => setAuthOpen(true)}
+                  class="inline-flex h-8 cursor-pointer items-center justify-center rounded-full bg-stone-900 px-3.5 text-xs font-medium text-white shadow-2xs transition-colors hover:bg-stone-800"
+                  onClick={() => setAddOpen(true)}
                 >
-                  Sign in
+                  Add resource
                 </button>
-              }
-            >
-              {(user) => (
-                <>
-                  <button
-                    type="button"
-                    class="inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-slate-900 px-3.5 text-sm font-medium text-white transition-colors hover:bg-slate-800"
-                    onClick={() => setAddOpen(true)}
-                  >
-                    Add resource
-                  </button>
-                  <span class="hidden px-2 text-sm font-medium text-slate-600 sm:inline">
-                    {user().name}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={signOut.pending()}
-                    class="inline-flex h-9 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60"
-                    onClick={() => void signOut.submit()}
-                  >
-                    {signOut.pending() ? "Signing out…" : "Sign out"}
-                  </button>
-                </>
-              )}
-            </Show>
-          </div>
+                <span class="hidden pl-1 text-xs font-medium text-stone-500 sm:inline">
+                  {user().name}
+                </span>
+                <button
+                  type="button"
+                  disabled={signOut.pending()}
+                  class="inline-flex h-8 cursor-pointer items-center justify-center rounded-full px-3 text-xs font-medium text-stone-600 transition-colors hover:bg-stone-200/70 hover:text-stone-900 disabled:opacity-60"
+                  onClick={() => void signOut.submit()}
+                >
+                  {signOut.pending() ? "Signing out…" : "Sign out"}
+                </button>
+              </>
+            )}
+          </Show>
         </div>
       </header>
 
-      <main class="mx-auto max-w-5xl px-5 py-8">
-        <div class="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h1 class="text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
-              Team Hub
-            </h1>
-            <p class="mt-1.5 max-w-xl text-sm leading-relaxed text-slate-500">
-              Shared links, internal tools, environments, and runbooks in one place.
-              <Show when={!props.session}> Sign in to add or pin team resources.</Show>
-            </p>
-          </div>
-
-          <div class="w-full sm:w-72">
-            <label class="sr-only" for="team-hub-search">
-              Search resources
-            </label>
-            <input
-              id="team-hub-search"
-              type="search"
-              value={query()}
-              onInput={(e) => setQuery(e.currentTarget.value)}
-              placeholder="Search links, tools, docs…"
-              class="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 shadow-2xs outline-none transition placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
-            />
-          </div>
+      <main class="mx-auto max-w-3xl px-5 pt-10 pb-16">
+        <div class="max-w-xl">
+          <h1 class="text-[28px] leading-[1.15] font-semibold tracking-[-0.03em] text-stone-950 sm:text-[32px]">
+            Team Hub
+          </h1>
+          <p class="mt-2 text-[14.5px] leading-relaxed text-stone-500">
+            One fast place for your team&apos;s docs, internal tools, and environments.
+            <Show when={!props.session}> Sign in to add or pin links.</Show>
+          </p>
         </div>
 
-        <div class="mt-6 flex flex-wrap items-center justify-between gap-3">
+        <div class="relative mt-6">
+          <label class="sr-only" for="team-hub-search">
+            Search resources
+          </label>
+          <svg
+            viewBox="0 0 20 20"
+            fill="none"
+            class="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-stone-400"
+            aria-hidden="true"
+          >
+            <circle cx="9" cy="9" r="5.75" stroke="currentColor" stroke-width="1.5" />
+            <path
+              d="m13.5 13.5 3.25 3.25"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+            />
+          </svg>
+          <input
+            ref={searchInputEl}
+            id="team-hub-search"
+            type="search"
+            value={query()}
+            onInput={(e) => setQuery(e.currentTarget.value)}
+            placeholder="Search links, tools, runbooks…"
+            class="h-11 w-full rounded-xl bg-white pr-12 pl-10 text-sm text-stone-900 shadow-[0_2px_12px_-4px_rgba(24,24,27,0.08)] ring-1 ring-stone-200/90 outline-none transition placeholder:text-stone-400 focus:ring-2 focus:ring-stone-900/20"
+          />
+          <Show
+            when={query().trim()}
+            fallback={
+              <kbd class="pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 rounded-md border border-stone-200 bg-stone-50 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-stone-400 sm:inline-block">
+                /
+              </kbd>
+            }
+          >
+            <button
+              type="button"
+              aria-label="Clear search"
+              class="absolute top-1/2 right-2.5 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-700"
+              onClick={() => setQuery("")}
+            >
+              ×
+            </button>
+          </Show>
+        </div>
+
+        <Show when={showPinnedBar()}>
+          <section class="mt-7" aria-label="Pinned resources">
+            <h2 class="text-[11px] font-medium tracking-[0.06em] text-stone-400 uppercase">
+              Quick launch
+            </h2>
+            <div class="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <For each={pinnedItems()} keyed={(item) => item.id}>
+                {(item) => <PinnedTile resource={item()} />}
+              </For>
+            </div>
+          </section>
+        </Show>
+
+        <div class="mt-8 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/80 pb-2.5">
           <ToggleGroup
             aria-label="Filter by category"
             deselectable={false}
@@ -194,13 +254,13 @@ export function TeamHub(props: {
                 setFilter(next as FilterValue);
               }
             }}
-            class="inline-flex flex-wrap items-center gap-1.5"
+            class="inline-flex flex-wrap items-center gap-1"
           >
             <For each={FILTER_OPTIONS} keyed={(opt) => opt.value}>
               {(opt) => (
                 <Toggle
                   value={opt().value}
-                  class="cursor-pointer rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-slate-300 hover:text-slate-900 aria-pressed:border-slate-900 aria-pressed:bg-slate-900 aria-pressed:text-white"
+                  class="cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium text-stone-500 transition-colors hover:text-stone-900 aria-pressed:bg-stone-900 aria-pressed:text-white"
                 >
                   {opt().label}
                 </Toggle>
@@ -208,15 +268,15 @@ export function TeamHub(props: {
             </For>
           </ToggleGroup>
 
-          <p class="text-xs text-slate-400">
-            {filtered().length} {filtered().length === 1 ? "resource" : "resources"}
-          </p>
+          <span class="font-mono text-[11px] text-stone-400 tabular-nums">
+            {filtered().length} {filtered().length === 1 ? "link" : "links"}
+          </span>
         </div>
 
         <Show when={actionError() || signOut.error()}>
           <p
             role="alert"
-            class="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700"
+            class="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700"
           >
             {actionError() || signOut.error()}
           </p>
@@ -225,14 +285,12 @@ export function TeamHub(props: {
         <Show
           when={filtered().length > 0}
           fallback={
-            <section class="mt-10 rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-              <h2 class="text-base font-semibold text-slate-900">No matching resources</h2>
-              <p class="mt-1 text-sm text-slate-500">
-                Try another search term or clear your category filter.
-              </p>
+            <div class="mt-8 rounded-2xl border border-dashed border-stone-300/90 bg-white/60 px-6 py-12 text-center">
+              <p class="text-sm font-medium text-stone-800">No links match that filter</p>
+              <p class="mt-1 text-xs text-stone-500">Try another keyword or switch back to All.</p>
               <button
                 type="button"
-                class="mt-4 inline-flex h-9 cursor-pointer items-center justify-center rounded-lg border border-slate-200 bg-slate-50 px-3.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100"
+                class="mt-4 inline-flex h-8 cursor-pointer items-center justify-center rounded-full bg-stone-900 px-3.5 text-xs font-medium text-white transition-colors hover:bg-stone-800"
                 onClick={() => {
                   setQuery("");
                   setFilter("all");
@@ -240,16 +298,15 @@ export function TeamHub(props: {
               >
                 Reset filters
               </button>
-            </section>
+            </div>
           }
         >
-          <Show when={pinnedItems().length > 0}>
-            <section class="mt-7" aria-label="Pinned resources">
-              <h2 class="text-xs font-semibold tracking-wider text-slate-400 uppercase">Pinned</h2>
-              <div class="mt-3 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-                <For each={pinnedItems()} keyed={(item) => item.id}>
+          <Show when={directoryItems().length > 0}>
+            <section class="mt-4" aria-label="Directory">
+              <ul class="m-0 list-none divide-y divide-stone-100 overflow-hidden rounded-2xl bg-white/90 p-0 shadow-[0_1px_3px_rgba(24,24,27,0.04)] ring-1 ring-stone-200/80">
+                <For each={directoryItems()} keyed={(item) => item.id}>
                   {(item) => (
-                    <ResourceCard
+                    <ResourceRow
                       resource={item()}
                       canEdit={Boolean(props.session)}
                       busy={busyID() === item().id}
@@ -258,28 +315,7 @@ export function TeamHub(props: {
                     />
                   )}
                 </For>
-              </div>
-            </section>
-          </Show>
-
-          <Show when={regularItems().length > 0}>
-            <section class="mt-7" aria-label="All resources">
-              <h2 class="text-xs font-semibold tracking-wider text-slate-400 uppercase">
-                Directory
-              </h2>
-              <div class="mt-3 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-                <For each={regularItems()} keyed={(item) => item.id}>
-                  {(item) => (
-                    <ResourceCard
-                      resource={item()}
-                      canEdit={Boolean(props.session)}
-                      busy={busyID() === item().id}
-                      onTogglePin={(id) => void handleTogglePin(id)}
-                      onDelete={(id) => void handleDelete(id)}
-                    />
-                  )}
-                </For>
-              </div>
+              </ul>
             </section>
           </Show>
         </Show>
