@@ -322,19 +322,6 @@ export function ReviewPanel(props: {
                   generalComposerOpen() ||
                   Boolean(body().trim())
                 }
-                fallback={
-                  <Show when={!review.readOnly()}>
-                    <div class="pt-1">
-                      <button
-                        type="button"
-                        class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-xs font-medium text-ink-faint transition-colors hover:text-ink"
-                        onClick={focusGeneralComposer}
-                      >
-                        + {t("workspace.reviewAddGeneralComment")}
-                      </button>
-                    </div>
-                  </Show>
-                }
               >
                 <div class="review-general-composer mt-1 grid min-w-0 gap-3 border-t border-line-subtle pt-4">
                   <header class="flex flex-wrap items-center justify-between gap-2">

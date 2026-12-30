@@ -370,7 +370,7 @@ export function CodeChecksStrip(props: {
               <>
                 <button
                   type="button"
-                  class={`${BTN} text-ink`}
+                  class={`${BTN} ${badge().tone === "failed" ? "text-danger" : "text-ink-muted hover:text-ink"}`}
                   disabled={!hasCiDetail() || !props.onToggleDrawer}
                   aria-expanded={
                     hasCiDetail() && props.onToggleDrawer
@@ -381,7 +381,9 @@ export function CodeChecksStrip(props: {
                   }
                   onClick={() => hasCiDetail() && props.onToggleDrawer?.("ci")}
                 >
-                  <span class={`size-1.5 rounded-full ${DOT[badge().tone]}`} aria-hidden="true" />
+                  <Show when={badge().tone !== "passed"}>
+                    <span class={`size-1.5 rounded-full ${DOT[badge().tone]}`} aria-hidden="true" />
+                  </Show>
                   {badge().label}
                 </button>
                 {criteria().length > 0 && (
@@ -407,10 +409,12 @@ export function CodeChecksStrip(props: {
                         aria-expanded={props.activeDrawer === "safety" ? "true" : "false"}
                         onClick={() => props.onToggleDrawer?.("safety")}
                       >
-                        <span
-                          class={`size-1.5 flex-none rounded-full ${unproven() ? "bg-warning" : "bg-success"}`}
-                          aria-hidden="true"
-                        />
+                        <Show when={unproven()}>
+                          <span
+                            class="size-1.5 flex-none rounded-full bg-warning"
+                            aria-hidden="true"
+                          />
+                        </Show>
                         <span class="flex-none font-mono text-[11px]">
                           {unproven()
                             ? t("workspace.safetyProofLevelUnproven", { level: proof().level })

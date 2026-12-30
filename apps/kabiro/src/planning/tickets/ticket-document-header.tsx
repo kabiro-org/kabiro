@@ -268,7 +268,7 @@ export function TicketDocumentHeader(props: {
 
   return (
     <header
-      class={`ticket-document-heading grid gap-2 border-b border-line-subtle ${props.compact ? "mb-2 pb-2.5" : "mb-3 pb-4"}`}
+      class={`ticket-document-heading grid gap-2 border-b border-line-subtle ${props.compact ? "mb-1 pb-2" : "mb-3 pb-4"}`}
     >
       <div class="ticket-status-row flex min-w-0 flex-col">
         <Show

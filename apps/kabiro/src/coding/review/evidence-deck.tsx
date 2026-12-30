@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { createChangeEffect } from "../../shared/change-effect";
 import { ReviewComposer } from "./feedback-item";
@@ -17,13 +18,6 @@ type PinState =
   | { kind: "idle" }
   | { kind: "pinning"; mediaId: string; phase: "before" | "after"; scenario: Scenario }
   | { kind: "composing"; capture: PanelReviewCapture; position: { x: number; y: number } };
-
-const STATUS_DOT = {
-  passed: "bg-success",
-  failed: "bg-danger",
-  unverified: "bg-warning",
-  unfinished: "bg-river-deep animate-pulse",
-} as const;
 
 const STAGE_ACTION_BTN =
   "inline-flex h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-row-hover hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] aria-pressed:text-ink disabled:opacity-40 [&>svg]:size-3";
@@ -68,8 +62,15 @@ export function EvidenceScenarioFilmstrip(props: {
         aria-label={t("workspace.evidenceFilmstripAria")}
       >
         <For each={props.scenarios} keyed={(s) => s.id}>
-          {(sc, idx) => {
-            const dot = () => STATUS_DOT[sc().status ?? "unfinished"];
+          {(sc) => {
+            const alertDot = () =>
+              sc().status === "failed"
+                ? "bg-danger"
+                : sc().status === "unverified"
+                  ? "bg-warning"
+                  : sc().status === null
+                    ? "bg-river-deep animate-pulse"
+                    : undefined;
             const thumbID = () => sc().afterMediaId ?? sc().beforeMediaId;
             const selected = () => props.selectedScenario === sc().id;
             return (
@@ -100,14 +101,13 @@ export function EvidenceScenarioFilmstrip(props: {
                     </div>
                   )}
                 </Show>
-                <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <div class="flex items-center gap-1.5 text-[10.5px]">
-                    <span class="font-mono font-semibold tabular-nums text-ink-faint">
-                      {idx() + 1}
-                    </span>
-                    <span class={`size-1.5 rounded-full ${dot()}`} aria-hidden="true" />
-                  </div>
-                  <span class="truncate text-xs font-medium">{sc().title}</span>
+                <div class="flex min-w-0 flex-1 items-center gap-1.5">
+                  <Show when={alertDot()}>
+                    {(dot) => (
+                      <span class={`size-1.5 flex-none rounded-full ${dot()}`} aria-hidden="true" />
+                    )}
+                  </Show>
+                  <span class="min-w-0 truncate text-xs font-medium">{sc().title}</span>
                 </div>
               </button>
             );
@@ -274,14 +274,9 @@ export function EvidenceDeckStage(props: {
             <div class="flex min-w-0 flex-col gap-2">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                  <span class="font-mono text-[11px] tabular-nums text-ink-faint">
-                    {activeIndex() + 1}/{props.view.scenarios.length}
+                  <span class="min-w-0 truncate text-xs font-medium text-ink-muted">
+                    {sc().title}
                   </span>
-                  <span
-                    class={`size-1.5 flex-none rounded-full ${STATUS_DOT[sc().status ?? "unfinished"]}`}
-                    aria-hidden="true"
-                  />
-                  <h3 class="m-0 min-w-0 truncate text-sm font-semibold text-ink">{sc().title}</h3>
                   <Show when={alertLabel()}>
                     {(label) => (
                       <span
@@ -292,7 +287,7 @@ export function EvidenceDeckStage(props: {
                     )}
                   </Show>
                 </div>
-                <div class="flex flex-none items-center gap-1">
+                <div class="flex flex-none items-center gap-1.5">
                   <Show when={hasBeforeAfter()}>
                     <button
                       type="button"
@@ -309,18 +304,6 @@ export function EvidenceDeckStage(props: {
                       )}
                     </button>
                   </Show>
-                  <Show when={!props.readOnly && activeMediaID()}>
-                    <button
-                      type="button"
-                      class={`review-comment-fab ${STAGE_ACTION_BTN} text-ink aria-pressed:bg-ink aria-pressed:text-ink-inverse`}
-                      disabled={props.busy}
-                      aria-pressed={pin().kind === "pinning" ? "true" : "false"}
-                      onClick={startPinning}
-                    >
-                      <Icon name="comment" />
-                      {t(pin().kind === "pinning" ? "common.cancel" : "workspace.recordingComment")}
-                    </button>
-                  </Show>
                   <Show when={props.onOpenPreview}>
                     <button
                       type="button"
@@ -330,6 +313,28 @@ export function EvidenceDeckStage(props: {
                       <Icon name="preview" />
                       {t("workspace.feedbackLivePreview")}
                     </button>
+                  </Show>
+                  <Show when={!props.readOnly && activeMediaID()}>
+                    <Button
+                      variant={pin().kind === "pinning" ? "primary" : "quiet"}
+                      size="xs"
+                      class="review-comment-fab h-7 min-h-7 px-2.5 text-xs"
+                      disabled={props.busy}
+                      aria-pressed={pin().kind === "pinning" ? "true" : "false"}
+                      onClick={startPinning}
+                    >
+                      <Icon name="comment" />
+                      <span>
+                        {t(
+                          pin().kind === "pinning" ? "common.cancel" : "workspace.recordingComment",
+                        )}
+                      </span>
+                      <Show when={pin().kind !== "pinning"}>
+                        <kbd class="rounded-[3px] border border-current/25 px-1 font-mono text-[10px] leading-none opacity-65">
+                          C
+                        </kbd>
+                      </Show>
+                    </Button>
                   </Show>
                 </div>
               </div>

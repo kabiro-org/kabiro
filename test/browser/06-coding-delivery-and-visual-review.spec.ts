@@ -432,7 +432,7 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
   );
 
   // Pin a comment directly on the evidence screenshot.
-  await reviewPanel.getByRole("button", { name: "Comment", exact: true }).click();
+  await reviewPanel.getByRole("button", { name: /^Comment/ }).click();
   const markOverlay = reviewPanel.getByRole("button", {
     name: "Choose a point on the evidence screenshot",
   });
