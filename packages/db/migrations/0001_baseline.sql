@@ -315,11 +315,9 @@ CREATE TABLE "kabiro"."review_media" (
 	"ticket_id" uuid NOT NULL,
 	"review_id" uuid,
 	"created_by" uuid,
-	"kind" text DEFAULT 'still' NOT NULL,
 	"commit_sha" text NOT NULL,
 	"workspace_id" uuid,
 	"source_context" jsonb,
-	"state" text DEFAULT 'complete' NOT NULL,
 	"byte_length" integer,
 	"created_at" timestamp with time zone DEFAULT clock_timestamp() NOT NULL
 );
@@ -506,8 +504,8 @@ CREATE INDEX "project_membership_user_idx" ON "kabiro"."project_membership" ("us
 CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" ("project_id") WHERE "state" = 'running'::text AND "ended_at" IS NULL;
 CREATE INDEX "project_release_project_published_idx" ON "kabiro"."project_release" ("project_id","published_at","id");
 CREATE INDEX "review_feedback_ticket_idx" ON "kabiro"."review_feedback" ("ticket_id","created_at");
-CREATE INDEX "review_media_retention" ON "kabiro"."review_media" ("ticket_id","kind","state");
-CREATE INDEX "review_media_sweep_idx" ON "kabiro"."review_media" ("kind","state","created_at");
+CREATE INDEX "review_media_ticket_commit_idx" ON "kabiro"."review_media" ("ticket_id","commit_sha","created_at");
+CREATE INDEX "review_media_created_at_idx" ON "kabiro"."review_media" ("created_at");
 CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" ("project_id","epic_id");
 CREATE INDEX "ticket_source_ticket_idx" ON "kabiro"."ticket" ("source_ticket_id") WHERE "source_ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" ("project_id","updated_at","id");

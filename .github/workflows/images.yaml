@@ -155,13 +155,11 @@ jobs:
                   for bin in /usr/local/bin/kabiro-native-browser \
                     /usr/local/bin/kabiro-browser-worker \
                     /usr/local/bin/agent-browser \
-                    /opt/kabiro/chromium \
-                    /usr/local/bin/ffmpeg; do
+                    /opt/kabiro/chromium; do
                     test -x "$bin"
                   done
                   /usr/local/bin/agent-browser --version | grep -Fq "$EXPECTED_BROWSER_VERSION"
                   /opt/kabiro/chromium --version
-                  /usr/local/bin/ffmpeg -version | head -n 1
                 '
             elif [[ "$ROLE" == starter-work || "$ROLE" == starter-postgres ]]; then
               bash scripts/runtime/starter-image-proof.sh "$image_id" "$ROLE"

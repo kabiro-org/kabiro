@@ -59,6 +59,7 @@ const apply = (f: string, c: string, rules: readonly Rule[], v: string[]) => {
 const PROD_RULES: readonly Rule[] = [
   [/\.unsafe\s*\(/, "raw SQL .unsafe() forbidden", (f) => f !== "packages/db/src/migrate.ts"],
   [/\.raw\s*\(/, "raw SQL string interpolation (.raw()) forbidden"],
+  [/\bffmpeg\b|video\/webm/i, "retired video/ffmpeg reference forbidden (ADR-0002)"],
   [/\.select(?:Distinct)?\s*\(\s*\)\s*\.from\s*\(/, "unprojected .select().from() forbidden"],
   [/\bSELECT\s+\*\s+FROM\b/i, "raw SELECT * FROM forbidden"],
   [/\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b|\.for\([^)]*update/, "FOR UPDATE lock forbidden"],
@@ -107,6 +108,10 @@ const APP_RULES: readonly Rule[] = [
   [/\brequest\.formData\s*\(/, "unbounded request.formData() forbidden"],
   [/\brequest\.json\s*\(/, "unbounded request.json() forbidden"],
   [/\bBun\.gzipSync\s*\(/, "synchronous Bun.gzipSync() forbidden (use async gzip in http.ts)"],
+  [
+    /Promise\.allSettled\s*\(\s*\[[^\]]*\bobjects\.remove\s*\(/s,
+    "Promise.allSettled around objects.remove() swallows S3 rollback errors",
+  ],
   [/\bcreateForgejoClient\s*\(/, "controller must receive Forgejo client from wiring", isAppCtrl],
   [
     /\bcreateEffect\s*\(/,
@@ -115,6 +120,12 @@ const APP_RULES: readonly Rule[] = [
   ],
   [/<select\b/, "raw <select> forbidden", isUiTsx],
   [/<textarea\b/, "raw <textarea> forbidden", isUiTsx],
+  [
+    /<[a-zA-Z][^>]*\brole\s*=\s*["'](?:dialog|alertdialog)["']/,
+    "raw role=dialog forbidden (use UI-SDK Dialog)",
+    isUiTsx,
+  ],
+  [/\bOpenCode\b/, 'user-facing "OpenCode" brand leak forbidden in UI TSX', isUiTsx],
 ];
 
 const UNIT_RULES: readonly Rule[] = [
@@ -136,6 +147,7 @@ const INT_RULES: readonly Rule[] = [
 const BROWSER_RULES: readonly Rule[] = [
   [/\bwaitForTimeout\s*\(/, "page.waitForTimeout forbidden"],
   [/\.screenshot\s*\(/, "unasserted screenshot forbidden in CI spec"],
+  [/\bpage\.unroute\s*\(/, "use page.unrouteAll() instead of page.unroute() in browser specs"],
 ];
 
 const SPEC_RULES: readonly Rule[] = [
@@ -289,7 +301,7 @@ async function checkBoundaries(v: string[]) {
   for (const f of heavyUnitFiles)
     if (!existsSync(resolve(root, f))) v.push(`stale heavyUnitFiles: ${f}`);
 
-  const [units, fixtures, starter, goFiles, dockers, ints, specs, browserSupport, sql] =
+  const [units, fixtures, starter, goFiles, dockers, workflows, ints, specs, browserSupport, sql] =
     await Promise.all([
       Promise.all(["{apps,packages}/**/*.test.{ts,tsx}", "scripts/**/*.test.ts"].map(glob)).then(
         (a) => a.flat(),
@@ -298,6 +310,7 @@ async function checkBoundaries(v: string[]) {
       glob("templates/starter-app/src/**/*.{ts,tsx}").then((a) => a.filter((f) => !isTestOrGen(f))),
       glob("services/**/*.go").then((a) => a.filter((f) => !f.endsWith("_test.go"))),
       glob("deploy/**/Dockerfile"),
+      glob(".github/workflows/*.{yml,yaml}"),
       glob("test/integration/**/*.test.ts"),
       glob("test/browser/**/*.spec.ts"),
       glob("test/browser/support/**/*.ts"),
@@ -313,6 +326,19 @@ async function checkBoundaries(v: string[]) {
 
   for (const e of await load([...units, ...fixtures])) apply(e.file, e.clean, UNIT_RULES, v);
   for (const { file, source } of await load(starter)) checkFileAst(file, source, false, v);
+  for (const { file, clean } of await load([
+    ...goFiles,
+    ...dockers,
+    ...workflows,
+    "upstream.json",
+  ])) {
+    const body =
+      file.endsWith("Dockerfile") || /\.ya?ml$/.test(file)
+        ? clean.replace(/^\s*#[^\n]*/gm, "")
+        : clean;
+    if (/\bffmpeg\b|video\/webm/i.test(body))
+      v.push(`retired video/ffmpeg reference forbidden (ADR-0002): ${file}`);
+  }
   for (const { file, clean } of await load(goFiles)) {
     if (
       /\bunix\.Prctl\s*\(\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(clean) &&

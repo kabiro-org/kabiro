@@ -22,19 +22,17 @@ export const reviewMedia = kabiroSchema.table(
       .references(() => ticket.id),
     reviewId: uuid("review_id"),
     createdBy: uuid("created_by").references(() => authUser.id),
-    kind: text("kind").$type<"still">().default("still").notNull(),
     commitSha: text("commit_sha").notNull(),
     workspaceId: uuid("workspace_id").references(() => workspace.id),
     sourceContext: jsonb("source_context"),
-    state: text("state").$type<"complete">().default("complete").notNull(),
     byteLength: integer("byte_length"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .default(sql`clock_timestamp()`)
       .notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
-    index("review_media_retention").on(t.ticketId, t.kind, t.state),
-    index("review_media_sweep_idx").on(t.kind, t.state, t.createdAt),
+    index("review_media_ticket_commit_idx").on(t.ticketId, t.commitSha, t.createdAt),
+    index("review_media_created_at_idx").on(t.createdAt),
   ],
 );
 

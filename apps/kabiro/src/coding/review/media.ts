@@ -88,7 +88,7 @@ function parseByteRange(range: string, byteTotal: number): { start: number; end:
 
 function resolveReadTarget(
   mediaID: string,
-  media: { kind: string; bytes: number; sourceContext: unknown },
+  media: { bytes: number; sourceContext: unknown },
   thumb: boolean,
 ) {
   const ctx =
@@ -161,12 +161,10 @@ export function createReviewMedia(
           id,
           ticketId: input.ticketID,
           reviewId: input.reviewID,
-          kind: "still",
           commitSha: input.commitSha,
           workspaceId: input.workspaceID ?? null,
           sourceContext: {
             source: "scenario",
-            reviewId: input.reviewID,
             scenarioId: input.scenarioId,
             phase: input.phase,
             mediaType: fullType,
@@ -174,7 +172,6 @@ export function createReviewMedia(
             ...(input.page ? { page: input.page } : {}),
           },
           byteLength: fullBytes.byteLength,
-          state: "complete",
         });
         if (input.notify !== false)
           await notifyChangeById(tx, input.ticketID, { reviewOnly: true });
@@ -192,14 +189,14 @@ export function createReviewMedia(
       const mediaID = z.uuid().parse(id);
       await reviewChangeIn(db, ticketID, userID, false);
       const [media] = await db
-        .select({ kind: RM.kind, bytes: RM.byteLength, sourceContext: RM.sourceContext })
+        .select({ bytes: RM.byteLength, sourceContext: RM.sourceContext })
         .from(RM)
-        .where(and(eq(RM.id, mediaID), eq(RM.ticketId, ticketID), eq(RM.state, "complete")))
+        .where(and(eq(RM.id, mediaID), eq(RM.ticketId, ticketID)))
         .limit(1);
       if (!media || media.bytes === null) return new Response(null, { status: 404 });
       const target = resolveReadTarget(
         mediaID,
-        { kind: media.kind, bytes: media.bytes, sourceContext: media.sourceContext },
+        { bytes: media.bytes, sourceContext: media.sourceContext },
         thumb,
       );
       const headers = new Headers({

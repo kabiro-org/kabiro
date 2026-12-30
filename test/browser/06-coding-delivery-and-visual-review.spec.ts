@@ -264,9 +264,9 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
   ] as const) {
     await sql`
       INSERT INTO kabiro.review_media (
-        id, ticket_id, review_id, kind, state, commit_sha, byte_length, source_context
+        id, ticket_id, review_id, commit_sha, byte_length, source_context
       ) VALUES (
-        ${mid}, ${ticketID}, ${reviewID}, 'still', 'complete', ${headSha}, ${buf.length},
+        ${mid}, ${ticketID}, ${reviewID}, ${headSha}, ${buf.length},
         ${JSON.stringify({ source: "scenario", scenarioId, phase, page: "/checkout", mediaType: "image/jpeg" })}::text::jsonb
       )`;
   }

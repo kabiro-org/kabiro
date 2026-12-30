@@ -204,14 +204,7 @@ async function resolveAnnotation(
         ctx: query<Record<string, unknown> | null>`${RM.sourceContext}`,
       })
       .from(RM)
-      .where(
-        and(
-          eq(RM.id, annotation.mediaId),
-          eq(RM.ticketId, ticketID),
-          eq(RM.kind, "still"),
-          eq(RM.state, "complete"),
-        ),
-      );
+      .where(and(eq(RM.id, annotation.mediaId), eq(RM.ticketId, ticketID)));
     if (!m) throw new CommandError("conflict", "Evidence screenshot is no longer available");
     return {
       commitSHA: m.commitSHA,

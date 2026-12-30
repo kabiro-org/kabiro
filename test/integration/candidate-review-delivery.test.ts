@@ -106,11 +106,11 @@ test.each(["clean", "race", "remove-fails"] as const)(
       const sql = f.database.client;
       const referenced = Array.from({ length: 64 }, () => uid());
       for (const id of referenced) {
-        await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,created_at) VALUES(${id},${f.changeID},NULL,'still',${f.commit},'complete',now() - interval '3 days')`;
+        await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,commit_sha,created_at) VALUES(${id},${f.changeID},NULL,${f.commit},now() - interval '3 days')`;
         await sql`INSERT INTO kabiro.review_feedback(id,ticket_id,author_id,commit_sha,media_id) VALUES(${uid()},${f.changeID},${f.userID},${f.commit},${id})`;
       }
       const id = uid();
-      await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state,created_at) VALUES(${id},${f.changeID},NULL,'still',${f.commit},'complete',now() - interval '2 days')`;
+      await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,commit_sha,created_at) VALUES(${id},${f.changeID},NULL,${f.commit},now() - interval '2 days')`;
       let attempted = false;
       const wrapTx = <T extends object>(executor: T): T =>
         new Proxy(executor, {
@@ -763,7 +763,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
           (await media.read(f.changeID, f.userID, savedStill.id, "bytes=0-3")).status,
           (await media.read(f.changeID, f.userID, savedStill.id, "bytes=999-1000")).status,
         ]).toEqual([200, 206, 416]);
-        await sql`INSERT INTO kabiro.review_media(id,ticket_id,kind,commit_sha,state,created_at) VALUES(${orphanID},${f.changeID},'still',${f.commit},'complete',now() - interval '2 days')`;
+        await sql`INSERT INTO kabiro.review_media(id,ticket_id,commit_sha,created_at) VALUES(${orphanID},${f.changeID},${f.commit},now() - interval '2 days')`;
         expect([
           await media.sweep(),
           (await media.read(f.changeID, f.userID, orphanID, null)).status,

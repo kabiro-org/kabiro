@@ -492,7 +492,7 @@ async function loadDeliveryStates(
       openReviewThreads: query<number>`(SELECT count(*)::int FROM kabiro.review_feedback rf WHERE rf.ticket_id=${T.id} AND rf.state<>'resolved')`,
       evidenceMediaId: query<
         string | null
-      >`(SELECT rm.id::text FROM kabiro.review_media rm WHERE rm.ticket_id=${T.id} AND rm.kind='still' AND rm.review_id IS NOT NULL AND rm.state='complete' AND rm.commit_sha=${T.headSha} ORDER BY rm.created_at DESC, rm.id DESC LIMIT 1)`,
+      >`(SELECT rm.id::text FROM kabiro.review_media rm WHERE rm.ticket_id=${T.id} AND rm.review_id IS NOT NULL AND rm.commit_sha=${T.headSha} ORDER BY rm.created_at DESC, rm.id DESC LIMIT 1)`,
       candidate: evidence ? verificationColumns : verificationSummaryColumns,
       verificationActor: {
         id: vw.id,

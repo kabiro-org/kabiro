@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import { z } from "zod";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
@@ -267,7 +268,36 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
   await expect(usageSection.getByText("Cost / delivered ticket", { exact: true })).toBeVisible();
   await expect(usageSection.getByText("First-pass rate", { exact: true })).toBeVisible();
 
-  // 3. Releases settings inside System Studio: inline publish form & inline confirmation
+  // 2c. Project Model Connection Allowlist (ADR-0006): toggle off a connection & persist fail-closed allowlist
+  const [euConnID, usConnID] = [crypto.randomUUID(), crypto.randomUUID()];
+  const sql = session.database.client;
+  await sql`
+    INSERT INTO kabiro.model_connection (id, provider, endpoint, label, secret_key, discovered_models, updated_by)
+    VALUES
+      (${euConnID}, 'openai', 'https://eu.azure.invalid/v1', 'EU Azure', ${`allowlist-eu-${euConnID.slice(0, 8)}`}, '["gpt-5"]'::jsonb, ${session.userID}),
+      (${usConnID}, 'openai', 'https://us.cloud.invalid/v1', 'US Cloud', ${`allowlist-us-${usConnID.slice(0, 8)}`}, '["gpt-5"]'::jsonb, ${session.userID})`;
+  try {
+    await chooseSettingsPage(page, "Models", "AI & Agents");
+    const modelsWorkspace = page
+      .getByRole("region", { name: "Settings", exact: true })
+      .and(page.locator(".settings-workspace"));
+    await expect(
+      modelsWorkspace.getByText("Allowed model connections", { exact: true }),
+    ).toBeVisible();
+    await modelsWorkspace.locator(`#allow-conn-${usConnID}`).click();
+    await modelsWorkspace.getByRole("button", { name: "Save models", exact: true }).click();
+    await expect(modelsWorkspace.getByText("Model settings saved.")).toBeVisible();
+    const [savedPref] = await sql<
+      Array<{ settings: { allowedConnectionIds?: string[] | null } }>
+    >`SELECT settings FROM kabiro.model_preference WHERE scope_type = 'project' AND project_id = ${projectID} LIMIT 1`;
+    expect(savedPref?.settings.allowedConnectionIds).toContain(euConnID);
+    expect(savedPref?.settings.allowedConnectionIds).not.toContain(usConnID);
+  } finally {
+    await sql`DELETE FROM kabiro.model_preference WHERE scope_type = 'project' AND project_id = ${projectID}`;
+    await sql`DELETE FROM kabiro.model_connection WHERE id IN (${euConnID}, ${usConnID})`;
+  }
+
+  // 3. Releases settings inside System Studio: inline publish form, inline confirmation & Provenance (.json) export
   await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });
   await page
     .getByRole("navigation", { name: "System studio navigation" })
@@ -276,6 +306,26 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
 
   const releaseSection = page.getByRole("region", { name: "Project releases" });
   await expect(releaseSection).toBeVisible();
+
+  await releaseSection
+    .locator("li", { hasText: "1.0.0" })
+    .getByRole("button", { name: "Details", exact: true })
+    .click();
+  const downloadPromise = page.waitForEvent("download");
+  await releaseSection.getByRole("button", { name: "Export provenance (.json)" }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("release-provenance-1.0.0.json");
+  const downloadPath = await download.path();
+  expect(downloadPath).toBeTruthy();
+  if (downloadPath) {
+    const bundle = JSON.parse(await readFile(downloadPath, "utf8")) as {
+      schemaVersion?: string;
+      release?: { version?: string };
+    };
+    expect(bundle.schemaVersion).toBe("kabiro.provenance-bundle/v1");
+    expect(bundle.release?.version).toBe("1.0.0");
+  }
+
   await releaseSection.getByRole("button", { name: "Publish release", exact: true }).click();
   await expect(page.locator('[role="dialog"]')).toHaveCount(0);
 

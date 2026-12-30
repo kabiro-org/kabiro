@@ -74,10 +74,6 @@
     "version": "2.5.1",
     "integrity": "sha512-BjRH9kN2Tazqr0Vr/dJE4NWzkxJTWodoBaBwLdfUC7AOn3NyMocRaQggEFrDyWHdXBpwg/1Uywt0d6JSVFKZ1w=="
   },
-  "ffmpeg": {
-    "version": "7.1.6",
-    "debianPackage": "7:7.1.6-0+deb13u1"
-  },
   "agentBrowser": {
     "version": "0.45.1",
     "source": "https://github.com/vercel-labs/agent-browser/tree/v0.45.1",
