@@ -116,7 +116,10 @@ export function createProjectSetupController(options: {
   environments?: ReturnType<typeof createEnvironmentController>;
   publication?: ReturnType<typeof createForgejoReleases>;
   kanikoImage?: string | undefined;
-  executeWorkImageBuild?: (ctx: WorkImageBuildExecutionContext) => Promise<void>;
+  executeWorkImageBuild?: (
+    ctx: WorkImageBuildExecutionContext,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   probeFetch?: typeof fetch;
   signingKey?: string;
   ensureHook?: (projectID: string) => Promise<void>;
@@ -431,7 +434,11 @@ export function createProjectSetupController(options: {
     return { projRow, repository, defaultBranch, destination, existingSystemJson, branch };
   }
 
-  function executeProjectWorkImageBuild(projectID: string): Promise<ProjectWorkImageBuildView>;
+  function executeProjectWorkImageBuild(
+    projectID: string,
+    reconcile?: false,
+    signal?: AbortSignal,
+  ): Promise<ProjectWorkImageBuildView>;
   function executeProjectWorkImageBuild(
     projectID: string,
     reconcile: true,
@@ -439,6 +446,7 @@ export function createProjectSetupController(options: {
   async function executeProjectWorkImageBuild(
     projectID: string,
     reconcile = false,
+    signal?: AbortSignal,
   ): Promise<ProjectWorkImageBuildView | null> {
     if (isClosed()) throw new CommandError("unavailable", "Project setup is shutting down");
     if (
@@ -460,6 +468,7 @@ export function createProjectSetupController(options: {
 
     return spawn(() =>
       workImageQueue.run(projectID, async () => {
+        signal?.throwIfAborted();
         if (isClosed()) return null;
         // Idempotency is checked under the build queue, never before waiting for it.
         const prepared = await prepareWorkImageBuild(projectID, forgePublicURL, reconcile);
@@ -488,18 +497,21 @@ export function createProjectSetupController(options: {
           await publication.packageGrant(destination.owner, username);
           repoGrantAttempted = true;
           await publication.grantRepoRead(repository, username);
-          await executeBuild({
-            db,
-            buildID,
-            projectID,
-            kanikoImage,
-            commitSha: defaultBranch.headSha,
-            dockerfilePath: WORK_IMAGE_DOCKERFILE_PATH,
-            archiveURL,
-            destination,
-            egressHosts,
-            registryCredentials: { username, password },
-          });
+          await executeBuild(
+            {
+              db,
+              buildID,
+              projectID,
+              kanikoImage,
+              commitSha: defaultBranch.headSha,
+              dockerfilePath: WORK_IMAGE_DOCKERFILE_PATH,
+              archiveURL,
+              destination,
+              egressHosts,
+              registryCredentials: { username, password },
+            },
+            signal,
+          );
           digest = await readForgejoOciDigest(
             destination,
             { username, password },
@@ -614,7 +626,11 @@ export function createProjectSetupController(options: {
         );
       }
     },
-    async probeImport(userID: string, input: unknown): Promise<ProjectImportProbeResult> {
+    async probeImport(
+      userID: string,
+      input: unknown,
+      signal?: AbortSignal,
+    ): Promise<ProjectImportProbeResult> {
       await requireSystemManagerIn(db, userID);
       const parsed = projectImportProbeInput.parse(input);
       const allowed = await resolveImportOrigins();
@@ -622,7 +638,16 @@ export function createProjectSetupController(options: {
         parsed.sourceURL,
         allowed,
         parsed.importToken,
-        options.probeFetch,
+        signal
+          ? Object.assign(
+              (request: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+                (options.probeFetch ?? fetch)(request, {
+                  ...init,
+                  signal: AbortSignal.any([signal, ...(init?.signal ? [init.signal] : [])]),
+                }),
+              { preconnect: (options.probeFetch ?? fetch).preconnect },
+            )
+          : options.probeFetch,
       );
     },
     async create(userID: string, input: unknown): Promise<ProjectSetupView> {
@@ -744,9 +769,13 @@ export function createProjectSetupController(options: {
       );
     },
     reconcileWorkImage,
-    async buildWorkImage(uid: string, projectID: string): Promise<ProjectWorkImageBuildView> {
+    async buildWorkImage(
+      uid: string,
+      projectID: string,
+      signal?: AbortSignal,
+    ): Promise<ProjectWorkImageBuildView> {
       await projectDevelopmentAuthorityIn(db, uid, projectID);
-      return executeProjectWorkImageBuild(projectID);
+      return executeProjectWorkImageBuild(projectID, false, signal);
     },
     async startFactorySetup(uid: string, projectID: string) {
       await projectDevelopmentAuthorityIn(db, uid, projectID);

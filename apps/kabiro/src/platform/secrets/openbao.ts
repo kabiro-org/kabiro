@@ -52,6 +52,10 @@ const authStateFor = (input: OpenBaoOptions): SharedAuthState => {
   if (!state) {
     state = freshAuth();
     sharedAuthStates.set(key, state);
+    if (sharedAuthStates.size > 64) {
+      const oldest = sharedAuthStates.keys().next().value;
+      if (oldest !== undefined) sharedAuthStates.delete(oldest);
+    }
   }
   return state;
 };

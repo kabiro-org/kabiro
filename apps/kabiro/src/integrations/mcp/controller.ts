@@ -173,7 +173,7 @@ export const mcpFetch = async (request: string | URL | Request, init?: RequestIn
       {
         method: incoming.method,
         headers: Object.fromEntries(incoming.headers),
-        signal: incoming.signal,
+        signal: AbortSignal.any([incoming.signal, AbortSignal.timeout(30_000)]),
         lookup: (_host, options, done) =>
           options.all ? done(null, [address]) : done(null, address.address, address.family),
       },
@@ -546,9 +546,14 @@ export function createMCPController(
         return { saved: true };
       });
     },
-    async testConnection(userId: string, libraryId: string, projectId?: string) {
+    async testConnection(
+      userId: string,
+      libraryId: string,
+      projectId?: string,
+      signal?: AbortSignal,
+    ) {
       const entry = await entryIn(database.db, userId, libraryId, projectId);
-      const remote = await connectRemoteMCP(await resolveEntry(entry), undefined, 10000);
+      const remote = await connectRemoteMCP(await resolveEntry(entry), signal, 10000);
       try {
         return { ok: true, toolCount: remote.tools.length, tools: remote.tools.map((t) => t.name) };
       } finally {

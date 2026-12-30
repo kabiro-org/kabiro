@@ -34,6 +34,10 @@ async function loadRouterTLS(
     serverName: "atenet-router.ate-system.svc",
   };
   routerTLSCache.set(key, { value, loadedAt: now() });
+  if (routerTLSCache.size > 64) {
+    const oldest = routerTLSCache.keys().next().value;
+    if (oldest !== undefined) routerTLSCache.delete(oldest);
+  }
   return value;
 }
 
@@ -123,7 +127,10 @@ export async function postActorOperation(
     body: JSON.stringify({ type: "operation-request", ...op }),
     signal,
   });
-  if (!res.ok) throw new Error(failureMessage ?? `Runtime operation failed (${res.status})`);
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(failureMessage ?? `Runtime operation failed (${res.status})`);
+  }
   const parsed = (await res.json()) as {
     commitSha?: string;
     remoteSha?: string;

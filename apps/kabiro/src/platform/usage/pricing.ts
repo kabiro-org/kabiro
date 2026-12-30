@@ -64,8 +64,11 @@ export function liveModelPriceCatalog(allowFetch = true): ModelPriceMap {
       headers,
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     })
-      .then((res) => {
-        if (res.status === 304 || !res.ok) return null;
+      .then(async (res) => {
+        if (res.status === 304 || !res.ok) {
+          await res.body?.cancel().catch(() => {});
+          return null;
+        }
         const etag = res.headers.get("etag");
         if (etag) cachedEtag = etag;
         return res.json();

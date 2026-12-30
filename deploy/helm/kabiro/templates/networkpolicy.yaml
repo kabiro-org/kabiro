@@ -25,9 +25,13 @@ reach PostgreSQL, OpenBao or Garage.
 {{- $rules := list
   (dict "component" "kabiro" "port" 3000 "from" (concat (list (get $peers "forgejo")) $edgePeer))
   (dict "component" "forgejo" "port" 3000 "from" (concat (list (get $peers "kabiro")) $edgePeer))
-  (dict "component" "postgres" "port" 5432 "from" (list (get $peers "kabiro") (get $peers "forgejo")))
-  (dict "component" "openbao" "port" 8200 "from" (list (get $peers "kabiro") (get $peers "openbao")))
-  (dict "component" "objects" "port" 3900 "from" (list (get $peers "kabiro"))) }}
+  (dict "component" "openbao" "port" 8200 "from" (list (get $peers "kabiro") (get $peers "openbao"))) }}
+{{- if include "kabiro.postgresEnabled" . }}
+{{- $rules = append $rules (dict "component" "postgres" "port" 5432 "from" (list (get $peers "kabiro") (get $peers "forgejo"))) }}
+{{- end }}
+{{- if include "kabiro.objectStorageEnabled" . }}
+{{- $rules = append $rules (dict "component" "objects" "port" 3900 "from" (list (get $peers "kabiro"))) }}
+{{- end }}
 {{- if .Values.voice.enabled }}
 {{- $rules = append $rules (dict "component" "voice" "port" .Values.voice.port "from" (list (get $peers "kabiro"))) }}
 {{- end }}
@@ -179,8 +183,8 @@ spec:
     {{- end }}
 {{- end }}
 {{- /*
-Backends have no reason to start connections beyond DNS. OpenBao also dials its own Service
-address in the readiness probe, so it may reach its own Pod.
+Backends have no reason to start connections beyond DNS. OpenBao health probes are
+performed by the kubelet and do not require Pod egress to its Service.
 */}}
 ---
 apiVersion: networking.k8s.io/v1
@@ -200,13 +204,6 @@ spec:
     - ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
-    - to:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/instance: {{ $instance | quote }}
-              app.kubernetes.io/component: openbao
-      ports:
-        - {protocol: TCP, port: 8200}
 {{- if .Values.voice.enabled }}
 ---
 apiVersion: networking.k8s.io/v1

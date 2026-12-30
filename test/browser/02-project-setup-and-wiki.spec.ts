@@ -2,7 +2,7 @@ import { expect } from "@playwright/test";
 import { test } from "../fixtures/browser-test";
 import { seedKnowledgePage } from "../fixtures/integration-helpers";
 import { signIn } from "../fixtures/kabiro-fixture";
-import { mockKabiroRpc } from "../fixtures/rpc";
+import { browserRpc, mockKabiroRpc, unwrapRpc } from "../fixtures/rpc";
 import { createBrowserSession, expectNoHorizontalOverflow } from "./support/browser-seed";
 import { makeSetupResult, openSetupDialog, SETUP_VIEWPORT_DEVICES } from "./support/project-setup";
 
@@ -306,14 +306,14 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
           } as never,
         },
       });
-      const projectsRes = await page.request.post("/_rpc/getPlanningProjects", { data: {} });
-      const projectsJson = (await projectsRes.json()) as {
-        result?: { projects?: Array<{ id: string; slug: string }> };
-      };
-      const targetProjectId =
-        projectsJson.result?.projects?.find((p) => p.slug === "kabiro-starter")?.id ??
-        projectsJson.result?.projects?.[0]?.id;
-      await page.goto(targetProjectId ? `/projects/${targetProjectId}` : "/");
+      // Home chooses the first project again on reload; parallel journeys can change that list.
+      // Use the typed RPC helper (including its Origin header), then pin the seeded project URL.
+      const { projects } = await unwrapRpc(browserRpc(page, "getPlanningProjects", undefined));
+      const targetProjectId = projects.find((p) => p.slug === "kabiro-starter")?.id;
+      expect(targetProjectId, "The owned browser host seeds kabiro-starter").toBeDefined();
+      const projectURL = `/projects/${targetProjectId}`;
+      await page.goto(projectURL);
+      await expect(page).toHaveURL(new RegExp(`${projectURL}$`));
       const island = page.locator(".kabiro-island-live-activity");
       await expect(island).toBeVisible();
       await expect(island.getByText("Connect an AI model key before setup can run.")).toBeVisible();
@@ -345,6 +345,7 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
       await page.keyboard.press("ControlOrMeta+j");
       await expect(island).toBeHidden();
       await page.reload();
+      await expect(page).toHaveURL(new RegExp(`${projectURL}$`));
       await expect(page.getByRole("region", { name: "Ticket board", exact: true })).toBeVisible();
       await expect(island).toBeHidden();
       await expectNoHorizontalOverflow(page);

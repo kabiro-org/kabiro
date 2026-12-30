@@ -192,7 +192,11 @@ const BODY_ERRORS = {
 
 export async function readBoundedJSON(
   request: Pick<Request, "headers" | "body" | "arrayBuffer">,
-  options: { readonly maxBytes: number; readonly timeoutMs?: number },
+  options: {
+    readonly maxBytes: number;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+  },
 ): Promise<BoundedJSONResult> {
   const body = await readBoundedRequestBody(request, options);
   if (!body.ok) return BODY_ERRORS[body.reason];

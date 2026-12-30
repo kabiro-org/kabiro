@@ -25,6 +25,10 @@ spec:
         app.kubernetes.io/component: forgejo
       annotations:
         checksum/forgejo-config: {{ printf "%s\n%s" (include "kabiro.forgeURL" .) (join "," (uniq $gitHosts)) | sha256sum }}
+        {{- $existing := include "kabiro.existingSecretChecksum" (dict "root" . "names" (list .Values.existingSecrets.credentials)) }}
+        {{- if $existing }}
+        checksum/existing-secrets: {{ $existing }}
+        {{- end }}
     spec:
       nodeSelector:
         {{- include "kabiro.nodeSelector" . | nindent 8 }}
@@ -34,6 +38,7 @@ spec:
         runAsUser: 1000
         runAsGroup: 1000
         fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile: {type: RuntimeDefault}
       {{- if include "kabiro.postgresEnabled" . }}
       initContainers:

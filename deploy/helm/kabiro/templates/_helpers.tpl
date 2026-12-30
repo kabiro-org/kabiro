@@ -88,6 +88,19 @@ resources:
 {{- $image -}}
 {{- end -}}
 
+{{- define "kabiro.edgeImage" -}}
+{{- $edge := default (dict) .Values.edge -}}
+{{- $override := default "" (get $edge "image") -}}
+{{- if $override -}}
+{{- if and (not .Values.development) (not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $override)) -}}
+{{- fail "Non-development Kabiro requires edge.image pinned by @sha256 digest" -}}
+{{- end -}}
+{{- $override -}}
+{{- else -}}
+{{- include "kabiro.serviceImage" (dict "root" . "name" "edge") -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "kabiro.voiceImage" -}}
 {{- $voice := default (dict) .Values.voice -}}
 {{- $override := default "" (get $voice "image") -}}

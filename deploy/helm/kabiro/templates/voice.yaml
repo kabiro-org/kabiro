@@ -1,4 +1,7 @@
 {{- if .Values.voice.enabled }}
+{{- if gt (int .Values.voice.replicas) 1 }}
+{{- fail "voice.replicas must not exceed 1: the shared ReadWriteOnce model-cache PVC cannot attach to multiple nodes" }}
+{{- end }}
 {{- if not (regexMatch "^[a-zA-Z0-9][a-zA-Z0-9._-]*\\.gguf$" (toString .Values.voice.model)) }}
 {{- fail "voice.model must be a GGUF .gguf filename without path separators (for example redux-packed.gguf)" }}
 {{- end }}

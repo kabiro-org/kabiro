@@ -412,6 +412,13 @@ async function executeRelay(
       new URL(request.url).searchParams.get("alt") === "sse"
         ? "?alt=sse"
         : "";
+    const headerDeadline = new AbortController();
+    const headerTimeout = setTimeout(
+      () =>
+        headerDeadline.abort(new DOMException("Model provider headers timed out", "TimeoutError")),
+      120_000,
+    );
+    headerTimeout.unref();
     const response = await fetch(
       `${resolved.baseURL.replace(/\/$/, "")}/${effectiveSuffix}${querySuffix}`,
       {
@@ -421,13 +428,15 @@ async function executeRelay(
           "content-type": "application/json",
         },
         body,
-        signal: request.signal,
+        signal: AbortSignal.any([request.signal, headerDeadline.signal]),
         redirect: "error",
       },
-    ).catch((cause) => {
-      reportFailure("Relay upstream request failed")(cause);
-      return null;
-    });
+    )
+      .catch((cause) => {
+        reportFailure("Relay upstream request failed")(cause);
+        return null;
+      })
+      .finally(() => clearTimeout(headerTimeout));
     if (!response) return json({ error: "Model provider is unavailable" }, 502);
     if (!response.ok) {
       lease.release();

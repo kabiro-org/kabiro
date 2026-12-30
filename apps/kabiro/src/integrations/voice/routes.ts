@@ -75,12 +75,14 @@ async function forwardWav(
       body: form,
       signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMS)]),
     });
-    if (!res.ok)
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       return voiceErr(
         "voice.invalid_audio",
         "Voice transcription service could not process the audio clip.",
         502,
       );
+    }
     const payload = (await res.json().catch(() => null)) as { text?: unknown } | null;
     return typeof payload?.text === "string"
       ? json({ text: payload.text.trim() })

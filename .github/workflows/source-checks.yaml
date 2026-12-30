@@ -61,3 +61,5 @@ jobs:
           mise exec -- bun run connector:check:linux
       - name: Check Substrate control
         run: mise exec -- bun run substrate:check
+      - name: Check document converter
+        run: mise exec -- bun run doc-convert:check

@@ -84,14 +84,15 @@ gitAllowedOrigins: []
 # generate new values on every render. Point these at Secrets you manage (External Secrets,
 # SealedSecrets, SOPS) to avoid that. Each value is a Secret name in the release namespace.
 existingSecrets:
-  # Keys: auth-secret, admin-password, database-password, webhook-secret
+  # Keys: auth-secret, admin-password, database-password, webhook-secret, forgejo-bootstrap-password
   credentials: ""
   # Keys: access-key-id (GK + 32 hex), secret-access-key, rpc-secret
   objects: ""
   # Keys: ca.crt, tls.crt, tls.key. The certificate needs the OpenBao Service DNS names and 127.0.0.1.
   openbaoTLS: ""
-  # Bump to roll Kabiro, Garage and OpenBao after changing an existing Secret when the
-  # renderer cannot `lookup` it (Argo CD). Helm and Flux roll them from the Secret contents.
+  # Bump to roll affected Kabiro, Forgejo, Garage, OpenBao and Edge workloads after changing
+  # an existing Secret when the renderer cannot `lookup` it (Argo CD).
+  # Helm and Flux roll them from the Secret contents.
   revision: ""
 
 # Default-deny ingress for this release's Pods plus the exact flows Kabiro and its built-in
@@ -112,7 +113,7 @@ edge:
   serviceType: LoadBalancer
   # Optional provider-agnostic Service annotations (e.g. static LoadBalancer IP).
   serviceAnnotations: {}
-  # Bind hostPorts 443 and 2222 on the node (useful for local Kind clusters without a LoadBalancer).
+  # Bind hostPorts 443 and ssh.port on the node (useful for local Kind clusters without a LoadBalancer).
   hostPorts: false
   # Route Substrate Actors through a chart-managed cluster-internal TLS edge (*.svc.cluster.local).
   # Automatically enabled when domain ends with .localhost (RFC 6761) and optional for cloud clusters.
@@ -178,6 +179,7 @@ voice:
   enabled: true
   # Optional digest-pinned image override; empty uses the upstream multi-arch parakeet.cpp-server pin.
   image: ""
+  # At most one replica: the retained model cache uses a shared ReadWriteOnce PVC.
   replicas: 1
   port: 8000
   model: "redux-packed.gguf"

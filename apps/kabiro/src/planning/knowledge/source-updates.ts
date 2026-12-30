@@ -154,7 +154,11 @@ export function createWikiSourceUpdates(options: {
   async function receive(request: Request, projectID: string): Promise<Response> {
     if (isClosed()) return new Response(null, { status: 503 });
     if (request.method !== "POST") return new Response(null, { status: 405 });
-    const bodyRes = await readBoundedRequestBody(request, { maxBytes: 1024 * 1024 });
+    const bodyRes = await readBoundedRequestBody(request, {
+      maxBytes: 1024 * 1024,
+      timeoutMs: 15_000,
+      signal: request.signal,
+    });
     if (!bodyRes.ok)
       return new Response(null, { status: bodyRes.reason === "too-large" ? 413 : 400 });
     const body = Buffer.from(bodyRes.bytes);

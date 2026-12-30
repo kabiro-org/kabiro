@@ -127,7 +127,7 @@ export async function serveRuntimeRepository(
     headers,
     ...(request.method === "POST" ? { body: request.body } : {}),
     redirect: "manual",
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.any([request.signal, AbortSignal.timeout(60_000)]),
   });
   if (!response.ok) {
     await response.body?.cancel();

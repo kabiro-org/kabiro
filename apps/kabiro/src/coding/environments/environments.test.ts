@@ -190,6 +190,15 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
     expect(consumeEnvironmentSecretPrefill("proj-1")).toEqual([]);
   });
 
+  test.each([128, 129, 140])("secret prefills evict oldest entries at capacity (%s)", (count) => {
+    for (let i = 0; i < count; i++) stageEnvironmentSecretPrefill(`bounded-${i}`, ["TOKEN"]);
+    for (let i = 0; i < count; i++) {
+      expect(consumeEnvironmentSecretPrefill(`bounded-${i}`)).toEqual(
+        i < count - 128 ? [] : ["TOKEN"],
+      );
+    }
+  });
+
   test("OpenBao rejects non-HTTPS/credential/path URLs and fails closed when unconfigured", async () => {
     for (const address of [
       "http://localhost:8200",

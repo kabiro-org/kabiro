@@ -200,6 +200,10 @@ export function cachedPersistentControl(
   if (!client) {
     client = createSubstrateControl(connection);
     persistentControlCache.set(key, client);
+    if (persistentControlCache.size > 64) {
+      const oldest = persistentControlCache.keys().next().value;
+      if (oldest !== undefined) persistentControlCache.delete(oldest);
+    }
   }
   return client;
 }

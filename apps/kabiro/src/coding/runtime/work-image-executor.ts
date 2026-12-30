@@ -93,12 +93,12 @@ async function runKanikoWorkImageBuild(
     try {
       try {
         signal?.throwIfAborted();
-        await native.create(ref, template, installation.workerSelector);
+        await native.create(ref, template, installation.workerSelector, signal);
       } finally {
         slot.release();
       }
       // The policy RPC targets an existing Actor; apply immediately after CreateActor.
-      await editor.ensureActorEgressPolicy(ref, egressRules);
+      await editor.ensureActorEgressPolicy(ref, egressRules, { signal });
       let consecutiveErrors = 0;
       const completed = await waitForRuntimeCondition({
         workspaceID: ctx.buildID,

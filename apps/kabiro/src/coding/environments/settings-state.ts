@@ -56,7 +56,13 @@ const pendingSecretPrefills = new Map<string, readonly string[]>();
 
 export function stageEnvironmentSecretPrefill(projectID: string, names: readonly string[]) {
   const clean = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
-  if (clean.length) pendingSecretPrefills.set(projectID, clean);
+  if (clean.length) {
+    pendingSecretPrefills.set(projectID, clean);
+    if (pendingSecretPrefills.size > 128) {
+      const oldest = pendingSecretPrefills.keys().next().value;
+      if (oldest !== undefined) pendingSecretPrefills.delete(oldest);
+    }
+  }
 }
 
 export function consumeEnvironmentSecretPrefill(projectID: string): string[] {

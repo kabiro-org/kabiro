@@ -20,8 +20,8 @@ After first Source admission, the native Actor remains the canonical Source owne
 
 - **Recommended production path**: Linux `amd64` or `arm64` Kubernetes cluster (`>= 1.37` on AKS) with official Substrate v1.0.1, **`microvm` (`ateworker-microvm`)** shared multi-replica WorkerPool on KVM + local NVMe nodes, and Kabiro's Helm chart.
 - **Local / non-KVM verified path**: Linux `arm64`/`amd64` Kind or non-KVM cluster with official Substrate v1.0.1, **`gvisor`** WorkerPool, and Kabiro's Helm chart.
-- **Component & packaging checks**: `bun run connector:check` (host + Linux `-race`), `bun run substrate:check` (`-race`), `bun run test:unit`, and `bun run test:controllers` qualify adapters, charts, and controller invariants without requiring a live cluster.
-- **Live native & paid lanes**: Explicitly opt-in via `bun run test:native` and `bun run test:live` using separately owned cluster fixtures; never part of default unit tests.
+- **Component & packaging checks**: `bun run connector:check` (host + Linux `-race`), `bun run substrate:check` (`-race`), `bun run doc-convert:check` (`-race`, vet and lint), `bun run test:unit`, and `bun run test:controllers` qualify adapters, charts, document conversion, and controller invariants without requiring a live cluster. Run commands via `mise exec --`.
+- **Live native & cluster lanes**: Explicitly opt-in via `mise exec -- bun run test:native` and `mise exec -- bun run test:cluster` using separately owned cluster fixtures; never part of default unit tests.
 
 ## Commission Kabiro Router identity
 
@@ -51,7 +51,7 @@ Use **shared, multi-replica WorkerPools** rather than one WorkerPool per Project
 
 ## Pins and build
 
-- [pins.json](pins.json) pins the official Substrate v1.0.1 release/commit and the `ateworker-microvm` and `ateworker-gvisor` multi-arch image digests.
+- [pins.json](pins.json) pins the official Substrate v1.0.1 release/commit and the `ateworker-gvisor` multi-arch image digest. [worker-pool.yaml](worker-pool.yaml) pins the recommended `ateworker-microvm` image.
 - **Production (`microvm`)**: Use `ghcr.io/agent-substrate/substrate/ateworker-microvm@sha256:c424bf0ca945bf0b4328d40b2709030f56195e90d7a7599a92b74423769111ab` directly ([worker-pool.yaml](worker-pool.yaml)) — vanilla Substrate out of the box, no custom worker image build required.
 - **Fallback (`gvisor` on non-KVM / local Kind)**: Use `ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a` directly with `sandboxClasses: [{ name: "gvisor" }]` — no custom worker image build required.
 

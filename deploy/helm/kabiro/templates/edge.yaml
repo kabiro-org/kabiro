@@ -16,7 +16,7 @@ entryPoints:
     http:
       redirections:
         entryPoint:
-          to: websecure
+          to: ":443"
           scheme: https
           permanent: true
   websecure:
@@ -159,7 +159,7 @@ tls:
 {{- $_ := include "kabiro.ingressHosts" . -}}
 {{- $kabiroHost := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.publicURL" .)).host "" -}}
 {{- $forgejoHost := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.forgeURL" .)).host "" -}}
-{{- $edgeImage := default (include "kabiro.serviceImage" (dict "root" . "name" "edge")) $edge.image -}}
+{{- $edgeImage := include "kabiro.edgeImage" . -}}
 {{- $saAnnotations := default (dict) $edge.serviceAccountAnnotations -}}
 {{- $useRecreate := or (eq $tlsMode "acme") (eq (toString $edge.hostPorts) "true") -}}
 {{- $edgeReplicas := ternary 1 (int (default 1 $edge.replicas)) $useRecreate -}}
@@ -243,6 +243,10 @@ spec:
         app.kubernetes.io/component: edge
       annotations:
         checksum/config: {{ printf "%s\n%s" $staticConfig $dynamicConfig | sha256sum }}
+        {{- $existing := include "kabiro.existingSecretChecksum" (dict "root" . "names" (list $acme.credentialsSecret $tls.secretName)) }}
+        {{- if $existing }}
+        checksum/existing-secrets: {{ $existing }}
+        {{- end }}
     spec:
       nodeSelector:
         {{- include "kabiro.nodeSelector" . | nindent 8 }}
@@ -304,7 +308,7 @@ spec:
             - name: ssh
               containerPort: 2222
               {{- if $edge.hostPorts }}
-              hostPort: 2222
+              hostPort: {{ $sshPort }}
               {{- end }}
               protocol: TCP
             {{- end }}

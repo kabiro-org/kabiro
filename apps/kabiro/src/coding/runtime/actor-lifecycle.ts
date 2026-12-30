@@ -255,16 +255,22 @@ export function createNativeActorLifecycle(
       ref: { atespace: string; name: string },
       template: { metadata: { name: string } } & Record<string, unknown>,
       selector: Record<string, string>,
+      signal?: AbortSignal,
     ) {
-      await owner.ensureAtespace(ref.atespace, installation.editorPrincipal);
-      await editor.ensureActorTemplateExists(template);
+      const opts = signal ? { signal } : undefined;
+      await owner.ensureAtespace(ref.atespace, installation.editorPrincipal, opts);
+      await editor.ensureActorTemplateExists(template, opts);
       return observed(
         await trackNativeOperation(
-          editor.ensureActor(ref, {
-            metadata: ref,
-            actorTemplate: { atespace: ref.atespace, name: template.metadata.name },
-            workerSelector: { matchLabels: selector },
-          }),
+          editor.ensureActor(
+            ref,
+            {
+              metadata: ref,
+              actorTemplate: { atespace: ref.atespace, name: template.metadata.name },
+              workerSelector: { matchLabels: selector },
+            },
+            opts,
+          ),
         ),
       );
     },

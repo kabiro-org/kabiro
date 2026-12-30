@@ -6,7 +6,7 @@ See [deploy/substrate/README.md](../../substrate/README.md#qualification-scope) 
 
 ## Prerequisites
 
-- **Kubernetes cluster** with Linux `arm64` or `amd64` control-plane nodes and a dynamic RWO `StorageClass` supporting POSIX permissions (set `storageClass` if no default exists).
+- **Kubernetes >= 1.35 cluster** with Linux `arm64` or `amd64` control-plane nodes and a dynamic RWO `StorageClass` supporting POSIX permissions (set `storageClass` if no default exists).
 - **Official Substrate v1.0.1** installed out of the box on a dedicated runtime worker pool matching your target worker architecture (`linux/amd64` or `linux/arm64`), plus durable snapshot storage — **recommended: `microvm` (`ateworker-microvm`)** on KVM + local NVMe nodes ([deploy/substrate/worker-pool.yaml](../../substrate/worker-pool.yaml); use `gvisor` on local Kind / non-KVM nodes). See [deploy/substrate/README.md](../../substrate/README.md).
 - **Projected identities & Router trust**:
   - Cluster support for `PodCertificateRequest` and `ClusterTrustBundle` APIs (on **Azure AKS**, use **Kubernetes >= 1.37**, where both APIs are enabled by default; on self-managed clusters running 1.35/1.36, enable the feature gates).
@@ -33,8 +33,9 @@ mise exec -- kubectl label namespace kabiro ate.dev/api-access=true
 mise exec -- helm install kabiro ./deploy/helm/kabiro \
   --namespace kabiro --values private-values.yaml \
   --wait --timeout 10m
-mise exec -- helm test kabiro --namespace kabiro
 ```
+
+The chart has no Helm test hooks. Run `mise exec -- bun run test:cluster` against your explicitly selected live cluster for the installation smoke check.
 
 ### Production example (provider-agnostic — AKS, EKS, GKE, Hetzner, bare metal)
 
@@ -82,6 +83,7 @@ With `tls.mode: acme`, Traefik issues and renews public Let's Encrypt wildcard c
 | `nodeSelector` / `tolerations` | Pin control-plane pods off runtime worker nodes. |
 | `metrics.serviceMonitor.enabled` | Render a Prometheus Operator `ServiceMonitor` scraping `<release>-internal:3000/metrics`. |
 | `voice.enabled` | Built-in cluster Speech-to-Text (`kabiro-voice`) for offline browser voice dictation. |
+| `voice.replicas` | At most `1`; the retained ReadWriteOnce model cache cannot attach to multiple nodes. |
 
 ## Local development
 
@@ -90,13 +92,14 @@ For daily local Kubernetes iteration, use the root `package.json` commands:
 ```sh
 mise exec -- bun run status   # Live Helm revision, pods, /health/ready, DB & metrics
 mise exec -- bun run deploy   # BuildKit cached build + fast Recreate deploy (~10–15s)
-mise exec -- bun run upgrade  # Build + helm upgrade --reset-then-reuse-values + helm test
+mise exec -- bun run upgrade  # Build + helm upgrade --reset-then-reuse-values + readiness checks
 mise exec -- bun run reset    # Fresh Greenfield PVC reset (keeps voice cache & TLS/Substrate Secrets)
 ```
 
 ## Upgrades & Observability
 
-- **Stateless upgrades**: `deploy/kabiro` runs statelessly with `Recreate` (so one active instance owns background sweeps without split-brain) and a `preStop` readiness drain (`rm -f /tmp/kabiro-ready.json && sleep 1`) without persistent-volume attach delays.
+- **Stateless upgrades**: `deploy/kabiro` runs statelessly with `Recreate` (so one active instance owns background sweeps without split-brain) and a `preStop` readiness drain (`rm -f /tmp/kabiro-ready.json && sleep 5`) without persistent-volume attach delays. Two failed readiness probes remove the Pod from routing before SIGTERM.
+- **Operator-owned Secrets**: Helm/Flux include live Secret contents in affected Pod-template checksums. Renderers without cluster lookup access must bump `existingSecrets.revision` after rotating credentials, TLS, registry CA, Substrate configuration/provisioner tokens, or external database/object-store Secrets.
 - **Database schema**: `packages/db/src/migrate.ts` initializes fresh installations from the Drizzle baseline `packages/db/migrations/0001_baseline.sql` and reconciles additive schema upgrades in place. Chart rollback is not a database rollback.
 - **Prometheus metrics**: Served on `GET /metrics` only on internal/cluster/loopback hosts (`404` on public Edge).
 

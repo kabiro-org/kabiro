@@ -29,7 +29,11 @@ function checkHeaders(request: Request): boolean | Response {
 }
 
 async function readPayloadBody(request: Request, maxBytes: number, gzip: boolean) {
-  const body = await readBoundedRequestBody(request, { maxBytes, timeoutMs: 10_000 });
+  const body = await readBoundedRequestBody(request, {
+    maxBytes,
+    timeoutMs: 15_000,
+    signal: request.signal,
+  });
   if (!body.ok) {
     if (body.reason === "too-large")
       throw new CommandError("conflict", "Webhook body is too large");

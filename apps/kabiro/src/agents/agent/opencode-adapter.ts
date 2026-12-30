@@ -278,7 +278,7 @@ export async function awaitOpenCodeModel(
       if (cause instanceof CommandError) throw cause;
       signal.throwIfAborted();
     }
-    await Bun.sleep(delay);
+    await waitAbortable(signal, delay);
   }
   throw new CommandError(
     "unavailable",

@@ -180,6 +180,15 @@ test.concurrent("helm lint and workload security, digest pins, probes, and sched
 
   const app = find(all, "Deployment", "portable");
   expect([at(app, "spec.strategy"), initsOf(app)]).toEqual([{ type: "Recreate" }, []]);
+  expectAt(c0(app), {
+    "lifecycle.preStop.exec.command": ["sh", "-c", "rm -f /tmp/kabiro-ready.json && sleep 5"],
+    "readinessProbe.periodSeconds": 2,
+    "readinessProbe.failureThreshold": 2,
+  });
+  expect(
+    at(podOf(find(all, "StatefulSet", "portable-forgejo")), "securityContext.fsGroupChangePolicy"),
+  ).toBe("OnRootMismatch");
+  expect(at(vd, "spec.replicas")).toBe(1);
   for (const r of all.filter((d) => d !== app))
     expect(JSON.stringify(r)).not.toContain("podidentity.podcert.ate.dev/identity");
 
@@ -254,6 +263,14 @@ test.concurrent("NetworkPolicies enforce default-deny, component flows, and egre
     expect(srcs(pols.get(`portable-allow-${t}`))).toEqual(split(exp));
   for (const n of ["portable-restrict-backend-egress", "portable-restrict-voice-egress"])
     expect(at(pols.get(n), "spec.policyTypes")).toEqual(["Egress"]);
+  expect(at(pols.get("portable-restrict-backend-egress"), "spec.egress")).toEqual([
+    {
+      ports: [
+        { protocol: "UDP", port: 53 },
+        { protocol: "TCP", port: 53 },
+      ],
+    },
+  ]);
   for (const [list, pol, allow443] of [
     [baseDocs, "portable-restrict-voice-egress", true],
     [airgapDocs, "portable-restrict-voice-egress", false],
@@ -263,6 +280,21 @@ test.concurrent("NetworkPolicies enforce default-deny, component flows, and egre
     expect(JSON.stringify(byName(list).get(pol)).includes('"port":443')).toBe(allow443);
   expect(byKind(offDocs, "NetworkPolicy")).toHaveLength(0);
 }, 15_000);
+
+test.each<[string, boolean, boolean]>([
+  ["postgres only", false, true],
+  ["objects only", true, false],
+  ["both", false, false],
+])("NetworkPolicies omit disabled bundled services: %s", async (_label, postgres, objects) => {
+  const all = await docs([
+    ...set(`postgres.enabled=${postgres} objectStorage.enabled=${objects}`),
+    ...setStr(
+      "externalDatabase.existingSecret=ext-pg externalObjectStorage.endpoint=https://s3.example.com externalObjectStorage.bucket=kabiro-prod externalObjectStorage.existingSecret=ext-s3",
+    ),
+  ]);
+  expect(Boolean(find(all, "NetworkPolicy", "portable-allow-postgres"))).toBe(postgres);
+  expect(Boolean(find(all, "NetworkPolicy", "portable-allow-objects"))).toBe(objects);
+});
 
 const compPeer = (c: string): Peer => ({
   podSelector: {
@@ -295,7 +327,7 @@ test.each<[string, string, Peer[] | undefined]>([
 });
 
 test.concurrent("Built-in Edge supports local CA, ACME DNS-01, operator secret, and Actor TLS", async () => {
-  const [le, acme, op, actor] = await Promise.all([
+  const [le, acme, op, actor, host] = await Promise.all([
     docs(edgeSpec, { namespace: "kabiro-proof" }),
     docs([...imgArgs, ...set(acmeSpec)], { namespace: "kabiro-prod", base: [] }),
     docs(`${edgeSpec} tls.mode=secret tls.secretName=enterprise-cert`),
@@ -303,6 +335,7 @@ test.concurrent("Built-in Edge supports local CA, ACME DNS-01, operator secret, 
       namespace: "default",
       base: [],
     }),
+    docs(`${edgeSpec} edge.hostPorts=true ssh.port=2200`),
   ]);
   const [root, leaf] = [
     find(le, "Secret", "portable-ingress-ca"),
@@ -334,7 +367,18 @@ test.concurrent("Built-in Edge supports local CA, ACME DNS-01, operator secret, 
   ]);
   expect(at(c0(find(le, "Deployment", "portable-edge")), "image")).toBe(imagePins.edge);
   const cfg = edgeCfg(le);
-  expectAt(cfg.s, { "entryPoints.websecure.address": ":8443", "entryPoints.ssh.address": ":2222" });
+  expectAt(cfg.s, {
+    "entryPoints.web.http.redirections.entryPoint.to": ":443",
+    "entryPoints.websecure.address": ":8443",
+    "entryPoints.ssh.address": ":2222",
+  });
+  const hostEdge = find(host, "Deployment", "portable-edge");
+  const ssh = at<Doc[]>(c0(hostEdge), "ports").find((port) => port["name"] === "ssh");
+  expect(ssh).toMatchObject({ containerPort: 2222, hostPort: 2200 });
+  expect(at(edgeCfg(host).d, "tcp.services.ssh.loadBalancer.servers.0.address")).toBe(
+    "portable-ssh.default.svc:2200",
+  );
+  expect(at(find(host, "Service", "portable-edge"), "spec.ports.2.port")).toBe(2200);
   expectAt(cfg.d, {
     "http.routers.kabiro.middlewares": ["compress"],
     "http.routers.forgejo.middlewares": ["compress"],
@@ -401,12 +445,15 @@ test.concurrent.each<[string, string | string[], string]>([
   ["prod HTTP", "development=false", "HTTPS"],
   ["non-loopback dev", "publicURL=http://public.example", "loopback"],
   ["empty image", "str:image=", "image is required"],
+  ["old Kubernetes", ["--kube-version", "1.34.0"], "kubeVersion"],
+  ["unpinned edge", "edge:edge.image=reg/edge:latest", "edge.image pinned by @sha256 digest"],
   [
     "unpinned voice",
     [...set(edgeSpec), ...setStr("voice.image=reg/voice:latest")],
     "@sha256 digest",
   ],
   ["bad voice.model", "str:voice.model=../bad.gguf", "voice.model"],
+  ["multiple voice replicas", "voice.replicas=2", "voice.replicas must not exceed 1"],
   ["non-gguf voice.model", "str:voice.model=model.bin", "voice.model"],
   ["bad domain", `raw:image=${appImg} development=false domain=https://bad.example`, "domain"],
   ["bad tls.mode", "edge:tls.mode=bogus", "tls.mode"],
@@ -433,6 +480,54 @@ test.concurrent.each<[string, string | string[], string]>([
   );
   expect(res.exitCode).not.toBe(0);
   expect(res.stderr).toContain(expected);
+});
+
+test.each<[string, string, string, string]>([
+  [
+    "Forgejo credentials",
+    "StatefulSet",
+    "portable-forgejo",
+    "existingSecrets.credentials=operator-creds",
+  ],
+  ["registry CA", "Deployment", "portable", "registryCASecret=operator-ca"],
+  [
+    "Substrate provisioner",
+    "Deployment",
+    "portable",
+    "substrate.provisionerTokenSecret=operator-prov",
+  ],
+  ["external database", "Deployment", "portable", "externalDatabase.existingSecret=operator-db"],
+  [
+    "external object storage",
+    "Deployment",
+    "portable",
+    "externalObjectStorage.existingSecret=operator-s3",
+  ],
+  [
+    "Edge DNS credentials",
+    "Deployment",
+    "portable-edge",
+    `${acmeSpec} tls.acme.credentialsSecret=operator-dns`,
+  ],
+  [
+    "Edge TLS",
+    "Deployment",
+    "portable-edge",
+    `${edgeSpec} tls.mode=secret tls.secretName=operator-tls`,
+  ],
+])("operator Secret checksum tracks %s and offline revision", async (_label, kind, name, extra) => {
+  const [first, rotated, renamed] = await Promise.all([
+    docs(`${extra} existingSecrets.revision=1`),
+    docs(`${extra} existingSecrets.revision=2`),
+    docs(`${extra.replaceAll("operator-", "rotated-")} existingSecrets.revision=1`),
+  ]);
+  const checksum = (all: Doc[]) =>
+    at<Dict>(find(all, kind, name), "spec.template.metadata.annotations")[
+      "checksum/existing-secrets"
+    ];
+  expect(checksum(first)).toMatch(/^[a-f0-9]{64}$/);
+  expect(checksum(rotated)).not.toBe(checksum(first));
+  expect(checksum(renamed)).not.toBe(checksum(first));
 });
 
 test.concurrent("external services, existingSecrets, and values.local.yaml overrides", async () => {

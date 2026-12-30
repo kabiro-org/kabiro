@@ -19,6 +19,7 @@ runs:
         cache-dependency-path: |
           services/runtime-connector/go.sum
           services/substrate-control/go.sum
+          services/doc-convert/go.sum
     - name: Install locked dependencies
       shell: bash
       run: mise exec -- bun install --frozen-lockfile

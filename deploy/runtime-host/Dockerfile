@@ -1,10 +1,11 @@
+# syntax=docker/dockerfile:1
 FROM docker.io/library/golang:1.27.5-alpine3.25@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS connector
 
 WORKDIR /src/services/runtime-connector
 COPY services/runtime-connector/go.mod services/runtime-connector/go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY services/runtime-connector ./
-RUN --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-runtime-connector ./cmd/kabiro-runtime-connector
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-runtime-connector ./cmd/kabiro-runtime-connector
 
 FROM docker.io/library/node:26.15.0-alpine3.25@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS node
 
@@ -13,20 +14,8 @@ ARG TARGETARCH
 WORKDIR /opt/kabiro/opencode/server
 COPY deploy/opencode-server/package.json deploy/opencode-server/bun.lock ./
 # Keep upstream dynamic native assets intact for both glibc and musl Linux containers.
-RUN cpu=x64; if [ "$TARGETARCH" = arm64 ]; then cpu=arm64; fi; bun install --frozen-lockfile --ignore-scripts --production --os=linux --libc='*' --cpu="$cpu" \
-  && rm -rf \
-    node_modules/@opentui \
-    node_modules/bun-ffi-structs \
-    node_modules/typescript \
-    node_modules/@types \
-    node_modules/effect/src \
-    node_modules/effect/ai-docs \
-    node_modules/zod/src \
-    node_modules/openai/src \
-    node_modules/@anthropic-ai/sdk/src \
-    node_modules/@ai-sdk/provider/src \
-    node_modules/@ai-sdk/provider-utils/src \
-    node_modules/.cache \
+RUN --mount=type=cache,target=/root/.bun/install/cache \
+  cpu=x64; if [ "$TARGETARCH" = arm64 ]; then cpu=arm64; fi; bun install --frozen-lockfile --ignore-scripts --production --os=linux --libc='*' --cpu="$cpu" \
   && if [ "$cpu" = arm64 ]; then \
        rm -f node_modules/bun-pty/rust-pty/target/release/librust_pty.so node_modules/bun-pty/rust-pty/target/release/librust_pty_musl.so; \
      else \
@@ -49,13 +38,14 @@ FROM node AS bun-tool
 ARG TARGETARCH
 WORKDIR /opt/kabiro/opencode/server
 COPY upstream.json /tmp/upstream.json
-RUN node -e 'const fs=require("fs");const child=require("child_process");const crypto=require("crypto");const pins=JSON.parse(fs.readFileSync("/tmp/upstream.json")).openCodeServer.bun[process.argv[1]];for(const [libc,pin] of Object.entries(pins)){const tar=child.execFileSync("npm",["pack","--ignore-scripts",pin.name+"@1.5.0"]).toString().trim();if("sha512-"+crypto.createHash("sha512").update(fs.readFileSync(tar)).digest("base64")!==pin.integrity)throw new Error("Bun integrity mismatch");fs.mkdirSync("../"+libc,{recursive:true});child.execFileSync("tar",["-xzf",tar,"-C","../"+libc,"--strip-components=2","package/bin/bun"]);fs.chmodSync("../"+libc+"/bun",0o555);fs.unlinkSync(tar)}' "$TARGETARCH"
+RUN --mount=type=cache,target=/root/.npm \
+  node -e 'const fs=require("fs");const child=require("child_process");const crypto=require("crypto");const upstream=JSON.parse(fs.readFileSync("/tmp/upstream.json")).openCodeServer;const version=upstream.bunImage.match(/:([^@]+)@/)[1];const pins=upstream.bun[process.argv[1]];for(const [libc,pin] of Object.entries(pins)){const tar=child.execFileSync("npm",["pack","--ignore-scripts",pin.name+"@"+version]).toString().trim();if("sha512-"+crypto.createHash("sha512").update(fs.readFileSync(tar)).digest("base64")!==pin.integrity)throw new Error("Bun integrity mismatch");fs.mkdirSync("../"+libc,{recursive:true});child.execFileSync("tar",["-xzf",tar,"-C","../"+libc,"--strip-components=2","package/bin/bun"]);fs.chmodSync("../"+libc+"/bun",0o555);fs.unlinkSync(tar)}' "$TARGETARCH"
 
 FROM node AS language-tools
 WORKDIR /opt/kabiro/language-tools
 COPY deploy/language-tools/package.json deploy/language-tools/package-lock.json ./
 # Preserve TypeScript declarations, Pyright stubs, and framework/WASM assets used by language servers.
-RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund \
+RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts --omit=dev --no-audit --no-fund \
   && find node_modules -type f -name '*.map' -delete \
   && find node_modules \
        -path 'node_modules/pyright/dist/typeshed-fallback' -prune -o \
@@ -96,6 +86,3 @@ COPY --from=opencode-server /opt/kabiro/opencode/server /opt/kabiro/opencode/ser
 COPY --from=bun-tool /opt/kabiro/opencode/glibc/bun /opt/kabiro/opencode/glibc/bun
 COPY --from=bun-tool /opt/kabiro/opencode/musl/bun /opt/kabiro/opencode/musl/bun
 COPY --from=verification-tool /usr/local/bin/forgejo-runner /usr/local/bin/forgejo-runner
-RUN test -x /usr/local/bin/kabiro-runtime-connector \
-  && test -x /usr/bin/git
-ENTRYPOINT ["/usr/local/bin/kabiro-runtime-connector"]

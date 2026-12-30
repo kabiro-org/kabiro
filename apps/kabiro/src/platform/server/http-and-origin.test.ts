@@ -4,6 +4,7 @@ import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "
 import { z } from "zod";
 import { withEnvSync, withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { apiUpload, protocolRequest } from "../../shared/api-client";
+import { createManagedEventStream } from "../../shared/event-stream";
 import {
   CommandError,
   type CommandErrorReason,
@@ -267,19 +268,47 @@ describe("static-assets, origin, bounded reads, and compression", () => {
     expect(await readBoundedJSON(req, { maxBytes })).toEqual(expected);
   });
 
-  test("readBoundedRequestBody enforces timeout and abort", async () => {
-    const stalled = () =>
-      new Request(`${ORIGIN}/api`, { method: "POST", body: new ReadableStream({ start() {} }) });
-    expect(await readBoundedRequestBody(stalled(), { maxBytes: 64, timeoutMs: 25 })).toEqual({
-      ok: false,
-      reason: "timeout",
-    });
-    const ac = new AbortController();
-    setTimeout(() => ac.abort(new Error("cancelled")), 20);
-    await expect(
-      readBoundedRequestBody(stalled(), { maxBytes: 64, signal: ac.signal }),
-    ).rejects.toThrow("cancelled");
-  });
+  test.each([readBoundedRequestBody, readBoundedJSON])(
+    "%p enforces timeout and abort",
+    async (read) => {
+      const stalled = () =>
+        new Request(`${ORIGIN}/api`, { method: "POST", body: new ReadableStream({ start() {} }) });
+      expect(await read(stalled(), { maxBytes: 64, timeoutMs: 25 })).toEqual(
+        read === readBoundedRequestBody
+          ? { ok: false, reason: "timeout" }
+          : { ok: false, status: 408, error: "Request body timed out." },
+      );
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(new Error("cancelled")), 20);
+      await expect(read(stalled(), { maxBytes: 64, signal: ac.signal })).rejects.toThrow(
+        "cancelled",
+      );
+    },
+  );
+
+  test.each(["abort", "cancel", "close"] as const)(
+    "event stream %s runs all cleanup after a handler throws",
+    async (mode) => {
+      const ac = new AbortController();
+      const calls: number[] = [];
+      let close: (() => void) | undefined;
+      const stream = createManagedEventStream(ac.signal, (controls) => {
+        close = controls.close;
+        controls.onClose(() => {
+          calls.push(1);
+          throw new Error("cleanup failed");
+        });
+        controls.onClose(() => calls.push(2));
+      });
+      if (mode === "abort") ac.abort();
+      else if (mode === "cancel") await stream.cancel();
+      else close?.();
+      expect(calls).toEqual([1, 2]);
+      expect(await stream.getReader().read()).toEqual({ done: true, value: undefined });
+      ac.abort();
+      expect(calls).toEqual([1, 2]);
+    },
+  );
 
   test.each([
     ["gzip", true],

@@ -176,7 +176,7 @@ export const kabiroProcedures = {
   chooseMCP: p(v(mcpChoiceInput), (k, a, d) => k.mcp.choose(a, d)),
   testMCPConnection: p(
     v(z.strictObject({ libraryId: z.uuid(), projectId: z.uuid().optional() })),
-    (k, a, d) => k.mcp.testConnection(a, d.libraryId, d.projectId),
+    (k, a, d) => k.mcp.testConnection(a, d.libraryId, d.projectId, k.signal),
   ),
 
   // Delivery & Review
@@ -371,11 +371,11 @@ export const kabiroProcedures = {
     k.setup.controller.saveImportHosts(a, d),
   ),
   probeImportRepository: p(v(projectImportProbeInput), (k, a, d) =>
-    k.setup.controller.probeImport(a, d),
+    k.setup.controller.probeImport(a, d, k.signal),
   ),
   getProjectReadiness: byId((k, a, i) => k.setup.controller.readiness(a, i)),
   startProjectFactorySetup: byId((k, a, i) => k.setup.controller.startFactorySetup(a, i)),
-  buildProjectWorkImage: byId((k, a, i) => k.setup.controller.buildWorkImage(a, i)),
+  buildProjectWorkImage: byId((k, a, i) => k.setup.controller.buildWorkImage(a, i, k.signal)),
   openPersonalSandbox: p(
     v(z.strictObject({ locale: z.enum(["en", "de"]).optional() }).optional()),
     (k, a, d) => k.setup.controller.openPersonalSandbox(a, d?.locale ?? "en"),

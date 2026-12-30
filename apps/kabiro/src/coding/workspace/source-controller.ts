@@ -298,7 +298,7 @@ export function createWorkspaceSourceController(
         retained = true;
         const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
         void result.body
-          .pipeTo(writable, { signal: opCtrl.signal })
+          .pipeTo(writable, { signal })
           .catch(() => {})
           .finally(() => {
             eventStreams.delete(opCtrl);

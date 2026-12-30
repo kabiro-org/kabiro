@@ -45,8 +45,16 @@ export function createManagedEventStream<T>(
     if (closed) return;
     closed = true;
     signal.removeEventListener("abort", onAbort);
-    for (const fn of closeHandlers) fn();
-    if (closeSink) cause ? sink.error(cause) : sink.close();
+    for (const fn of closeHandlers) {
+      try {
+        fn();
+      } catch {}
+    }
+    if (closeSink) {
+      try {
+        cause ? sink.error(cause) : sink.close();
+      } catch {}
+    }
   };
   const onAbort = () => finish(true);
 

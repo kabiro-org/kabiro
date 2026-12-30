@@ -4,4 +4,4 @@ description: Kabiro on an existing Kubernetes cluster
 type: application
 version: 0.1.0-dev
 appVersion: development
-kubeVersion: ">=1.33.0-0"
+kubeVersion: ">=1.35.0-0"

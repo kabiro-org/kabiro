@@ -181,7 +181,10 @@ class PersistentSubstrateBridge {
       body: JSON.stringify({ timeoutMs, ...connection, method, request }),
       signal,
     } as RequestInit & { unix: string });
-    if (!res.ok) throw new Error(`Native control bridge HTTP ${res.status}`);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`Native control bridge HTTP ${res.status}`);
+    }
     const frame = (await res.json()) as {
       result?: unknown;
       error?: { code: string; message: string };

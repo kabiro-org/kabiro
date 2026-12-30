@@ -81,7 +81,7 @@ export async function runDocConvert(
         ]
       : [bin, command, ...args];
   const proc = Bun.spawn(argv, {
-    env: command === "docx" ? { KABIRO_DOC_CONVERT_BIN: bin } : {},
+    env: command === "docx" ? { KABIRO_DOC_CONVERT_BIN: bin } : { GOMEMLIMIT: "768MiB" },
     // The DOCX process can spawn image converters; cancellation kills the whole group.
     detached: command === "docx",
     stdin: data,
