@@ -1,9 +1,11 @@
 import { resolve } from "node:path";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { createKabiroAuth } from "#auth/server";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
 import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
+import { workspace } from "#db/schema";
 import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
 import { createAttemptOpenCodeClient, createOpenCodeSessions } from "../../agents/agent/api";
@@ -50,6 +52,7 @@ import {
 } from "../../coding/workspace/source-controller";
 import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import { createWorkspaceSubmission } from "../../coding/workspace/submission";
+import { createMCPController } from "../../integrations/mcp/controller";
 import { createExternalKabiroMCP } from "../../integrations/mcp/external";
 import { createMonitoringController } from "../../integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../integrations/monitoring/routes";
@@ -124,6 +127,23 @@ async function createKabiroCore() {
           component: "runtime-hub",
           workspaceId: workspaceID,
         }),
+    );
+  });
+  runtimeHub.onChannelsChange((workspaceID) => {
+    if (!z.uuid().safeParse(workspaceID).success) return;
+    void (async () => {
+      const [row] = await database.db
+        .select({ projectID: workspace.projectId })
+        .from(workspace)
+        .where(eq(workspace.id, workspaceID))
+        .limit(1);
+      if (row)
+        await notifyInvalidation(database.db, { projectId: row.projectID, scope: "lifecycle" });
+    })().catch((cause) =>
+      logFailure("Runtime channel SSE invalidation failed", cause, {
+        component: "runtime-hub",
+        workspaceId: workspaceID,
+      }),
     );
   });
 
@@ -283,6 +303,7 @@ async function createKabiroCore() {
   const promptWorker = (cid: string, text: string, uid: string, cmd: string) =>
     agentController.prompt(cid, text, uid, cmd);
   const projectAgentController = createProjectAgentController(database, knowledgeController, {
+    listRepoPaths: (uid, pid) => projectSetup.listRepoPaths(uid, pid),
     ...modelOpts,
     coordinator: {
       promptWorker,
@@ -340,12 +361,17 @@ async function createKabiroCore() {
     agent: agentController,
   });
   const planningService = createPlanningService(database);
-  const previews = createProjectAppPreviews(database, forgeClient, (id, ch) => {
-    const p = runtimeHub.processes(id).find((c) => c.name === ch);
-    return p
-      ? { state: p.state, ...(p.exitCode === undefined ? {} : { exitCode: p.exitCode }) }
-      : undefined;
-  });
+  const previews = createProjectAppPreviews(
+    database,
+    forgeClient,
+    (id, ch) => {
+      const p = runtimeHub.processes(id).find((c) => c.name === ch);
+      return p
+        ? { state: p.state, ...(p.exitCode === undefined ? {} : { exitCode: p.exitCode }) }
+        : undefined;
+    },
+    runtimeHub.adHocPorts,
+  );
 
   const services = {
     repositoryMirrors: createRepositoryMirrorController({
@@ -401,6 +427,7 @@ async function createKabiroCore() {
       controller: projectSetup,
     },
     skills: createSkillController(database),
+    mcp: createMCPController(database),
     monitoring: monitoringController,
     review: {
       get: visualReview.get,
@@ -426,6 +453,7 @@ async function createKabiroCore() {
         personalGit,
         openCodeSessions,
         reconcileDelivery,
+        buildBrowserController,
       ),
     },
     knowledge: knowledgeController,
@@ -434,6 +462,7 @@ async function createKabiroCore() {
   await services.workspaces.personalCoding.recover();
   return {
     kabiroAuth,
+    runtimeSecret,
     environmentSecrets,
     runtimeHub,
     runtimeBootstrapEndpoint: createRuntimeBootstrapEndpoint(
@@ -490,7 +519,7 @@ async function createKabiroCore() {
     }),
     services,
     staticAssets: createStaticAssets(resolve(kabiroBuildDirectory(), "client"), { kabiroOrigin }),
-    voiceRoutes: createVoiceRoutes({ config: config.voiceTranscription }),
+    voiceRoutes: createVoiceRoutes({ url: config.voiceTranscriptionURL }),
     database,
     readInvalidationHub,
     kabiroHost: config.kabiroHost,

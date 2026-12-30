@@ -20,7 +20,6 @@ import { waitForRuntimeCondition } from "../../coding/runtime/demand";
 import { declaredAppName, parseSpecSystemContract } from "../../coding/runtime/substrate-template";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
-import { prepareOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import { createModelsController } from "../models/api";
@@ -34,7 +33,6 @@ import {
   readableError,
 } from "./message-projection";
 import {
-  awaitOpenCodeModel,
   connectOpenCodeBrowser,
   createAttemptOpenCodeClient,
   createOpenCodeSessions,
@@ -49,6 +47,7 @@ import {
 import { createSessionArchives } from "./session-archive";
 import { createChangeAgentStop } from "./stop";
 import { buildTurnObservation, changeOutcomeScope, readTurnObservation } from "./turn-observation";
+import { createWorkspaceDispatch } from "./workspace-dispatch";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type RuntimeController = {
@@ -241,7 +240,7 @@ export function createAgentController(
   const nativeSessions = models?.sessions ?? createOpenCodeSessions(clientFor);
   const background = new Set<Promise<void>>();
   const checkoutDirs = new Map<string, string>();
-  const installedSkills = new Map<string, string>();
+  const dispatchWorkspace = createWorkspaceDispatch(database, hub, nativeSessions);
   const committedListeners = new Set<(changeID: string) => void>();
   const archives = createSessionArchives(database, nativeSessions.messages);
   const modelController =
@@ -521,76 +520,69 @@ export function createAgentController(
     current: TicketWorkspaceRow,
     signal: AbortSignal,
   ) {
-    const client = clientFor(workspaceID);
-    const [{ location }] = await Promise.all([
-      awaitOpenCodeModel(
-        client,
-        run.modelId,
-        signal,
-        () => !closed && !signal.aborted && activeRuns.get(run.id) === run,
-      ),
-      !intent.isReview &&
-      intent.skillManifest.files.length &&
-      (!current.workspaceActorUID ||
-        installedSkills.get(current.workspaceActorUID) !== intent.skillManifest.digest)
-        ? hub
-            .parentOperation(workspaceID, {
-              operationId: `${workspaceID}-skills-${intent.skillManifest.digest}`,
-              action: "skills-install",
-              data: JSON.stringify(intent.skillManifest),
-            })
-            .then(() => {
-              if (!current.workspaceActorUID) return;
-              if (installedSkills.size >= 256) installedSkills.clear();
-              installedSkills.set(current.workspaceActorUID, intent.skillManifest.digest);
-            })
-        : Promise.resolve(),
-    ]);
-    if (intent.isReview && run.commitSha) {
-      await prepareReviewApps(workspaceID, current, run.commitSha, signal);
-      if (run.reviewId) await setReviewState(database.db, run.reviewId, "running", ["pending"]);
-    }
-    await nativeSessions.ensure(workspaceID, {
-      hasSession: !intent.bootstrap,
-      sessionID: intent.sessionID,
-      title: intent.title,
-      modelID: run.modelId,
-      variant: run.codingReasoning,
-      location,
-      permissions: sessionPermissions(run, intent.isReview),
+    const metadata = intent.bootstrap
+      ? { kabiroBootstrap: true }
+      : intent.userText
+        ? { kabiroUserText: intent.userText }
+        : undefined;
+    return dispatchWorkspace({
+      workspaceID,
+      workspaceActorUID: current.workspaceActorUID,
       signal,
-    });
-    await Promise.all([
-      ...(intent.isReview
-        ? [
-            client.session.instructions.entry.put({
-              sessionID: intent.sessionID,
-              key: "kabiro-review-policy",
-              value: intent.text,
-            }),
-          ]
-        : []),
-      browser
-        ?.prepare(run.id)
-        .then((g) => connectOpenCodeBrowser(client, g.runtimeEndpoint, g.runtimeBearer)),
-      prepareOpenCodeUsage(database, {
+      authorized: () => !closed && !signal.aborted && activeRuns.get(run.id) === run,
+      ...(!intent.isReview && { skillManifest: intent.skillManifest }),
+      beforeEnsure: async () => {
+        if (intent.isReview && run.commitSha) {
+          await prepareReviewApps(workspaceID, current, run.commitSha, signal);
+          if (run.reviewId) await setReviewState(database.db, run.reviewId, "running", ["pending"]);
+        }
+      },
+      session: {
+        hasSession: !intent.bootstrap,
+        sessionID: intent.sessionID,
+        title: intent.title,
+        modelID: run.modelId,
+        variant: run.codingReasoning,
+        permissions: sessionPermissions(run, intent.isReview),
+      },
+      afterEnsure: async (client) => {
+        if (run.subagentModelId)
+          await client.experimental.config
+            .update(
+              {
+                agents: {
+                  explore: { model: `kabiro/${run.subagentModelId}` },
+                  general: { model: `kabiro/${run.subagentModelId}` },
+                },
+              },
+              { signal },
+            )
+            .catch(reportFailure("Ticket Build subagent config update unavailable"));
+        await Promise.all([
+          ...(intent.isReview
+            ? [
+                client.session.instructions.entry.put({
+                  sessionID: intent.sessionID,
+                  key: "kabiro-review-policy",
+                  value: intent.text,
+                }),
+              ]
+            : []),
+          browser
+            ?.prepare(run.id)
+            .then((g) => connectOpenCodeBrowser(client, g.runtimeEndpoint, g.runtimeBearer)),
+        ]);
+      },
+      usage: {
         operationID: `turn:${run.id}`,
         projectID: run.projectId,
         userID: run.userId,
         purpose: "coding",
         modelID: run.modelId,
         ...(run.modelConnection && { modelConnection: run.modelConnection }),
-      }).catch(() => {}),
-    ]);
-    const metadata = intent.bootstrap
-      ? { kabiroBootstrap: true }
-      : intent.userText
-        ? { kabiroUserText: intent.userText }
-        : undefined;
-    await requireAdmission(run, signal);
-    await nativeSessions.prompt(
-      workspaceID,
-      {
+      },
+      beforePrompt: () => requireAdmission(run, signal),
+      prompt: {
         sessionID: intent.sessionID,
         id: intent.promptID,
         text: intent.text,
@@ -599,9 +591,7 @@ export function createAgentController(
         delivery: "queue",
         resume: true,
       },
-      signal,
-    );
-    return client;
+    });
   }
 
   async function requireAdmission(run: ActiveRun, signal: AbortSignal) {

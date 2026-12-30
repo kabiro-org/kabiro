@@ -44,6 +44,7 @@ import {
   deriveTicketRecovery,
   deriveTicketSaveFeedback,
   effectiveOpenReviewThreads,
+  resolveDefaultTicketTab,
   resolveTicketSaveError,
   resolveTicketStageLabelKey,
   type TicketActionId,
@@ -408,18 +409,14 @@ function TicketDocument(props: { current: TicketDetail }) {
     return list;
   });
 
+  const defaultTab = () =>
+    resolveDefaultTicketTab({ hasReviewView: hasReviewView(), buildStatus: buildStatus() });
   const [selectedTab, setSelectedTab] = scopedSignal<TicketTabID>(
     () => `${tk().id}:${change()?.id ?? ""}:${s.inbox.feedbackID() ?? ""}`,
-    () => (hasReviewView() ? "review" : buildStatus() ? "activity" : "spec"),
+    defaultTab,
   );
   const activeTab = (): TicketTabID =>
-    tabs().some((tab) => tab.id === selectedTab())
-      ? selectedTab()
-      : hasReviewView()
-        ? "review"
-        : buildStatus()
-          ? "activity"
-          : "spec";
+    tabs().some((tab) => tab.id === selectedTab()) ? selectedTab() : defaultTab();
 
   const handleEditorKeyDown = (event: KeyboardEvent) => {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && draft.hasChanges()) {

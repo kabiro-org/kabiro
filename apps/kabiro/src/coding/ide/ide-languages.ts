@@ -15,32 +15,32 @@ const SPEC = [
   "tsx|typescript|TypeScript JSX|TX|text-[#06b6d4]|typescript|typescriptreact",
   "js,mjs,cjs|javascript|JavaScript|JS|text-[#d99b00]|typescript",
   "jsx|javascript|JavaScript JSX|JX|text-[#d99b00]|typescript|javascriptreact",
-  "astro|html|Astro|AS|text-[#ff5d01]",
-  "vue|html|Vue|VU|text-[#42b883]",
-  "svelte|html|Svelte|SV|text-[#ff3e00]",
+  "astro|html|Astro|AS|text-[#ff5d01]|astro|astro",
+  "vue|html|Vue|VU|text-[#42b883]|vue|vue",
+  "svelte|html|Svelte|SV|text-[#ff3e00]|svelte|svelte",
   "py,pyi|python|Python|PY|text-[#3776ab]|python",
   "go|go|Go|GO|text-[#00add8]|go",
   "rs|rust|Rust|RS|text-[#ce422b]|rust",
-  "html,htm|html|HTML|HT|text-[#e34f26]",
-  "css|css|CSS|CS|text-[#264de4]",
-  "scss|scss|SCSS|SC|text-[#cd6799]",
-  "less|less|Less|LS|text-[#4b83c3]",
-  "json,jsonc|json|JSON|{}|text-[#c49219]",
-  "yaml,yml|yaml|YAML|YM|text-[#d9534f]",
+  "html,htm|html|HTML|HT|text-[#e34f26]|html",
+  "css|css|CSS|CS|text-[#264de4]|css",
+  "scss|scss|SCSS|SC|text-[#cd6799]|css",
+  "less|less|Less|LS|text-[#4b83c3]|css",
+  "json,jsonc|json|JSON|{}|text-[#c49219]|json",
+  "yaml,yml|yaml|YAML|YM|text-[#d9534f]|yaml",
   "toml|ini|TOML|TM|text-[#d97742]",
   "md|markdown|Markdown|MD|text-ink-muted",
   "mdx|markdown|MDX|MX|text-[#d99b1e]",
-  "sql|sql|SQL|SQ|text-[#4b8bbe]",
-  "sh,bash,zsh|shell|Shell|SH|text-[#4eaa25]",
-  "tf,tfvars,hcl|hcl|Terraform|TF|text-[#9264d4]",
+  "sql|sql|SQL|SQ|text-[#4b8bbe]|sql",
+  "sh,bash,zsh|shell|Shell|SH|text-[#4eaa25]|shell|shellscript",
+  "tf,tfvars,hcl|hcl|Terraform|TF|text-[#9264d4]|terraform|terraform",
   "xml,svg|xml|XML|XM|text-[#e37933]",
-  "c,h|c|C|C|text-ink-soft",
-  "cpp,cc,hpp|cpp|C++|C+|text-[#4b8bbe]",
-  "java|java|Java|JV|text-[#d48b35]",
-  "cs|csharp|C#|C#|text-[#3da35d]",
-  "php|php|PHP|PH|text-[#8892bf]",
-  "rb|ruby|Ruby|RB|text-[#e05252]",
-  "kt|kotlin|Kotlin|KT|text-[#a97bff]",
+  "c,h|c|C|C|text-ink-soft|cpp|c",
+  "cpp,cc,cxx,hpp,hh,hxx|cpp|C++|C+|text-[#4b8bbe]|cpp",
+  "java|java|Java|JV|text-[#d48b35]|java",
+  "cs,csx|csharp|C#|C#|text-[#3da35d]|csharp",
+  "php|php|PHP|PH|text-[#8892bf]|php",
+  "rb,rake,gemspec|ruby|Ruby|RB|text-[#e05252]|ruby",
+  "kt,kts|kotlin|Kotlin|KT|text-[#a97bff]|kotlin",
   "swift|swift|Swift|SW|text-[#f05138]",
   "dart|dart|Dart|DT|text-[#00b4ab]",
   "graphql,gql|graphql|GraphQL|GQ|text-[#e535ab]",
@@ -99,7 +99,23 @@ export const imageMimeType = (path: string) => IMG_MIME[extOf(path)];
 export const isSvgPath = (path: string) => extOf(path) === "svg";
 export const isMarkdownPath = (path: string) => /^(?:md|mdx)$/.test(extOf(path));
 
-export function detectLanguage(path: string): LanguageDescriptor {
+export function detectLanguage(
+  path: string,
+  overrides?: Readonly<Record<string, readonly string[]>>,
+): LanguageDescriptor {
+  if (overrides) {
+    const extension = `.${extOf(path)}`;
+    for (const [lspId, extensions] of Object.entries(overrides)) {
+      if (extensions.includes(extension)) {
+        const detected = detectLanguage(path);
+        return {
+          ...detected,
+          lspId,
+          lspLanguageId: detected === PLAIN ? lspId : (detected.lspLanguageId ?? detected.monacoId),
+        };
+      }
+    }
+  }
   const name = baseName(path).toLowerCase();
   if (name === "dockerfile" || name.startsWith("dockerfile.") || name.endsWith(".dockerfile"))
     return EXT_MAP["dockerfile"] ?? PLAIN;

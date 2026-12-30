@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createRoot, createSignal, flush } from "solid-js";
+import * as FC from "./focus-camera";
 import * as PS from "./panel-state";
 
 const sha = "a".repeat(40);
@@ -196,7 +197,28 @@ describe("review panel state & bridge message validation", () => {
       "recording",
       {
         recording: mkRec({ format: "video", durationMs: 5000 }),
+        recordingCurrent: true,
         scenarios: [],
+        hasLivePreview: true,
+      },
+    ],
+    [
+      "stale-video",
+      "recording",
+      {
+        recording: mkRec({ format: "video", durationMs: 5000 }),
+        recordingCurrent: false,
+        scenarios: [mkScen("s1", "Done", 0, 2000)],
+        hasLivePreview: true,
+      },
+    ],
+    [
+      "live-progress",
+      "recording",
+      {
+        recording: mkRec({ format: "video", durationMs: 5000 }),
+        recordingCurrent: false,
+        scenarios: [mkScen("running", "Running", 0, null, { status: null })],
         hasLivePreview: true,
       },
     ],
@@ -370,5 +392,47 @@ describe("parseUnifiedPatch & codeLanguageForPath", () => {
     ["Makefile", undefined],
   ] as const)("codeLanguageForPath(%s) -> %s", (path, expected) => {
     expect(PS.codeLanguageForPath(path)).toBe(expected);
+  });
+});
+
+describe("focus-camera v3", () => {
+  const cues = FC.prepareFocusCues([
+    { tMs: 4200, kind: "navigate" },
+    { tMs: 1500, kind: "click", region: { x: 0.72, y: 0.18, width: 0.12, height: 0.08 } },
+    { tMs: 2600, kind: "fill", region: { x: 0.1, y: 0.6, width: 0.25, height: 0.06 } },
+  ]);
+
+  test("prepares sorted cues, zooms into element box, shows click ripple, and relaxes on navigate", () => {
+    expect(FC.hasFocusCues(cues)).toBe(true);
+    expect(FC.hasFocusCues([{ tMs: 100, kind: "navigate" }])).toBe(false);
+    expect(FC.evaluateFocusCamera(cues, 200, true).pose).toEqual(FC.IDENTITY_POSE);
+
+    const active = FC.evaluateFocusCamera(cues, 1600, true);
+    expect(active.pose.scale).toBeGreaterThanOrEqual(1.25);
+    expect(active.pose.scale).toBeLessThanOrEqual(1.65);
+    expect(active.ripple).not.toBeNull();
+    expect(FC.focusTransformStyle(active.pose)).toContain("scale(");
+
+    // Project / unproject roundtrip stays exact while zoomed
+    const screen = FC.projectFocusPoint(active.pose, 0.78, 0.22);
+    const orig = FC.unprojectFocusPoint(active.pose, screen.x, screen.y);
+    expect(orig.x).toBeCloseTo(0.78, 3);
+    expect(orig.y).toBeCloseTo(0.22, 3);
+
+    // Navigate relaxes smoothly back to 1x; disabled or reduced motion suppresses ripple/transform
+    expect(FC.evaluateFocusCamera(cues, 5200, true).pose).toEqual(FC.IDENTITY_POSE);
+    expect(FC.evaluateFocusCamera(cues, 1600, false).pose).toEqual(FC.IDENTITY_POSE);
+    expect(FC.evaluateFocusCamera(cues, 1600, true, true).ripple).toBeNull();
+  });
+
+  test("handles navigate immediately preceding a click without scale jump", () => {
+    const seq = FC.prepareFocusCues([
+      { tMs: 1000, kind: "click", region: { x: 0.72, y: 0.18, width: 0.12, height: 0.08 } },
+      { tMs: 2000, kind: "navigate" },
+      { tMs: 2500, kind: "click", region: { x: 0.2, y: 0.5, width: 0.1, height: 0.08 } },
+    ]);
+    const before = FC.evaluateFocusCamera(seq, 2049, true).pose;
+    const after = FC.evaluateFocusCamera(seq, 2050, true).pose;
+    expect(Math.abs(after.scale - before.scale)).toBeLessThan(0.05);
   });
 });

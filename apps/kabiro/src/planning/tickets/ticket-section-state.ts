@@ -530,3 +530,12 @@ export function deriveTicketPlanningStatus(o: {
 }
 
 export type BuildStatusView = NonNullable<ReturnType<typeof deriveTicketBuildStatus>>;
+
+export function resolveDefaultTicketTab(o: {
+  hasReviewView: boolean;
+  buildStatus: Pick<BuildStatusView, "activePhase"> | undefined;
+}): "review" | "activity" | "spec" {
+  if (o.buildStatus && o.buildStatus.activePhase !== "review") return "activity";
+  if (o.hasReviewView) return "review";
+  return o.buildStatus ? "activity" : "spec";
+}

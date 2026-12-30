@@ -104,12 +104,12 @@ const edgeCfg = (all: Doc[]) => {
 };
 
 test.concurrent("helm lint and workload security, digest pins, probes, and scheduling", async () => {
-  const [lint, all, armAll, noV] = await Promise.all([
+  const [lint, all, airgapV, noV] = await Promise.all([
     helm(["lint", chart, ...localVals, ...set(nativeSpec)], false),
     docs(
       `${edgeSpec} nodeSelector.kabiro\\.dev/pool=ctrl tolerations[0].key=kabiro.dev/pool tolerations[0].operator=Equal tolerations[0].value=ctrl tolerations[0].effect=NoSchedule`,
     ),
-    docs("voice.arch=arm64 voice.allowModelDownloadEgress=false"),
+    docs("voice.allowModelDownloadEgress=false"),
     docs("voice.enabled=false"),
   ]);
   expect(lint.exitCode).toBe(0);
@@ -161,15 +161,18 @@ test.concurrent("helm lint and workload security, digest pins, probes, and sched
   const vd = find(all, "Deployment", "portable-voice");
   expectAt(c0(vd), {
     image: imagePins.voice,
-    resources: { requests: { cpu: "50m", memory: "128Mi" }, limits: { cpu: "1", memory: "512Mi" } },
+    resources: {
+      requests: { cpu: "100m", memory: "256Mi" },
+      limits: { cpu: "4", memory: "1536Mi" },
+    },
   });
   expect(at(find(all, "PersistentVolumeClaim", "portable-voice-cache"), "spec.resources")).toEqual({
-    requests: { storage: "512Mi" },
+    requests: { storage: "1Gi" },
   });
   expect(initsOf(vd).map((c) => c["name"])).toEqual(["preload-model"]);
 
-  const arm = find(armAll, "Deployment", "portable-voice");
-  expect([at(c0(arm), "image"), initsOf(arm)]).toEqual([imagePins.voiceArm64, []]);
+  const airgap = find(airgapV, "Deployment", "portable-voice");
+  expect([at(c0(airgap), "image"), initsOf(airgap)]).toEqual([imagePins.voice, []]);
   expect([
     find(noV, "Deployment", "portable-voice"),
     find(noV, "PersistentVolumeClaim", "portable-voice-cache"),
@@ -363,11 +366,11 @@ test.concurrent("Built-in Edge supports local CA, ACME DNS-01, operator secret, 
 test.each<[string, string | string[]]>([
   ["bundled edge ACME + voice + policies", acmeSpec],
   [
-    "external PG/S3 + operator secrets + hostPorts + airgapped arm64",
+    "external PG/S3 + operator secrets + hostPorts + airgapped voice",
     [
       ...extPgS3,
       ...set(
-        `${edgeSpec} ${extSec} tls.mode=secret tls.secretName=mkcert edge.serviceType=ClusterIP edge.hostPorts=true voice.arch=arm64 voice.allowModelDownloadEgress=false`,
+        `${edgeSpec} ${extSec} tls.mode=secret tls.secretName=mkcert edge.serviceType=ClusterIP edge.hostPorts=true voice.allowModelDownloadEgress=false`,
       ),
     ],
   ],
@@ -403,8 +406,8 @@ test.concurrent.each<[string, string | string[], string]>([
     [...set(edgeSpec), ...setStr("voice.image=reg/voice:latest")],
     "@sha256 digest",
   ],
-  ["bad voice.arch", "voice.arch=mips", "voice.arch"],
-  ["bad voice.model", "str:voice.model=../bad.bin", "voice.model"],
+  ["bad voice.model", "str:voice.model=../bad.gguf", "voice.model"],
+  ["non-gguf voice.model", "str:voice.model=model.bin", "voice.model"],
   ["bad domain", `raw:image=${appImg} development=false domain=https://bad.example`, "domain"],
   ["bad tls.mode", "edge:tls.mode=bogus", "tls.mode"],
   ["acme no email", "edge:tls.mode=acme tls.acme.dnsProvider=azuredns", "tls.acme.email"],

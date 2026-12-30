@@ -7,6 +7,7 @@ import {
   type IDEChromeState,
 } from "../../coding/ide/ide-chrome";
 import {
+  closedPreviewPort,
   type PreviewPaneTarget,
   previewRuntimeURL,
   retryableMainPreview,
@@ -584,7 +585,9 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
         prewarming={Boolean(s.panes.preview())}
         mounted={previewMounted()}
         options={previewOptions()}
-        selectedID={previewTarget()?.id ?? previewOptions()[0]?.value ?? ""}
+        selectedID={
+          previewTarget()?.id ?? (s.panes.preview() ? "" : (previewOptions()[0]?.value ?? ""))
+        }
         onSelect={(id) => {
           const target = s.agentState.previewTargets().find((t0) => t0.id === id);
           if (target)
@@ -593,7 +596,11 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
             });
         }}
         externalURL={
-          s.panes.preview() ? previewRuntimeURL(s.panes.preview() as PreviewPaneState) : undefined
+          s.appPreviewsLoaded() &&
+          s.panes.preview() &&
+          closedPreviewPort(s.panes.preview(), s.appPreviews()) === undefined
+            ? previewRuntimeURL(s.panes.preview() as PreviewPaneState)
+            : undefined
         }
       >
         <LazyRuntimePreviewPane
@@ -603,6 +610,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           prewarm={false}
           attempts={s.attempts()}
           previews={s.appPreviews()}
+          previewsLoaded={s.appPreviewsLoaded()}
           pending={s.pending()}
           userID={s.bootstrap.session.user.id}
           canDevelop={s.permissions.canDevelopProject()}

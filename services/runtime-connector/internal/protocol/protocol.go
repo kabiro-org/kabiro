@@ -35,30 +35,32 @@ func WriteChunks(data []byte, chunkSize int, emit func([]byte) error) (int, erro
 }
 
 type Message struct {
-	Type             string    `json:"type"`
-	AttemptID        string    `json:"runtimeAttemptId,omitempty"`
-	Phase            string    `json:"phase,omitempty"`
-	Process          string    `json:"process,omitempty"`
-	ProcessLabel     string    `json:"processLabel,omitempty"`
-	ProcessState     string    `json:"processState,omitempty"`
-	StartedAt        string    `json:"startedAt,omitempty"`
-	ExitCode         *int      `json:"exitCode,omitempty"`
-	TerminalID    string    `json:"terminalId,omitempty"`
-	TerminalCount *int      `json:"terminalCount,omitempty"`
-	Channels      []Channel `json:"channels,omitempty"`
-	Data             string    `json:"data,omitempty"`
-	Error            string    `json:"error,omitempty"`
-	OperationID      string    `json:"operationId,omitempty"`
-	Action           string    `json:"action,omitempty"`
-	Branch           string    `json:"branch,omitempty"`
-	ExpectedSHA      string    `json:"expectedSha,omitempty"`
-	MergeParentSHA   string    `json:"mergeParentSha,omitempty"`
-	CommitSHA        string    `json:"commitSha,omitempty"`
-	RepositoryURL    string    `json:"repositoryURL,omitempty"`
-	RemoteSHA        string    `json:"remoteSha,omitempty"`
-	CommitMessage    string    `json:"commitMessage,omitempty"`
-	AuthorName       string    `json:"authorName,omitempty"`
-	AuthorEmail      string    `json:"authorEmail,omitempty"`
+	AvailableLanguages       *[]string           `json:"availableLanguages,omitempty"`
+	LanguageServerExtensions map[string][]string `json:"languageServerExtensions,omitempty"`
+	Type                     string              `json:"type"`
+	AttemptID                string              `json:"runtimeAttemptId,omitempty"`
+	Phase                    string              `json:"phase,omitempty"`
+	Process                  string              `json:"process,omitempty"`
+	ProcessLabel             string              `json:"processLabel,omitempty"`
+	ProcessState             string              `json:"processState,omitempty"`
+	StartedAt                string              `json:"startedAt,omitempty"`
+	ExitCode                 *int                `json:"exitCode,omitempty"`
+	TerminalID               string              `json:"terminalId,omitempty"`
+	TerminalCount            *int                `json:"terminalCount,omitempty"`
+	Channels                 []Channel           `json:"channels,omitempty"`
+	Data                     string              `json:"data,omitempty"`
+	Error                    string              `json:"error,omitempty"`
+	OperationID              string              `json:"operationId,omitempty"`
+	Action                   string              `json:"action,omitempty"`
+	Branch                   string              `json:"branch,omitempty"`
+	ExpectedSHA              string              `json:"expectedSha,omitempty"`
+	MergeParentSHA           string              `json:"mergeParentSha,omitempty"`
+	CommitSHA                string              `json:"commitSha,omitempty"`
+	RepositoryURL            string              `json:"repositoryURL,omitempty"`
+	RemoteSHA                string              `json:"remoteSha,omitempty"`
+	CommitMessage            string              `json:"commitMessage,omitempty"`
+	AuthorName               string              `json:"authorName,omitempty"`
+	AuthorEmail              string              `json:"authorEmail,omitempty"`
 }
 
 type SSHExecOpen struct {

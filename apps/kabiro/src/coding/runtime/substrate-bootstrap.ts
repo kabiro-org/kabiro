@@ -1,15 +1,16 @@
-import { and, eq, sql as expression, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
   modelConnection,
+  modelPreference,
   project,
   projectRelease,
   verification,
   type WorkspaceSpec,
   workspace,
 } from "#db/schema";
-import type { ModelProvider } from "#domain/models";
+import { type ModelProvider, modelRoles } from "#domain/models";
 import type { EnvironmentBundle } from "#domain/project";
 import {
   runtimeBuildBrowserToken,
@@ -19,19 +20,23 @@ import {
   runtimePublicationToken,
 } from "#domain/runtime";
 import { activeRuns, timingSafeEqualString } from "../../agents/active-runs";
-import { createModelsController, modelEnvironment } from "../../agents/models/api";
+import { createModelsController, modelEnvironment, readModelEnv } from "../../agents/models/api";
 import { providerCatalogue } from "../../agents/models/native";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { type EnvironmentSecrets, emptyEnvironment } from "../environments/openbao";
 import { runtimeAgentProcess, runtimeVerificationProcess } from "./agent-process";
 import { forgeActorOrigin, kabiroCallbackURL } from "./app-headers";
+import { authorizedCompanionIn } from "./companion-repositories";
+import { resolveRepositoryRevision } from "./git-http";
 import {
   configuredSubstrateInstallation,
   type SubstrateInstallationConfiguration,
 } from "./substrate-config";
 import {
   buildDeclaredAppAssignment,
+  buildCompanionSourceURL,
   buildRuntimeSourceURL,
   isForbiddenTransportVar,
   parseSpecSystemContract,
@@ -50,6 +55,8 @@ type ActorAssignmentRecord = {
   revision: string;
   repository: string;
   spec: WorkspaceSpec;
+  ownerUserId?: string | null;
+  createdBy?: string;
 };
 
 const uuidSchema = z.uuid();
@@ -108,7 +115,7 @@ async function loadSelectedBundle(
   return stored ? { version, selected: filter(stored.bundle) } : null;
 }
 
-async function workspaceAgentConfigIn(
+export async function workspaceAgentConfigIn(
   tx: DbExecutor,
   row: ActorAssignmentRecord,
   secret: string,
@@ -140,25 +147,63 @@ async function workspaceAgentConfigIn(
   const reasoningEffort = activeRun?.codingReasoning ?? fallback?.reasoningEffort;
   // Model-specific packages keep Personal selections native even when the installation
   // default uses another provider. These are identities only; credentials stay in the relay.
-  const connections = await tx
-    .select({ provider: modelConnection.provider, models: modelConnection.discoveredModels })
-    .from(modelConnection);
+  const [connections, roleModels, subagent] = await Promise.all([
+    tx
+      .select({
+        id: modelConnection.id,
+        provider: modelConnection.provider,
+        models: modelConnection.discoveredModels,
+      })
+      .from(modelConnection),
+    tx
+      .select({
+        modelID: expression<string>`${modelPreference.settings}->>'modelId'`,
+        provider: modelConnection.provider,
+      })
+      .from(modelPreference)
+      .innerJoin(modelConnection, eq(modelConnection.id, modelPreference.connectionId))
+      .where(
+        and(
+          eq(modelPreference.scopeType, "role_connection"),
+          inArray(modelPreference.scopeKey, modelRoles),
+        ),
+      ),
+    models.resolveRole("subagent", tx),
+  ]);
   const catalogue = providerCatalogue();
   const provider = admittedProvider ?? fallback?.provider ?? "openai";
-  const nativeModels = new Map(modelEnvironment().models.map((id) => [id, { id, provider }]));
+  const nativeModels = new Map(
+    modelEnvironment().models.map((id) => [id, { id, provider: readModelEnv().provider }]),
+  );
   for (const connection of connections)
     for (const id of [
       ...(catalogue.find((entry) => entry.provider === connection.provider)?.models ?? []),
       ...connection.models,
     ])
       nativeModels.set(id, { id, provider: connection.provider });
+  for (const role of roleModels)
+    if (role.modelID) nativeModels.set(role.modelID, { id: role.modelID, provider: role.provider });
   nativeModels.set(modelID, { id: modelID, provider });
+  const subagentModelID = activeRun?.subagentModelId ?? subagent.modelId;
+  if (subagentModelID)
+    nativeModels.set(subagentModelID, {
+      id: subagentModelID,
+      provider:
+        connections.find(
+          (connection) => connection.id === activeRun?.subagentModelConnection?.connectionID,
+        )?.provider ?? subagent.provider,
+    });
+  const contract = parseSpecSystemContract(row.spec.systemContract);
   return runtimeAgentProcess({
+    languageServers: contract?.languageServers,
+    companionRepos: contract?.companionRepos,
+    ...(contract?.runtime ? { companionRoot: substrateProjectSource(contract.runtime) } : {}),
     modelBaseURL: kabiroCallbackURL(installation, `/internal/model/${row.id}/v1`),
     modelToken: runtimeModelToken(secret, row.id),
     browserURL: kabiroCallbackURL(installation, `/internal/build-browser/${row.id}`),
     browserToken: runtimeBuildBrowserToken(secret, row.id),
     modelID,
+    ...(subagentModelID ? { subagentModelID } : {}),
     modelIDs: activeRun?.modelId || fallback?.modelID ? [modelID] : modelEnvironment().models,
     models: [...nativeModels.values()],
     provider,
@@ -294,6 +339,8 @@ async function resolveActorBootstrapIn(
       revision: workspace.revision,
       repository: project.repositoryUrl,
       spec: workspace.spec,
+      ownerUserId: workspace.ownerUserId,
+      createdBy: workspace.createdBy,
     })
     .from(workspace)
     .innerJoin(project, eq(project.id, workspace.projectId))
@@ -331,6 +378,29 @@ async function resolveActorBootstrapIn(
   const sourceMount = substrateProjectSource(tpl);
   const workload = await buildWorkloadIn(tx, secret, row, installation, models);
   const repositoryURL = buildRuntimeSourceURL(installation.connectorURL, row.id);
+  const declaredCompanions = ["personal", "ticket", "verification"].includes(row.kind)
+    ? (parseSpecSystemContract(row.spec.systemContract)?.companionRepos ?? [])
+    : [];
+  const companions: Array<{
+    alias: string;
+    projectId: string;
+    revision: string;
+    repositoryUrl: string;
+    originUrl: string;
+    branch: string;
+  }> = [];
+  await runBounded(declaredCompanions, 4, async (companion, index) => {
+    const repo = await authorizedCompanionIn(tx, row, companion);
+    const branch = companion.branch ?? repo.defaultBranch;
+    companions[index] = {
+      alias: companion.alias,
+      projectId: repo.id,
+      revision: await resolveRepositoryRevision(repo.repositoryUrl, branch),
+      repositoryUrl: buildCompanionSourceURL(installation.connectorURL, row.id, companion.alias),
+      originUrl: repo.repositoryUrl,
+      branch,
+    };
+  });
   return {
     ok: true as const,
     verification: row.kind === "verification",
@@ -343,10 +413,12 @@ async function resolveActorBootstrapIn(
       ...(workload.branch !== undefined ? { branch: workload.branch } : {}),
       repositoryUrl: repositoryURL,
       originUrl: repositoryURL,
+      ...(companions.length ? { companions } : {}),
       ...(row.kind === "staging" || row.kind === "verification" ? { shallow: true } : {}),
     },
     assignment: {
       ...baseAssignment,
+      languageServers: parseSpecSystemContract(row.spec.systemContract)?.languageServers,
       workspaceFolder: `${sourceMount}/project`,
       repositoryUrl: repositoryURL,
       revision: row.revision,
@@ -418,7 +490,7 @@ export function createRuntimeBootstrapEndpoint(
     } catch (cause) {
       return cause instanceof CommandError &&
         ["forbidden", "not-found", "conflict", "invalid"].includes(cause.code)
-        ? noStoreText("Forbidden", 403)
+        ? noStoreText(cause.message, 403)
         : json({ error: "Runtime bootstrap is unavailable" }, 503, noStore);
     }
   };

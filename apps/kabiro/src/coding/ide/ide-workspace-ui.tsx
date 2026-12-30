@@ -1,4 +1,3 @@
-import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -142,15 +141,8 @@ export function buildIDECommands(opts: {
   openLocalIDE?: (() => void) | undefined;
 }): IDECommandAction[] {
   const { prefs, patchPrefs } = opts;
-  const rows: Array<readonly [string, string, string, IconName, () => void, string?]> = [
-    [
-      "format",
-      "Editor",
-      t("workspace.ideFormatDocument"),
-      "code",
-      opts.formatDocument,
-      "alt+shift+f",
-    ],
+  const rows: Array<readonly [string, string, string, IconName, () => void]> = [
+    ["format", "Editor", t("workspace.ideFormatDocument"), "code", opts.formatDocument],
     [
       "toggle-format-on-save",
       "Editor",
@@ -164,7 +156,6 @@ export function buildIDECommands(opts: {
       t("workspace.ideWordWrap"),
       "divider",
       () => patchPrefs({ wordWrap: !prefs.wordWrap }),
-      "alt+z",
     ],
     [
       "cycle-indent",
@@ -179,7 +170,6 @@ export function buildIDECommands(opts: {
       "Zoom In (Increase Font Size)",
       "plus",
       () => patchPrefs({ fontSize: Math.min(20, prefs.fontSize + 1) }),
-      "mod+=",
     ],
     [
       "font-dec",
@@ -187,7 +177,6 @@ export function buildIDECommands(opts: {
       "Zoom Out (Decrease Font Size)",
       "minus",
       () => patchPrefs({ fontSize: Math.max(11, prefs.fontSize - 1) }),
-      "mod+-",
     ],
     [
       "font-reset",
@@ -202,7 +191,6 @@ export function buildIDECommands(opts: {
       t(opts.splitOpen ? "workspace.ideCloseSplit" : "workspace.ideSplitEditor"),
       "columns",
       opts.toggleSplit,
-      "mod+\\",
     ],
     ["toggle-diff", "Git", t("workspace.ideCompareWithHead"), "git-diff", opts.toggleDiff],
     [
@@ -211,7 +199,6 @@ export function buildIDECommands(opts: {
       t("workspace.ideToggleConsole"),
       "terminal",
       opts.toggleConsole,
-      "ctrl+`",
     ],
     ["git-fetch", "Git", "Fetch from origin", "git-branch", opts.gitFetch],
     ["reload-file", "File", "Reload active file from disk", "refresh", opts.reloadActiveFile],
@@ -228,12 +215,11 @@ export function buildIDECommands(opts: {
         ]
       : []),
   ];
-  return rows.map(([id, category, label, icon, run, kbd]) => ({
+  return rows.map(([id, category, label, icon, run]) => ({
     id,
     category,
     label,
     icon,
-    ...(kbd ? { shortcut: formatShortcut(kbd) } : {}),
     run,
   }));
 }
@@ -374,7 +360,6 @@ export function IDEStatusBar(props: {
         </Show>
         <IDETinyBtn
           tip={t("workspace.ideProblems")}
-          kbd={formatShortcut("mod+shift+m")}
           class="flex-none gap-1.5 tabular-nums [&_svg]:size-3"
           onClick={() => props.onOpenProblems()}
         >

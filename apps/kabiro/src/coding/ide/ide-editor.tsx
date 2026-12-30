@@ -824,7 +824,6 @@ export function IDEEditorPane(props: {
               label={t(
                 ide.state.splitOpen ? "workspace.ideCloseSplit" : "workspace.ideSplitEditor",
               )}
-              kbd={formatShortcut("mod+\\")}
               active={ide.state.splitOpen}
               class={ide.state.splitOpen ? undefined : "@max-[780px]:hidden"}
               onClick={() => ide.toggleSplit()}
@@ -896,7 +895,6 @@ export function IDEEditorPane(props: {
                 <IDEIconBtn
                   icon="chevron-left"
                   label={t("workspace.ideNavigateBack")}
-                  kbd={formatShortcut("ctrl+-")}
                   disabled={ide.state.navIndex <= 0}
                   class="size-5 min-h-0 [&_svg]:size-3"
                   onClick={() => ide.navigateHistory(-1)}
@@ -904,7 +902,6 @@ export function IDEEditorPane(props: {
                 <IDEIconBtn
                   icon="chevron-right"
                   label={t("workspace.ideNavigateForward")}
-                  kbd={formatShortcut("ctrl+shift+-")}
                   disabled={
                     ide.state.navIndex < 0 || ide.state.navIndex >= ide.state.navHistory.length - 1
                   }

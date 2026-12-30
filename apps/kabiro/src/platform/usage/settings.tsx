@@ -19,6 +19,7 @@ import { createSettingsAction } from "../../shared/settings-action";
 import { rpc } from "../rpc/client";
 
 const SANDBOX_PRESETS = [null, 2, 5, 10] as const;
+const TOKEN_PRESETS = [null, 10_000_000, 50_000_000, 250_000_000, 1_000_000_000] as const;
 const TIERS: ReadonlyArray<readonly [ComputeTier, TranslationKey, TranslationKey, TranslationKey]> =
   [
     [
@@ -38,6 +39,12 @@ const TIERS: ReadonlyArray<readonly [ComputeTier, TranslationKey, TranslationKey
       "settingsCore.usageComputeTierLarge",
       "settingsCore.usageComputeTierLargeSpec",
       "settingsCore.usageComputeTierLargeDesc",
+    ],
+    [
+      "xlarge",
+      "settingsCore.usageComputeTierXlarge",
+      "settingsCore.usageComputeTierXlargeSpec",
+      "settingsCore.usageComputeTierXlargeDesc",
     ],
   ];
 const PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
@@ -138,12 +145,19 @@ export function UsageSettings(props: {
     return {
       computeTier: (p?.computeTier ?? v?.kabiro.computeTier ?? "small") as ComputeTier,
       sandboxes: (p?.sandboxes ?? null) as number | null,
+      monthlyTokens: p?.monthlyTokens ?? null,
       egressHosts: [...(p?.egressHosts ?? [])],
       timezone: v?.timezone ?? "UTC",
     };
   };
   const draftKey = (d: ReturnType<typeof baselineFor>) =>
-    JSON.stringify([d.computeTier, d.sandboxes, d.egressHosts, scope() ? "" : d.timezone]);
+    JSON.stringify([
+      d.computeTier,
+      d.sandboxes,
+      d.monthlyTokens,
+      d.egressHosts,
+      scope() ? "" : d.timezone,
+    ]);
   const form = createSettingsDraftStore({
     scope,
     source: view,
@@ -203,6 +217,7 @@ export function UsageSettings(props: {
             policy: {
               computeTier: form.draft.computeTier,
               sandboxes: form.draft.sandboxes,
+              monthlyTokens: form.draft.monthlyTokens,
               egressHosts: snapshot(form.draft.egressHosts),
             },
             ...(!target ? { timezone: form.draft.timezone } : {}),
@@ -328,13 +343,36 @@ export function UsageSettings(props: {
                   </label>
                 </Show>
               </div>
+              <Show
+                when={current().effective.monthlyTokens !== null && current().detailScope !== "own"}
+              >
+                <div class="mt-3 grid gap-1.5">
+                  <span class="text-xs tabular-nums text-ink-muted">
+                    {t("settingsCore.usageTokenQuotaProgress", {
+                      used: formatNumber(
+                        Number(current().totalTokens.input) + Number(current().totalTokens.output),
+                      ),
+                      cap: formatNumber(current().effective.monthlyTokens ?? 0),
+                    })}
+                  </span>
+                  <progress
+                    class="h-1 w-full overflow-hidden rounded-pill accent-river-deep"
+                    aria-label={t("settingsCore.usageFieldMonthlyTokens")}
+                    max={current().effective.monthlyTokens ?? 1}
+                    value={Math.min(
+                      current().effective.monthlyTokens ?? 1,
+                      Number(current().totalTokens.input) + Number(current().totalTokens.output),
+                    )}
+                  />
+                </div>
+              </Show>
             </SettingsCard>
 
             <SettingsCard title={t("settingsCore.usageComputeTitle")}>
               <div class="grid gap-4">
                 <fieldset
                   aria-label={t("settingsCore.usageComputeTier")}
-                  class="grid grid-cols-1 @min-[520px]/workspace:grid-cols-3 gap-2 border-0 p-0 m-0"
+                  class="grid grid-cols-1 @min-[520px]/workspace:grid-cols-2 @min-[760px]/workspace:grid-cols-4 gap-2 border-0 p-0 m-0"
                 >
                   <For each={TIERS} keyed={([tier]) => tier}>
                     {(entry) => (
@@ -379,6 +417,33 @@ export function UsageSettings(props: {
                           {preset() === null
                             ? t("settingsCore.usageCapUnlimited")
                             : String(preset())}
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </div>
+                <div class="grid gap-2">
+                  <span class="text-xs font-medium text-ink">
+                    {t("settingsCore.usageFieldMonthlyTokens")}
+                  </span>
+                  <p class="m-0 text-xs text-ink-muted">
+                    {t("settingsCore.usageMonthlyTokensDescription")}
+                  </p>
+                  <div class="flex flex-wrap gap-1.5">
+                    <For each={TOKEN_PRESETS} keyed={(preset) => String(preset)}>
+                      {(preset) => (
+                        <button
+                          type="button"
+                          class={`inline-flex h-8 px-3 min-h-0 items-center rounded-pill border text-xs font-medium tabular-nums transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${form.draft.monthlyTokens === preset() ? "border-line-accent bg-accent text-river-deep" : "border-line-subtle bg-transparent text-ink-muted hover:text-ink hover:border-line-strong"}`}
+                          aria-pressed={form.draft.monthlyTokens === preset() ? "true" : "false"}
+                          disabled={disabled()}
+                          onClick={() => form.patch({ monthlyTokens: preset() })}
+                        >
+                          {preset() === null
+                            ? t("settingsCore.usageCapUnlimited")
+                            : preset() === 1_000_000_000
+                              ? "1B"
+                              : `${Number(preset()) / 1_000_000}M`}
                         </button>
                       )}
                     </For>

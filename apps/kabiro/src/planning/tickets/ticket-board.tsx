@@ -1,4 +1,5 @@
-import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { Portal } from "@solidjs/web";
+import { createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 import {
   type BoardStage,
   boardGroups,
@@ -6,21 +7,24 @@ import {
   type TicketBoardStatusCode,
 } from "#domain/interface";
 import { epicFamilyIds, type PrerequisiteView } from "#domain/ticket";
-import { formatNumber, formatPlural, type TranslationKey, t } from "../../app/i18n/client";
+import { formatPlural, formatRelativeTime, type TranslationKey, t } from "../../app/i18n/client";
 import { Dialog, DialogBackdrop, DialogContent } from "../../app/ui/dialog";
 import { Icon } from "../../app/ui/icon";
+import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
+import { reviewMediaURL } from "../../coding/review/panel-state";
 import type { InboxItem } from "../inbox/contracts";
 import { navigateKeyboardList, scopedSignal } from "../local-draft";
 import type { Epic } from "../projects/contracts";
 import type { Ticket } from "./contracts";
 import { type EpicEdit, EpicEditor } from "./epic-controls";
 
-const BOARD_CARD_MIME = "application/x-kabiro-board-card";
+export const BOARD_CARD_MIME = "application/x-kabiro-board-card";
 const CARD_BASE =
-  "ticket-card glass-card m-0 mb-2 grid w-full gap-1.5 px-3 py-2.5 text-left text-ink transition-[translate,scale,color,border-color,background,box-shadow,opacity] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-[var(--material-board-card-hover)] hover:shadow-card-hover active:scale-[0.985] focus-within:border-line-accent data-[dragging=true]:scale-[0.985] data-[dragging=true]:opacity-55 data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_44%,var(--glass-border))]";
+  "ticket-card group/card glass-card relative m-0 mb-2 grid w-full gap-1.5 overflow-hidden px-3 py-2.5 text-left text-ink transition-[translate,scale,color,border-color,background,box-shadow,opacity] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-[var(--material-board-card-hover)] hover:shadow-card-hover active:scale-[0.985] focus-within:border-line-accent data-[dragging=true]:scale-[0.985] data-[dragging=true]:opacity-55 data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_44%,var(--glass-border))] data-[related=true]:border-line-accent data-[related=true]:shadow-[var(--shadow-card-hover)]";
 const CARD_SELECTED =
   " selected border-line-accent bg-[var(--material-board-card-hover)] shadow-card-hover";
-const HIDDEN_STATUSES = new Set(["idea", "requirements", "implementation"]);
+const MICRO_META =
+  "inline-flex flex-none items-center gap-1 text-[11px] font-medium leading-none whitespace-nowrap";
 const STAGE_KEYS: Readonly<Record<BoardStage, TranslationKey>> = {
   ideas: "common.ideas",
   requirements: "common.specs",
@@ -46,10 +50,292 @@ const STATUS_KEYS: Readonly<Record<TicketBoardStatusCode, TranslationKey>> = {
   requirements: "tickets.statusRequirements",
   idea: "tickets.statusIdea",
 };
+const LIVE_STATUSES = new Set([
+  "verification-pending",
+  "verification-starting",
+  "verification-running",
+  "independent-review",
+  "delivering",
+]);
+const FAILED_STATUSES = new Set(["verification-failed", "change-failed", "review-needs-attention"]);
 
 export const localizeBoardStatus = (status: string): string => {
   const k = STATUS_KEYS[status as TicketBoardStatusCode];
   return k ? t(k) : status;
+};
+
+function plainSnippet(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[`*_~>#]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function initialsOf(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "?";
+  return (
+    parts.length === 1
+      ? (parts[0] ?? "?").slice(0, 2)
+      : `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`
+  ).toUpperCase();
+}
+
+function StageGlyph(props: { stage: BoardStage | "done" }) {
+  if (props.stage === "ideas")
+    return (
+      <svg
+        viewBox="0 0 14 14"
+        class="size-3 flex-none text-ink-faint"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle
+          cx="7"
+          cy="7"
+          r="5"
+          stroke="currentColor"
+          stroke-width="1.35"
+          stroke-dasharray="2.4 2.2"
+        />
+      </svg>
+    );
+  if (props.stage === "requirements")
+    return (
+      <svg
+        viewBox="0 0 14 14"
+        class="size-3 flex-none text-ink-muted"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.35" />
+      </svg>
+    );
+  if (props.stage === "implementation")
+    return (
+      <svg
+        viewBox="0 0 14 14"
+        class="size-3 flex-none text-ink-muted"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.35" />
+        <path d="M7 2a5 5 0 0 1 0 10Z" fill="currentColor" />
+      </svg>
+    );
+  if (props.stage === "review")
+    return (
+      <svg
+        viewBox="0 0 14 14"
+        class="size-3 flex-none text-ink-muted"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.35" />
+        <circle cx="7" cy="7" r="2.1" fill="currentColor" />
+      </svg>
+    );
+  return (
+    <svg viewBox="0 0 14 14" class="size-3 flex-none text-ink-muted" fill="none" aria-hidden="true">
+      <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.35" />
+      <path
+        d="M4.8 7.1 6.3 8.6 9.3 5.5"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+function VideoHoverBadge(props: { ticketId: string; recordingId: string | undefined }) {
+  const [previewPos, setPreviewPos] = createSignal<{ x: number; y: number } | undefined>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const clear = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    setPreviewPos(undefined);
+  };
+  onCleanup(clear);
+
+  return (
+    <span
+      class={`${MICRO_META} cursor-pointer text-ink-muted hover:text-ink`}
+      onPointerEnter={(e) => {
+        if (
+          !props.recordingId ||
+          e.pointerType !== "mouse" ||
+          window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+        )
+          return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        const x = Math.max(12, Math.min(window.innerWidth - 260, rect.left - 40));
+        const y = rect.top > 180 ? rect.top - 152 : rect.bottom + 8;
+        clear();
+        timer = setTimeout(() => setPreviewPos({ x, y }), 450);
+      }}
+      onPointerLeave={clear}
+    >
+      <span class="text-[9px]" aria-hidden="true">
+        ▶
+      </span>
+      <span>{t("tickets.boardProofVideo")}</span>
+      <Show when={previewPos() && props.recordingId}>
+        {(recId) => {
+          const pos = () => previewPos() as { x: number; y: number };
+          return (
+            <Portal>
+              <div
+                class="glass-chrome pointer-events-none fixed z-40 w-[248px] overflow-hidden rounded-md border border-glass-border-strong p-1 shadow-float animate-[voice-bar-in_160ms_ease-out]"
+                style={{ left: `${pos().x}px`, top: `${pos().y}px` }}
+              >
+                <video
+                  src={reviewMediaURL(props.ticketId, recId())}
+                  class="block aspect-video w-full rounded-xs bg-subpane object-cover"
+                  autoplay
+                  muted
+                  loop
+                  playsinline
+                  onLoadedData={(e) => {
+                    e.currentTarget.playbackRate = 2;
+                  }}
+                />
+              </div>
+            </Portal>
+          );
+        }}
+      </Show>
+    </span>
+  );
+}
+
+function CardStageMeta(props: {
+  stage: BoardStage | "history";
+  status: string;
+  ticket: Ticket;
+  change: TicketDeliverySummary | undefined;
+  attention: InboxItem | undefined;
+  isLive: boolean;
+  isFailed: boolean;
+  isReadyToPublish: boolean;
+  showStatus?: boolean | undefined;
+}) {
+  return (
+    <div class="flex min-w-0 flex-nowrap items-center gap-2 overflow-hidden">
+      <Show when={props.attention}>
+        {(item) => (
+          <span class="ticket-needs-you-badge inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-pill bg-warning-soft px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-warning">
+            <span class="size-1.5 rounded-full bg-warning" aria-hidden="true" />
+            <span>
+              {t(
+                item().target === "review" || item().target === "ticket"
+                  ? "common.ctaReview"
+                  : item().target === "coding"
+                    ? "common.ctaCheckBuild"
+                    : "common.ctaReply",
+              )}
+            </span>
+          </span>
+        )}
+      </Show>
+      <Show when={!props.attention && props.stage === "requirements"}>
+        <Show
+          when={(props.ticket.criteriaCount ?? 0) > 0}
+          fallback={
+            <span class={`${MICRO_META} text-ink-faint`}>
+              <span>{t("tickets.boardSpecDraft")}</span>
+            </span>
+          }
+        >
+          <span class={`${MICRO_META} text-ink-muted tabular-nums`}>
+            <span>
+              {formatPlural(props.ticket.criteriaCount ?? 0, {
+                one: "tickets.boardCriteriaOne",
+                other: "tickets.boardCriteriaOther",
+              })}
+            </span>
+          </span>
+        </Show>
+      </Show>
+      <Show when={!props.attention && props.stage === "implementation"}>
+        <span
+          class={[
+            MICRO_META,
+            "min-w-0",
+            props.isFailed ? "text-danger" : props.isLive ? "text-shimmer" : "text-ink-muted",
+          ]}
+        >
+          <Show when={props.isFailed}>
+            <span class="size-1.5 flex-none rounded-full bg-danger" aria-hidden="true" />
+          </Show>
+          <span class="truncate">{localizeBoardStatus(props.status)}</span>
+        </span>
+      </Show>
+      <Show when={!props.attention && props.stage === "review"}>
+        <Show when={props.isLive && !props.isReadyToPublish}>
+          <span class={`${MICRO_META} text-shimmer`}>
+            <span>{localizeBoardStatus(props.status)}</span>
+          </span>
+        </Show>
+        <Show when={props.change?.verificationState === "succeeded"}>
+          <span class={`${MICRO_META} text-ink-muted`}>
+            <span aria-hidden="true">✓</span>
+            <span>{t("tickets.boardProofCi")}</span>
+          </span>
+        </Show>
+        <Show when={props.change?.hasRecording}>
+          <VideoHoverBadge ticketId={props.ticket.id} recordingId={props.change?.recordingId} />
+        </Show>
+        <Show when={props.change?.reviewDelivery === "human-required"}>
+          <span class={`${MICRO_META} text-warning`}>
+            <span>{t("tickets.boardProofSensitive")}</span>
+          </span>
+        </Show>
+        <Show when={(props.change?.openReviewThreads ?? 0) > 0}>
+          <span class={`${MICRO_META} text-warning tabular-nums`}>
+            <span class="size-1.5 rounded-full bg-warning" aria-hidden="true" />
+            <span>
+              {formatPlural(props.change?.openReviewThreads ?? 0, {
+                one: "tickets.boardProofThreadsOne",
+                other: "tickets.boardProofThreadsOther",
+              })}
+            </span>
+          </span>
+        </Show>
+        <Show
+          when={
+            props.isReadyToPublish &&
+            props.change?.verificationState !== "succeeded" &&
+            !props.change?.hasRecording
+          }
+        >
+          <span class={`${MICRO_META} text-ink-muted`}>
+            <span class="size-1.5 rounded-full bg-success" aria-hidden="true" />
+            <span>{t("tickets.boardReadyBadge")}</span>
+          </span>
+        </Show>
+      </Show>
+      <Show when={props.showStatus && props.stage === "history"}>
+        <span class={`${MICRO_META} text-ink-muted`}>{localizeBoardStatus(props.status)}</span>
+      </Show>
+    </div>
+  );
+}
+
+type LiveCardProgress = {
+  readonly done: number;
+  readonly total: number;
+  readonly activity?: string | undefined;
+};
+
+type DependencyEdge = {
+  readonly ticketId: string;
+  readonly prerequisiteId: string;
 };
 
 type TicketBoardProps = {
@@ -61,7 +347,10 @@ type TicketBoardProps = {
   selectedTicketID: string | undefined;
   stage: (ticket: Ticket) => BoardStage | "history";
   status: (ticket: Ticket) => string;
+  changeFor?: (ticketID: string) => TicketDeliverySummary | undefined;
+  liveProgressFor?: (ticketID: string) => LiveCardProgress | undefined;
   blockers: (ticketID: string) => readonly PrerequisiteView[];
+  dependencies?: readonly DependencyEdge[];
   reference: (ticketID: string) => string;
   onSelect(ticketID: string, beside?: boolean): void;
   onCreateTicket?(): void;
@@ -69,6 +358,11 @@ type TicketBoardProps = {
   onOpenInboxItem?(item: InboxItem, beside?: boolean): void;
   canMoveToStage?(ticket: Ticket, target: BoardStage): boolean;
   onMoveToStage?(ticket: Ticket, target: BoardStage): void | Promise<void>;
+  canPublishTicket?(ticket: Ticket): boolean;
+  onPublishTicket?(ticket: Ticket): void | Promise<void>;
+  canTrashTicket?(ticket: Ticket): boolean;
+  onTrashTicket?(ticket: Ticket): void | Promise<void>;
+  onOpenArchive?(tab: "completed" | "trash"): void;
   epicID: string;
   onEpic(id: string): void;
   onSaveEpic(input: EpicEdit, current?: Epic): Promise<boolean>;
@@ -81,18 +375,90 @@ export function TicketBoardContents(props: TicketBoardProps) {
     () => false,
   );
   const [draggingTicket, setDraggingTicket] = createSignal<Ticket | undefined>();
-  const [hoverStage, setHoverStage] = createSignal<BoardStage | undefined>();
+  const [hoverTarget, setHoverTarget] = createSignal<BoardStage | "done" | "trash" | undefined>();
+  const [hoveredTicketID, setHoveredTicketID] = createSignal<string | undefined>();
+  const [focusAttentionOnly, setFocusAttentionOnly] = createSignal(false);
+  const [freshArchived, setFreshArchived] = createSignal<ReadonlySet<string>>(new Set());
+  let seenArchived: Set<string> | undefined;
+  let sheenTimer: ReturnType<typeof setTimeout> | undefined;
   let board: HTMLDivElement | undefined;
   let historyEl: HTMLDivElement | undefined;
+  onCleanup(() => {
+    if (sheenTimer !== undefined) clearTimeout(sheenTimer);
+  });
 
   const canDragTicket = (tk: Ticket) =>
     Boolean(
-      props.onMoveToStage &&
-        boardStages.some((s) => props.stage(tk) !== s.id && props.canMoveToStage?.(tk, s.id)),
+      (props.onMoveToStage &&
+        boardStages.some((s) => props.stage(tk) !== s.id && props.canMoveToStage?.(tk, s.id))) ||
+        (props.onPublishTicket && props.canPublishTicket?.(tk)) ||
+        (props.onTrashTicket && props.canTrashTicket?.(tk)),
     );
   const isValidDropStage = (stage: BoardStage) => {
     const tk = draggingTicket();
     return Boolean(tk && props.stage(tk) !== stage && props.canMoveToStage?.(tk, stage));
+  };
+  const isValidPublishDrop = () => {
+    const tk = draggingTicket();
+    return Boolean(tk && props.onPublishTicket && props.canPublishTicket?.(tk));
+  };
+  const isValidTrashDrop = () => {
+    const tk = draggingTicket();
+    return Boolean(tk && props.onTrashTicket && props.canTrashTicket?.(tk));
+  };
+  const recentArchived = createMemo(() => props.archivedTickets.slice(0, 5));
+
+  const relatedTickets = createMemo<ReadonlySet<string>>(() => {
+    const hovered = hoveredTicketID();
+    if (!hovered || !props.dependencies?.length) return new Set();
+    const rel = new Set<string>();
+    for (const edge of props.dependencies) {
+      if (edge.ticketId === hovered) rel.add(edge.prerequisiteId);
+      else if (edge.prerequisiteId === hovered) rel.add(edge.ticketId);
+    }
+    return rel;
+  });
+
+  onSettled(() => {
+    const ids = props.archivedTickets.map((tk) => tk.id);
+    if (!seenArchived) {
+      seenArchived = new Set(ids);
+      return;
+    }
+    const added = ids.filter((id) => !seenArchived?.has(id));
+    for (const id of ids) seenArchived.add(id);
+    if (!added.length) return;
+    if (sheenTimer !== undefined) clearTimeout(sheenTimer);
+    setFreshArchived(new Set(added));
+    sheenTimer = setTimeout(() => {
+      sheenTimer = undefined;
+      setFreshArchived(new Set<string>());
+    }, 950);
+  });
+
+  const handleBoardActionKey = (event: KeyboardEvent): boolean => {
+    if (props.historyOpen) return false;
+    const target = event.target as HTMLElement | null;
+    if (target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable))
+      return false;
+    if (
+      event.shiftKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      event.key.toLowerCase() === "f"
+    ) {
+      event.preventDefault();
+      setFocusAttentionOnly((v) => !v);
+      return true;
+    }
+    if (event.key !== "Backspace" && event.key !== "Delete") return false;
+    const tid = target?.closest<HTMLElement>("[data-ticket-id]")?.dataset["ticketId"];
+    const tk = tid ? props.tickets.find((x) => x.id === tid) : undefined;
+    if (!tk || !props.canTrashTicket?.(tk)) return false;
+    event.preventDefault();
+    void props.onTrashTicket?.(tk);
+    return true;
   };
 
   onSettled(() => {
@@ -104,6 +470,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
         document.querySelector('dialog[open], [role="dialog"], [role="menu"]')
       )
         return;
+      if (handleBoardActionKey(event)) return;
       const sel = props.historyOpen
         ? ".ticket-archive-row:not(:disabled)"
         : ".ticket-card-body:not(:disabled), .epic-stack-open:not(:disabled)";
@@ -168,80 +535,213 @@ export function TicketBoardContents(props: TicketBoardProps) {
 
   const TicketCard = (p: { ticket: Ticket; showStatus?: boolean }) => {
     const status = createMemo(() => props.status(p.ticket));
+    const stage = createMemo(() => props.stage(p.ticket));
+    const change = createMemo(() => props.changeFor?.(p.ticket.id));
+    const progress = createMemo(() => props.liveProgressFor?.(p.ticket.id));
     const blockers = createMemo(() => props.blockers(p.ticket.id));
     const attention = () => needsYou().get(p.ticket.id);
     const draggable = () => canDragTicket(p.ticket);
+    const snippet = createMemo(() => plainSnippet(p.ticket.description));
+    const relTime = createMemo(() =>
+      p.ticket.updatedAt ? formatRelativeTime(p.ticket.updatedAt) : "",
+    );
+    const isLive = () =>
+      LIVE_STATUSES.has(status()) ||
+      (stage() === "implementation" && change()?.buildTurnState === "running");
+    const isFailed = () => FAILED_STATUSES.has(status());
+    const isReadyToPublish = () =>
+      stage() === "review" &&
+      change()?.deliveryState === "ready" &&
+      (change()?.openReviewThreads ?? 0) === 0;
+    const needsHumanAction = () =>
+      Boolean(
+        attention() ||
+          isFailed() ||
+          isReadyToPublish() ||
+          (change()?.openReviewThreads ?? 0) > 0 ||
+          (stage() === "requirements" && (p.ticket.criteriaCount ?? 0) > 0),
+      );
+    const dimmedByFocus = () => focusAttentionOnly() && !needsHumanAction();
+    const isRelated = () => relatedTickets().has(p.ticket.id);
+    const quickAction = createMemo<
+      | {
+          readonly label: string;
+          readonly tone: "default" | "success";
+          readonly run: () => void;
+        }
+      | undefined
+    >(() => {
+      if (props.pending) return undefined;
+      const st = stage();
+      if (st === "ideas" && props.canMoveToStage?.(p.ticket, "requirements"))
+        return {
+          label: `${t("tickets.boardQuickToSpec")} →`,
+          tone: "default",
+          run: () => void props.onMoveToStage?.(p.ticket, "requirements"),
+        };
+      if (
+        st === "requirements" &&
+        (p.ticket.criteriaCount ?? 0) > 0 &&
+        props.canMoveToStage?.(p.ticket, "implementation")
+      )
+        return {
+          label: `▶ ${t("tickets.boardQuickBuild")}`,
+          tone: "default",
+          run: () => void props.onMoveToStage?.(p.ticket, "implementation"),
+        };
+      if (st === "review" && props.canPublishTicket?.(p.ticket))
+        return {
+          label: `✓ ${t("tickets.boardQuickPublish")}`,
+          tone: "success",
+          run: () => void props.onPublishTicket?.(p.ticket),
+        };
+      return undefined;
+    });
+
     return (
       <article
         class={[
           CARD_BASE,
           props.selectedTicketID === p.ticket.id ? CARD_SELECTED : "",
+          dimmedByFocus() ? "opacity-30 hover:opacity-85" : "",
           draggable() ? "cursor-grab active:cursor-grabbing" : "",
         ]}
         data-ticket-id={p.ticket.id}
         data-needs-you={attention() ? "true" : undefined}
+        data-related={isRelated() ? "true" : undefined}
         data-dragging={draggingTicket()?.id === p.ticket.id ? "true" : undefined}
         draggable={draggable() ? "true" : "false"}
+        onPointerEnter={() => setHoveredTicketID(p.ticket.id)}
+        onPointerLeave={() => setHoveredTicketID((cur) => (cur === p.ticket.id ? undefined : cur))}
         onDragStart={(e) => {
           if (!draggable()) return;
           e.stopPropagation();
           e.dataTransfer?.setData(BOARD_CARD_MIME, p.ticket.id);
-          if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+          if (e.dataTransfer) e.dataTransfer.effectAllowed = "copyMove";
           setDraggingTicket(p.ticket);
         }}
         onDragEnd={() => {
           setDraggingTicket(undefined);
-          setHoverStage(undefined);
+          setHoverTarget(undefined);
         }}
       >
         <button
           type="button"
-          class="ticket-card-body grid w-full min-w-0 gap-1 border-0 bg-transparent p-0 text-left text-inherit [overflow-wrap:anywhere] focus-visible:outline-none"
+          class="ticket-card-body grid min-h-0 w-full min-w-0 gap-1 border-0 bg-transparent p-0 text-left text-inherit [overflow-wrap:anywhere] focus-visible:outline-none"
           disabled={props.pending}
           onClick={(e) => openTicket(p.ticket.id, attention(), e.altKey)}
         >
-          <div class="ticket-card-meta flex min-w-0 items-center justify-between gap-1.5">
-            <small class="font-mono text-xs text-ink-muted">{props.reference(p.ticket.id)}</small>
-            <Show when={attention()}>
-              {(item) => (
-                <span class="ticket-needs-you-badge inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-pill bg-warning-soft px-1.5 py-0.5 text-xs font-semibold text-warning">
-                  <span class="size-1.5 rounded-full bg-warning" aria-hidden="true" />
-                  <span>
-                    {t(
-                      item().target === "review" || item().target === "ticket"
-                        ? "common.ctaReview"
-                        : item().target === "coding"
-                          ? "common.ctaCheckBuild"
-                          : "common.ctaReply",
-                    )}
-                  </span>
+          <div class="flex min-w-0 items-start justify-between gap-2">
+            <strong class="line-clamp-2 min-w-0 flex-1 text-[13px] font-medium leading-[1.35] text-ink">
+              {p.ticket.title}
+            </strong>
+            <Show when={p.ticket.responsibleName}>
+              {(name) => (
+                <span
+                  class="inline-grid size-[18px] flex-none place-items-center rounded-full bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] font-mono text-[9px] font-semibold tracking-tight text-ink-muted"
+                  title={name()}
+                >
+                  {initialsOf(name())}
                 </span>
               )}
             </Show>
           </div>
-          <strong class="text-md font-medium leading-[var(--leading-label)]">
-            {p.ticket.title}
-          </strong>
-          <Show when={p.showStatus || !HIDDEN_STATUSES.has(status())}>
-            <span class="font-mono text-xs text-ink-muted">{localizeBoardStatus(status())}</span>
+          <Show
+            when={
+              (stage() === "ideas" || stage() === "requirements") &&
+              snippet() &&
+              snippet() !== p.ticket.title
+            }
+          >
+            <p class="m-0 line-clamp-1 text-xs leading-snug text-ink-muted/85">{snippet()}</p>
+          </Show>
+          <Show when={stage() === "implementation" && progress()}>
+            {(pr) => (
+              <div class="grid grid-rows-[0fr] transition-[grid-template-rows] duration-[var(--duration-fast)] ease-standard group-hover/card:grid-rows-[1fr] group-focus-within/card:grid-rows-[1fr]">
+                <div class="overflow-hidden">
+                  <div class="flex min-w-0 items-center gap-1.5 pt-0.5 font-mono text-[10.5px] text-ink-muted">
+                    <Show when={pr().total > 0}>
+                      <span class="flex-none tabular-nums text-ink-faint">
+                        {pr().done}/{pr().total}
+                      </span>
+                    </Show>
+                    <Show when={pr().activity}>
+                      {(act) => <span class="text-shimmer min-w-0 truncate">{act()}</span>}
+                    </Show>
+                  </div>
+                </div>
+              </div>
+            )}
           </Show>
         </button>
-        <Show when={blockers().length}>
-          <div class="ticket-card-blockers grid gap-1 border-t border-line-subtle pt-1.5 text-xs">
-            <small class="font-mono text-xs text-ink-muted">{t("tickets.blockedBy")}</small>
-            <For each={blockers()} keyed={(x) => x.id}>
-              {(pre) => (
+
+        <div class="ticket-card-footer flex min-h-5 min-w-0 items-center justify-between gap-2">
+          <CardStageMeta
+            stage={stage()}
+            status={status()}
+            ticket={p.ticket}
+            change={change()}
+            attention={attention()}
+            isLive={isLive()}
+            isFailed={isFailed()}
+            isReadyToPublish={isReadyToPublish()}
+            showStatus={p.showStatus}
+          />
+
+          <div class="grid flex-none items-center justify-items-end [&>*]:col-start-1 [&>*]:row-start-1">
+            <Show when={relTime()}>
+              {(rt) => (
+                <span
+                  class={[
+                    "font-mono text-[10.5px] tabular-nums text-ink-faint",
+                    quickAction()
+                      ? "group-hover/card:invisible group-focus-within/card:invisible"
+                      : "",
+                  ]}
+                >
+                  {rt()}
+                </span>
+              )}
+            </Show>
+            <Show when={quickAction()}>
+              {(act) => (
                 <button
                   type="button"
-                  class="dependency-link min-h-0 border-0 bg-transparent p-0 text-left text-ink hover:underline"
-                  disabled={props.pending}
-                  onClick={() => openTicket(pre().id)}
+                  class={[
+                    "ticket-card-quick-action pointer-events-none inline-flex h-5 min-h-0 cursor-pointer items-center rounded-pill border px-2 font-sans text-[10.5px] font-medium whitespace-nowrap opacity-0 transition-opacity duration-[var(--duration-fast)] ease-standard group-hover/card:pointer-events-auto group-hover/card:opacity-100 group-focus-within/card:pointer-events-auto group-focus-within/card:opacity-100",
+                    act().tone === "success"
+                      ? "border-success/35 bg-success text-ink-inverse hover:brightness-105"
+                      : "border-line-subtle bg-popover text-ink hover:border-line-accent",
+                  ]}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    act().run();
+                  }}
                 >
-                  {pre().title}
+                  {act().label}
                 </button>
               )}
-            </For>
+            </Show>
           </div>
+        </div>
+
+        <Show when={blockers()[0]}>
+          {(first) => (
+            <button
+              type="button"
+              class="dependency-link flex min-h-0 w-full items-center gap-1 border-0 border-t border-line-subtle/70 bg-transparent pt-1.5 text-left text-[11px] text-ink-muted hover:text-ink"
+              disabled={props.pending}
+              onClick={() => openTicket(first().id)}
+            >
+              <span class="flex-none text-ink-faint" aria-hidden="true">
+                ⊘
+              </span>
+              <span class="min-w-0 flex-1 truncate">
+                {first().title}
+                {blockers().length > 1 ? ` +${blockers().length - 1}` : ""}
+              </span>
+            </button>
+          )}
         </Show>
       </article>
     );
@@ -252,8 +752,13 @@ export function TicketBoardContents(props: TicketBoardProps) {
       props.ticketsIncomplete
         ? t("tickets.boardLoadedCount", { count: p.tickets.length })
         : String(p.tickets.length);
+    const doneRatio = () => {
+      if (!p.tickets.length) return 0;
+      const done = p.tickets.filter((tk) => tk.state === "done").length;
+      return Math.round((done / p.tickets.length) * 100);
+    };
     return (
-      <article class="epic-stack relative m-0 mb-2 rounded-md border border-glass-border bg-[var(--material-board-card)] [background-image:var(--glass-sheen)] [box-shadow:var(--shadow-card),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),var(--glass-edge)]">
+      <article class="epic-stack relative m-0 mb-2 overflow-hidden rounded-md border border-glass-border bg-[var(--material-board-card)] [background-image:var(--glass-sheen)] [box-shadow:var(--shadow-card),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),var(--glass-edge)]">
         <button
           type="button"
           class="epic-stack-open flex w-full items-start justify-between gap-2 rounded-[inherit] border-0 bg-transparent px-3 py-2 text-left text-sm text-inherit [&>span]:flex-1 [&>svg]:size-4 [&>svg]:flex-none"
@@ -279,6 +784,14 @@ export function TicketBoardContents(props: TicketBoardProps) {
           </span>
           <small class="text-xs text-ink-muted">{count()}</small>
         </button>
+        <Show when={doneRatio() > 0}>
+          <div class="h-[2px] w-full bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)]">
+            <div
+              class="h-full bg-ink-muted/60 transition-[width] duration-[var(--duration-normal)] ease-standard"
+              style={{ width: `${doneRatio()}%` }}
+            />
+          </div>
+        </Show>
       </article>
     );
   };
@@ -299,8 +812,9 @@ export function TicketBoardContents(props: TicketBoardProps) {
               <header class="ticket-archive-heading mb-1 flex justify-between gap-3 border-b border-line-subtle px-2 pt-1 pb-2 text-sm font-medium text-ink">
                 <span>{t("tickets.boardCompletedAndCancelled")}</span>
                 <span class="whitespace-nowrap text-ink-muted">
-                  {t("tickets.boardTicketCountOther", {
-                    count: formatNumber(props.archivedTickets.length),
+                  {formatPlural(props.archivedTickets.length, {
+                    one: "tickets.boardTicketCountOne",
+                    other: "tickets.boardTicketCountOther",
                   })}
                 </span>
               </header>
@@ -339,25 +853,37 @@ export function TicketBoardContents(props: TicketBoardProps) {
           </div>
         }
       >
+        <Show when={focusAttentionOnly()}>
+          <div class="pointer-events-none absolute top-2 left-1/2 z-20 -translate-x-1/2">
+            <button
+              type="button"
+              class="glass-chrome pointer-events-auto inline-flex h-7 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill px-3 text-xs font-medium text-ink shadow-float [&_svg]:size-3"
+              onClick={() => setFocusAttentionOnly(false)}
+            >
+              <span class="size-1.5 rounded-full bg-warning" aria-hidden="true" />
+              <span>{t("tickets.boardFocusNeedsYou")}</span>
+              <Icon name="close" />
+            </button>
+          </div>
+        </Show>
         <div
           ref={board}
-          class="board board-enter mx-auto grid min-h-0 w-[min(1240px,100%)] flex-1 grid-cols-[repeat(var(--board-stage-count),minmax(0,1fr))] gap-3 border-0 px-6 pt-3 pb-2 @max-[900px]/board:grid-cols-2 @max-[540px]/board:grid-cols-1 max-[760px]:grid-cols-[repeat(var(--board-stage-count),min(320px,calc(100vw-44px)))] max-[760px]:overflow-x-auto max-[760px]:px-3 max-[760px]:snap-x max-[760px]:snap-mandatory"
+          class="board board-enter mx-auto grid min-h-0 w-[min(1360px,100%)] flex-1 grid-cols-[repeat(4,minmax(0,1fr))_minmax(0,0.82fr)] gap-3 border-0 px-6 pt-0 pb-2 @max-[1080px]/board:grid-cols-[repeat(4,minmax(0,1fr))_3rem] @max-[900px]/board:grid-cols-2 @max-[540px]/board:grid-cols-1 max-[760px]:grid-cols-[repeat(5,min(300px,calc(100vw-44px)))] max-[760px]:overflow-x-auto max-[760px]:px-3 max-[760px]:snap-x max-[760px]:snap-mandatory"
           data-drag-active={draggingTicket() ? "true" : undefined}
           {...(props.tickets.length || props.epics.length
             ? {}
             : { tabindex: 0, role: "group" as const, "aria-label": t("desktop.boardStagesAria") })}
-          style={{ "--board-stage-count": boardStages.length }}
         >
           <For each={boardStages}>
             {(stage) => {
               const stageTickets = () => ticketsByStage()[stage.id];
               const groups = createMemo(() => boardGroups(stageTickets(), props.epics));
               const validTarget = () => isValidDropStage(stage.id);
-              const hovered = () => validTarget() && hoverStage() === stage.id;
+              const hovered = () => validTarget() && hoverTarget() === stage.id;
               return (
                 <section
                   class={[
-                    "lane flex min-h-0 min-w-0 flex-col rounded-lg border border-transparent p-1.5 transition-[background-color,border-color,box-shadow] duration-[var(--duration-fast)] ease-standard max-[760px]:snap-start",
+                    "lane flex min-h-0 min-w-0 flex-col rounded-lg border border-transparent px-1.5 pt-2 pb-1.5 transition-[background-color,border-color,box-shadow] duration-[var(--duration-fast)] ease-standard max-[760px]:snap-start",
                     hovered()
                       ? "border-river-deep bg-[color-mix(in_srgb,var(--color-river-deep)_14%,var(--material-chrome))] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-river-deep)_28%,transparent)] [backdrop-filter:blur(12px)]"
                       : validTarget()
@@ -373,26 +899,27 @@ export function TicketBoardContents(props: TicketBoardProps) {
                     e.preventDefault();
                     e.stopPropagation();
                     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                    if (hoverStage() !== stage.id) setHoverStage(stage.id);
+                    if (hoverTarget() !== stage.id) setHoverTarget(stage.id);
                   }}
                   onDragLeave={(e) => {
                     if (
                       !e.currentTarget.contains(e.relatedTarget as Node | null) &&
-                      hoverStage() === stage.id
+                      hoverTarget() === stage.id
                     )
-                      setHoverStage(undefined);
+                      setHoverTarget(undefined);
                   }}
                   onDrop={(e) => {
                     const tk = draggingTicket();
                     setDraggingTicket(undefined);
-                    setHoverStage(undefined);
+                    setHoverTarget(undefined);
                     if (!tk || !props.canMoveToStage?.(tk, stage.id)) return;
                     e.preventDefault();
                     e.stopPropagation();
                     void props.onMoveToStage?.(tk, stage.id);
                   }}
                 >
-                  <header class="lane-heading glass-chrome relative z-[2] mb-2 inline-flex min-h-7 w-fit max-w-full flex-none items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-semibold uppercase tracking-[0.06em] text-ink shadow-control">
+                  <header class="lane-heading glass-chrome relative z-[2] mb-2 inline-flex h-7 min-h-7 w-fit max-w-full flex-none items-center gap-1.5 rounded-pill px-2.5 py-0 text-xs font-semibold uppercase tracking-[0.06em] text-ink shadow-control">
+                    <StageGlyph stage={stage.id} />
                     <h2 class="m-0 inline-flex items-center [font:inherit]">
                       {t(STAGE_KEYS[stage.id])}
                     </h2>
@@ -402,20 +929,6 @@ export function TicketBoardContents(props: TicketBoardProps) {
                     >
                       {stageTickets().length}
                     </span>
-                    <Show when={stage.id === "ideas" && props.onCreateTicket}>
-                      <button
-                        type="button"
-                        class="lane-add-ticket glass-lift ml-0.5 inline-grid size-5 min-h-0 min-w-0 cursor-pointer place-items-center rounded-full border border-line-accent/40 bg-accent p-0 text-river-deep hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse [&_svg]:size-3"
-                        aria-label={t("common.newTicket")}
-                        data-tip={t("common.newTicket")}
-                        data-tip-kbd="N"
-                        data-tip-speed="quick"
-                        disabled={props.pending}
-                        onClick={() => props.onCreateTicket?.()}
-                      >
-                        <Icon name="plus" />
-                      </button>
-                    </Show>
                   </header>
                   <span class="sr-only" id={`lane-count-${stage.id}`}>
                     {formatPlural(stageTickets().length, {
@@ -457,13 +970,196 @@ export function TicketBoardContents(props: TicketBoardProps) {
                           {t("tickets.boardEmpty")}
                         </p>
                       </Show>
+                      <Show when={props.onCreateTicket}>
+                        <button
+                          type="button"
+                          class="lane-add-ticket inline-flex h-7 min-h-0 w-fit cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-left text-xs font-medium text-ink-muted/80 transition-colors hover:bg-[color-mix(in_srgb,var(--material-chrome)_45%,transparent)] hover:text-ink [&_svg]:size-3"
+                          data-tip-kbd="N"
+                          disabled={props.pending}
+                          onClick={() => props.onCreateTicket?.()}
+                        >
+                          <Icon name="plus" />
+                          <span>{t("common.newTicket")}</span>
+                        </button>
+                      </Show>
                     </Show>
                   </div>
                 </section>
               );
             }}
           </For>
+          <section
+            class={[
+              "lane lane-done flex min-h-0 min-w-0 flex-col rounded-lg border border-transparent px-1.5 pt-2 pb-1.5 transition-[background-color,border-color,box-shadow] duration-[var(--duration-fast)] ease-standard @max-[900px]/board:col-span-2 @max-[540px]/board:col-span-1 max-[760px]:col-span-1 max-[760px]:snap-start",
+              isValidPublishDrop() && hoverTarget() === "done"
+                ? "border-success bg-[color-mix(in_srgb,var(--color-success)_14%,var(--material-chrome))] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-success)_32%,transparent)] [backdrop-filter:blur(12px)]"
+                : isValidPublishDrop()
+                  ? "border-dashed border-success/60 bg-[color-mix(in_srgb,var(--color-success)_8%,var(--material-chrome))] [backdrop-filter:blur(6px)]"
+                  : "",
+            ]}
+            aria-label={t("tickets.boardArchive")}
+            data-drop-target={isValidPublishDrop() ? "true" : undefined}
+            data-drop-hover={isValidPublishDrop() && hoverTarget() === "done" ? "true" : undefined}
+            onDragOver={(e) => {
+              if (!isValidPublishDrop()) return;
+              e.preventDefault();
+              e.stopPropagation();
+              if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+              if (hoverTarget() !== "done") setHoverTarget("done");
+            }}
+            onDragLeave={(e) => {
+              if (
+                !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+                hoverTarget() === "done"
+              )
+                setHoverTarget(undefined);
+            }}
+            onDrop={(e) => {
+              const tk = draggingTicket();
+              setDraggingTicket(undefined);
+              setHoverTarget(undefined);
+              if (!tk || !props.canPublishTicket?.(tk)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              void props.onPublishTicket?.(tk);
+            }}
+          >
+            <div class="flex min-h-0 flex-1 flex-col @max-[1080px]/board:hidden @max-[900px]/board:flex max-[760px]:flex">
+              <button
+                type="button"
+                class="lane-heading glass-chrome relative z-[2] mb-2 inline-flex h-7 min-h-7 w-fit max-w-full flex-none cursor-pointer items-center gap-1.5 rounded-pill px-2.5 py-0 text-xs font-semibold uppercase tracking-[0.06em] text-ink-muted shadow-control transition-colors hover:text-ink"
+                aria-label={t("tickets.boardArchiveAria")}
+                onClick={() => props.onOpenArchive?.("completed")}
+              >
+                <StageGlyph stage="done" />
+                <span class="inline-flex items-center [font:inherit]">
+                  {t("tickets.boardArchive")}
+                </span>
+                <span
+                  class="lane-count inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] px-1 font-mono text-xs text-ink-muted"
+                  aria-hidden="true"
+                >
+                  {props.archivedTickets.length}
+                </span>
+              </button>
+              <div class="lane-tickets -mx-4 my-0 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 pt-1.5 pb-24 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                <Show when={isValidPublishDrop()}>
+                  <div class="flex items-center gap-1.5 rounded-md border border-dashed border-success bg-[color-mix(in_srgb,var(--color-success)_10%,var(--material-chrome))] px-2.5 py-2 text-xs font-medium text-success [&_svg]:size-3.5">
+                    <Icon name="check" />
+                    <span>{t("tickets.boardDropToPublish")}</span>
+                  </div>
+                </Show>
+                <Show when={recentArchived().length > 0}>
+                  <div class="glass-card divide-y divide-line-subtle overflow-hidden p-0">
+                    <For each={recentArchived()} keyed={(tk) => tk.id}>
+                      {(tk) => {
+                        const isCancelled = () => props.status(tk()) === "cancelled";
+                        return (
+                          <button
+                            type="button"
+                            class={[
+                              "block min-h-0 w-full cursor-pointer truncate rounded-none border-0 bg-transparent px-3 py-1.5 text-left text-xs text-ink-muted transition-colors hover:bg-row-hover hover:text-ink",
+                              isCancelled() ? "line-through opacity-65" : "",
+                              freshArchived().has(tk().id)
+                                ? "animate-[board-land-sheen_900ms_ease-out]"
+                                : "",
+                            ]}
+                            disabled={props.pending}
+                            onClick={() => props.onSelect(tk().id)}
+                          >
+                            {tk().title}
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </Show>
+                <Show when={props.onOpenArchive}>
+                  {(openArchive) => (
+                    <div class="flex items-center justify-between gap-2 px-1">
+                      <button
+                        type="button"
+                        class="board-archive-trigger inline-flex h-7 min-h-0 cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-1.5 text-xs font-medium text-ink-muted/80 transition-colors hover:bg-[color-mix(in_srgb,var(--material-chrome)_45%,transparent)] hover:text-ink [&_svg]:size-3"
+                        onClick={() => openArchive()("completed")}
+                      >
+                        <span>
+                          {props.archivedTickets.length > 0
+                            ? t("tickets.boardDoneAll", {
+                                count: props.archivedTickets.length,
+                              })
+                            : t("tickets.boardDoneEmptyAction")}
+                        </span>
+                        <Icon name="chevron-right" />
+                      </button>
+                      <button
+                        type="button"
+                        class="inline-flex h-7 min-h-0 cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-1.5 text-xs font-medium text-ink-muted/80 transition-colors hover:bg-[color-mix(in_srgb,var(--material-chrome)_45%,transparent)] hover:text-ink [&_svg]:size-3"
+                        onClick={() => openArchive()("trash")}
+                      >
+                        <Icon name="trash" />
+                        <span>{t("common.trash")}</span>
+                      </button>
+                    </div>
+                  )}
+                </Show>
+              </div>
+            </div>
+            <Show when={props.onOpenArchive}>
+              {(openArchive) => (
+                <button
+                  type="button"
+                  class="board-archive-trigger glass-chrome hidden h-7 min-h-0 w-fit cursor-pointer items-center justify-center gap-1 self-end rounded-pill px-2 text-xs font-medium text-ink-muted shadow-control transition-colors hover:text-ink @max-[1080px]/board:inline-flex @max-[900px]/board:hidden max-[760px]:hidden [&_svg]:size-3"
+                  aria-label={t("tickets.boardArchiveAria")}
+                  data-tip={t("tickets.boardArchiveAria")}
+                  onClick={() => openArchive()("completed")}
+                >
+                  <span class="font-mono text-[11px] tabular-nums">
+                    {props.archivedTickets.length}
+                  </span>
+                  <Icon name="chevron-right" />
+                </button>
+              )}
+            </Show>
+          </section>
         </div>
+        <Show when={isValidTrashDrop()}>
+          <section
+            class={[
+              "board-trash-drop glass-chrome pointer-events-auto absolute right-6 bottom-4 z-20 inline-flex h-10 items-center gap-2 rounded-pill border-2 border-dashed px-4 text-xs font-semibold shadow-float transition-[transform,background-color,border-color,color] duration-[var(--duration-fast)] ease-standard max-[640px]:bottom-16 [&_svg]:size-4",
+              hoverTarget() === "trash"
+                ? "scale-[1.04] border-solid border-danger bg-danger-surface text-danger"
+                : "border-danger/60 bg-chrome/90 text-danger/90",
+            ]}
+            aria-label={t("tickets.boardDropToTrash")}
+            data-drop-hover={hoverTarget() === "trash" ? "true" : undefined}
+            onDragOver={(e) => {
+              if (!isValidTrashDrop()) return;
+              e.preventDefault();
+              e.stopPropagation();
+              if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+              if (hoverTarget() !== "trash") setHoverTarget("trash");
+            }}
+            onDragLeave={(e) => {
+              if (
+                !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+                hoverTarget() === "trash"
+              )
+                setHoverTarget(undefined);
+            }}
+            onDrop={(e) => {
+              const tk = draggingTicket();
+              setDraggingTicket(undefined);
+              setHoverTarget(undefined);
+              if (!tk || !props.canTrashTicket?.(tk)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              void props.onTrashTicket?.(tk);
+            }}
+          >
+            <Icon name="trash" />
+            <span>{t("tickets.boardDropToTrash")}</span>
+          </section>
+        </Show>
       </Show>
       <Dialog open={Boolean(selected())} onOpenChange={(next) => !next && props.onEpic("")}>
         <DialogBackdrop />

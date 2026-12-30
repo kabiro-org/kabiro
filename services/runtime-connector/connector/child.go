@@ -15,6 +15,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"kabiro.dev/services/runtime-connector/internal/language"
+	"kabiro.dev/services/runtime-connector/internal/ports"
 	"kabiro.dev/services/runtime-connector/internal/processes"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/terminal"
@@ -38,29 +40,50 @@ const (
 )
 
 var (
-	localTransport    = &http.Transport{DialContext: (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext, MaxIdleConns: 64, IdleConnTimeout: 60 * time.Second}
+	localTransport = &http.Transport{DialContext: (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext, MaxIdleConns: 64, IdleConnTimeout: 60 * time.Second}
+	adHocTransport = func() *http.Transport {
+		transport := localTransport.Clone()
+		transport.DialContext = dialAdHocChannel
+		return transport
+	}()
 	localHealthClient = &http.Client{Timeout: 2 * time.Second, Transport: localTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 )
 
+// IPv6-only loopback listeners use the same isolated app channel as IPv4 ones.
+func dialAdHocChannel(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, firstErr := localTransport.DialContext(ctx, network, address)
+	if firstErr == nil || ctx.Err() != nil {
+		return conn, firstErr
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || host != "127.0.0.1" {
+		return nil, firstErr
+	}
+	return localTransport.DialContext(ctx, network, net.JoinHostPort("::1", port))
+}
+
 type actorServer struct {
-	ctx        context.Context
-	assignment protocol.Assignment
-	token      string
-	procs      *processes.Manager
-	terminals  *terminal.Manager
-	languages  *language.Manager
-	ready      atomic.Bool
-	readyPhase atomic.Value
-	readyErr   atomic.Value
-	gitWriteMu sync.Mutex
-	lazyMu     sync.Mutex
-	lazyFlight map[string]*lazyChannelFlight
-	sshExecSem chan struct{}
-	sshTCPSem  chan struct{}
-	sshActive  atomic.Int32
-	termMu     sync.Mutex
-	subMu      sync.Mutex
-	subs       map[chan protocol.Message]struct{}
+	ctx             context.Context
+	assignment      protocol.Assignment
+	token           string
+	procs           *processes.Manager
+	terminals       *terminal.Manager
+	languages       *language.Manager
+	ready           atomic.Bool
+	readyPhase      atomic.Value
+	readyErr        atomic.Value
+	gitWriteMu      sync.Mutex
+	lazyMu          sync.Mutex
+	lazyFlight      map[string]*lazyChannelFlight
+	sshExecSem      chan struct{}
+	sshTCPSem       chan struct{}
+	sshActive       atomic.Int32
+	termMu          sync.Mutex
+	subMu           sync.Mutex
+	subs            map[chan protocol.Message]struct{}
+	portMu          sync.Mutex
+	dynamicChannels []protocol.Channel
+	discoverPorts   func([]protocol.Channel) []int
 }
 
 type lazyChannelFlight struct {
@@ -79,7 +102,8 @@ func newActorServer(ctx context.Context, a protocol.Assignment, token string) *a
 		ctx: ctx, assignment: a, token: token,
 		lazyFlight: map[string]*lazyChannelFlight{},
 		sshExecSem: make(chan struct{}, 8), sshTCPSem: make(chan struct{}, 64),
-		subs: map[chan protocol.Message]struct{}{},
+		subs:          map[chan protocol.Message]struct{}{},
+		discoverPorts: ports.DiscoverPorts,
 	}
 	s.readyPhase.Store("starting")
 	s.readyErr.Store("")
@@ -151,7 +175,12 @@ func (s *actorServer) setPhase(phase, errText string) {
 	if phase == "ready" || phase == "source-ready" {
 		s.ready.Store(true)
 	}
-	s.broadcast(protocol.Message{Type: "status", Phase: phase, Error: errText})
+	msg := protocol.Message{Type: "status", Phase: phase, Error: errText}
+	if s.languages != nil && (phase == "source-ready" || phase == "ready") {
+		langs := s.languages.AvailableLanguages()
+		msg.AvailableLanguages = &langs
+	}
+	s.broadcast(msg)
 }
 
 func (s *actorServer) close() {
@@ -226,6 +255,50 @@ func (s *actorServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *actorServer) refreshPorts() {
+	if !s.assignment.Interactive {
+		return
+	}
+	s.portMu.Lock()
+	defer s.portMu.Unlock()
+	var channels []protocol.Channel
+	for _, port := range s.discoverPorts(s.assignment.Channels) {
+		channels = append(channels, protocol.Channel{Name: fmt.Sprintf("app-port-%d", port), Kind: "app", Target: fmt.Sprintf("http://127.0.0.1:%d", port)})
+	}
+	if slices.Equal(s.dynamicChannels, channels) {
+		return
+	}
+	s.dynamicChannels = channels
+	s.broadcast(protocol.Message{Type: "channels", AttemptID: s.assignment.RuntimeAttemptID, Channels: append(slices.Clone(s.assignment.Channels), channels...)})
+}
+
+func (s *actorServer) allChannels() []protocol.Channel {
+	s.portMu.Lock()
+	defer s.portMu.Unlock()
+	return append(slices.Clone(s.assignment.Channels), s.dynamicChannels...)
+}
+
+func (s *actorServer) dynamicChannel(name string) (protocol.Channel, bool) {
+	port, err := strconv.Atoi(strings.TrimPrefix(name, "app-port-"))
+	if !s.assignment.Interactive || err != nil || !ports.Allowed(port) || name != fmt.Sprintf("app-port-%d", port) {
+		return protocol.Channel{}, false
+	}
+	for i := 0; i < 2; i++ {
+		s.portMu.Lock()
+		for _, ch := range s.dynamicChannels {
+			if ch.Name == name {
+				s.portMu.Unlock()
+				return ch, true
+			}
+		}
+		s.portMu.Unlock()
+		if i == 0 {
+			s.refreshPorts()
+		}
+	}
+	return protocol.Channel{}, false
+}
+
 func (s *actorServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -252,7 +325,19 @@ func (s *actorServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 	procMsgs := s.procs.Snapshot(func() { s.subMu.Lock(); s.subs[ch] = struct{}{}; s.subMu.Unlock() })
 	defer func() { s.subMu.Lock(); delete(s.subs, ch); s.subMu.Unlock() }()
 
-	initMsgs := []protocol.Message{{Type: "hello", AttemptID: s.assignment.RuntimeAttemptID, Channels: s.assignment.Channels}}
+	s.refreshPorts()
+	initMsgs := []protocol.Message{{Type: "hello", AttemptID: s.assignment.RuntimeAttemptID, Channels: s.allChannels()}}
+	langs := []string{}
+	if s.languages != nil {
+		langs = s.languages.AvailableLanguages()
+	}
+	initMsgs[0].AvailableLanguages = &langs
+	initMsgs[0].LanguageServerExtensions = map[string][]string{}
+	for lang, spec := range s.assignment.LanguageServers {
+		if !spec.Disabled && len(spec.Extensions) > 0 {
+			initMsgs[0].LanguageServerExtensions[lang] = spec.Extensions
+		}
+	}
 	if phase, _ := s.readyPhase.Load().(string); phase != "" && phase != "starting" {
 		errText, _ := s.readyErr.Load().(string)
 		initMsgs = append(initMsgs, protocol.Message{Type: "status", Phase: phase, Error: errText})
@@ -269,12 +354,20 @@ func (s *actorServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
+	var scan <-chan time.Time
+	if s.assignment.Interactive {
+		portTicker := time.NewTicker(3 * time.Second)
+		defer portTicker.Stop()
+		scan = portTicker.C
+	}
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case <-s.ctx.Done():
 			return
+		case <-scan:
+			s.refreshPorts()
 		case msg := <-ch:
 			if writeSSE(msg) != nil {
 				return
@@ -367,6 +460,10 @@ func (s *actorServer) startLazyChannel(ch protocol.Channel) error {
 func (s *actorServer) serveChannel(w http.ResponseWriter, r *http.Request) {
 	name, subPath, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/channel/"), "/")
 	ch, ok := s.assignment.Channel(name)
+	dynamic := !ok
+	if !ok {
+		ch, ok = s.dynamicChannel(name)
+	}
 	if !ok || ch.Target == "" {
 		http.Error(w, "unknown channel", http.StatusNotFound)
 		return
@@ -382,12 +479,16 @@ func (s *actorServer) serveChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	targetPath, appAuth := "/"+subPath, r.Header.Get("X-Kabiro-App-Authorization")
 	if websocket.IsWebSocketUpgrade(r) {
-		s.proxyChannelWS(w, r, ch, target, targetPath, appAuth)
+		s.proxyChannelWS(w, r, ch, target, targetPath, appAuth, dynamic)
 		return
 	}
 	fwdHost, fwdProto, fwdPrefix := r.Header.Get("X-Forwarded-Host"), r.Header.Get("X-Forwarded-Proto"), r.Header.Get("X-Forwarded-Prefix")
+	transport := localTransport
+	if dynamic {
+		transport = adHocTransport
+	}
 	(&httputil.ReverseProxy{
-		Transport:     localTransport,
+		Transport:     transport,
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.URL.Path, pr.Out.URL.RawPath, pr.Out.URL.RawQuery = target.Scheme, target.Host, targetPath, "", r.URL.RawQuery
@@ -416,7 +517,7 @@ func (s *actorServer) serveChannel(w http.ResponseWriter, r *http.Request) {
 	}).ServeHTTP(w, r)
 }
 
-func (s *actorServer) proxyChannelWS(w http.ResponseWriter, r *http.Request, ch protocol.Channel, target *url.URL, targetPath, appAuth string) {
+func (s *actorServer) proxyChannelWS(w http.ResponseWriter, r *http.Request, ch protocol.Channel, target *url.URL, targetPath, appAuth string, dynamic bool) {
 	u := *target
 	u.Scheme, u.Path, u.RawQuery = strings.Replace(u.Scheme, "http", "ws", 1), targetPath, r.URL.RawQuery
 	headers := http.Header{}
@@ -429,7 +530,11 @@ func (s *actorServer) proxyChannelWS(w http.ResponseWriter, r *http.Request, ch 
 	if protos := websocket.Subprotocols(r); len(protos) > 0 {
 		headers.Set("Sec-WebSocket-Protocol", strings.Join(protos, ", "))
 	}
-	upConn, resp, err := (&websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}).DialContext(r.Context(), u.String(), headers)
+	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}
+	if dynamic {
+		dialer.NetDialContext = dialAdHocChannel
+	}
+	upConn, resp, err := dialer.DialContext(r.Context(), u.String(), headers)
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}

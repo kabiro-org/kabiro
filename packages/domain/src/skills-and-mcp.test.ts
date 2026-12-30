@@ -6,6 +6,60 @@ import { resolveScopedChoice } from "./schema-primitives";
 import * as S from "./skills-and-mcp";
 
 const uid = () => crypto.randomUUID();
+
+test.each([
+  ["https://mcp.example.com/mcp", true],
+  ["http://mcp.example.com/mcp", false],
+  ["https://localhost/mcp", false],
+  ["https://127.1/mcp", false],
+  ["https://10.0.0.1/mcp", false],
+  ["https://172.16.2.3/mcp", false],
+  ["https://192.168.1.1/mcp", false],
+  ["https://169.254.169.254/mcp", false],
+  ["https://[::1]/mcp", false],
+  ["https://[::ffff:127.0.0.1]/mcp", false],
+  ["https://[2001:4860:4860::8888]/mcp", true],
+  ["https://[fc00::1]/mcp", false],
+  ["https://service.svc.cluster.local/mcp", false],
+  ["https://name:password@mcp.example.com/mcp", false],
+] as const)("MCP endpoint %s validity is %s", (endpoint, valid) => {
+  expect(S.mcpDefinitionInput.safeParse({ ...S.recommendedMCPs[0], endpoint }).success).toBe(valid);
+});
+
+test.each([
+  { authType: "none" },
+  { authType: "bearer" },
+  { authType: "header", authHeader: "X-API-Key" },
+] as const)("lean MCP auth %j, secret contract and deterministic covers", (auth) => {
+  const content = { ...S.recommendedMCPs[0], ...auth };
+  expect(S.mcpDefinitionInput.safeParse(content).success).toBe(true);
+  expect(S.mcpAuthTypeInput.safeParse(auth.authType).success).toBe(true);
+  expect(S.mcpProviderInput.safeParse(content.provider).success).toBe(true);
+  expect(S.mcpDefinitionInput.safeParse({ ...content, roles: ["build", "build"] }).success).toBe(
+    false,
+  );
+  expect(
+    S.mcpDefinitionInput.safeParse({ ...content, authType: "header", authHeader: "Host" }).success,
+  ).toBe(false);
+  expect(S.mcpDefinitionInput.safeParse({ ...content, authType: "oauth" }).success).toBe(false);
+  for (const secret of [undefined, null, "saved-secret"])
+    expect(
+      S.mcpSaveInput.safeParse({
+        libraryId: uid(),
+        scope: "personal",
+        content,
+        ...(secret === undefined ? {} : { secret }),
+      }).success,
+    ).toBe(true);
+  expect(
+    S.mcpSaveInput.safeParse({ libraryId: uid(), scope: "personal", content, secret: "" }).success,
+  ).toBe(false);
+  expect(S.mcpCover("id", "sentry")).toBe("/art/mcp/sentry.webp");
+  expect(S.mcpCover("id", "datadog")).toBe("/art/mcp/datadog.webp");
+  expect(S.mcpCover("", "custom")).toBe("/art/mcp/custom.webp");
+  expect(S.mcpCover("id", "custom")).toBe(S.mcpCover("id", "custom"));
+  expect(S.mcpCover("id", "custom")).toMatch(/^\/art\/library\/.*-mcp.webp$/);
+});
 const ok = (s: { safeParse(v: unknown): { success: boolean } }, v: unknown) =>
   s.safeParse(v).success;
 const reqSkillEntry = starterSkills.find((s) => s.content.key === "requirements-interview");

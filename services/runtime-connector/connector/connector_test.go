@@ -5,13 +5,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +25,164 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
+
+func TestDynamicAppChannels(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if websocket.IsWebSocketUpgrade(r) {
+			up := protocol.WSUpgrader
+			conn, err := up.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			mt, payload, err := conn.ReadMessage()
+			if err == nil {
+				_ = conn.WriteMessage(mt, append(payload, []byte(":"+r.Header.Get("Authorization"))...))
+			}
+			return
+		}
+		_, _ = io.WriteString(w, r.URL.Path+":"+r.Header.Get("Authorization"))
+	}))
+	defer upstream.Close()
+	port, err := strconv.Atoi(strings.TrimPrefix(upstream.URL, "http://127.0.0.1:"))
+	testutil.Must(t, err)
+	for _, interactive := range []bool{true, false} {
+		t.Run(strconv.FormatBool(interactive), func(t *testing.T) {
+			a := testutil.ValidAssignment()
+			a.WorkspaceFolder = t.TempDir()
+			a.Interactive = interactive
+			s := newActorServer(t.Context(), a, "secret")
+			defer s.close()
+			s.discoverPorts = func([]protocol.Channel) []int { return []int{port} }
+			updates := make(chan protocol.Message, 8)
+			s.subs[updates] = struct{}{}
+			name := fmt.Sprintf("app-port-%d", port)
+			request := httptest.NewRequest(http.MethodGet, "/channel/"+name+"/hello", nil)
+			request.Header.Set("X-Kabiro-App-Authorization", "Bearer app-user")
+			result := httptest.NewRecorder()
+			s.serveChannel(result, request)
+			if !interactive {
+				testutil.Check(t, result.Code == 404 && len(updates) == 0, "non-interactive discovery exposed")
+				return
+			}
+			testutil.Check(t, result.Code == 200 && result.Body.String() == "/hello:Bearer app-user", "dynamic proxy/auth failed")
+			server := httptest.NewServer(s)
+			defer server.Close()
+			conn, resp, err := websocket.DefaultDialer.Dial(strings.Replace(server.URL, "http:", "ws:", 1)+"/channel/"+name+"/hmr", http.Header{
+				"Authorization": {"Bearer secret"}, "X-Kabiro-Attempt-Id": {a.RuntimeAttemptID}, "X-Kabiro-App-Authorization": {"Bearer app-user"},
+			})
+			if resp != nil {
+				resp.Body.Close()
+			}
+			testutil.Must(t, err)
+			testutil.Must(t, conn.WriteMessage(websocket.TextMessage, []byte("hmr")))
+			_, payload, err := conn.ReadMessage()
+			testutil.Must(t, err)
+			testutil.Check(t, string(payload) == "hmr:Bearer app-user", "dynamic websocket/auth failed")
+			conn.Close()
+			msg := <-updates
+			testutil.Check(t, msg.Type == "channels" && msg.AttemptID == a.RuntimeAttemptID && msg.Channels[len(msg.Channels)-1].Name == name, "missing channel event")
+			s.refreshPorts()
+			testutil.Check(t, len(updates) == 0, "unchanged channels emitted")
+			for _, rejected := range []string{"app-port-4096", "app-port-18081", "app-port-18082", "app-port-80", "app-port-99999", "app-port-05174", "ssh"} {
+				w := httptest.NewRecorder()
+				s.serveChannel(w, httptest.NewRequest(http.MethodGet, "/channel/"+rejected+"/", nil))
+				testutil.Check(t, w.Code == 404, "internal channel leaked: "+rejected)
+			}
+			s.discoverPorts = func([]protocol.Channel) []int { return nil }
+			s.refreshPorts()
+			testutil.Check(t, len((<-updates).Channels) == len(a.Channels), "removed port retained")
+		})
+	}
+}
+
+func TestDynamicIPv6LoopbackChannel(t *testing.T) {
+	listener, err := net.Listen("tcp6", "[::1]:0")
+	testutil.Must(t, err)
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ipv6-app") }))
+	upstream.Listener.Close()
+	upstream.Listener = listener
+	upstream.Start()
+	defer upstream.Close()
+	_, rawPort, err := net.SplitHostPort(listener.Addr().String())
+	testutil.Must(t, err)
+	port, err := strconv.Atoi(rawPort)
+	testutil.Must(t, err)
+	a := testutil.ValidAssignment()
+	a.WorkspaceFolder = t.TempDir()
+	a.Interactive = true
+	s := newActorServer(t.Context(), a, "secret")
+	defer s.close()
+	s.discoverPorts = func([]protocol.Channel) []int { return []int{port} }
+	w := httptest.NewRecorder()
+	s.serveChannel(w, httptest.NewRequest(http.MethodGet, "/channel/app-port-"+rawPort+"/", nil))
+	testutil.Check(t, w.Code == 200 && w.Body.String() == "ipv6-app", "IPv6 loopback app unavailable")
+}
+
+func TestDynamicChannelsSSE(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	a := testutil.ValidAssignment()
+	a.WorkspaceFolder = t.TempDir()
+	a.Interactive = true
+	s := newActorServer(ctx, a, "secret")
+	defer s.close()
+	var active atomic.Bool
+	active.Store(true)
+	s.discoverPorts = func([]protocol.Channel) []int {
+		if active.Load() {
+			return []int{5174}
+		}
+		return nil
+	}
+	server := httptest.NewServer(s)
+	defer server.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/events", nil)
+	testutil.Must(t, err)
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("X-Kabiro-Attempt-ID", a.RuntimeAttemptID)
+	resp, err := http.DefaultClient.Do(req)
+	testutil.Must(t, err)
+	defer resp.Body.Close()
+	scanner := bufio.NewScanner(resp.Body)
+	hello, removed := false, false
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var msg protocol.Message
+		testutil.Must(t, json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &msg))
+		if msg.Type == "hello" {
+			hello = true
+			testutil.Check(t, msg.Channels[len(msg.Channels)-1].Name == "app-port-5174", "hello missing discovered channel")
+			active.Store(false)
+		}
+		if msg.Type == "channels" && len(msg.Channels) == len(a.Channels) {
+			removed = true
+			break
+		}
+	}
+	testutil.Check(t, hello && removed, "SSE did not scan and publish removal")
+}
+
+func TestBootstrapLanguageServersDecode(t *testing.T) {
+	raw := os.Getenv("KABIRO_BOOTSTRAP_TEST_JSON")
+	if raw == "" {
+		raw = `{"assignment":{"version":1,"runtimeAttemptId":"runtime-test","workspaceFolder":"/workspace/project","languageServers":{"python":{"disabled":true}},"channels":[],"processes":[]},"source":{"workspaceId":"runtime-test","projectId":"project-test","revision":"main","repositoryUrl":"https://forge.test/owner/repo","originUrl":"https://forge.test/owner/repo"}}`
+	}
+	var payload struct {
+		Assignment json.RawMessage `json:"assignment"`
+		Source     json.RawMessage `json:"source"`
+	}
+	testutil.Must(t, json.Unmarshal([]byte(raw), &payload))
+	a, err := protocol.DecodeStrictJSON[protocol.Assignment](bytes.NewReader(payload.Assignment))
+	testutil.Must(t, err)
+	testutil.Must(t, a.Validate())
+	testutil.Check(t, len(a.LanguageServers) == 1, "missing language server override")
+	_, err = protocol.DecodeStrictJSON[workspacefiles.Initialization](bytes.NewReader(payload.Source))
+	testutil.Must(t, err)
+}
 
 func TestActorServerHTTPChannelsSourceSSEOperationsAndTerminal(t *testing.T) {
 	ctx, wsDir := t.Context(), t.TempDir()

@@ -3,8 +3,145 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { withEnv, withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { runtimeSourceCapability } from "../../coding/runtime/git-http";
+import { authUser, project } from "#db/schema";
+import { defaultSystemRuntime } from "#domain/system-contract";
 import type { KabiroApplication } from "./application";
-import { createKabiroProtocols, isRuntimeReady } from "./protocols";
+import { createInternalProtocol, createKabiroProtocols, isRuntimeReady } from "./protocols";
+
+test.each(["personal", "ticket", "verification"])(
+  "%s companion source proxy is authorized and read-only",
+  async (kind) => {
+    const id = crypto.randomUUID();
+    let authorized = true;
+    let contributor = false;
+    let approved = true;
+    let upstreamCalls = 0;
+    const forge = Bun.serve({
+      port: 0,
+      fetch(request) {
+        upstreamCalls++;
+        expect(new URL(request.url).pathname).toContain("/owner/library.git/");
+        return new Response("git objects", {
+          headers: { "content-type": "application/x-git-upload-pack-result" },
+        });
+      },
+    });
+    const row = {
+      repository: `${forge.url.origin}/owner/primary`,
+      projectID: "primary",
+      kind,
+      ownerUserId: "user",
+      createdBy: "user",
+      ticketID: null,
+      spec: {
+        approvedCompanionProjectSlugs: ["library"],
+        systemContract: {
+          version: 1,
+          runtime: defaultSystemRuntime(`registry.test/work@sha256:${"a".repeat(64)}`),
+          companionRepos: [{ alias: "lib", projectSlug: "library" }],
+        },
+      },
+    };
+    const tx = {
+      select: () => {
+        let table: unknown;
+        const rows = () =>
+          table === project
+            ? [
+                {
+                  id: "companion",
+                  repositoryUrl: `${forge.url.origin}/owner/library`,
+                  defaultBranch: "main",
+                },
+              ]
+            : table === authUser
+              ? authorized
+                ? [
+                    {
+                      projectId: "companion",
+                      role: contributor ? "product-contributor" : "developer",
+                      disabledAt: null,
+                      administratorSince: null,
+                      manageProject: false,
+                    },
+                  ]
+                : []
+              : [
+                  {
+                    ...row,
+                    spec: {
+                      ...row.spec,
+                      approvedCompanionProjectSlugs: approved ? ["library"] : [],
+                    },
+                  },
+                ];
+        const query = {
+          from: (value: unknown) => {
+            table = value;
+            return query;
+          },
+          innerJoin: () => query,
+          leftJoin: () => query,
+          where: () => query,
+          limit: async () => rows(),
+          // biome-ignore lint/suspicious/noThenProperty: Drizzle protocol query fixture.
+          then: (resolve: (value: unknown[]) => unknown) => Promise.resolve(rows()).then(resolve),
+        };
+        return query;
+      },
+    };
+    const protocol = createInternalProtocol({
+      database: { db: { transaction: async (run: (tx: unknown) => unknown) => run(tx) } },
+      kabiroOrigin: "https://kabiro.test",
+      forgeConfig: { apiURL: forge.url.origin, token: "token", owner: "owner" },
+    } as unknown as KabiroApplication);
+    const prefix = `/internal/runtime-source/${id}/${runtimeSourceCapability(id)}/companion/lib`;
+    const request = (suffix: string, method = "GET") =>
+      protocol(new Request(`https://kabiro.test${prefix}${suffix}`, { method }));
+    try {
+      expect((await request("/info/refs?service=git-upload-pack")).status).toBe(200);
+      expect((await request("/git-upload-pack", "POST")).status).toBe(200);
+      expect(upstreamCalls).toBe(2);
+      contributor = true;
+      expect((await request("/info/refs?service=git-upload-pack")).status).toBe(404);
+      expect(upstreamCalls).toBe(2);
+      contributor = false;
+      approved = false;
+      expect((await request("/info/refs?service=git-upload-pack")).status).toBe(
+        kind === "personal" ? 200 : 404,
+      );
+      const permittedUploads = kind === "personal" ? 3 : 2;
+      expect(upstreamCalls).toBe(permittedUploads);
+      approved = true;
+      expect((await request("/info/refs?service=git-receive-pack")).status).toBe(403);
+      expect((await request("/git-receive-pack", "POST")).status).toBe(403);
+      expect(upstreamCalls).toBe(permittedUploads);
+      authorized = false;
+      expect((await request("/info/refs?service=git-upload-pack")).status).toBe(404);
+      expect(upstreamCalls).toBe(permittedUploads);
+      expect(
+        (
+          await protocol(
+            new Request(
+              `https://kabiro.test${prefix.replace("/companion/lib", "/companion/unknown")}/info/refs?service=git-upload-pack`,
+            ),
+          )
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await protocol(
+            new Request(
+              `https://kabiro.test${prefix.replace(runtimeSourceCapability(id), "0".repeat(64))}/info/refs?service=git-upload-pack`,
+            ),
+          )
+        ).status,
+      ).toBe(404);
+    } finally {
+      await forge.stop(true);
+    }
+  },
+);
 
 test("a persisted Workspace alone is not a ready Runtime", async () => {
   const q = {

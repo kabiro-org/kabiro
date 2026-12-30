@@ -15,6 +15,72 @@ import {
 } from "./support/model-settings";
 
 test.describe("Model settings", () => {
+  test("MCP landscape gallery stays distinct from portrait Skills in light and dark", async ({
+    page,
+  }) => {
+    const settings = await openKabiroModels(page);
+    const connections = ["sentry", "datadog", "custom"] as const;
+    const connectionIds: string[] = [];
+    for (const provider of connections) {
+      const libraryId = `9aca0003-0000-4000-8000-00000000000${connections.indexOf(provider) + 1}`;
+      connectionIds.push(libraryId);
+      await unwrapRpc(
+        browserRpc(page, "saveMCPDefinition", {
+          libraryId,
+          scope: "system",
+          content: {
+            key: `gallery-${provider}`,
+            name:
+              provider === "custom" ? "Team tools" : provider === "sentry" ? "Sentry" : "Datadog",
+            description:
+              provider === "sentry"
+                ? "Investigate errors and issues with Sentry tools."
+                : provider === "datadog"
+                  ? "Investigate infrastructure and service signals with Datadog tools."
+                  : "Shared tools for the team's Planning and Build workflows.",
+            provider,
+            endpoint: "https://example.com/mcp",
+            roles: ["planning", "build"],
+            authType: "none",
+          },
+        }),
+      );
+    }
+    await unwrapRpc(
+      browserRpc(page, "chooseMCP", {
+        libraryId: connectionIds[0] as string,
+        scope: "system",
+        role: "build",
+        state: "enable",
+      }),
+    );
+    await chooseSettingsPage(page, "MCP connections", "AI & Agents");
+    const library = settings.locator(".mcp-library");
+    await expect(
+      library.getByRole("heading", { name: "MCP connections", exact: true }),
+    ).toBeVisible();
+    await expect(library.locator(".mcp-cover")).toHaveCount(3);
+    for (const theme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      await library
+        .locator(".mcp-cover")
+        .first()
+        .evaluate((img: HTMLImageElement) => img.decode());
+      const box = await library.locator(".mcp-cover").first().boundingBox();
+      expect(box).not.toBeNull();
+      expect((box?.width ?? 0) / (box?.height ?? 1)).toBeCloseTo(1.5, 1);
+      await expect(library).toHaveScreenshot(`mcp-gallery-${theme}.png`);
+    }
+    await library.getByRole("button", { name: "+ Add connection", exact: true }).click();
+    await expect(library.getByLabel("Connection settings")).toBeVisible();
+    await library.getByRole("combobox", { name: "Authentication", exact: true }).click();
+    await page.getByRole("option", { name: "Bearer token", exact: true }).click();
+    await expect(library.getByLabel("Secret", { exact: true })).toHaveAttribute("type", "password");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expectNoHorizontalOverflow(page, 390);
+    for (const libraryId of connectionIds)
+      await unwrapRpc(browserRpc(page, "deleteMCPDefinition", { libraryId }));
+  });
   test("first-run model setup has no placeholder defaults and keeps its primary action in view", async ({
     page,
   }) => {
@@ -32,9 +98,16 @@ test.describe("Model settings", () => {
     for (const control of [
       settings.getByRole("heading", { name: "Planning & knowledge", exact: true }),
       settings.getByRole("heading", { name: "Coding", exact: true }),
+      settings.getByRole("heading", { name: "Subagent / Fast", exact: true }),
       settings.getByRole("button", { name: "Add connection", exact: true }),
     ]) {
       await expect(control).toBeInViewport();
+    }
+    for (const theme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme: theme });
+      await expect(
+        settings.getByRole("heading", { name: "Subagent / Fast", exact: true }),
+      ).toBeVisible();
     }
     await page.setViewportSize({ width: 390, height: 844 });
     await expectNoHorizontalOverflow(page, 390);
@@ -57,7 +130,12 @@ test.describe("Model settings", () => {
     for (const role of connections.roles) {
       const expected = role.active?.modelId ?? "Not configured";
       const card = settings.getByRole("region", {
-        name: role.role === "build" ? "Coding" : "Planning & knowledge",
+        name:
+          role.role === "build"
+            ? "Coding"
+            : role.role === "subagent"
+              ? "Subagent / Fast"
+              : "Planning & knowledge",
         exact: true,
       });
       if (expected === "Not configured") await expect(card).toContainText(expected);
@@ -336,7 +414,7 @@ test.describe("i18n and Voice dictation", () => {
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
   });
 
-  test("dictates voice via /api/voice/transcribe and inserts transcribed text cleanly", async ({
+  test("dictates voice via /api/voice/transcribe with full-width composer waveform and WAV upload", async ({
     page,
   }) => {
     const { projectId: id } = await session.addProject({
@@ -351,16 +429,19 @@ test.describe("i18n and Voice dictation", () => {
         contentType: "application/json",
         body: JSON.stringify({
           available: true,
-          mode: "cluster",
           maxBytes: 10 * 1024 * 1024,
           maxSeconds: 180,
         }),
       });
     });
 
-    let transcribeCalled = false;
+    let uploadedContentType = "";
+    let uploadedHeader = "";
     await page.route("**/api/voice/transcribe", async (route) => {
-      transcribeCalled = true;
+      const req = route.request();
+      uploadedContentType = req.headers()["content-type"] ?? "";
+      const body = req.postDataBuffer();
+      uploadedHeader = body ? body.subarray(0, 4).toString("ascii") : "";
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -374,10 +455,18 @@ test.describe("i18n and Voice dictation", () => {
     const voiceButton = page.locator(".kabiro-island-capsule .voice-trigger-button");
     await expect(voiceButton).toBeVisible();
     await voiceButton.click();
-    await expect(page.locator(".kabiro-island-capsule .voice-recording-pill")).toBeVisible();
 
-    await page.locator(".kabiro-island-capsule .voice-pill-done").click();
-    await expect.poll(() => transcribeCalled).toBe(true);
+    const composerBar = page.locator(".kabiro-island-capsule .voice-composer-bar");
+    await expect(composerBar).toBeVisible();
+    await expect(composerBar.locator(".voice-waveform canvas")).toBeVisible();
+    await expect(composerBar.locator(".voice-pill-send")).toBeVisible();
+    await expect(
+      page.locator('.kabiro-island-capsule textarea[name="island-message"]'),
+    ).toBeHidden();
+
+    await composerBar.locator(".voice-pill-done").click();
+    await expect.poll(() => uploadedContentType).toContain("audio/wav");
+    expect(uploadedHeader).toBe("RIFF");
     await expect(page.locator(".kabiro-island-capsule .voice-trigger-button")).toBeVisible();
     await expect(
       page.locator('.kabiro-island-capsule textarea[name="island-message"]'),

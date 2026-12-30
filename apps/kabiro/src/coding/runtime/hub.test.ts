@@ -2,6 +2,110 @@ import { expect, test } from "bun:test";
 import { hashConnectorToken } from "#domain/runtime";
 import { appRuntimeHeaders, RuntimeHub, scopeAppCookies } from "./hub";
 
+test("RuntimeHub updates ad-hoc channels only on set changes via live SSE", async () => {
+  const id = "01994a7d-0000-7000-8000-000000000001";
+  const hub = new RuntimeHub(async () => {});
+  const notifications: string[] = [];
+  const unsubscribe = hub.onChannelsChange((workspaceID) => notifications.push(workspaceID));
+  let send: ((channels: { name: string; kind: string; target?: string }[]) => void) | undefined;
+  const actor = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            const emit = (message: unknown) =>
+              controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(message)}\n\n`));
+            send = (channels) => emit({ type: "channels", channels });
+            emit({ type: "hello", channels: [{ name: "app", kind: "app" }] });
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  });
+  try {
+    hub.allow(id, hashConnectorToken("token"), id, {
+      token: "token",
+      listenURL: `http://127.0.0.1:${actor.port}`,
+    });
+    hub.connect(id);
+    await hub.waitForUpdate(id, 2_000);
+    const channels = [
+      { name: "app", kind: "app" },
+      { name: "app-port-5174", kind: "app" },
+    ];
+    send?.(channels);
+    await hub.waitForUpdate(id, 2_000);
+    expect(hub.adHocPorts(id)).toEqual([5174]);
+    expect(hub.hasAppChannel(id, "app-port-5174")).toBe(true);
+    expect(notifications).toEqual([id, id]);
+    send?.([...channels].reverse());
+    send?.([{ name: "agent", kind: "agent" }, ...channels]);
+    send?.([{ name: "app", kind: "app" }]);
+    await hub.waitForUpdate(id, 2_000);
+    expect(notifications).toEqual([id, id, id]);
+    expect(hub.adHocPorts(id)).toEqual([]);
+    expect(hub.hasAppChannel(id, "app-port-5174")).toBe(false);
+    send?.([{ name: "app-port-5174", kind: "app", target: "http://127.0.0.1:3000" }]);
+    await hub.waitForUpdate(id, 2_000);
+    expect(hub.hasAppChannel(id, "app-port-5174")).toBe(true);
+    expect(hub.adHocPorts(id)).toEqual([]);
+    send?.(channels);
+    await hub.waitForUpdate(id, 2_000);
+    hub.suspend(id);
+    expect(hub.adHocPorts(id)).toEqual([]);
+  } finally {
+    unsubscribe();
+    hub.stop(id);
+    await actor.stop(true);
+  }
+});
+
+test.each([
+  { availableLanguages: undefined },
+  { availableLanguages: [] },
+  { availableLanguages: ["vue"] },
+] as const)(
+  "RuntimeHub preserves reported language availability %j",
+  async ({ availableLanguages }) => {
+    const id = "01994a7d-0000-7000-8000-000000000001";
+    const hub = new RuntimeHub(async () => {});
+    const actor = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ type: "hello", availableLanguages })}\n\ndata: ${JSON.stringify({ type: "status", phase: "ready" })}\n\n`,
+                ),
+              );
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    });
+    try {
+      hub.allow(id, hashConnectorToken("token"), id, {
+        token: "token",
+        listenURL: `http://127.0.0.1:${actor.port}`,
+      });
+      hub.connect(id);
+      await hub.waitForUpdate(id, 2_000);
+      expect(hub.connected(id)).toBe(true);
+      expect(hub.availableLanguages(id)).toEqual(
+        availableLanguages ? [...availableLanguages] : undefined,
+      );
+    } finally {
+      hub.stop(id);
+      await actor.stop(true);
+    }
+  },
+);
+
 test("RuntimeHub streams actor SSE events, proxies direct HTTP/operations, and tracks idle state", async () => {
   const attemptID = "01994a7d-0000-7000-8000-000000000001";
   const token = "actor-token-123";

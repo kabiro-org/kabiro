@@ -72,7 +72,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
     .locator('.kabiro-island-capsule textarea[name="island-message"]')
     .fill("Draft preserved across morph");
   await page.locator(".kabiro-island-trigger").click();
-  await page.locator(".chat-thread-switcher").getByRole("button", { name: "Dock left" }).click();
+  await page.locator(".chat-thread-switcher").getByRole("button", { name: "Open sidebar" }).click();
   await expect(page.locator(".stage-pane-chat")).toBeVisible();
   await expect(page.locator(".kabiro-island-capsule")).toHaveCount(0);
   await expect(page.locator('.stage-pane-chat textarea[name="message"]')).toHaveValue(
@@ -94,7 +94,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
     .filter({ hasText: "Clarify billing flow" });
   await expect(attentionRow).toBeVisible();
   await expect(
-    page.locator(".chat-thread-switcher .chat-thread-row.is-attention ~ .chat-thread-archive"),
+    page.locator(".chat-thread-switcher .chat-thread-row.is-attention ~ * .chat-thread-archive"),
   ).toHaveCount(0);
   await page.keyboard.press("Escape");
 
@@ -178,7 +178,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
   await page.locator(".chat-header-switcher-trigger").click();
   await page
-    .locator(".chat-thread-switcher .chat-thread-row:has(.chat-thread-ref)")
+    .locator(".chat-thread-switcher .chat-thread-row")
     .filter({ hasText: "Ship dark theme tokens" })
     .click();
   await expect(page.locator(".chat-header-back")).toBeVisible();

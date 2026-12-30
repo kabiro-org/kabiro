@@ -13,6 +13,7 @@ export type PlanningReasoning = z.infer<typeof planningReasoningInput>;
 
 export const modelReasoningInput = z.strictObject({
   planning: planningReasoningInput.optional(),
+  subagent: planningReasoningInput.optional(),
   build: codingReasoningInput.default("medium"),
 });
 
@@ -20,6 +21,7 @@ export type ModelSettingsView = {
   version: number;
   planningModelId: string;
   buildModelId: string;
+  subagentModelId?: string | null;
   reasoning: z.infer<typeof modelReasoningInput>;
   source: "environment" | "administrator";
   models: string[];
@@ -70,7 +72,7 @@ export type ModelConnectionView = ModelConnectionMetadata & {
 export const modelConnectionReference = z.object({ connectionID: z.uuid() });
 export type ModelConnectionReference = z.output<typeof modelConnectionReference>;
 
-export const modelRoles = ["planning", "build"] as const;
+export const modelRoles = ["planning", "build", "subagent"] as const;
 export type ModelRole = (typeof modelRoles)[number];
 
 export const modelRoleConnectionInput = z
@@ -81,7 +83,7 @@ export const modelRoleConnectionInput = z
     reasoningEffort: planningReasoningInput.optional(),
   })
   .refine(
-    (i) => i.role === "planning" || i.reasoningEffort === undefined || i.reasoningEffort !== "low",
+    (i) => i.role !== "build" || i.reasoningEffort === undefined || i.reasoningEffort !== "low",
     { message: "Coding reasoning must be medium or higher", path: ["reasoningEffort"] },
   );
 
@@ -94,6 +96,7 @@ const scopedModelOverrideInput = z.strictObject({
   version: safeNonNegInt,
   planningModelId: modelIdInput.nullable(),
   buildModelId: modelIdInput.nullable(),
+  subagentModelId: modelIdInput.nullable().optional(),
 });
 export const projectModelInput = scopedModelOverrideInput;
 export type ProjectModelSettings = z.infer<typeof projectModelInput>;
@@ -110,7 +113,7 @@ export type InheritedModelSettingsView = {
   system: ModelSettingsView;
   project: ProjectModelSettings;
   personal: PersonalModelSettings;
-  effective: { planning: EffectiveModel; build: EffectiveModel };
-  projectEffective: { planning: EffectiveModel; build: EffectiveModel };
+  effective: { planning: EffectiveModel; build: EffectiveModel; subagent?: EffectiveModel };
+  projectEffective: { planning: EffectiveModel; build: EffectiveModel; subagent?: EffectiveModel };
   canManageProject: boolean;
 };

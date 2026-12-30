@@ -52,6 +52,8 @@ export type ParentOperationResult = { commitSHA?: string; remoteSHA?: string; da
 export type ActorRouteConfig = { routerURL: string; caFile: string; credentialFile: string };
 
 type ConnectorMessage = {
+  availableLanguages?: string[];
+  languageServerExtensions?: Record<string, string[]>;
   type?: string;
   phase?: string;
   process?: string;
@@ -60,11 +62,13 @@ type ConnectorMessage = {
   startedAt?: string;
   exitCode?: number;
   terminalCount?: number;
-  channels?: Array<{ name?: string; kind?: string }>;
+  channels?: Array<{ name?: string; kind?: string; target?: string }>;
   data?: string;
   error?: string;
 };
 type WorkspaceRuntimeRecord = {
+  availableLanguages?: string[] | undefined;
+  languageServerExtensions?: Record<string, string[]>;
   connected: boolean;
   sourceReady: boolean;
   channelsReady: boolean;
@@ -78,6 +82,7 @@ type WorkspaceRuntimeRecord = {
   sseAbort?: AbortController;
   processes: Map<string, RuntimeProcessSnapshot>;
   appChannels: Set<string>;
+  adHocPorts: readonly number[];
   activity?: {
     lastUse: number;
     lastTimerReset?: number;
@@ -136,6 +141,7 @@ export class RuntimeHub {
     Set<{ send: (ev: RuntimeProcessEvent) => void; close: () => void; owner: RuntimeSessionOwner }>
   >();
   readonly #connListeners = new Set<(id: string, ev: RuntimeConnectivityEvent) => void>();
+  readonly #channelListeners = new Set<(id: string) => void>();
   readonly #sockets = new Map<WS, SocketEntry>();
   readonly #onStatus: (id: string, phase: string, error?: string) => Promise<void>;
   readonly #now: () => number;
@@ -167,6 +173,7 @@ export class RuntimeHub {
         channelsReady: false,
         processes: new Map(),
         appChannels: new Set(),
+        adHocPorts: [],
         awakeHTTP: 0,
         updateWaiters: new Set(),
       };
@@ -310,6 +317,7 @@ export class RuntimeHub {
   #markDisconnected(id: string, r: WorkspaceRuntimeRecord) {
     if (!r.connected) return;
     r.connected = r.sourceReady = r.channelsReady = false;
+    this.#updateChannels(id, r, { channels: [] });
     this.#notifyUpdate(id);
     this.#emitConnectivity(id, "disconnected");
   }
@@ -404,16 +412,53 @@ export class RuntimeHub {
     this.#scheduleIdleCheck(id);
   }
 
+  #updateChannels(id: string, r: WorkspaceRuntimeRecord, msg: ConnectorMessage) {
+    r.adHocPorts = (msg.channels ?? [])
+      .flatMap((ch) => {
+        const match = /^app-port-([1-9][0-9]{3,4})$/.exec(ch.name ?? "");
+        const port = Number(match?.[1]);
+        if (
+          ch.kind !== "app" ||
+          port < 1024 ||
+          port > 65535 ||
+          !Number.isInteger(port) ||
+          [4096, 18081, 18082].includes(port)
+        )
+          return [];
+        // A declared app may use the same name; its target identifies that case.
+        if (ch.target && ch.target !== `http://127.0.0.1:${port}`) return [];
+        return [port];
+      })
+      .sort((a, b) => a - b);
+    const channels = new Set(
+      (msg.channels ?? [])
+        .filter((c) => c.kind === "app" && isAppProcessName(c.name))
+        .map((c) => c.name as string),
+    );
+    if (
+      channels.size !== r.appChannels.size ||
+      [...channels].some((ch) => !r.appChannels.has(ch))
+    ) {
+      r.appChannels = channels;
+      for (const listener of this.#channelListeners) listener(id);
+      this.#notifyUpdate(id);
+    }
+  }
+
   #handleEvent(id: string, r: WorkspaceRuntimeRecord, msg: ConnectorMessage) {
+    if (msg.type === "hello" || msg.type === "channels") this.#updateChannels(id, r, msg);
+    if (msg.availableLanguages)
+      r.availableLanguages = msg.availableLanguages.filter((lang) =>
+        /^[a-z][a-z0-9-]{0,31}$/.test(lang),
+      );
     if (msg.type === "hello") {
+      r.availableLanguages = msg.availableLanguages?.filter((lang) =>
+        /^[a-z][a-z0-9-]{0,31}$/.test(lang),
+      );
+      r.languageServerExtensions = msg.languageServerExtensions ?? {};
       const reconnecting = r.processes.size > 0;
       for (const proc of r.processes.values()) proc.output = "";
       r.connected = true;
-      r.appChannels = new Set(
-        (msg.channels ?? [])
-          .filter((c) => c.kind === "app" && isAppProcessName(c.name))
-          .map((c) => c.name as string),
-      );
       if (reconnecting) this.#emitProcess(id, { type: "snapshot", processes: this.processes(id) });
       this.#touch(id);
       this.#emitConnectivity(id, "connected");
@@ -451,12 +496,15 @@ export class RuntimeHub {
   }
 
   connected = (id: string) => Boolean(this.#runtimes.get(id)?.connected);
+  availableLanguages = (id: string) => this.#runtimes.get(id)?.availableLanguages;
+  languageServerExtensions = (id: string) => this.#runtimes.get(id)?.languageServerExtensions ?? {};
   sourceConnected = (id: string) => Boolean(this.#runtimes.get(id)?.sourceReady);
   ready = (id: string) => Boolean(this.#runtimes.get(id)?.channelsReady);
   attended = (id: string) =>
     [...this.#sockets.values()].some((s) => s.workspaceID === id) ||
     (this.#processListeners.get(id)?.size ?? 0) > 0;
   appChannels = (id: string) => [...(this.#runtimes.get(id)?.appChannels ?? [])];
+  adHocPorts = (id: string): readonly number[] => this.#runtimes.get(id)?.adHocPorts ?? [];
   hasAppChannel = (id: string, name: string) =>
     Boolean(this.#runtimes.get(id)?.appChannels.has(name));
   processes = (id: string) => [...(this.#runtimes.get(id)?.processes.values() ?? [])];
@@ -540,6 +588,11 @@ export class RuntimeHub {
   onConnectivityChange(listener: (id: string, ev: RuntimeConnectivityEvent) => void) {
     this.#connListeners.add(listener);
     return () => void this.#connListeners.delete(listener);
+  }
+
+  onChannelsChange(listener: (id: string) => void) {
+    this.#channelListeners.add(listener);
+    return () => void this.#channelListeners.delete(listener);
   }
 
   waitForUpdate(id: string, timeoutMS: number, signal?: AbortSignal): Promise<void> {
@@ -792,6 +845,7 @@ export class RuntimeHub {
     r.sseAbort?.abort();
     delete r.sseAbort;
     r.connected = r.sourceReady = r.channelsReady = false;
+    this.#updateChannels(id, r, { channels: [] });
     this.#closeSockets((e) => e.workspaceID === id, 1012, "Runtime suspended");
     this.#notifyUpdate(id);
     this.#emitConnectivity(id, "disconnected");

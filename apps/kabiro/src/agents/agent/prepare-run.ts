@@ -9,7 +9,7 @@ import {
   changeAgentStartInput,
   codingAdmissionInput,
 } from "#domain/agent-execution";
-import type { CodingReasoning, ModelConnectionReference } from "#domain/models";
+import type { CodingReasoning, ModelConnectionReference, PlanningReasoning } from "#domain/models";
 import {
   candidateReviewInstructions,
   candidateReviewResultInput,
@@ -20,6 +20,7 @@ import { searchExpression } from "../../planning/knowledge/api";
 import { requireDeliveredPrerequisites } from "../../planning/tickets/service";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { admitTokenUsageIn } from "../../platform/usage/api";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import { ensureConversationIn } from "../conversations/api";
 import type { createModelsController } from "../models/api";
@@ -66,6 +67,7 @@ async function makePreparedRun(
   intent: Omit<BuildIntent, "sessionID" | "promptID">,
 ): Promise<PreparedRun> {
   const promptId = `msg_kabiro_${run.id.replaceAll("-", "")}`;
+  await admitTokenUsageIn(tx, run.projectId);
   const admitted = await tx
     .update(ticket)
     .set({
@@ -118,7 +120,15 @@ async function resolveBuildModel(
   options: BuildRunOptions,
   personal: boolean,
 ) {
-  const { modelId, modelConnection, provider, reasoning } = await options.model(tx, {
+  const {
+    modelId,
+    modelConnection,
+    provider,
+    reasoning,
+    subagentModelId,
+    subagentModelConnection,
+    subagentReasoning,
+  } = await options.model(tx, {
     projectID,
     userID,
     personal,
@@ -131,6 +141,9 @@ async function resolveBuildModel(
   return {
     modelID: modelId,
     modelConnection,
+    subagentModelId,
+    subagentModelConnection,
+    subagentReasoning,
     codingReasoning: provider === "openai" ? (requested ?? reasoning.build) : undefined,
   };
 }
@@ -221,7 +234,17 @@ export async function prepareBuildRunIn(
       : null;
   const skills = createSkillController(database);
   const personal = input.personal ?? true;
-  const [{ modelID, modelConnection, codingReasoning }, assigned] = await Promise.all([
+  const [
+    {
+      modelID,
+      modelConnection,
+      codingReasoning,
+      subagentModelId,
+      subagentModelConnection,
+      subagentReasoning,
+    },
+    assigned,
+  ] = await Promise.all([
     resolveBuildModel(tx, row.projectID, userID, requestedReasoning, options, personal),
     skills.resolveAssignment("build", tx, { projectID: row.projectID, userID, personal }),
   ]);
@@ -266,6 +289,9 @@ export async function prepareBuildRunIn(
       conversationId: conversation.id,
       userId: userID,
       modelId: modelID,
+      subagentModelId,
+      subagentModelConnection,
+      subagentReasoning,
       ...(modelConnection && { modelConnection }),
       ...(codingReasoning && { codingReasoning }),
       skillRevisionIds: assigned.revisionIds,
@@ -303,7 +329,13 @@ export function prepareReviewRun(
   resolveModel: (
     tx: DbExecutor,
     ctx: { projectID: string; userID: string },
-  ) => Promise<{ modelId: string; modelConnection?: ModelConnectionReference | undefined }>,
+  ) => Promise<{
+    modelId: string;
+    modelConnection?: ModelConnectionReference | undefined;
+    subagentModelId?: string | undefined;
+    subagentModelConnection?: ModelConnectionReference | undefined;
+    subagentReasoning?: PlanningReasoning | undefined;
+  }>,
   forge: ForgeClient | undefined,
   changedFiles?: string,
 ): Promise<PreparedRun> {
@@ -357,7 +389,10 @@ export function prepareReviewRun(
         "Review needs passed CI checks for the current verified candidate",
       );
 
-    const [[prev], { modelId, modelConnection }] = await Promise.all([
+    const [
+      [prev],
+      { modelId, modelConnection, subagentModelId, subagentModelConnection, subagentReasoning },
+    ] = await Promise.all([
       tx
         .select({
           reviewId: verification.reviewId,
@@ -413,6 +448,9 @@ export function prepareReviewRun(
         conversationId: row.conversationID ?? null,
         userId: userID,
         modelId,
+        ...(subagentModelId && { subagentModelId }),
+        ...(subagentModelConnection && { subagentModelConnection }),
+        subagentReasoning,
         ...(modelConnection && { modelConnection }),
         skillRevisionIds: [],
         sessionId: `ses_kabiro_review_${reviewID.replaceAll("-", "")}`,

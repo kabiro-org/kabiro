@@ -32,12 +32,7 @@ export type ServerConfig = {
   readonly gitImportOrigins: ReturnType<typeof projectImportOrigins>;
   readonly wiki: { readonly receiverURL: string; readonly webhookSecret?: string };
   readonly fallbackModelConfigured: boolean;
-  readonly voiceTranscription?: {
-    readonly url: string;
-    readonly model: string;
-    readonly apiKey?: string;
-    readonly mode: "cluster" | "external";
-  };
+  readonly voiceTranscriptionURL?: string;
 };
 
 export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -60,17 +55,7 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     );
 
   const rawVoiceURL = env["KABIRO_VOICE_TRANSCRIPTION_URL"]?.trim();
-  const voiceKey = env["KABIRO_VOICE_TRANSCRIPTION_API_KEY"]?.trim();
-  const voiceTranscription = rawVoiceURL
-    ? {
-        url: new URL(rawVoiceURL).toString(),
-        model: env["KABIRO_VOICE_TRANSCRIPTION_MODEL"]?.trim() || "Systran/faster-whisper-base",
-        ...(voiceKey ? { apiKey: voiceKey } : {}),
-        mode: (env["KABIRO_VOICE_TRANSCRIPTION_MODE"] === "external" ? "external" : "cluster") as
-          | "cluster"
-          | "external",
-      }
-    : undefined;
+  const voiceTranscriptionURL = rawVoiceURL ? new URL(rawVoiceURL).toString() : undefined;
   const adminToken = env["KABIRO_FORGEJO_ADMIN_TOKEN"];
   const webhookSecret = env["KABIRO_WIKI_WEBHOOK_SECRET"];
 
@@ -97,6 +82,6 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
       ...(webhookSecret ? { webhookSecret } : {}),
     },
     fallbackModelConfigured: Boolean(env["KABIRO_MODEL_BASE_URL"] && env["KABIRO_MODEL_API_KEY"]),
-    ...(voiceTranscription ? { voiceTranscription } : {}),
+    ...(voiceTranscriptionURL ? { voiceTranscriptionURL } : {}),
   };
 }

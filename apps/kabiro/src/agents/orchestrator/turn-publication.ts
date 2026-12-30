@@ -111,6 +111,7 @@ export type LiveTurnState = {
   outcome?: { state: "completed" | "failed" | "stopped"; summary: string };
 };
 export type ProjectTurnExecutionDeps = {
+  listRepoPaths?: (userID: string, projectID: string) => Promise<string[]>;
   database: ProjectAgentDatabase;
   models: ReturnType<typeof createModelsController>;
   skills: ReturnType<typeof createSkillController>;

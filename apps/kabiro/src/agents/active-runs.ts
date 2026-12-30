@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import type { TurnObservation } from "#domain/conversation";
-import type { CodingReasoning, ModelConnectionReference } from "#domain/models";
+import type { CodingReasoning, ModelConnectionReference, PlanningReasoning } from "#domain/models";
 
 export type ActiveRun = {
   id: string;
@@ -13,6 +13,9 @@ export type ActiveRun = {
   userId: string;
   modelId: string;
   modelConnection?: ModelConnectionReference | undefined;
+  subagentModelId?: string | undefined;
+  subagentModelConnection?: ModelConnectionReference | undefined;
+  subagentReasoning?: PlanningReasoning | undefined;
   codingReasoning?: CodingReasoning | undefined;
   skillRevisionIds: string[];
   attemptId?: string | undefined;

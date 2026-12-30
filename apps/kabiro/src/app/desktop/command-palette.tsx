@@ -99,14 +99,14 @@ function projectEntries(p: Props, s: DesktopShellContextValue, name: string): En
       true,
       "action:toggle-history",
       "history",
-      s.store.boardHistoryOpen
+      s.store.boardArchiveTab !== "closed"
         ? "desktop.paletteShowActiveWork"
         : "desktop.paletteShowCompletedHistory",
       "desktop.paletteKeywordsHistory",
       () => {
         s.nav.openBoard();
         s.setStore((st) => {
-          st.boardHistoryOpen = !st.boardHistoryOpen;
+          st.boardArchiveTab = st.boardArchiveTab === "closed" ? "completed" : "closed";
         });
       },
       name,
@@ -129,7 +129,12 @@ function projectEntries(p: Props, s: DesktopShellContextValue, name: string): En
       "trash",
       "desktop.paletteOpenTrash",
       "desktop.paletteKeywordsTrash",
-      () => void s.nav.openTrash(),
+      () => {
+        s.nav.openBoard();
+        s.setStore((st) => {
+          st.boardArchiveTab = "trash";
+        });
+      },
       name,
     ],
     [

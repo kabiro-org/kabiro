@@ -148,6 +148,13 @@ export const reviewRegion = z
   })
   .refine((r) => r.x + r.width <= 1.001 && r.y + r.height <= 1.001);
 
+export const reviewCueSchema = z.strictObject({
+  tMs: nonNegInt,
+  kind: z.enum(["click", "fill", "navigate"]),
+  region: reviewRegion.optional(),
+});
+export type ReviewCue = z.infer<typeof reviewCueSchema>;
+
 const annotationPosition = {
   page: nonEmpty(4_096),
   region: reviewRegion.optional(),
@@ -228,4 +235,5 @@ export type VisualReview = {
     observed?: string | null | undefined;
     hasRecordingPosition?: boolean | undefined;
   }>;
+  cues?: ReviewCue[] | undefined;
 };

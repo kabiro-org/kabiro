@@ -386,8 +386,9 @@ function WorkspaceIDESession(
   };
   const openTabInLsp = (mgr: IDELspManager | undefined, path: string, filterLsp?: string) => {
     const l = detectLanguage(path);
-    if (mgr && l.lspId && (!filterLsp || l.lspId === filterLsp))
-      mgr.openDocument(path, l.monacoId, l.lspId, l.lspLanguageId);
+    const override = detectLanguage(path, runtimeCtx()?.languageServerExtensions);
+    if (mgr && override.lspId && (!filterLsp || override.lspId === filterLsp))
+      mgr.openDocument(path, l.monacoId, override.lspId, override.lspLanguageId);
   };
 
   const gitModifiedPaths = createMemo(
@@ -420,9 +421,17 @@ function WorkspaceIDESession(
     props.setSidebarTab(tab);
   };
 
-  const runningApp = createMemo(() =>
-    state.processes.find((p) => p.state === "running" && p.name.startsWith("app")),
-  );
+  const previewTargets = createMemo(() => [
+    ...state.processes
+      .filter((p) => p.state === "running" && /^app(?:-[a-z][a-z0-9-]{0,26})?$/.test(p.name))
+      .map((p) => ({ channel: p.name, label: p.label ?? p.name })),
+    ...(runtimeRead.data()?.adHocPorts ?? [])
+      .filter((port) => !state.processes.some((p) => p.name === `app-port-${port}`))
+      .map((port) => ({
+        channel: `app-port-${port}`,
+        label: t("workspace.idePreviewPort", { port }),
+      })),
+  ]);
   const failedApp = createMemo(() =>
     state.processes.find((p) => p.state === "failed" && p.name.startsWith("app")),
   );
@@ -631,12 +640,13 @@ function WorkspaceIDESession(
 
   createChangeEffect(
     () => {
-      const [run, fail] = [runningApp(), failedApp()];
+      const fail = failedApp();
       return {
         active: props.active,
         ready: isReady(),
         activeFile: activePath(),
-        livePreviewLabel: run ? (run.label ?? run.name) : undefined,
+        livePreviewLabel: previewTargets()[0]?.label,
+        previewTargets: previewTargets(),
         failedServiceLabel: fail ? (fail.label ?? fail.name) : undefined,
         sidebarOpen: prefs.sidebarOpen,
         consoleOpen: state.consoleOpen,
@@ -650,14 +660,18 @@ function WorkspaceIDESession(
         ready: snap.ready,
         activeFile: snap.activeFile,
         livePreviewLabel: snap.livePreviewLabel,
+        livePreviewTargets: snap.previewTargets.map((p) => ({
+          label: p.label,
+          open: () => openPreview(p.channel, p.label),
+        })),
         failedServiceLabel: snap.failedServiceLabel,
         sidebarOpen: snap.sidebarOpen,
         consoleOpen: snap.consoleOpen,
         openQuickOpen: () => openQuickOpen("files"),
         openLivePreview: snap.livePreviewLabel
           ? () => {
-              const p = runningApp();
-              if (p) openPreview(p.name, p.label ?? p.name);
+              const p = previewTargets()[0];
+              if (p) openPreview(p.channel, p.label);
             }
           : undefined,
         openFailedServiceLogs: snap.failedServiceLabel
@@ -754,12 +768,20 @@ function WorkspaceIDESession(
     },
   );
 
+  const lspRuntimeKey = createMemo(() => {
+    const ctx = runtimeCtx();
+    return ctx?.state === "ready"
+      ? JSON.stringify([ctx.availableLanguages, ctx.languageServerExtensions ?? {}])
+      : undefined;
+  });
   createChangeEffect(
-    () => (runtimeCtx()?.state === "ready" ? props.monaco : undefined),
-    (m) => {
-      if (!m) return;
+    () => ({ monaco: props.monaco, key: lspRuntimeKey() }),
+    ({ monaco: m, key }) => {
+      if (!m || key === undefined) return;
       const localLsp = createIDELspManager({
         monaco: m,
+        availableLanguages: runtimeCtx()?.availableLanguages,
+        languageServerExtensions: runtimeCtx()?.languageServerExtensions,
         client: c,
         getContent: readBuffer,
         onDiagnosticsChange: (diagnostics) => patchState({ diagnostics }),
@@ -1079,7 +1101,10 @@ function WorkspaceIDESession(
         return;
     }
     applyFileContent(path, file);
-    rt.lsp?.changeDocument(path, detectLanguage(path).lspId);
+    rt.lsp?.changeDocument(
+      path,
+      detectLanguage(path, runtimeCtx()?.languageServerExtensions).lspId,
+    );
     void refreshGutter(path);
   }
 
@@ -1130,7 +1155,10 @@ function WorkspaceIDESession(
           saving: false,
           conflict: false,
         }));
-        rt.lsp?.saveDocument(path, detectLanguage(path).lspId);
+        rt.lsp?.saveDocument(
+          path,
+          detectLanguage(path, runtimeCtx()?.languageServerExtensions).lspId,
+        );
         scheduleGitRefresh();
         void refreshGutter(path);
         return !stillDirty;
@@ -1161,7 +1189,11 @@ function WorkspaceIDESession(
     const isDirty = value !== d.saved;
     const existing = findTab(path);
     if (existing && existing.dirty !== isDirty) updateTab(path, (t) => ({ ...t, dirty: isDirty }));
-    rt.lsp?.changeDocument(path, detectLanguage(path).lspId, changes);
+    rt.lsp?.changeDocument(
+      path,
+      detectLanguage(path, runtimeCtx()?.languageServerExtensions).lspId,
+      changes,
+    );
     const cachedHead = gitHeadCache.get(path);
     if (cachedHead !== undefined) {
       debounce(`gutter:${path}`, 400, () => {
@@ -1181,7 +1213,7 @@ function WorkspaceIDESession(
       docs.delete(p);
       gitHeadCache.delete(p);
       if (target.loadState !== "unloaded") {
-        rt.lsp?.closeDocument(p, detectLanguage(p).lspId);
+        rt.lsp?.closeDocument(p, detectLanguage(p, runtimeCtx()?.languageServerExtensions).lspId);
         disposeWorkspaceModel(props.monaco, c.workspaceID, p);
       }
     }
@@ -1274,7 +1306,10 @@ function WorkspaceIDESession(
       const [renamed, content] = [rw(tab.path), readBuffer(tab.path)];
       getDoc(renamed).saved = docs.get(tab.path)?.saved ?? "";
       docs.delete(tab.path);
-      rt.lsp?.closeDocument(tab.path, detectLanguage(tab.path).lspId);
+      rt.lsp?.closeDocument(
+        tab.path,
+        detectLanguage(tab.path, runtimeCtx()?.languageServerExtensions).lspId,
+      );
       disposeWorkspaceModel(props.monaco, c.workspaceID, tab.path);
       setModelBuffer(renamed, content);
       paneHandles.primary?.evictViewState(tab.id);
@@ -1352,20 +1387,6 @@ function WorkspaceIDESession(
     ["mod+p", () => openQuickOpen("files"), ideReady],
     ["mod+shift+p", () => openQuickOpen("commands"), ideReady],
     ["mod+shift+o", () => openQuickOpen("symbols"), ideNonTerm],
-    ["ctrl+-", () => navigateHistory(-1), ideNonTerm],
-    ["ctrl+shift+-", () => navigateHistory(1), ideNonTerm],
-    [
-      "mod+e",
-      () => {
-        const n = state.mruPaths.find(
-          (p) => p !== activePath() && state.tabs.some((t) => t.id === p),
-        );
-        if (n) void openFile(n);
-      },
-      ideNonTerm,
-    ],
-    ["mod+=", () => patchPrefs({ fontSize: Math.min(20, prefs.fontSize + 1) }), ideNonTerm],
-    ["mod+-", () => patchPrefs({ fontSize: Math.max(11, prefs.fontSize - 1) }), ideNonTerm],
     [
       "mod+s",
       () => {
@@ -1375,23 +1396,7 @@ function WorkspaceIDESession(
       ideReady,
     ],
     ["mod+shift+f", openSearch, ideNonTerm],
-    ["mod+shift+e", () => openSidebar("explorer"), ideNonTerm],
-    ["ctrl+shift+g", () => openSidebar("git"), ideNonTerm],
-    ["mod+shift+m", () => openConsoleTab("problems"), ideNonTerm],
     ["mod+b", toggleSidebar, ideNonTerm],
-    ["mod+shift+a", () => openAgentWithPrompt(), ideNonTerm],
-    ["ctrl+`", toggleConsole, ideReady],
-    ["alt+`", toggleConsole, ideReady],
-    ["mod+\\", toggleSplit, ideNonTerm],
-    [
-      "alt+w",
-      () => {
-        const id = untrack(activeTabId);
-        if (id) closeTab(id, state.focusedPane);
-      },
-      ideNonTerm,
-    ],
-    ["alt+z", () => patchPrefs({ wordWrap: !prefs.wordWrap }), ideNonTerm],
   ];
   for (const [keys, run, when] of shortcuts) useShortcut(keys, run, { allowInInput: true, when });
 
@@ -1411,7 +1416,10 @@ function WorkspaceIDESession(
         openTabInLsp(rt.lsp, tab.path, lspId);
     showNotice(lspId ? `Restarted ${lspId} language server.` : "Restarted language servers.");
   };
-  const activeLang = () => (activePath() ? detectLanguage(activePath() as string) : undefined);
+  const activeLang = () =>
+    activePath()
+      ? detectLanguage(activePath() as string, runtimeCtx()?.languageServerExtensions)
+      : undefined;
   const errorCount = () => state.diagnostics.filter((d) => d.severity === "error").length;
   const warningCount = () => state.diagnostics.filter((d) => d.severity === "warning").length;
   const cycleIndent = () =>
@@ -1603,9 +1611,9 @@ function WorkspaceIDESession(
               >
                 {(
                   [
-                    ["explorer", "folder", t("workspace.ideExplorer"), "mod+shift+e"],
+                    ["explorer", "folder", t("workspace.ideExplorer"), undefined],
                     ["search", "search", t("workspace.ideSearch"), "mod+shift+f"],
-                    ["git", "git-branch", t("workspace.ideSourceControl"), "ctrl+shift+g"],
+                    ["git", "git-branch", t("workspace.ideSourceControl"), undefined],
                   ] as const
                 ).map(([id, icon, label, kbd]) => (
                   <Button
@@ -1613,7 +1621,7 @@ function WorkspaceIDESession(
                     size="xs"
                     aria-label={label}
                     data-tip={label}
-                    data-tip-kbd={formatShortcut(kbd)}
+                    data-tip-kbd={kbd ? formatShortcut(kbd) : undefined}
                     data-tip-speed="quick"
                     aria-pressed={props.sidebarTab() === id ? "true" : "false"}
                     class={`relative h-6 min-h-0 justify-center gap-1 rounded-sm px-1.5 text-[11px] font-medium [&_svg]:size-3.5 ${props.sidebarTab() === id ? "bg-accent text-river-deep" : "text-ink-muted"}`}
@@ -1771,7 +1779,10 @@ function WorkspaceIDESession(
             loadSymbols={async () => {
               const tab = untrack(activeTab);
               return tab?.kind === "file" && rt.lsp
-                ? rt.lsp.getDocumentSymbols(tab.path, detectLanguage(tab.path).lspId)
+                ? rt.lsp.getDocumentSymbols(
+                    tab.path,
+                    detectLanguage(tab.path, runtimeCtx()?.languageServerExtensions).lspId,
+                  )
                 : [];
             }}
             onSelectFile={(p, beside, line) =>

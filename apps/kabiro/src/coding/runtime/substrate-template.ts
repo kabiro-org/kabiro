@@ -322,6 +322,10 @@ export function buildRuntimeSourceURL(connectorURL: string, attemptID: string) {
   ).href;
 }
 
+export function buildCompanionSourceURL(connectorURL: string, attemptID: string, alias: string) {
+  return `${buildRuntimeSourceURL(connectorURL, attemptID)}/companion/${alias}`;
+}
+
 export const buildAppChannels = (contract: SystemContract) =>
   contract.apps.map((app) => ({
     name: declaredAppName(app.id, contract.primaryApp),

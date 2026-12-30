@@ -1,10 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import type * as MonacoNS from "monaco-editor";
-import { createContext, Show, useContext } from "solid-js";
+import { createContext, For, Show, useContext } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import type {
   GitGutterHunks,
   RuntimeProcess,
@@ -275,6 +276,7 @@ export type IDEChromeState = {
   readonly ready: boolean;
   readonly activeFile: string | undefined;
   readonly livePreviewLabel?: string | undefined;
+  readonly livePreviewTargets?: readonly { label: string; open: () => void }[] | undefined;
   readonly failedServiceLabel?: string | undefined;
   readonly sidebarOpen: boolean;
   readonly consoleOpen: boolean;
@@ -320,18 +322,40 @@ export function IDEChromeLayoutToggles(props: { chrome: IDEChromeState | undefin
       {(c) => (
         <div class="flex flex-none items-center gap-0.5">
           <Show when={c().livePreviewLabel && c().openLivePreview}>
-            <Button
-              variant="pill"
-              size="xs"
-              data-tip={t("workspace.ideLivePreview")}
-              data-tip-speed="quick"
-              class="me-1 h-6 min-h-6 gap-1.5 px-2 text-[11px] font-medium text-ink"
-              onClick={() => c().openLivePreview?.()}
+            <Show
+              when={(c().livePreviewTargets?.length ?? 0) > 1}
+              fallback={
+                <Button
+                  variant="pill"
+                  size="xs"
+                  aria-label={t("workspace.ideLivePreview")}
+                  data-tip={t("workspace.ideLivePreview")}
+                  data-tip-speed="quick"
+                  class="me-1 h-6 min-h-6 gap-1.5 px-2 text-[11px] font-medium text-ink"
+                  onClick={() => c().openLivePreview?.()}
+                >
+                  <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
+                  <span>{t("common.preview")}</span>
+                  <Icon name="arrow-up-right" />
+                </Button>
+              }
             >
-              <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
-              <span>{t("common.preview")}</span>
-              <Icon name="arrow-up-right" />
-            </Button>
+              <Menu>
+                <MenuTrigger
+                  aria-label={t("workspace.ideLivePreview")}
+                  class="me-1 inline-flex h-6 min-h-6 items-center gap-1.5 rounded-pill border border-line-subtle bg-transparent px-2 text-2xs font-medium text-ink hover:bg-row-hover [&_svg]:size-3.5"
+                >
+                  <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
+                  <span>{t("common.preview")}</span>
+                  <Icon name="chevron" />
+                </MenuTrigger>
+                <MenuContent>
+                  <For each={c().livePreviewTargets}>
+                    {(target) => <MenuItem onSelect={target.open}>{target.label}</MenuItem>}
+                  </For>
+                </MenuContent>
+              </Menu>
+            </Show>
           </Show>
           <Show when={!c().livePreviewLabel && c().failedServiceLabel && c().openFailedServiceLogs}>
             <Button
@@ -367,7 +391,6 @@ export function IDEChromeLayoutToggles(props: { chrome: IDEChromeState | undefin
             size="sm"
             icon="terminal"
             label={t("workspace.ideToggleConsole")}
-            kbd={formatShortcut("ctrl+`")}
             pressed={c().consoleOpen}
             class={c().consoleOpen ? "text-ink" : undefined}
             onClick={() => c().toggleConsole()}

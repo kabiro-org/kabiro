@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { brotliCompressSync, gzipSync } from "node:zlib";
-import { appRuntimeOrigin } from "../../shared/runtime-origins";
+import { appRuntimeOrigin, runtimeAppOriginRoute } from "../../shared/runtime-origins";
 import type { RuntimeAttempt } from "./contracts";
 import { createRuntimeDemand, runtimeDocumentRequest } from "./demand";
 import {
@@ -23,6 +23,12 @@ import { runtimeAppOrigins, runtimePublicKabiroOrigin } from "./substrate-templa
 const R = (url: string, init?: RequestInit) => new Request(url, init);
 
 describe("runtime workspace state, demand, origins, and embedding", () => {
+  test.each(["app", "app-forms", "app-port-5174"])("isolated %s origin roundtrips", (channel) => {
+    const attemptID = "01994a7d-0000-7000-8000-000000000001";
+    const base = "https://kabiro.example";
+    const origin = appRuntimeOrigin(base, attemptID, channel);
+    expect(runtimeAppOriginRoute(base, new URL(`${origin}/hmr`))).toEqual({ attemptID, channel });
+  });
   const pid = "project-1";
   const ready: RuntimeAttempt = {
     id: "attempt-1",

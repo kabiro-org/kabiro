@@ -7,4 +7,10 @@ export {
   recordedModelUsage,
   recordRelayUsage,
 } from "./journal";
-export { admitComputeIn, ComputeCapacityError, policyIn } from "./policy";
+export {
+  admitComputeIn,
+  admitTokenUsageIn,
+  ComputeCapacityError,
+  TokenQuotaError,
+  policyIn,
+} from "./policy";

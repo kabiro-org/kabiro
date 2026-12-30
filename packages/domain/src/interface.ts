@@ -60,32 +60,31 @@ export type TicketBoardInput = {
   buildTurnPurpose?: string | undefined;
 };
 
-const BOARD_STATUS_LABELS = {
-  delivered: "Delivered",
-  cancelled: "Cancelled",
-  completed: "Completed",
-  delivering: "Delivering",
-  "review-needs-attention": "Review needs attention",
-  "independent-review": "Independent review",
-  "change-failed": "Change failed",
-  implementation: "Implementation",
-  "implementation-paused": "Implementation paused",
-  stopped: "Stopped",
-  verified: "Verified",
-  "verification-failed": "Verification failed",
-  "verification-running": "Verification running",
-  "verification-starting": "Verification starting",
-  "verification-pending": "Verification pending",
-  requirements: "Requirements",
-  idea: "Idea",
-} as const;
-export type TicketBoardStatusCode = keyof typeof BOARD_STATUS_LABELS;
+export type TicketBoardStatusCode =
+  | "delivered"
+  | "cancelled"
+  | "completed"
+  | "delivering"
+  | "review-needs-attention"
+  | "independent-review"
+  | "change-failed"
+  | "implementation"
+  | "implementation-paused"
+  | "stopped"
+  | "verified"
+  | "verification-failed"
+  | "verification-running"
+  | "verification-starting"
+  | "verification-pending"
+  | "requirements"
+  | "idea";
 
-const REVIEW_CODES = new Set(
-  "delivering review-needs-attention independent-review verified verification-running verification-starting verification-pending".split(
-    " ",
-  ),
-);
+const REVIEW_CODES = new Set<TicketBoardStatusCode>([
+  "delivering",
+  "review-needs-attention",
+  "independent-review",
+  "verified",
+]);
 const VERIFICATION_CODES: Record<string, TicketBoardStatusCode> = {
   succeeded: "verified",
   failed: "verification-failed",
@@ -139,6 +138,3 @@ export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history
   if (REVIEW_CODES.has(code)) return "review";
   return code === "requirements" ? "requirements" : code === "idea" ? "ideas" : "implementation";
 }
-
-export const ticketBoardStatus = (input: TicketBoardInput): string =>
-  BOARD_STATUS_LABELS[ticketBoardStatusCode(input)];

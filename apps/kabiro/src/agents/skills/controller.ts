@@ -69,7 +69,7 @@ async function saveSkillIn(db: DbExecutor, value: unknown, userId: string) {
       projectId: libraryItem.projectId,
     })
     .from(libraryItem)
-    .where(eq(libraryItem.id, input.libraryId));
+    .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, input.libraryId)));
   const expectedProject = input.scope === "project" ? (input.projectId ?? null) : null;
   const expectedOwner = input.scope === "personal" ? userId : null;
   if (
@@ -104,6 +104,7 @@ async function saveSkillIn(db: DbExecutor, value: unknown, userId: string) {
     .where(
       and(
         eq(libraryItem.id, input.libraryId),
+        eq(libraryItem.kind, "skill"),
         eq(libraryItem.scope, input.scope),
         expectedOwner ? eq(libraryItem.ownerId, expectedOwner) : isNull(libraryItem.ownerId),
         expectedProject
@@ -136,6 +137,7 @@ async function chooseSkillIn(db: DbExecutor, value: unknown, userId: string, pro
     .where(
       and(
         eq(libraryItem.id, input.libraryId),
+        eq(libraryItem.kind, "skill"),
         or(
           eq(libraryItem.scope, "system"),
           eq(libraryItem.ownerId, userId),
@@ -217,10 +219,13 @@ async function viewSkillLibraryIn(
     })
     .from(libraryItem)
     .where(
-      or(
-        eq(libraryItem.scope, "system"),
-        eq(libraryItem.ownerId, userId),
-        projectId ? eq(libraryItem.projectId, projectId) : undefined,
+      and(
+        eq(libraryItem.kind, "skill"),
+        or(
+          eq(libraryItem.scope, "system"),
+          eq(libraryItem.ownerId, userId),
+          projectId ? eq(libraryItem.projectId, projectId) : undefined,
+        ),
       ),
     )
     .orderBy(asc(libraryItem.scope), asc(libraryItem.id));
@@ -320,7 +325,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
         content: libraryItem.currentContent,
       })
       .from(libraryItem)
-      .where(inArray(libraryItem.id, ids));
+      .where(and(eq(libraryItem.kind, "skill"), inArray(libraryItem.id, ids)));
     const byId = new Map(rows.map((r) => [r.id, toRevision(r.id, r.revision, r.content)] as const));
     return ids.map((id) => {
       const rev = byId.get(id);

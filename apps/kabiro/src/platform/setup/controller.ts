@@ -20,7 +20,7 @@ import type { createEnvironmentController } from "../../coding/environments/cont
 import { CommandError } from "../../shared/command-error";
 import {
   commitProjectRegistrationIn,
-  projectAuthorityIn,
+  projectDevelopmentAuthorityIn,
   requireSystemManagerIn,
 } from "../access/authority";
 import { logFailure, reportFailure } from "../server/failure-log";
@@ -267,7 +267,7 @@ export function createProjectSetupController(options: {
       }
     },
     async listRepoPaths(uid: string, projectID: string): Promise<string[]> {
-      await projectAuthorityIn(db, uid, projectID);
+      await projectDevelopmentAuthorityIn(db, uid, projectID);
       const [row] = await db
         .select({ url: project.repositoryUrl })
         .from(project)

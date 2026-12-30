@@ -38,6 +38,35 @@ test.afterEach(async ({ page }) => {
   await session?.dispose(page);
 });
 
+test("ADE compute settings show four balanced tiers including extra performance", async ({
+  page,
+}) => {
+  const { projectId } = await session.addProject({
+    name: "ADE Compute",
+    slugPrefix: "ade-compute",
+    membership: { role: "developer", manageProject: true },
+  });
+  await page.goto(`/projects/${projectId}/settings?scope=project&category=limits`, {
+    waitUntil: "domcontentloaded",
+  });
+  const tiers = page
+    .locator("fieldset")
+    .filter({ has: page.getByRole("button", { name: /Extra performance/ }) });
+  await expect(tiers.getByRole("button")).toHaveCount(4);
+  await expect(tiers.getByText("8 vCPU · 24 GiB", { exact: true })).toBeVisible();
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate((value) => {
+      localStorage.setItem("kabiro:theme", value);
+      document.documentElement.dataset["theme"] = value;
+    }, theme);
+    for (const width of [1440, 680]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(tiers).toBeVisible();
+      await expect(tiers).toHaveScreenshot(`ade-compute-${theme}-${width}.png`);
+    }
+  }
+});
+
 test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspace files, searches, updates Git status, and opens a live terminal", async ({
   page,
 }) => {
@@ -153,6 +182,114 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   await expect(idePane.locator('[data-connection-state="connected"]')).toBeVisible();
   await expect(idePane.locator(".xterm").first()).toBeVisible();
 
+  // Observed-channel fixture: Linux discovery is covered by connector tests; the
+  // native source, Monaco, Git and terminal still use the live Actor on macOS.
+  const workspaceID = await idePane
+    .locator('[data-kabiro-ide="native"]')
+    .getAttribute("data-workspace-id");
+  expect(workspaceID).toBeTruthy();
+  let previewPorts = [5174, 5175];
+  const previewAttempt = {
+    ...readyAttempt(session.userID, projectID, workspaceID as string),
+    id: workspaceID as string,
+  };
+  const stopPreviewFixture = await mockKabiroRpc(page, {
+    projectLifecycle: async () => ({
+      changes: [],
+      attempts: [previewAttempt],
+      previews: previewPorts.map((port) => ({
+        attemptID: workspaceID as string,
+        projectID,
+        channel: `app-port-${port}`,
+        label: `Port ${port} · Development`,
+        state: "ready",
+        port,
+        process: { state: "running" },
+      })),
+    }),
+  });
+  let discoveredPorts = [5174, 5175];
+  await page.route(`**/api/workspaces/${workspaceID}/runtime`, async (route) => {
+    const response = await route.fetch();
+    const context = await response.json();
+    await route.fulfill({ response, json: { ...context, adHocPorts: discoveredPorts } });
+  });
+  await notifyScope(session, projectID, "lifecycle", projectID);
+  const livePreview = idePane.getByRole("button", { name: "Live preview", exact: true });
+  await expect(livePreview).toBeVisible();
+  await livePreview.click();
+  await expect(page.getByRole("menuitem", { name: "Port 5174", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Port 5175", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page
+    .locator("nav.top-dock-center")
+    .getByRole("button", { name: "Preview", exact: true })
+    .click();
+  const previewPane = page.getByRole("region", { name: "Preview", exact: true });
+  await previewPane.getByRole("combobox", { name: "Preview environment context" }).click();
+  await page.getByRole("option", { name: "Port 5174 · Development", exact: true }).click();
+  await expect(
+    previewPane.getByRole("combobox", { name: "Preview environment context" }),
+  ).toContainText("Port 5174 · Development");
+  await expect(previewPane.getByRole("link", { name: "Open Preview in new tab" })).toHaveAttribute(
+    "href",
+    /app-port-5174/,
+  );
+  await expect(previewPane.locator("iframe")).toHaveAttribute("src", /app-port-5174/);
+  // Closing the selected port must not silently select a different environment
+  // while leaving the old frame or external link mounted in the ready workspace.
+  previewPorts = [5175];
+  await notifyScope(session, projectID, "lifecycle", projectID);
+  await expect(previewPane.getByText("Port 5174 is closed.", { exact: true })).toBeVisible();
+  await expect(previewPane.locator("iframe")).toHaveCount(0);
+  await expect(previewPane.getByRole("link", { name: "Open Preview in new tab" })).toHaveCount(0);
+  await expect(
+    previewPane.getByRole("combobox", { name: "Preview environment context" }),
+  ).toHaveText("");
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate((value) => {
+      localStorage.setItem("kabiro:theme", value);
+      document.documentElement.dataset["theme"] = value;
+    }, theme);
+    await expect(previewPane).toHaveScreenshot(`closed-preview-port-${theme}.png`);
+  }
+  await page.evaluate(() => {
+    localStorage.setItem("kabiro:theme", "light");
+    document.documentElement.dataset["theme"] = "light";
+  });
+  await previewPane.getByRole("combobox", { name: "Preview environment context" }).click();
+  await expect(
+    page.getByRole("option", { name: "Port 5174 · Development", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("option", { name: "Port 5175 · Development", exact: true }).click();
+  await expect(
+    previewPane.getByRole("combobox", { name: "Preview environment context" }),
+  ).toContainText("Port 5175 · Development");
+  await expect(previewPane.locator("iframe")).toHaveAttribute("src", /app-port-5175/);
+  await expect(previewPane.getByRole("link", { name: "Open Preview in new tab" })).toHaveAttribute(
+    "href",
+    /app-port-5175/,
+  );
+  previewPorts = [];
+  await notifyScope(session, projectID, "lifecycle", projectID);
+  await expect(previewPane.getByText("Port 5175 is closed.", { exact: true })).toBeVisible();
+  await expect(previewPane.locator("iframe")).toHaveCount(0);
+  await expect(previewPane.getByRole("link", { name: "Open Preview in new tab" })).toHaveCount(0);
+  await expect(
+    previewPane.getByRole("combobox", { name: "Preview environment context" }),
+  ).toHaveText("");
+  previewPorts = [5174, 5175];
+  await notifyScope(session, projectID, "lifecycle", projectID);
+  await expect(
+    previewPane.getByRole("combobox", { name: "Preview environment context" }),
+  ).toContainText("Port 5175 · Development");
+  await expect(previewPane.locator("iframe")).toHaveAttribute("src", /app-port-5175/);
+  await expect(previewPane.getByRole("link", { name: "Open Preview in new tab" })).toHaveAttribute(
+    "href",
+    /app-port-5175/,
+  );
+  await ideBtn.click();
+
   // Verify Popout ("Open IDE in new tab") link routes to the full-bleed standalone IDE shell.
   const popoutHref = await idePane
     .getByRole("link", { name: "Open IDE in new tab", exact: true })
@@ -161,6 +298,36 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   await page.goto(popoutHref as string, { waitUntil: "domcontentloaded" });
   await expect(page.locator('[data-kabiro-ide="native"]')).toBeVisible();
   await expect(page.getByRole("link", { name: "Back to Kabiro", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Live preview", exact: true }).click();
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate((value) => {
+      localStorage.setItem("kabiro:theme", value);
+      document.documentElement.dataset["theme"] = value;
+    }, theme);
+    await expect(page.getByRole("menu")).toHaveScreenshot(`ade-preview-ports-${theme}.png`);
+  }
+  await page
+    .context()
+    .route("**/api/runtime-access?**", (route) =>
+      route.fulfill({ contentType: "text/html", body: "<h1>Ad-hoc Port Preview</h1>" }),
+    );
+  const popupWait = page.waitForEvent("popup");
+  await page.getByRole("menuitem", { name: "Port 5174", exact: true }).click();
+  const popup = await popupWait;
+  await expect(popup.getByRole("heading", { name: "Ad-hoc Port Preview" })).toBeVisible();
+  expect(popup.url()).toContain("app-port-5174");
+  await popup.close();
+  discoveredPorts = [5174];
+  await notifyScope(session, projectID, "lifecycle", projectID);
+  const directPreview = page.getByRole("button", { name: "Live preview", exact: true });
+  await expect(directPreview).not.toHaveAttribute("aria-haspopup", "menu");
+  const directPopupWait = page.waitForEvent("popup");
+  await directPreview.click();
+  const directPopup = await directPopupWait;
+  await expect(directPopup.getByRole("heading", { name: "Ad-hoc Port Preview" })).toBeVisible();
+  expect(directPopup.url()).toContain("app-port-5174");
+  await directPopup.close();
+  await stopPreviewFixture();
 });
 
 test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inline diff, Undo/Ship, and SSE push refresh without polling", async ({
@@ -183,6 +350,8 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
     {
       sessionId: sessionID,
       sessionTitle: "Wire OpenTelemetry",
+      modelId: "primary-model",
+      availableModels: ["primary-model", "fast-model"],
       sessions: [sessionItem(sessionID, "Wire OpenTelemetry")],
       available: true,
       workspaceState: "ready",
@@ -253,6 +422,17 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await expect(text("Added OTLP exporter wiring to")).toBeVisible();
   const modeTrigger = btn("Coding mode");
   await expect(modeTrigger).toHaveText("Build");
+  const modelTrigger = btn("Choose coding model");
+  await expect(modelTrigger).toHaveText("primary-model");
+  await modelTrigger.click();
+  await page.getByRole("menuitem", { name: "fast-model", exact: true }).click();
+  await expect(modelTrigger).toHaveText("fast-model");
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await modelTrigger.click();
+    await expect(page.getByRole("menuitem", { name: "fast-model", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+  }
   await expect(text("main", true)).toBeVisible();
   await expect(text("Build · main")).toHaveCount(0);
   await modeTrigger.click();
@@ -265,7 +445,9 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await expect(text("Proposed a 5xx alert policy for api-gateway.")).toBeVisible();
   await btn(/^read Done/).click();
   await expect(text("Read infra/otel.ts")).toBeVisible();
-  expect(store.prompts).toEqual([{ text: "Plan an alert rule for 5xx spikes", mode: "plan" }]);
+  expect(store.prompts).toEqual([
+    { text: "Plan an alert rule for 5xx spikes", mode: "plan", modelId: "fast-model" },
+  ]);
   await modeTrigger.click();
   await page.getByRole("menuitem", { name: /Build/ }).click();
   await expect(modeTrigger).toHaveText("Build");

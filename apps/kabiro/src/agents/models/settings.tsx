@@ -56,9 +56,16 @@ const AUTHORITY_KEYS: Record<ModelScope, TranslationKey> = {
   personal: "settingsCore.modelsAuthorityPersonalLabel",
 };
 
-const roleLabel = (r: ModelRole) => t(r === "planning" ? "common.planning" : "common.build");
+const roleLabel = (r: ModelRole) =>
+  t(
+    r === "planning"
+      ? "common.planning"
+      : r === "subagent"
+        ? "settingsCore.modelsRoleSubagent"
+        : "common.build",
+  );
 const reasoningSchema = (r: ModelRole) =>
-  r === "planning" ? planningReasoningInput : codingReasoningInput;
+  r !== "build" ? planningReasoningInput : codingReasoningInput;
 const connectionLabel = (c: {
   provider: ModelProvider;
   endpoint: string | null;
@@ -98,6 +105,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
   const [edits, setEdits] = createSignal<{
     planningModelId?: string | null;
     buildModelId?: string | null;
+    subagentModelId?: string | null;
   }>({});
   createChangeEffect(
     () => `${props.projectID}:${props.management}`,
@@ -112,16 +120,15 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
     return v ? (props.management ? v.project : v.personal) : undefined;
   };
   const canEdit = () => !props.management || query.data()?.canManageProject === true;
-  const fieldOf = (r: ModelRole) => (r === "planning" ? "planningModelId" : "buildModelId");
+  const fieldOf = (r: ModelRole) =>
+    r === "planning" ? "planningModelId" : r === "subagent" ? "subagentModelId" : "buildModelId";
   const currentVal = (r: ModelRole) => {
     const f = fieldOf(r);
     return f in edits() ? (edits()[f] ?? null) : (saved()?.[f] ?? null);
   };
   const dirty = () =>
     Boolean(
-      saved() &&
-        (currentVal("planning") !== saved()?.planningModelId ||
-          currentVal("build") !== saved()?.buildModelId),
+      saved() && modelRoles.some((role) => currentVal(role) !== (saved()?.[fieldOf(role)] ?? null)),
     );
   const setModel = (r: ModelRole, id: string | null) => {
     setEdits((prev) => ({ ...prev, [fieldOf(r)]: id }));
@@ -156,6 +163,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
                 version: base.version,
                 planningModelId: currentVal("planning"),
                 buildModelId: currentVal("build"),
+                subagentModelId: currentVal("subagent"),
               };
               void action
                 .run(
@@ -219,10 +227,15 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
                         <label for={`${role()}-project-model`}>
                           <strong>{roleLabel(role())}</strong>
                         </label>
+                        <Show when={role() === "subagent"}>
+                          <span class="text-xs text-ink-muted">
+                            {t("settingsCore.modelsRoleSubagentDescription")}
+                          </span>
+                        </Show>
                         <span class="text-xs text-ink-muted">
                           {
                             (props.management ? cur().projectEffective : cur().effective)[role()]
-                              .modelId
+                              ?.modelId
                           }
                         </span>
                       </div>
@@ -293,7 +306,9 @@ function ModelRoleRow(props: {
       reasoning:
         props.role === "planning"
           ? (props.settings.reasoning.planning ?? "medium")
-          : props.settings.reasoning.build,
+          : props.role === "subagent"
+            ? (props.settings.reasoning.subagent ?? "medium")
+            : props.settings.reasoning.build,
       dirty: false,
     };
   });
@@ -310,7 +325,13 @@ function ModelRoleRow(props: {
   const draft = () => ({ ...base(), ...edits() });
 
   const label = () =>
-    t(props.role === "build" ? "common.coding" : "settingsCore.modelsRolePlanningKnowledge");
+    t(
+      props.role === "build"
+        ? "common.coding"
+        : props.role === "subagent"
+          ? "settingsCore.modelsRoleSubagent"
+          : "settingsCore.modelsRolePlanningKnowledge",
+    );
   const active = () => props.data.roles.find((e) => e.role === props.role);
   const conn = () => props.data.connections.find((e) => e.connectionID === draft().connectionID);
   const openai = () => conn()?.provider === "openai";
@@ -343,6 +364,11 @@ function ModelRoleRow(props: {
     >
       <header class="grid gap-1">
         <h3 class="m-0 text-sm font-semibold text-ink">{label()}</h3>
+        <Show when={props.role === "subagent"}>
+          <p class="m-0 text-xs text-ink-muted">
+            {t("settingsCore.modelsRoleSubagentDescription")}
+          </p>
+        </Show>
         <small class={["text-xs", configured() ? "font-medium text-success" : "text-ink-muted"]}>
           {t(configured() ? "common.active" : "common.notConfigured")}
         </small>

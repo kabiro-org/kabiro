@@ -349,19 +349,6 @@ export function createKabiroNavigation(deps: {
             }),
       );
     },
-    openTrash: () => {
-      const pid = c.selectedProjectID();
-      c.windowState.showStage();
-      return pid
-        ? Promise.resolve(
-            deps.navigate({
-              to: "/projects/$projectId/trash",
-              params: { projectId: pid },
-              search: {},
-            }),
-          )
-        : undefined;
-    },
     openDraft(id: string, label: string) {
       deps.abortInboxNav();
       c.panes.upsertDraft(id, label);

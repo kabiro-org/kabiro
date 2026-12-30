@@ -1,10 +1,10 @@
 {{- if .Values.voice.enabled }}
-{{- if not (regexMatch "^[a-zA-Z0-9][a-zA-Z0-9._-]*\\.bin$" (toString .Values.voice.model)) }}
-{{- fail "voice.model must be a GGML .bin filename without path separators (for example ggml-base-q5_1.bin)" }}
+{{- if not (regexMatch "^[a-zA-Z0-9][a-zA-Z0-9._-]*\\.gguf$" (toString .Values.voice.model)) }}
+{{- fail "voice.model must be a GGUF .gguf filename without path separators (for example redux-packed.gguf)" }}
 {{- end }}
 {{- $image := include "kabiro.voiceImage" . }}
 {{- $name := printf "%s-voice" (include "kabiro.name" .) }}
-{{- $modelBaseURL := default "https://huggingface.co/ggerganov/whisper.cpp/resolve/main" .Values.voice.modelBaseURL }}
+{{- $modelBaseURL := default "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/main" .Values.voice.modelBaseURL }}
 {{- if and .Values.voice.allowModelDownloadEgress (not (hasPrefix "https://" $modelBaseURL)) }}
 {{- fail "voice.modelBaseURL must use HTTPS" }}
 {{- end }}
@@ -112,21 +112,14 @@ spec:
             runAsNonRoot: true
             {{- include "kabiro.containerSecurity" . | nindent 12 }}
           command:
-            - whisper-server
+            - parakeet-server
           args:
             - --host
             - "0.0.0.0"
             - --port
             - {{ .Values.voice.port | quote }}
-            - --inference-path
-            - /v1/audio/transcriptions
-            - --convert
-            - --tmp-dir
-            - /tmp
-            - --language
-            - auto
             - --threads
-            - {{ .Values.voice.threads | default 2 | quote }}
+            - {{ .Values.voice.threads | default 4 | quote }}
             - --model
             - "/var/lib/voice-cache/{{ .Values.voice.model }}"
           ports:

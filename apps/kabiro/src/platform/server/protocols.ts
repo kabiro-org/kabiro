@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { readWorkspaceCompute } from "../../coding/runtime/actor-lifecycle";
 import { authorizeRuntimeSourceIn, scopeAppCookies } from "../../coding/runtime/api";
 import { runtimeDocumentRequest } from "../../coding/runtime/demand";
+import { authorizeCompanionSourceIn } from "../../coding/runtime/companion-repositories";
 import {
   previewAttachmentFailure,
   previewBridgeResponse,
@@ -13,6 +14,14 @@ import {
   validRuntimeSourceCapability,
 } from "../../coding/runtime/git-http";
 import { personalGitRepository } from "../../coding/workspace/personal-git";
+import { createExternalKabiroMCP } from "../../integrations/mcp/external";
+import {
+  proxyRuntimeMCP,
+  runtimeMCPAuthority,
+  runtimeMCPRequestSession,
+  validRuntimeMCPCall,
+  validRuntimeMCPRequest,
+} from "../../integrations/mcp/runtime";
 import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin, runtimeAppOriginRoute } from "../../shared/runtime-origins";
 import { requireRuntimeIn } from "../access/authority";
@@ -130,6 +139,59 @@ export function createInternalProtocol(app: KabiroApplication) {
     readonly [RegExp, (req: Request, m: RegExpMatchArray) => Promise<Response>]
   > = [
     [
+      /^\/internal\/kabiro-mcp\/([0-9a-f-]{36})$/,
+      async (req, m) => {
+        const workspaceID = m[1] as string;
+        if (
+          !validRuntimeMCPRequest(req, app.runtimeSecret, workspaceID) ||
+          !(await validRuntimeMCPCall(req))
+        )
+          return json({ error: "Runtime MCP authentication required" }, 403);
+        const actor = await runtimeMCPAuthority(
+          database,
+          workspaceID,
+          await runtimeMCPRequestSession(req),
+        );
+        if (!actor) return json({ error: "No active Coding authority" }, 403);
+        return createExternalKabiroMCP(
+          {
+            database,
+            kabiroAuth: app.kabiroAuth,
+            kabiroOrigin,
+            runtimeController: app.services.runtime,
+            runtimeHub: app.runtimeHub,
+            workspaceSources: app.services.workspaces.sources,
+            workspaceSubmission: app.workspaceSubmission,
+            planning: app.services.planning,
+            topology: app.services.systemTopology,
+            monitoring: app.services.monitoring,
+            releases: app.services.releases,
+            tickets: app.services.tickets,
+            delivery: app.services.delivery,
+            review: app.services.review,
+          },
+          {
+            userID: actor.userID,
+            projectID: actor.projectID,
+            workspaceID,
+            scopes: actor.plan ? ["kabiro:read"] : ["kabiro:read", "kabiro:work"],
+          },
+        )(req);
+      },
+    ],
+    [
+      /^\/internal\/mcp-proxy\/([0-9a-f-]{36})\/([0-9a-f-]{36})$/,
+      (req, m) =>
+        proxyRuntimeMCP(
+          req,
+          database,
+          app.runtimeSecret,
+          m[1] as string,
+          m[2] as string,
+          app.services.mcp,
+        ),
+    ],
+    [
       /^\/internal\/ssh-gateway\/authorize$/,
       async (req) => {
         if (!workspaceSSHGateway)
@@ -163,6 +225,27 @@ export function createInternalProtocol(app: KabiroApplication) {
     [
       /^\/internal\/model\/([0-9a-f-]+)\/v1\/(chat\/completions|responses|messages|models\/[A-Za-z0-9._-]+:(?:streamGenerateContent|generateContent))$/,
       (req, m) => relayModel(req, m[1] as string, m[2] as string),
+    ],
+    [
+      /^\/internal\/runtime-source\/([a-z0-9-]+)\/([0-9a-f]{64})\/companion\/([a-z][a-z0-9-]{0,47})(\/.*)?$/,
+      async (req, m) => {
+        const [, id, cap, alias] = m as [string, string, string, string];
+        if (!validRuntimeSourceCapability(id, cap)) return notFound();
+        const repository = await database.db
+          .transaction((tx) => authorizeCompanionSourceIn(tx, id, alias))
+          .catch(() => null);
+        return repository
+          ? serveRuntimeRepository(
+              req,
+              repository,
+              `/internal/runtime-source/${id}/${cap}/companion/${alias}`,
+              {
+                allowPush: false,
+                ...(forgeConfig ? { forgeConfig } : {}),
+              },
+            )
+          : notFound();
+      },
     ],
     [
       /^\/internal\/(personal-git|runtime-source)\/([a-z0-9-]+)\/([0-9a-f]{64})(\/.*)?$/,

@@ -77,17 +77,23 @@ export function resolveInitialPlayheadSeconds(scenarios: VisualReview["scenarios
   return timed[0] && timed[0].startedMs > 1000 ? timed[0].startedMs / 1000 : 0;
 }
 
-type ReviewStagePresentation = "video" | "live-progress" | "preview" | "collapsed";
+type ReviewStagePresentation = "video" | "stale-video" | "live-progress" | "preview" | "collapsed";
 export function resolveReviewStagePresentation({
   recording: r,
+  recordingCurrent,
   scenarios,
   hasLivePreview,
 }: {
   recording: VisualReview["recording"] | undefined;
+  recordingCurrent?: boolean | undefined;
   scenarios: VisualReview["scenarios"];
   hasLivePreview: boolean;
 }): ReviewStagePresentation {
-  if (r?.state === "complete") return "video";
+  if (r?.state === "complete") {
+    if (recordingCurrent === false)
+      return scenarios.some((s) => s.status === null) ? "live-progress" : "stale-video";
+    return "video";
+  }
   if (
     r?.state === "intended" ||
     r?.state === "recording" ||

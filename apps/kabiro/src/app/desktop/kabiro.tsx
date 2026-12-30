@@ -1,7 +1,7 @@
 import { useMatches, useNavigate, useSearch } from "@tanstack/solid-router";
 import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { ContextItem } from "#domain/conversation";
-import { type BoardStage, ticketBoardStage, ticketBoardStatus } from "#domain/interface";
+import { type BoardStage, ticketBoardStage, ticketBoardStatusCode } from "#domain/interface";
 import type { ProjectSetupFields, ProjectSetupView } from "#domain/project";
 import {
   dependencyWouldCycle,
@@ -418,7 +418,7 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     },
     blockersFor: (ticketID: string) => prerequisitesFor(ticketID).filter((p) => !p.delivered),
     historyTickets: createMemo(() => scopedTickets().filter((tk) => lane(tk) === "history")),
-    boardStatus: (tk: Ticket) => ticketBoardStatus(stageInput(tk)),
+    boardStatus: (tk: Ticket) => ticketBoardStatusCode(stageInput(tk)),
     scopedTickets,
     lane,
   };
@@ -563,6 +563,7 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     changes,
     attempts,
     appPreviews,
+    appPreviewsLoaded: () => Boolean(primaryQueries.lifecycleQuery.data()),
     delivery: () => primaryQueries.deliveryQuery.data(),
     ticketDrafts: new Map<string, TicketDraft>(),
     personalDrafts: new Map<string, PersonalTicketDraft>(),

@@ -13,6 +13,7 @@ import type { AppPreview, RuntimeAttempt } from "./contracts";
 import {
   appProcessCause,
   appResponseNotice,
+  closedPreviewPort,
   createIframeBridge,
   INITIAL_PREVIEW_FRAME,
   type PreviewFrameEvent,
@@ -37,6 +38,7 @@ export type PreviewPaneProps = {
   prewarm?: boolean | undefined;
   attempts: readonly RuntimeAttempt[];
   previews: readonly AppPreview[];
+  previewsLoaded?: boolean | undefined;
   pending: boolean;
   userID: string;
   canDevelop: boolean;
@@ -134,6 +136,8 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
             p.channel === props.preview?.appChannel,
         )
       : undefined;
+  const closedPort = () =>
+    closedPreviewPort(props.preview, props.previews, props.previewsLoaded !== false);
   const url = createMemo<string | undefined>((attachedURL) =>
     props.preview
       ? runtimeWorkspaceURL(
@@ -144,6 +148,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
           props.previews,
           props.active,
           Boolean(props.prewarm),
+          props.previewsLoaded !== false,
         )
       : undefined,
   );
@@ -176,7 +181,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
 
   const waited = createWaitElapsed(() => {
     const p = phase();
-    if (p === "idle" || p === "ready") return undefined;
+    if (p === "idle" || p === "ready" || closedPort() !== undefined) return undefined;
     return p === "starting" ? (attempt()?.state ?? "pending") : `${url()}:${frameState().gen}`;
   });
   const procState = () => app()?.process?.state;
@@ -261,6 +266,9 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
 
   const frameStatus = createMemo(() =>
     previewStatus({
+      target: props.preview,
+      previews: props.previews,
+      previewsLoaded: props.previewsLoaded,
       attempt: attempt(),
       app: app(),
       waited:
@@ -292,6 +300,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
   }
 
   const startHeadline = () => {
+    if (closedPort() !== undefined) return frameStatus().headline;
     const a = attempt();
     if (retrying()) return t("workspace.runtimeStartingMainPreview");
     if (a?.runtimeKind === "staging" && a.state === "failed")
@@ -360,6 +369,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
               <StatusView
                 class="empty-workspace runtime-start-state"
                 headline={startHeadline()}
+                detail={closedPort() !== undefined ? frameStatus().detail : undefined}
                 elapsed={startElapsed()}
                 note={startFailure()}
                 alert={retryError() || undefined}

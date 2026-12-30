@@ -1,3 +1,4 @@
+import { type ExecutableTool, type ToolInput, tool } from "@opencode/ai";
 import { z } from "zod";
 import {
   type attachmentToolCallInput,
@@ -8,11 +9,20 @@ import {
   type ResponseLocale,
   responseLocaleInput,
 } from "#domain/conversation";
+import {
+  boundedMCPTools,
+  connectRemoteMCP,
+  createMCPController,
+  MCP_LIMITS,
+  type ResolvedMCP,
+} from "../../integrations/mcp/controller";
 import { createAttachmentTools } from "../../planning/attachments/api";
 import type { codeReadInput } from "../../planning/knowledge/contracts";
 import { canDevelopIn } from "../../platform/access/authority";
-import { recordedModelUsage } from "../../platform/usage/api";
+import { reportFailure } from "../../platform/server/failure-log";
+import { admitTokenUsageIn, recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import {
   appendConversationEntry,
   type ConversationEntry,
@@ -38,6 +48,94 @@ import {
 
 export const canAdvanceInterviewRound = (question: InterviewQuestion, answer: InterviewAnswer) =>
   question.type === "free-text" || !answer.customText;
+
+export function mcpToolNames(catalog: readonly { serverKey: string; name: string }[]): string[] {
+  const bases = catalog.map((entry) =>
+    `mcp_${entry.serverKey}_${entry.name}`.replace(/[^a-zA-Z0-9_-]/g, "_"),
+  );
+  const counts = new Map<string, number>();
+  for (const base of bases) counts.set(base, (counts.get(base) ?? 0) + 1);
+  const reserved = new Set(bases.filter((base) => base.length <= 64 && counts.get(base) === 1));
+  const used = new Set<string>();
+  return catalog.map((entry, index) => {
+    const base = bases[index] as string;
+    let name = base;
+    if (base.length > 64 || counts.get(base) !== 1) {
+      let attempt = 0;
+      do {
+        const hash = createHash("sha256")
+          .update(JSON.stringify([entry.serverKey, entry.name, attempt++]))
+          .digest("hex")
+          .slice(0, 6);
+        name = `${base.slice(0, 57)}_${hash}`;
+      } while (used.has(name) || reserved.has(name));
+    }
+    used.add(name);
+    return name;
+  });
+}
+
+export async function connectPlanningMCPs(
+  entries: readonly ResolvedMCP[],
+  signal: AbortSignal,
+  connect = connectRemoteMCP,
+) {
+  const connected: Array<
+    { serverKey: string; remote: Awaited<ReturnType<typeof connectRemoteMCP>> } | undefined
+  > = [];
+  if (entries.length > MCP_LIMITS.servers)
+    reportFailure("Orchestrator MCP server limit")(
+      new Error("At most 8 remote servers are exposed per turn"),
+    );
+  await runBounded(
+    entries.slice(0, MCP_LIMITS.servers),
+    MCP_LIMITS.concurrency,
+    async (entry, index) => {
+      try {
+        connected[index] = { serverKey: entry.content.key, remote: await connect(entry, signal) };
+      } catch {
+        reportFailure("Orchestrator MCP connection unavailable", { server: entry.content.key })(
+          new Error("Remote MCP could not connect"),
+        );
+      }
+    },
+    { shouldStop: () => signal.aborted },
+  );
+  const servers = connected.flatMap((entry) => (entry ? [entry] : []));
+  const identities = new Set<string>();
+  const catalog = servers.flatMap(({ serverKey, remote }) =>
+    boundedMCPTools(remote.tools, serverKey).flatMap((t) => {
+      const identity = JSON.stringify([serverKey, t.name]);
+      if (identities.has(identity)) {
+        reportFailure("Duplicate MCP tool skipped", { server: serverKey })(
+          new Error("Remote tool names must be unique"),
+        );
+        return [];
+      }
+      identities.add(identity);
+      return [{ serverKey, name: t.name, definition: t, remote }];
+    }),
+  );
+  if (catalog.length > MCP_LIMITS.toolsPerTurn)
+    reportFailure("Orchestrator MCP tool limit")(
+      new Error("At most 64 remote tools are exposed per turn"),
+    );
+  const admitted = catalog.slice(0, MCP_LIMITS.toolsPerTurn);
+  const names = mcpToolNames(admitted);
+  const tools: ExecutableTool[] = admitted.map((entry, index) =>
+    tool({
+      name: names[index] as string,
+      description: entry.definition.description ?? entry.name,
+      input: entry.definition.inputSchema as ToolInput,
+      execute: (args) =>
+        entry.remote.client.callTool(
+          { name: entry.name, arguments: args as Record<string, unknown> },
+          { signal, timeout: 120000 },
+        ),
+    }),
+  );
+  return { tools, clients: servers.map((entry) => entry.remote) };
+}
 
 export const isRequirementsInterview = (
   command: ProjectTurnCommand,
@@ -92,6 +190,8 @@ async function assembleTurnTools(ctx: {
         signal,
         authorize,
         inspectStudio: canInspectStudio,
+        developmentAccess: canDevelop,
+        ...(deps.listRepoPaths && { listRepoPaths: deps.listRepoPaths }),
         canDevelop: () => Promise.resolve(canDevelop),
         requireDevelopment: async () => {
           if (!canDevelop) throw new CommandError("forbidden", "Developer access required");
@@ -286,6 +386,7 @@ export async function executeProjectTurn(
   };
 
   const { requirementsInterview } = prepared;
+  const remoteClients: Awaited<ReturnType<typeof connectRemoteMCP>>[] = [];
   let output: Awaited<ReturnType<typeof generateProjectResponse>>;
   try {
     const assembled = await assembleTurnTools({
@@ -297,7 +398,27 @@ export async function executeProjectTurn(
       requirementsInterview,
     });
     const responseLocale = resolveResponseLocale(command, prepared.history);
+    const mcpTools: ExecutableTool[] = [];
+    if (!requirementsInterview) {
+      const entries = await createMCPController(deps.database)
+        .resolveAssignment("planning", deps.database.db, {
+          projectID: command.projectId,
+          userID: command.createdBy,
+          personal:
+            command.kind === "project-message" && command.ticketId === null && !command.intent,
+        })
+        .catch(() => {
+          reportFailure("Orchestrator MCP assignments unavailable", {
+            projectId: command.projectId,
+          })(new Error("Connection choices could not be resolved"));
+          return [];
+        });
+      const remote = await connectPlanningMCPs(entries, abort.signal);
+      remoteClients.push(...remote.clients);
+      mcpTools.push(...remote.tools);
+    }
     output = await generateProjectResponse({
+      mcpTools,
       ...(observer?.answerText && {
         answerText: (text: string) => observer.answerText?.(owner.id, text),
       }),
@@ -329,6 +450,7 @@ export async function executeProjectTurn(
         provider: prepared.connection.provider ?? "openai",
         model: authority.modelId,
       }),
+      admitStep: () => admitTokenUsageIn(deps.database.db, command.projectId),
       skills: prepared.loadedSkills,
     });
   } catch (cause) {
@@ -336,6 +458,8 @@ export async function executeProjectTurn(
     live.outcome = { state: classified.status, summary: classified.summary };
     if (classified.status === "stopped") return;
     throw classified.errorToThrow;
+  } finally {
+    await Promise.allSettled(remoteClients.map((remote) => remote.client.close()));
   }
 
   const ticketBase = owner.context.ticket
@@ -343,3 +467,5 @@ export async function executeProjectTurn(
     : null;
   await publishProjectOutput(deps, owner, live, output, state, requirementsInterview, ticketBase);
 }
+
+import { createHash } from "node:crypto";

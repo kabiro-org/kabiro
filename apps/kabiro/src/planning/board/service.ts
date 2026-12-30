@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import {
+  authUser,
   epic,
   knowledgePage,
   project,
@@ -73,6 +74,8 @@ const ticketFields = cols(ticket, [
 const boardTicketFields = {
   ...ticketFields,
   description: sql<string>`CASE WHEN length(${ticket.description}) > 240 THEN left(${ticket.description}, 240) || '…' ELSE ${ticket.description} END`,
+  criteriaCount: sql<number>`CASE WHEN ${ticket.currentContent} IS NOT NULL AND jsonb_typeof(${ticket.currentContent}::jsonb->'acceptanceCriteria') = 'array' THEN jsonb_array_length(${ticket.currentContent}::jsonb->'acceptanceCriteria') ELSE 0 END`,
+  responsibleName: authUser.name,
 };
 const dependencyFields = cols(ticketDependency, [
   "projectId",
@@ -109,12 +112,19 @@ const withMs = <T extends { createdAt: Date; updatedAt: Date }>(
   createdAt: r.createdAt.getTime(),
   updatedAt: r.updatedAt.getTime(),
 });
-const mapTicket = (
-  r: Pick<typeof ticket.$inferSelect, keyof typeof ticketFields>,
-): PlanningTicket => ({
+const mapTicket = ({
+  criteriaCount,
+  responsibleName,
+  ...r
+}: Pick<typeof ticket.$inferSelect, keyof typeof ticketFields> & {
+  criteriaCount?: number | null | undefined;
+  responsibleName?: string | null | undefined;
+}): PlanningTicket => ({
   ...withMs(r),
   trashedAt: r.trashedAt?.getTime() ?? null,
   requirementApprovedAt: r.requirementApprovedAt?.getTime() ?? null,
+  ...(typeof criteriaCount === "number" ? { criteriaCount } : {}),
+  ...(responsibleName ? { responsibleName } : {}),
 });
 
 const loadTicketMeta = async (tx: DbExecutor, ticketId: string, projectId: string) =>
@@ -270,6 +280,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
           db
             .select(boardTicketFields)
             .from(ticket)
+            .leftJoin(authUser, eq(authUser.id, ticket.responsibleUserId))
             .where(cond)
             .orderBy(desc(ticket.updatedAt))
             .limit(limit)
@@ -280,6 +291,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
           db
             .select(boardTicketFields)
             .from(ticket)
+            .leftJoin(authUser, eq(authUser.id, ticket.responsibleUserId))
             .where(
               and(
                 eq(ticket.projectId, projectID),
@@ -325,6 +337,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
         tickets: await db
           .select(boardTicketFields)
           .from(ticket)
+          .leftJoin(authUser, eq(authUser.id, ticket.responsibleUserId))
           .where(and(eq(ticket.projectId, projectID), isNotNull(ticket.trashedAt)))
           .orderBy(desc(ticket.trashedAt))
           .limit(limit)

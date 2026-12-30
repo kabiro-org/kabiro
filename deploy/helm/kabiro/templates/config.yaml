@@ -76,10 +76,4 @@ data:
   {{- end }}
   {{- if .Values.voice.enabled }}
   KABIRO_VOICE_TRANSCRIPTION_URL: "http://{{ include "kabiro.name" . }}-voice.{{ .Release.Namespace }}.svc:{{ .Values.voice.port }}/v1/audio/transcriptions"
-  KABIRO_VOICE_TRANSCRIPTION_MODEL: {{ .Values.voice.model | quote }}
-  KABIRO_VOICE_TRANSCRIPTION_MODE: "cluster"
-  {{- else if .Values.voice.externalURL }}
-  KABIRO_VOICE_TRANSCRIPTION_URL: {{ .Values.voice.externalURL | quote }}
-  KABIRO_VOICE_TRANSCRIPTION_MODEL: {{ .Values.voice.model | quote }}
-  KABIRO_VOICE_TRANSCRIPTION_MODE: "external"
   {{- end }}

@@ -130,6 +130,13 @@ export function validateAdoptionFiles(files: readonly { path: string; content: s
 }
 
 export type RepositoryAdoptionReport = {
+  detectedLanguages: string[];
+  recommendedLanguageServers: Array<{
+    language: string;
+    server: string;
+    source: "bundled" | "work-image";
+    installHint?: string;
+  }>;
   ready: boolean;
   factoryFiles: { present: string[]; missing: string[] };
   runtimes: string[];
@@ -147,6 +154,39 @@ const RUNTIME_RULES: ReadonlyArray<readonly [string, RegExp]> = [
   ["java", /^(?:pom\.xml|build\.gradle(?:\.kts)?)$/],
   ["dotnet", /\.(?:csproj|sln)$/],
   ["mise", /^mise\.toml$/],
+];
+
+const LANGUAGE_RULES: ReadonlyArray<readonly [string, RegExp, string, "bundled" | "work-image"]> = [
+  ["typescript", /\.(?:[cm]?[jt]sx?)$|^package\.json$/, "typescript-language-server", "bundled"],
+  [
+    "python",
+    /\.(?:py|pyi)$|^(?:pyproject\.toml|requirements\.txt|uv\.lock)$/,
+    "pyright",
+    "bundled",
+  ],
+  ["go", /\.go$|^go\.mod$/, "gopls", "work-image"],
+  ["rust", /\.rs$|^cargo\.toml$/, "rust-analyzer", "work-image"],
+  ["java", /\.java$|^pom\.xml$|^build\.gradle$/, "jdtls", "work-image"],
+  ["csharp", /\.(?:cs|csx|csproj|sln)$/, "csharp-ls", "work-image"],
+  ["cpp", /\.(?:c|h|cpp|cc|cxx|hpp|hh|hxx)$|^cmakelists\.txt$/, "clangd", "work-image"],
+  ["kotlin", /\.(?:kt|kts)$/, "kotlin-language-server", "work-image"],
+  ["terraform", /\.(?:tf|tfvars|hcl)$/, "terraform-ls serve", "work-image"],
+  ["yaml", /\.ya?ml$/, "yaml-language-server", "bundled"],
+  ["json", /\.jsonc?$/, "vscode-json-language-server", "bundled"],
+  ["html", /\.html?$/, "vscode-html-language-server", "bundled"],
+  ["css", /\.(?:css|scss|less)$/, "vscode-css-language-server", "bundled"],
+  [
+    "shell",
+    /\.(?:sh|bash|zsh)$|^\.(?:bashrc|zshrc|profile)$/,
+    "bash-language-server start",
+    "bundled",
+  ],
+  ["vue", /\.vue$/, "vue-language-server", "bundled"],
+  ["svelte", /\.svelte$|^svelte\.config\./, "svelteserver", "bundled"],
+  ["astro", /\.astro$|^astro\.config\./, "astro-ls", "bundled"],
+  ["php", /\.php$|^composer\.json$/, "intelephense --stdio", "work-image"],
+  ["ruby", /\.(?:rb|rake|gemspec)$|^(?:gemfile|rakefile)$/, "ruby-lsp", "work-image"],
+  ["sql", /\.sql$/, "sqls", "work-image"],
 ];
 
 export function scanRepositoryAdoption(rawPaths: readonly string[]): RepositoryAdoptionReport {
@@ -174,13 +214,32 @@ export function scanRepositoryAdoption(rawPaths: readonly string[]): RepositoryA
     .filter((p) => /^\.env\.(?:example|sample|template)$/i.test(p.split("/").pop() ?? p))
     .slice(0, 10);
   const deliveryArtifacts = detectRepoDeliveryArtifacts(paths);
+  const recommendedLanguageServers = LANGUAGE_RULES.filter(([, rule]) =>
+    paths.some((path) => rule.test(path.toLowerCase().split("/").pop() ?? "")),
+  ).map(([language, , server, source]) => ({
+    language,
+    server,
+    source,
+    ...(source === "work-image"
+      ? {
+          installHint: `Pre-bake ${server.split(" ")[0]} and its required toolchain in the work container image; expose it on PATH.`,
+        }
+      : {}),
+  }));
   return {
+    detectedLanguages: recommendedLanguageServers.map(({ language }) => language).sort(),
+    recommendedLanguageServers,
     ready: missing.length === 0,
     factoryFiles: { present, missing },
     runtimes: [...runtimes].sort(),
     deliveryArtifacts,
     envTemplates,
     recommendations: [
+      ...recommendedLanguageServers.map(({ language, server, source, installHint }) =>
+        source === "bundled"
+          ? `${language}: ${server} is bundled in Kabiro language-tools and auto-activates when a file is opened; no cold-boot downloads are needed.`
+          : `${language}: ${installHint} ${server} auto-activates from PATH. Use languageServers in .kabiro/system.json for a custom command, extensions, or to disable a server; Browser IDE and OpenCode honor the same overrides.`,
+      ),
       ...(missing.length
         ? [
             `Add missing Kabiro Factory files (${missing.join(", ")}) via Kabiro's Orchestrator and validate them with setup({ action: "validate" }).`,

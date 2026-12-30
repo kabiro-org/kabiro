@@ -111,7 +111,7 @@ export const createDesktopWorkspaceStore = () =>
           selectedOptionIds?: readonly string[] | undefined;
         }
       | undefined;
-    boardHistoryOpen: boolean;
+    boardArchiveTab: "closed" | "completed" | "trash";
   }>({
     chatTarget: { kind: "orchestrator" },
     session: { kind: "latest" },
@@ -120,7 +120,7 @@ export const createDesktopWorkspaceStore = () =>
     crossProjectReturn: undefined,
     ideNavigation: undefined,
     pendingInterviewAnswer: undefined,
-    boardHistoryOpen: false,
+    boardArchiveTab: "closed",
   });
 
 export type DesktopShellContextValue = DesktopContext;

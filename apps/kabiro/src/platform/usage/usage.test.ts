@@ -1,6 +1,45 @@
 import { describe, expect, test } from "bun:test";
 import { createModelUsage, extractRelayUsage, recordRelayUsage, type UsageEntry } from "./journal";
-import { activeSandboxesIn, monthLocalBounds } from "./policy";
+import { activeSandboxesIn, admitTokenUsageIn, TokenQuotaError, monthLocalBounds } from "./policy";
+
+test.each([
+  [null, null, "0", "0", false, 0],
+  [100, null, "99", "10", false, 2],
+  [100, null, "100", "10", true, 2],
+  [null, 50, "0", "50", true, 1],
+  [100, 50, "90", "49", false, 2],
+  [100, 50, "90", "51", true, 2],
+] as const)(
+  "token admission global %s project %s",
+  async (globalCap, projectCap, globalUsed, projectUsed, blocked, extra) => {
+    let selects = 0;
+    let totals = 0;
+    const db = {
+      select: (columns: Record<string, unknown>) => {
+        selects++;
+        const isTotal = "tokens" in columns;
+        const isGlobal = "payload" in columns;
+        return {
+          from: () => ({
+            where: async () => {
+              if (isTotal) {
+                totals++;
+                return [{ tokens: globalCap !== null && totals === 1 ? globalUsed : projectUsed }];
+              }
+              return isGlobal
+                ? [{ payload: { policy: { monthlyTokens: globalCap }, timezone: "Europe/Berlin" } }]
+                : [{ executionPolicy: { policy: { monthlyTokens: projectCap } } }];
+            },
+          }),
+        };
+      },
+    } as unknown as Parameters<typeof admitTokenUsageIn>[0];
+    if (blocked)
+      await expect(admitTokenUsageIn(db, "project")).rejects.toBeInstanceOf(TokenQuotaError);
+    else await admitTokenUsageIn(db, "project");
+    expect(selects).toBe(2 + extra);
+  },
+);
 
 test.each([
   ["project", true, "system", "system"],
@@ -72,6 +111,42 @@ test.each([
 });
 
 describe("Relay usage extraction & recording", () => {
+  test.each(["2026-12-31T23:59:00Z", "2027-01-01T00:01:00Z"])(
+    "relay request records its own model and billing timestamp %s",
+    async (timestamp) => {
+      const values: Record<string, unknown>[] = [];
+      const db = {
+        insert: () => ({
+          values: async (value: Record<string, unknown>) => {
+            values.push(value);
+          },
+        }),
+        execute: async () => [],
+      };
+      await recordRelayUsage(
+        { db } as never,
+        {
+          id: "relay:request",
+          projectID: "project",
+          userID: "user",
+          purpose: "coding",
+          provider: "anthropic",
+          model: "fast",
+          createdAt: new Date(timestamp),
+        },
+        { input: 10, output: 5 },
+      );
+      expect(values[0]).toMatchObject({
+        provider: "anthropic",
+        model: "fast",
+        projectId: "project",
+        userId: "user",
+        inputTokens: 10n,
+        outputTokens: 5n,
+        createdAt: new Date(timestamp),
+      });
+    },
+  );
   test.each([
     [
       "openai chat/completions SSE",

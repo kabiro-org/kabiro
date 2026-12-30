@@ -9,6 +9,7 @@ import {
   ticket as T,
 } from "#db/schema";
 import { activeRuns } from "../../agents/active-runs";
+import type { ReviewCue } from "#domain/review";
 import { createPrivateObjects, type PrivateObjects } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
@@ -101,6 +102,7 @@ export function createReviewMedia(
       durationMs: number | undefined,
       tx: DbExecutor,
       note?: "Unchanged frames shortened.",
+      cues?: readonly ReviewCue[],
     ) {
       const [done] = await tx
         .update(RM)
@@ -109,6 +111,7 @@ export function createReviewMedia(
           byteLength: proof.bytes,
           durationMs: durationMs ?? null,
           reason: note ?? null,
+          ...(cues?.length ? { sourceContext: { cues } } : {}),
         })
         .where(and(eq(RM.id, proof.id), inArray(RM.state, ["intended", "recording"])))
         .returning({ ticketId: RM.ticketId });

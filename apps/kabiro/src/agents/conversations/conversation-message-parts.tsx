@@ -1,8 +1,9 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, onCleanup, onSettled, Show } from "solid-js";
 import { type ContextItem, type ConversationEntry, contextItemInput } from "#domain/conversation";
 import { ContextChip, contextItemKey } from "../../app/desktop/context-chip";
 import { formatTime, t } from "../../app/i18n/client";
+import { createClipboardFeedback, hasOpenDialog, setCopyButtonState } from "../../app/ui/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { CopyButton } from "../../app/ui/feedback";
 import { markdownHTML, streamingMarkdownHTML } from "../../planning/editor/markdown";
@@ -21,16 +22,23 @@ function splitInlineCode(text: string): Array<{ code: boolean; text: string }> {
 }
 
 export const MARKDOWN_BODY_CLASS =
-  "markdown-body min-w-0 max-w-full text-md leading-[1.6] text-ink [overflow-wrap:anywhere] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_:is(h1,h2,h3,h4,h5,h6)]:mt-3 [&_:is(h1,h2,h3,h4,h5,h6)]:mb-1 [&_:is(h1,h2,h3,h4,h5,h6)]:font-sans [&_:is(h1,h2,h3,h4,h5,h6)]:text-md [&_:is(h1,h2,h3,h4,h5,h6)]:font-semibold [&_:is(h1,h2,h3,h4,h5,h6)]:leading-[var(--leading-body)] [&_:is(h1,h2,h3,h4,h5,h6)]:tracking-normal [&_:is(p,ul,ol,blockquote)]:my-2 [&_:is(ul,ol)]:ps-5 [&_li+li]:mt-1 [&_a]:text-river-deep [&_a]:underline-offset-[0.16em] [&_blockquote]:mx-0 [&_blockquote]:ps-3 [&_blockquote]:border-s [&_blockquote]:border-line-default [&_blockquote]:text-ink-muted [&_code]:text-sm [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:rounded-[4px] [&_:not(pre)>code]:bg-code [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.875em] [&_pre]:max-w-full [&_pre]:my-2.5 [&_pre]:py-2.5 [&_pre]:px-3 [&_pre]:border [&_pre]:border-line-subtle [&_pre]:rounded-sm [&_pre]:bg-code [&_pre]:overflow-x-auto [&_pre]:whitespace-pre [&_pre]:[overflow-wrap:normal] [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:whitespace-nowrap [&_table]:[overflow-wrap:normal] [&_.inline-citation]:inline-flex [&_.inline-citation]:items-center [&_.inline-citation]:align-super [&_.inline-citation]:whitespace-nowrap [&_.inline-citation]:ms-0.5 [&_.inline-citation]:min-w-0 [&_.inline-citation]:min-h-0 [&_.inline-citation]:py-0 [&_.inline-citation]:px-1 [&_.inline-citation]:border-0 [&_.inline-citation]:rounded-[4px] [&_.inline-citation]:text-ink-muted [&_.inline-citation]:bg-code/80 [&_.inline-citation]:font-mono [&_.inline-citation]:text-[10px] [&_.inline-citation]:leading-[1.4]";
+  "markdown-body min-w-0 max-w-full text-sm leading-[1.55] text-ink [overflow-wrap:anywhere] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_:is(h1,h2,h3,h4,h5,h6)]:mt-3 [&_:is(h1,h2,h3,h4,h5,h6)]:mb-1 [&_:is(h1,h2,h3,h4,h5,h6)]:font-sans [&_:is(h1,h2,h3,h4,h5,h6)]:text-sm [&_:is(h1,h2,h3,h4,h5,h6)]:font-semibold [&_:is(h1,h2,h3,h4,h5,h6)]:leading-[var(--leading-body)] [&_:is(h1,h2,h3,h4,h5,h6)]:tracking-normal [&_:is(p,ul,ol,blockquote)]:my-1.5 [&_:is(ul,ol)]:ps-5 [&_li+li]:mt-1 [&_a]:text-river-deep [&_a]:underline-offset-[0.16em] [&_blockquote]:mx-0 [&_blockquote]:ps-3 [&_blockquote]:border-s [&_blockquote]:border-line-default [&_blockquote]:text-ink-muted [&_code]:text-xs [&_:not(pre)>code]:py-[1px] [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:border-0 [&_:not(pre)>code]:rounded-[5px] [&_:not(pre)>code]:bg-code/85 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.875em] [&_pre]:relative [&_pre]:max-w-full [&_pre]:my-2 [&_pre]:py-2 [&_pre]:px-3 [&_pre]:border [&_pre]:border-line-subtle [&_pre]:rounded-md [&_pre]:bg-code [&_pre]:overflow-x-auto [&_pre]:whitespace-pre [&_pre]:[overflow-wrap:normal] [&_pre:has(.reader-code-controls)]:pt-8 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:whitespace-nowrap [&_table]:[overflow-wrap:normal] [&_.inline-citation]:inline-flex [&_.inline-citation]:items-center [&_.inline-citation]:align-super [&_.inline-citation]:whitespace-nowrap [&_.inline-citation]:ms-0.5 [&_.inline-citation]:min-w-0 [&_.inline-citation]:min-h-0 [&_.inline-citation]:py-0 [&_.inline-citation]:px-1 [&_.inline-citation]:border-0 [&_.inline-citation]:rounded-[4px] [&_.inline-citation]:text-ink-muted [&_.inline-citation]:bg-code/80 [&_.inline-citation]:font-mono [&_.inline-citation]:text-[10px] [&_.inline-citation]:leading-[1.4]";
 
 const USER_BUBBLE_SURFACE =
-  "user-bubble-surface py-2 px-3.5 border border-[color-mix(in_srgb,var(--color-river-deep)_24%,var(--glass-border-strong))] rounded-[20px_20px_6px_20px] bg-[var(--material-message-user)] [background-image:var(--glass-sheen)] shadow-control text-ink transition-[box-shadow,border-color,transform] duration-[var(--duration-fast)] ease-standard";
+  "user-bubble-surface relative py-2 px-3.5 border border-[color-mix(in_srgb,var(--color-river-deep)_30%,var(--glass-border-strong))] rounded-[18px_18px_5px_18px] bg-[var(--material-message-user)] [background-image:var(--glass-sheen)] shadow-control text-ink transition-[box-shadow,border-color,transform] duration-[var(--duration-fast)] ease-standard";
+export const BUBBLE_CARD_SURFACE =
+  "rounded-[18px_18px_18px_5px] border bg-[var(--material-message-assistant)] [background-image:var(--glass-sheen)] shadow-control text-ink transition-[box-shadow,border-color,transform] duration-[var(--duration-fast)] ease-standard";
+export const ASSISTANT_BUBBLE_SURFACE = `assistant-bubble-surface relative py-2.5 px-3.5 border-glass-border-strong ${BUBBLE_CARD_SURFACE}`;
 export const ASSISTANT_BUBBLE_BASE =
-  "agent-message assistant group/msg relative min-w-0 shrink-0 block box-border w-full max-w-full self-start first:mt-0 py-1.5 px-1 border-0 rounded-none bg-transparent text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
+  "agent-message assistant group/msg relative min-w-0 shrink-0 block box-border w-fit max-w-[92%] self-start first:mt-0 p-0 border-0 bg-transparent text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
 const USER_BUBBLE_BASE =
-  "agent-message user group/msg relative min-w-0 shrink-0 block box-border w-fit max-w-[88%] self-end p-0 border-0 animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
-export const BUBBLE_TIME_CLASS =
-  "chat-bubble-time inline-block font-sans text-xs leading-none tabular-nums text-ink-faint/80 select-none";
+  "agent-message user group/msg relative min-w-0 shrink-0 block box-border w-fit max-w-[85%] self-end p-0 border-0 animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
+const BUBBLE_TIME_CLASS =
+  "chat-bubble-time inline-block font-sans text-[11px] leading-none tabular-nums text-ink-faint select-none";
+export const BUBBLE_FLOATING_COPY_CLASS =
+  "pointer-events-none absolute -top-2.5 z-10 opacity-0 transition-opacity duration-[var(--duration-fast)] ease-standard group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100";
+export const BUBBLE_CHOICE_CARD_CLASS =
+  "flex items-center gap-2.5 w-full py-2 px-2.5 max-[760px]:min-h-11 pointer-coarse:min-h-11 border border-line-subtle/75 rounded-md bg-subpane/60 text-ink text-left cursor-pointer transition-[background-color,border-color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-line-accent hover:not-disabled:bg-river-soft/55 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus";
 const TOOL_BUBBLE_BASE =
   "agent-message tool group/msg relative min-w-0 shrink-0 max-w-full py-0.5 px-0 border-0 text-ink-muted bg-transparent animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
 const TRUNCATION_NOTE_CLASS =
@@ -38,7 +46,7 @@ const TRUNCATION_NOTE_CLASS =
 const MESSAGE_ACTIONS_CLASS =
   "agent-message-actions select-none inline-flex flex-wrap items-center gap-x-1.5 text-ink-muted [&_.copy-feedback-error]:basis-full";
 const MESSAGE_COPY_BUTTON_CLASS =
-  "quiet-button min-w-0 min-h-6 max-md:min-h-9 pointer-coarse:min-h-9 py-0.5 px-1.5 rounded-pill text-xs text-ink-faint bg-transparent border-transparent shadow-none translate-none hover:not-disabled:bg-row-hover hover:not-disabled:text-ink [&>.feedback-mark]:hidden [&_.copy-feedback-label::after]:hidden data-[feedback=idle]:opacity-0 data-[feedback=idle]:pointer-events-none data-[feedback=idle]:transition-opacity data-[feedback=idle]:duration-[var(--duration-fast)] data-[feedback=idle]:ease-standard group-hover/msg:data-[feedback=idle]:opacity-100 group-hover/msg:data-[feedback=idle]:pointer-events-auto group-focus-within/msg:data-[feedback=idle]:opacity-100 group-focus-within/msg:data-[feedback=idle]:pointer-events-auto pointer-coarse:data-[feedback=idle]:opacity-[0.72] pointer-coarse:data-[feedback=idle]:pointer-events-auto";
+  "quiet-button min-w-0 min-h-5 pointer-coarse:min-h-9 pointer-coarse:px-2.5 py-0.5 px-2 rounded-pill border border-glass-border-strong bg-popover/95 shadow-control text-[11px] font-medium text-ink-muted translate-none hover:not-disabled:bg-chrome-hover hover:not-disabled:text-ink [&>.feedback-mark]:hidden [&_.copy-feedback-label::after]:hidden";
 
 export const InlineCodeText = (props: { text: string }) => (
   <For
@@ -48,6 +56,121 @@ export const InlineCodeText = (props: { text: string }) => (
     {(part) => (part().code ? <code>{part().text}</code> : part().text)}
   </For>
 );
+
+export const BubbleTimestamp = (props: {
+  time: string | undefined;
+  class?: string | undefined;
+}) => (
+  <Show when={props.time}>
+    {(time) => (
+      <div class={["mt-1 flex justify-end select-none", props.class].filter(Boolean).join(" ")}>
+        <time class={BUBBLE_TIME_CLASS}>{time()}</time>
+      </div>
+    )}
+  </Show>
+);
+
+export type BubbleChoiceOption = {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string | undefined;
+};
+
+function isChoiceListVisible(el: HTMLElement | undefined): boolean {
+  if (!el?.isConnected || el.offsetParent === null) return false;
+  const rect = el.getBoundingClientRect();
+  if (
+    rect.width <= 0 ||
+    rect.height <= 0 ||
+    rect.right <= 0 ||
+    rect.left >= window.innerWidth ||
+    rect.bottom <= 0 ||
+    rect.top >= window.innerHeight
+  )
+    return false;
+  const host = el.closest<HTMLElement>(".agent-messages");
+  if (!host) return true;
+  const h = host.getBoundingClientRect();
+  return rect.right > h.left && rect.left < h.right && rect.bottom > h.top && rect.top < h.bottom;
+}
+
+function isShortcutBlocked(e: KeyboardEvent): boolean {
+  if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey)
+    return true;
+  if (hasOpenDialog()) return true;
+  if (document.querySelector(":popover-open, [role='menu'][data-open], [role='listbox']"))
+    return true;
+  const target = e.target as HTMLElement | null;
+  return Boolean(
+    target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable),
+  );
+}
+
+export function BubbleChoiceList(props: {
+  options: readonly BubbleChoiceOption[];
+  ariaLabel: string;
+  disabled?: boolean | undefined;
+  shortcuts?: boolean | undefined;
+  onSelect: (option: BubbleChoiceOption) => void;
+}) {
+  let listEl: HTMLFieldSetElement | undefined;
+  onSettled(() => {
+    if (props.shortcuts === false) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (props.disabled || isShortcutBlocked(e) || !isChoiceListVisible(listEl)) return;
+      const num = Number(e.key);
+      const opt =
+        Number.isInteger(num) && num >= 1 && num <= 8 ? props.options[num - 1] : undefined;
+      if (!opt) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      props.onSelect(opt);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  return (
+    <fieldset
+      ref={listEl}
+      class="interview-choice-chips m-0 flex flex-col gap-1.5 border-0 p-0 [&_strong]:text-sm [&_strong]:font-medium [&_small]:font-sans [&_small]:text-xs [&_small]:font-normal [&_small]:leading-[1.4] [&_small]:tracking-normal [&_small]:normal-case [&_small]:text-ink-muted"
+      aria-label={props.ariaLabel}
+    >
+      <For each={props.options} keyed={(o) => o.id}>
+        {(opt, idx) => (
+          <button
+            type="button"
+            class={`interview-choice-chip justify-between ${BUBBLE_CHOICE_CARD_CLASS}`}
+            disabled={Boolean(props.disabled)}
+            onClick={() => props.onSelect(opt())}
+          >
+            <span
+              class="inline-grid size-5 flex-none place-items-center rounded-pill border border-line-subtle bg-chrome/80 font-mono text-[11px] font-medium text-ink-faint select-none"
+              aria-hidden="true"
+            >
+              {idx() + 1}
+            </span>
+            <span class="grid min-w-0 flex-1 gap-0.5 text-left">
+              <strong>
+                <InlineCodeText text={opt().label} />
+              </strong>
+              <Show when={opt().description}>
+                {(desc) => (
+                  <small>
+                    <InlineCodeText text={desc()} />
+                  </small>
+                )}
+              </Show>
+            </span>
+            <span class="flex-none text-xs text-river-deep/70" aria-hidden="true">
+              →
+            </span>
+          </button>
+        )}
+      </For>
+    </fieldset>
+  );
+}
 
 export const MessageCopy = (props: { text: string; scope: string; user?: boolean }) => (
   <div class={[MESSAGE_ACTIONS_CLASS, props.user ? "justify-end" : "justify-start"]}>
@@ -74,9 +197,9 @@ export function formatChatClock(value: string | number | undefined): string {
 export const conversationCitationRefs = (citations: ConversationEntry["citations"]) =>
   citations.map((c, i) => ({ reference: c.reference ?? i + 1, label: c.label }));
 
-export function delegateCitationClick(
+function delegateCitationClick(
   event: MouseEvent & { currentTarget: HTMLDivElement },
-  citations: ConversationEntry["citations"],
+  citations: readonly ConversationEntry["citations"][number][],
   onCitation: (citation: ConversationEntry["citations"][number]) => void,
 ) {
   if (!(event.target instanceof Element)) return;
@@ -85,6 +208,33 @@ export function delegateCitationClick(
   const reference = Number(button.dataset["citation"]);
   const citation = citations.find((v, i) => (v.reference ?? i + 1) === reference);
   if (citation) onCitation(citation);
+}
+
+export function createMarkdownBodyClickHandler(
+  scope: () => unknown,
+  onCitation?: () => ((citation: ConversationEntry["citations"][number]) => void) | undefined,
+  citations?: () => readonly ConversationEntry["citations"][number][],
+) {
+  let activeCodeBtn: HTMLButtonElement | undefined;
+  const codeClipboard = createClipboardFeedback(
+    scope,
+    (next) => activeCodeBtn && setCopyButtonState(activeCodeBtn, next),
+  );
+  onCleanup(() => activeCodeBtn && setCopyButtonState(activeCodeBtn, "idle"));
+  return (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
+    if (event.target instanceof HTMLElement) {
+      const btn = event.target.closest<HTMLButtonElement>('button[aria-label="Copy code"]');
+      if (btn && codeClipboard.state() !== "pending") {
+        if (activeCodeBtn && activeCodeBtn !== btn) setCopyButtonState(activeCodeBtn, "idle");
+        activeCodeBtn = btn;
+        void codeClipboard.copy(btn.closest("pre")?.querySelector("code")?.textContent ?? "");
+        return;
+      }
+    }
+    const cb = onCitation?.();
+    const list = citations?.() ?? [];
+    if (cb && list.length) delegateCitationClick(event, list, cb);
+  };
 }
 
 export function ChatMessageBubble(props: {
@@ -116,18 +266,23 @@ export function ChatMessageBubble(props: {
   const citations = () => props.citations ?? [];
   const rendered = createMemo(() => {
     if (props.contentOverride !== undefined) return "";
-    if (props.streaming) return streamingMarkdownHTML(props.text);
+    if (props.streaming) return streamingMarkdownHTML(props.text, !isUser());
     const list = citations();
     const refs = list.length ? conversationCitationRefs(list) : [];
-    return markdownHTML(props.text, false, refs);
+    return markdownHTML(props.text, !isUser(), refs);
   });
+  const handleBodyClick = createMarkdownBodyClickHandler(
+    () => props.copyScope ?? props.id ?? props.text,
+    () => props.onCitation,
+    citations,
+  );
   const clock = () => (props.showTime === false ? "" : formatChatClock(props.timestamp));
   const baseClass = () => {
     const extra = props.articleClass ? ` ${props.articleClass}` : "";
     if (isUser())
-      return `${USER_BUBBLE_BASE}${props.grouped ? " is-grouped mt-0.5" : " mt-2.5"}${extra}`;
+      return `${USER_BUBBLE_BASE}${props.grouped ? " is-grouped mt-1" : " mt-2.5"}${extra}`;
     if (props.sender === "tool") return `${TOOL_BUBBLE_BASE}${extra}`;
-    return `${ASSISTANT_BUBBLE_BASE}${props.grouped ? ` ${props.groupedAssistantMargin ?? "is-grouped mt-0.5"}` : " mt-2.5"}${extra}`;
+    return `${ASSISTANT_BUBBLE_BASE}${props.grouped ? ` ${props.groupedAssistantMargin ?? "is-grouped mt-1"}` : " mt-2.5"}${extra}`;
   };
   const showCopy = () =>
     (props.showCopy ??
@@ -150,72 +305,93 @@ export function ChatMessageBubble(props: {
         when={isUser()}
         fallback={
           <>
-            <Show
-              when={props.contentOverride !== undefined}
-              fallback={
-                <Show when={props.text}>
-                  {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The parsed native citation buttons provide keyboard activation; this container only delegates their click events. */}
-                  <div
-                    class={MARKDOWN_BODY_CLASS}
-                    innerHTML={rendered()}
-                    onClick={(event) => {
-                      if (props.onCitation && citations().length)
-                        delegateCitationClick(event, citations(), props.onCitation);
-                    }}
-                  />
-                </Show>
-              }
+            <div
+              class={[
+                props.sender === "tool" ? "" : ASSISTANT_BUBBLE_SURFACE,
+                props.grouped && props.sender !== "tool" ? "rounded-tl-[10px]" : "",
+                props.surfaceClass ? ` ${props.surfaceClass}` : "",
+              ]}
             >
-              {props.contentOverride}
-            </Show>
-            <Show when={props.truncated}>
-              <p class={TRUNCATION_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
-            </Show>
-            <Show when={props.error}>
-              {(err) => <p class="m-0 mt-1 text-xs text-[var(--color-danger)]">{err()}</p>}
-            </Show>
-            <Show
-              when={
-                citations().length &&
-                props.onCitation &&
-                !rendered().includes('class="inline-citation"')
-              }
-            >
-              <Collapsible class="conversation-sources mt-1 text-ink-muted text-xs">
-                <CollapsibleTrigger class="text-xs text-ink-muted">
-                  {t("common.chatSources")}
-                </CollapsibleTrigger>
-                <CollapsiblePanel>
-                  <For each={citations().map((c, _key) => ({ ...c, _key }))} keyed={(c) => c._key}>
-                    {(citation) => (
-                      <button
-                        type="button"
-                        class="block mt-1 py-1 px-0 min-h-0 border-0 text-inherit bg-transparent text-left"
-                        title={citation().label}
-                        onClick={() => props.onCitation?.(citation())}
-                      >
-                        {citation().label}
-                      </button>
-                    )}
-                  </For>
-                </CollapsiblePanel>
-              </Collapsible>
-            </Show>
-            <Show when={clock() || showCopy()}>
-              <div class="mt-1 flex items-center justify-between gap-2 select-none">
-                <Show when={showCopy()} fallback={<span />}>
+              <Show when={showCopy()}>
+                <div class={`${BUBBLE_FLOATING_COPY_CLASS} right-2`}>
                   <MessageCopy text={props.text} scope={props.copyScope ?? ""} user={false} />
-                </Show>
-                <Show when={clock()}>
-                  {(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}
-                </Show>
-              </div>
-            </Show>
+                </div>
+              </Show>
+              <Show
+                when={props.contentOverride !== undefined}
+                fallback={
+                  <Show when={props.text}>
+                    {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The parsed native citation and code-copy buttons provide keyboard activation; this container only delegates their click events. */}
+                    <div
+                      class={MARKDOWN_BODY_CLASS}
+                      innerHTML={rendered()}
+                      onClick={handleBodyClick}
+                    />
+                  </Show>
+                }
+              >
+                {props.contentOverride}
+              </Show>
+              <Show when={props.streaming}>
+                <span
+                  class="mt-1.5 inline-block size-1.5 rounded-full bg-river-deep animate-pulse motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+              </Show>
+              <Show when={props.truncated}>
+                <p class={TRUNCATION_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
+              </Show>
+              <Show when={props.error}>
+                {(err) => <p class="m-0 mt-1 text-xs text-[var(--color-danger)]">{err()}</p>}
+              </Show>
+              <Show
+                when={
+                  citations().length &&
+                  props.onCitation &&
+                  !rendered().includes('class="inline-citation"')
+                }
+              >
+                <Collapsible class="conversation-sources mt-1.5 text-ink-muted text-xs">
+                  <CollapsibleTrigger class="text-xs text-ink-muted">
+                    {t("common.chatSources")}
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel>
+                    <For
+                      each={citations().map((c, _key) => ({ ...c, _key }))}
+                      keyed={(c) => c._key}
+                    >
+                      {(citation) => (
+                        <button
+                          type="button"
+                          class="block mt-1 py-1 px-0 min-h-0 border-0 text-inherit bg-transparent text-left"
+                          title={citation().label}
+                          onClick={() => props.onCitation?.(citation())}
+                        >
+                          {citation().label}
+                        </button>
+                      )}
+                    </For>
+                  </CollapsiblePanel>
+                </Collapsible>
+              </Show>
+              <BubbleTimestamp time={clock()} />
+            </div>
             {props.footer}
           </>
         }
       >
-        <div class={[USER_BUBBLE_SURFACE, props.surfaceClass ? ` ${props.surfaceClass}` : ""]}>
+        <div
+          class={[
+            USER_BUBBLE_SURFACE,
+            props.grouped ? "rounded-tr-[10px]" : "",
+            props.surfaceClass ? ` ${props.surfaceClass}` : "",
+          ]}
+        >
+          <Show when={showCopy()}>
+            <div class={`${BUBBLE_FLOATING_COPY_CLASS} left-2`}>
+              <MessageCopy text={props.text} scope={props.copyScope ?? ""} user />
+            </div>
+          </Show>
           <Show when={(props.contextItems?.length ?? 0) > 0}>
             <div class="mb-1.5 flex flex-wrap items-center gap-1">
               <For each={props.contextItems ?? []} keyed={contextItemKey}>
@@ -227,15 +403,8 @@ export function ChatMessageBubble(props: {
           <Show when={props.truncated}>
             <p class={TRUNCATION_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
           </Show>
+          <BubbleTimestamp time={clock()} />
         </div>
-        <Show when={clock() || showCopy()}>
-          <div class="mt-1 flex items-center justify-end gap-1.5 px-1 select-none">
-            <Show when={showCopy()}>
-              <MessageCopy text={props.text} scope={props.copyScope ?? ""} user />
-            </Show>
-            <Show when={clock()}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
-          </div>
-        </Show>
         {props.footer}
       </Show>
     </article>

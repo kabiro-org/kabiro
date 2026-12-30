@@ -3,7 +3,7 @@ import { and, desc, eq, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import type { KabiroAuth } from "#auth/server";
 import type { createDatabase } from "#db/client";
-import { ticket, ticketConversation } from "#db/schema";
+import { knowledgePage, ticket, ticketConversation, workspace } from "#db/schema";
 import { codingReasoningInput } from "#domain/models";
 import { publishRelease } from "#domain/project";
 import {
@@ -229,13 +229,48 @@ function flattenMcpSchema(schema: z.ZodType): z.ZodObject<z.ZodRawShape> {
 }
 
 /** Consolidated user-authenticated Factory MCP surface backed directly by Kabiro's domain services. */
-export function createExternalKabiroMCP(services: ExternalMCPServices) {
+export function createExternalKabiroMCP(
+  services: ExternalMCPServices,
+  runtimeActor?: {
+    userID: string;
+    scopes: readonly string[];
+    projectID?: string;
+    workspaceID?: string;
+  },
+) {
   const { database, kabiroAuth, kabiroOrigin, runtimeController, runtimeHub } = services;
   const planning = services.planning ?? createPlanningService(database);
   const db = () => database.db;
   const member = (u: string, p: string) => projectAccessIn(db(), u, p);
   const dev = (u: string, p: string) => projectDevelopmentAuthorityIn(db(), u, p);
   const ticketsSvc = () => svc(services.tickets, "Ticket");
+  async function assertRuntimeBoundary(args: unknown) {
+    if (!runtimeActor?.projectID || !args || typeof args !== "object") return;
+    const input = args as Record<string, unknown>;
+    if (input["projectID"] && input["projectID"] !== runtimeActor.projectID)
+      throw new CommandError("forbidden", "This MCP connection is scoped to the admitted Project.");
+    const targets = [
+      [input["ticketID"] ?? input["changeID"], ticket, ticket.id, ticket.projectId],
+      [
+        input["pageID"] ?? input["parentID"],
+        knowledgePage,
+        knowledgePage.id,
+        knowledgePage.projectId,
+      ],
+      [input["workspaceID"], workspace, workspace.id, workspace.projectId],
+    ] as const;
+    for (const [id, table, column, projectColumn] of targets) {
+      if (typeof id !== "string") continue;
+      const [row] = await database.db
+        .select({ projectID: projectColumn })
+        .from(table)
+        .where(eq(column, id));
+      if (row?.projectID !== runtimeActor.projectID)
+        throw new CommandError("forbidden", "This item is outside the admitted Project.");
+    }
+    if (input["workspaceID"] && input["workspaceID"] !== runtimeActor.workspaceID)
+      throw new CommandError("forbidden", "Use the admitted Workspace for Coding actions.");
+  }
 
   const listTickets = async (u: string, p: string, limit: number, state?: string) => {
     const b = await planning.getProjectBoard(u, p, { activeLimit: limit, historyLimit: limit });
@@ -279,7 +314,12 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
 
   async function runProjects(input: z.output<typeof schemas.projects>, call: CallContext) {
     const listed = await planning.listProjects(call.userID);
-    if (input.action === "list") return { projects: listed.projects };
+    if (input.action === "list")
+      return {
+        projects: listed.projects.filter(
+          (p) => !runtimeActor?.projectID || p.id === runtimeActor.projectID,
+        ),
+      };
     const [auth, project] = [
       await member(call.userID, input.projectID),
       listed.projects.find((x) => x.id === input.projectID),
@@ -564,11 +604,13 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
           { description, inputSchema: flattenMcpSchema(schema), annotations: { readOnlyHint } },
           async (raw) => {
             try {
+              const args = schema.parse(raw ?? {});
+              await assertRuntimeBoundary(args);
               return {
                 content: [
                   {
                     type: "text" as const,
-                    text: JSON.stringify((await run(schema.parse(raw ?? {}))) ?? null),
+                    text: JSON.stringify((await run(args)) ?? null),
                   },
                 ],
               };
@@ -668,7 +710,9 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       return json({ error: "MCP browser origin is not allowed" }, 403);
     let actor: Awaited<ReturnType<ExternalMCPServices["kabiroAuth"]["mcpSession"]>>;
     try {
-      actor = await kabiroAuth.mcpSession(request);
+      actor = runtimeActor
+        ? { userID: runtimeActor.userID, scopes: [...runtimeActor.scopes] }
+        : await kabiroAuth.mcpSession(request);
     } catch {
       return json({ error: "Kabiro MCP authentication required" }, 401, {
         "www-authenticate": 'Bearer realm="kabiro-mcp"',

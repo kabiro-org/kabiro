@@ -157,6 +157,7 @@ const createLocaleFormatters = (locale: SupportedLocale) => ({
   date: new Intl.DateTimeFormat(locale),
   time: new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }),
   dateTime: new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }),
+  relativeTime: new Intl.RelativeTimeFormat(locale, { numeric: "auto", style: "narrow" }),
   number: new Intl.NumberFormat(locale),
 });
 const localeFormatters: Partial<
@@ -197,6 +198,22 @@ const makeDateFormatter =
 export const formatDate = makeDateFormatter("date");
 export const formatTime = makeDateFormatter("time");
 export const formatDateTime = makeDateFormatter("dateTime");
+
+export function formatRelativeTime(value: string | number | Date): string {
+  const date = value instanceof Date ? value : new Date(value);
+  const ms = date.getTime();
+  if (Number.isNaN(ms)) return "";
+  const diffSec = Math.round((Date.now() - ms) / 1000);
+  const rtf = formattersFor(resolvedLocale()).relativeTime;
+  if (diffSec < 60) return rtf.format(0, "second");
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return rtf.format(-diffMin, "minute");
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return rtf.format(-diffHour, "hour");
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 7) return rtf.format(-diffDay, "day");
+  return formatDate(date, { month: "short", day: "numeric" });
+}
 
 export const formatNumber = (value: number, options?: Intl.NumberFormatOptions) => {
   const locale = resolvedLocale();

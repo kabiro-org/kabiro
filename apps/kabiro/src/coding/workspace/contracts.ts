@@ -41,6 +41,8 @@ export type PersonalCodingView = {
   workspaceID: string;
   sessionId: string | null;
   sessionTitle: string;
+  modelId: string | null;
+  availableModels: readonly string[];
   sessions: PersonalCodingSessionSummary[];
   available: boolean;
   workspaceState: "ready" | "waking" | "stopped" | "failed";

@@ -17,6 +17,7 @@ import {
   projectAuthorityIn,
   projectDevelopmentAuthorityIn,
 } from "../../platform/access/authority";
+import { admitTokenUsageIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";
 import {
@@ -194,6 +195,7 @@ export function createProjectAgentController(
   database: ProjectAgentDatabase,
   knowledge?: ProjectKnowledgeTools,
   deps?: {
+    listRepoPaths?: (userID: string, projectID: string) => Promise<string[]>;
     models?: ReturnType<typeof createModelsController>;
     modelAllowedOrigins?: readonly string[];
     coordinator?: WorkerCoordinator;
@@ -210,6 +212,7 @@ export function createProjectAgentController(
   let closing: Promise<void> | undefined;
 
   const executionDeps = {
+    ...(deps?.listRepoPaths && { listRepoPaths: deps.listRepoPaths }),
     database,
     models,
     skills,
@@ -255,6 +258,7 @@ export function createProjectAgentController(
 
     const replay = await findReplayIn(tx, current.id, request.commandId);
     if (replay) return replay;
+    await admitTokenUsageIn(tx, request.projectId);
 
     const command: ProjectTurnCommand = { ...request, conversationId: current.id };
     const answer =

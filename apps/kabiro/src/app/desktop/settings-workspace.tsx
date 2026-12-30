@@ -4,6 +4,7 @@ import { createMemo, For, Show } from "solid-js";
 import { type TranslationKey, t } from "../i18n/client";
 import type { SettingsRouteCategory, SettingsRouteScope } from "../navigation/params";
 import { definePanel, PaneBoundary } from "../ui/feedback";
+import { Icon } from "../ui/icon";
 import { SettingsCardSkeleton } from "../ui/settings-controls";
 import { createWorkspaceNavigation, WorkspaceNavigationToggle } from "../ui/workspace-navigation";
 import { useDesktopShell } from "./desktop-space-state";
@@ -18,6 +19,7 @@ const PANELS = {
   ),
   models: definePanel(async () => (await import("../../agents/models/settings")).ModelSettings),
   skills: definePanel(async () => (await import("../../agents/skills/library")).SkillLibrary),
+  mcp: definePanel(async () => (await import("../../integrations/mcp/library")).MCPLibrary),
   monitoring: definePanel(
     async () => (await import("../../integrations/monitoring/settings")).MonitoringSettings,
   ),
@@ -30,11 +32,12 @@ const PANELS = {
   ),
   people: definePanel(async () => (await import("../../platform/access/settings")).AccessSettings),
 };
-const HOST_PANELS = new Set<Category>(["models", "skills", "monitoring"]);
+const HOST_PANELS = new Set<Category>(["models", "skills", "mcp", "monitoring"]);
 const STATIC_LABELS: Partial<Record<Category, TranslationKey>> = {
   repositories: "common.repositoryMirrors",
   models: "settingsCore.navModels",
   skills: "common.skills",
+  mcp: "mcpLibrary.title",
   monitoring: "common.inputsAndPublishing",
   environment: "settingsCore.navEnvironments",
 };
@@ -94,7 +97,7 @@ export function SettingsWorkspace(p: {
   };
   const category = () => selection().category;
   const navSelection = selection;
-  const isLibrary = () => category() === "skills";
+  const isLibrary = () => category() === "skills" || category() === "mcp";
 
   const label = (value: Category, scope: Scope = selection().scope) =>
     t(
@@ -152,6 +155,15 @@ export function SettingsWorkspace(p: {
       case "skills":
         return (
           <PANELS.skills
+            navigation={navTitle()}
+            projectId={project()?.id}
+            projectName={project()?.name}
+            active
+          />
+        );
+      case "mcp":
+        return (
+          <PANELS.mcp
             navigation={navTitle()}
             projectId={project()?.id}
             projectName={project()?.name}
@@ -226,6 +238,7 @@ export function SettingsWorkspace(p: {
         categories: [
           ...(canSeeModels() ? ["models"] : []),
           "skills",
+          "mcp",
           ...(proj || sysMgr() ? ["limits"] : []),
         ] as Category[],
       },
@@ -250,7 +263,7 @@ export function SettingsWorkspace(p: {
 
   const scopeCaption = () => {
     const cur = selection();
-    return ["skills", "models", "limits"].includes(cur.category)
+    return ["skills", "mcp", "models", "limits"].includes(cur.category)
       ? ""
       : cur.scope === "system"
         ? t("settingsCore.navGroupAdministration")
@@ -309,6 +322,11 @@ export function SettingsWorkspace(p: {
                             navigation.close(true);
                           }}
                         >
+                          <Show when={value() === "mcp"}>
+                            <span class="mr-1.5 inline-block">
+                              <Icon name="link" />
+                            </span>
+                          </Show>
                           {label(value(), group().scope)}
                         </button>
                       );

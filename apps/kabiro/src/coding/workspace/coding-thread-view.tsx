@@ -432,6 +432,48 @@ export function CodingThreadView(props: {
         }
         modeControls={
           <div class="flex items-center gap-0.5">
+            <Show when={props.coding.availableModels().length > 1}>
+              <Menu>
+                <MenuTrigger
+                  type="button"
+                  class={MODE_TRIGGER_CLASS}
+                  aria-label={t("workspace.ideAgentModelAria")}
+                  disabled={!props.coding.isAvailable()}
+                >
+                  <span class="max-w-[140px] truncate" title={props.coding.modelId()}>
+                    {props.coding.modelId() ?? t("common.model")}
+                  </span>
+                  <Icon name="chevron" />
+                </MenuTrigger>
+                <MenuContent
+                  side="top"
+                  align="start"
+                  sideOffset={6}
+                  class="w-64"
+                  aria-label={t("workspace.ideAgentModelAria")}
+                >
+                  <For each={props.coding.availableModels()} keyed={(id) => id}>
+                    {(id) => (
+                      <MenuItem
+                        value={id()}
+                        class="justify-between gap-2 py-1"
+                        onSelect={() => {
+                          props.coding.setModelId(id());
+                          textareaEl()?.focus({ preventScroll: true });
+                        }}
+                      >
+                        <span class="truncate text-xs text-ink" title={id()}>
+                          {id()}
+                        </span>
+                        <Show when={props.coding.modelId() === id()}>
+                          <Icon name="check" />
+                        </Show>
+                      </MenuItem>
+                    )}
+                  </For>
+                </MenuContent>
+              </Menu>
+            </Show>
             <Menu>
               <MenuTrigger
                 type="button"

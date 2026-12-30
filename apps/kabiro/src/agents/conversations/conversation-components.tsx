@@ -22,11 +22,16 @@ import {
 } from "./client";
 import {
   ASSISTANT_BUBBLE_BASE,
-  BUBBLE_TIME_CLASS,
+  ASSISTANT_BUBBLE_SURFACE,
+  BUBBLE_CARD_SURFACE,
+  BUBBLE_CHOICE_CARD_CLASS,
+  BUBBLE_FLOATING_COPY_CLASS,
+  BubbleChoiceList,
+  BubbleTimestamp,
   ChatMessageBubble,
   ConversationMessageBubble,
   conversationCitationRefs,
-  delegateCitationClick,
+  createMarkdownBodyClickHandler,
   formatChatClock,
   InlineCodeText,
   MARKDOWN_BODY_CLASS,
@@ -34,7 +39,7 @@ import {
 } from "./conversation-message-parts";
 
 const ROW_CLS =
-  "grid w-full grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-1.5 rounded-xs cursor-pointer hover:bg-card-hover/60 focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 [&>svg]:size-3 [&>svg]:-rotate-90";
+  "grid w-full grid-cols-[12px_minmax(0,1fr)_auto] items-center gap-1.5 min-h-6 max-[760px]:min-h-10 pointer-coarse:min-h-10 py-0.5 px-2.5 rounded-pill cursor-pointer hover:bg-card-hover/60 focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 [&>svg]:size-3 [&>svg]:-rotate-90";
 const NOTE_CLS =
   "activity-truncation mt-2 mb-0 mx-0 text-ink-muted text-xs leading-[var(--leading-body)]";
 const PRE_CLS =
@@ -43,10 +48,9 @@ const NAV_CLS =
   "p-1 border-transparent rounded-xs bg-transparent shadow-none text-xs translate-none hover:not-disabled:bg-accent max-[760px]:min-h-11 pointer-coarse:min-h-11";
 const OPTION_TEXT_CLS =
   "[&_strong]:text-sm [&_strong]:font-medium [&_small]:text-ink-muted [&_small]:font-sans [&_small]:text-xs [&_small]:font-normal [&_small]:leading-[1.4] [&_small]:tracking-normal [&_small]:normal-case";
-const INTERVIEW_OPTIONS_CLS = `interview-options grid min-w-0 -mx-3.5 mt-1 mb-0 p-0 border-0 border-t border-line-subtle/80 divide-y divide-line-subtle/75 gap-0 [&>label]:grid [&>label]:grid-cols-[auto_minmax(0,1fr)] [&>label]:items-start [&>label]:gap-2 [&>label]:py-2.5 [&>label]:px-3.5 [&>label]:border-0 [&>label]:rounded-none [&>label]:bg-transparent [&>label]:cursor-pointer [&>label]:transition-colors [&>label]:duration-[var(--duration-fast)] [&>label:hover]:bg-river-soft/45 [&>label]:font-[inherit] [&>label]:tracking-normal [&>label]:normal-case max-[760px]:[&>label]:min-w-11 max-[760px]:[&>label]:min-h-11 pointer-coarse:[&>label]:min-w-11 pointer-coarse:[&>label]:min-h-11 [&_input]:size-[0.9rem] [&_input]:mt-0.5 [&_input]:mb-0 [&_input]:mx-0 [&_input]:p-0 [&_input]:accent-river-deep [&>label>span]:grid [&>label>span]:gap-0.5 [&>label>span]:text-sm ${OPTION_TEXT_CLS}`;
 const CARD_BASE =
-  "agent-message assistant group/msg relative min-w-0 shrink-0 grid box-border max-w-full self-start first:mt-0 px-3.5 text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
-const PANEL_CLS = `${CARD_BASE} w-full gap-2 py-3 border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-card transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:shadow-card-hover`;
+  "agent-message assistant group/msg relative min-w-0 shrink-0 grid box-border max-w-[94%] self-start first:mt-0 px-3.5 text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
+const PANEL_CLS = `${CARD_BASE} w-full gap-2 py-3 border-glass-border-strong ${BUBBLE_CARD_SURFACE} hover:border-line-accent hover:shadow-card-hover`;
 const COLLAPSIBLE_ERROR_TOOLS = new Set(["glob", "grep", "read", "list", "search"]);
 const PULSE_CLS =
   "bg-river-deep shadow-[var(--shadow-accent-ring)] animate-[activity-pulse_var(--duration-activity)_var(--ease-standard)_infinite] motion-reduce:animate-none";
@@ -159,9 +163,9 @@ export function ChangeAgentMessage(props: {
           >
             <CollapsibleTrigger
               class={[
-                "agent-activity-heading leading-[1.25] [&>svg]:text-ink-faint group-data-[open]/activity:[&>svg]:rotate-0",
+                "agent-activity-heading w-fit max-w-full border border-line-subtle/60 bg-subpane/75 leading-[1.25] [&>svg]:text-ink-faint group-data-[open]/activity:[&>svg]:rotate-0",
                 ROW_CLS,
-                status() === "error" && "bg-danger-surface",
+                status() === "error" && "border-line-danger bg-danger-surface",
               ]}
             >
               <Icon name="chevron" />
@@ -262,7 +266,7 @@ export function ChangeAgentActivityGroup(props: {
         <button
           type="button"
           class={[
-            "activity-group-toggle border-0 text-ink-faint bg-transparent text-left font-[inherit] text-[11.5px] transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:text-ink-muted [&>svg]:flex-none aria-expanded:[&>svg]:rotate-0",
+            "activity-group-toggle w-fit max-w-full border border-line-subtle/60 bg-subpane/75 text-ink-faint text-left font-[inherit] text-[11.5px] transition-[background-color,color,border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default hover:text-ink-muted [&>svg]:flex-none aria-expanded:[&>svg]:rotate-0",
             ROW_CLS,
           ]}
           aria-expanded={expanded() ? "true" : "false"}
@@ -352,21 +356,33 @@ function MultiSelectForm(props: {
         else props.onSubmit(ev);
       }}
     >
-      <fieldset class={INTERVIEW_OPTIONS_CLS} aria-label={t("common.chatAnswerOptionsAria")}>
+      <fieldset
+        class={`interview-options mt-1 mb-0 grid min-w-0 gap-1.5 border-0 p-0 ${OPTION_TEXT_CLS}`}
+        aria-label={t("common.chatAnswerOptionsAria")}
+      >
         <For each={props.options} keyed={(o) => o.id}>
-          {(o) => (
-            <label>
-              <Checkbox
-                name="option"
-                value={o().id}
-                checked={selected().includes(o().id)}
-                onCheckedChange={(c) => choose(o().id, c === true)}
-              />
-              <span>
-                <OptionLabel label={o().label} description={o().description} />
-              </span>
-            </label>
-          )}
+          {(o) => {
+            const checked = () => selected().includes(o().id);
+            return (
+              <label
+                class={[
+                  BUBBLE_CHOICE_CARD_CLASS,
+                  "items-start",
+                  checked() ? "border-line-accent bg-river-soft/60" : "",
+                ]}
+              >
+                <Checkbox
+                  name="option"
+                  value={o().id}
+                  checked={checked()}
+                  onCheckedChange={(c) => choose(o().id, c === true)}
+                />
+                <span class="grid min-w-0 flex-1 gap-0.5 text-sm">
+                  <OptionLabel label={o().label} description={o().description} />
+                </span>
+              </label>
+            );
+          }}
         </For>
       </fieldset>
       <div class="interview-answer-actions flex flex-wrap items-center gap-2">
@@ -388,7 +404,7 @@ function parseProposal(props: CardProps) {
   const desc = trimStr(asRecord(props.entry.payload["requirement"])?.["summary"]);
   const summary = desc || undefined;
   const showNote = Boolean(body && desc && body !== desc);
-  const html = showNote || !summary ? markdownHTML(props.entry.body) : undefined;
+  const html = showNote || !summary ? markdownHTML(props.entry.body, true) : undefined;
   const ctaKey =
     props.createdTicketId || props.entry.payload["ticketId"]
       ? "common.chatOpenSpec"
@@ -418,6 +434,17 @@ const ACTION_SOURCE_ICON: Record<string, IconName> = {
   epic: "epic",
   knowledge: "knowledge",
 };
+const ACTION_KIND_ICON: Record<string, IconName> = {
+  "create-ticket": "ticket",
+  "update-ticket": "ticket",
+  "create-epic": "epic",
+  "assign-epic": "epic",
+  "create-wiki-page": "knowledge",
+  "update-wiki-page": "knowledge",
+  "route-to-worker": "play",
+  "stop-worker": "stop",
+  "open-view": "external",
+};
 
 const cleanActionText = (body: string) =>
   body
@@ -438,6 +465,7 @@ export function summarizeActionChips(entries: readonly ConversationEntry[]): Act
   const seen = new Set<string>();
   const chips: ActionChip[] = [];
   for (const entry of entries) {
+    const actionKind = trimStr(asRecord(entry.payload["kabiroAction"])?.["kind"]);
     const cit = entry.citations.find(
       (c) => c.source === "ticket" || c.source === "epic" || c.source === "knowledge",
     );
@@ -445,7 +473,7 @@ export function summarizeActionChips(entries: readonly ConversationEntry[]): Act
       chips.push({
         key: `action:${entry.id}`,
         entryId: entry.id,
-        icon: "check",
+        icon: ACTION_KIND_ICON[actionKind] ?? "check",
         label: cleanActionText(entry.body) || t("common.done"),
       });
       continue;
@@ -456,7 +484,7 @@ export function summarizeActionChips(entries: readonly ConversationEntry[]): Act
     chips.push({
       key,
       entryId: entry.id,
-      icon: ACTION_SOURCE_ICON[cit.source] ?? "check",
+      icon: ACTION_KIND_ICON[actionKind] ?? ACTION_SOURCE_ICON[cit.source] ?? "check",
       label: cit.label || cleanActionText(entry.body),
       citation: cit,
     });
@@ -515,6 +543,11 @@ export function ConversationEntryCard(props: CardProps) {
   const isKabiroAction = () =>
     props.entry.actor === "system" && Boolean(props.entry.payload["kabiroAction"]);
   const clock = () => formatChatClock(props.entry.createdAt);
+  const handleBodyClick = createMarkdownBodyClickHandler(
+    () => props.entry.id,
+    () => props.onCitation,
+    () => props.entry.citations,
+  );
 
   return (
     <Switch
@@ -534,14 +567,18 @@ export function ConversationEntryCard(props: CardProps) {
           <>
             <Show when={c().noteHTML}>
               <article
-                class={[ASSISTANT_BUBBLE_BASE, props.grouped ? "is-grouped mt-0.5" : "mt-2.5"]}
+                class={[ASSISTANT_BUBBLE_BASE, props.grouped ? "is-grouped mt-1" : "mt-2.5"]}
                 tabindex="-1"
                 title={clock() || undefined}
               >
-                <div
-                  class={["spec-proposal-commentary", MARKDOWN_BODY_CLASS]}
-                  innerHTML={c().noteHTML}
-                />
+                <div class={ASSISTANT_BUBBLE_SURFACE}>
+                  {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: Parsed citation and code-copy buttons handle keyboard activation; container delegates clicks. */}
+                  <div
+                    class={["spec-proposal-commentary", MARKDOWN_BODY_CLASS]}
+                    innerHTML={c().noteHTML}
+                    onClick={handleBodyClick}
+                  />
+                </div>
               </article>
             </Show>
             <article
@@ -577,7 +614,12 @@ export function ConversationEntryCard(props: CardProps) {
                 when={c().summary}
                 fallback={
                   <Show when={c().bodyHTML}>
-                    <div class={MARKDOWN_BODY_CLASS} innerHTML={c().bodyHTML} />
+                    {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: Parsed code-copy buttons handle keyboard activation; container delegates clicks. */}
+                    <div
+                      class={MARKDOWN_BODY_CLASS}
+                      innerHTML={c().bodyHTML}
+                      onClick={handleBodyClick}
+                    />
                   </Show>
                 }
               >
@@ -592,12 +634,10 @@ export function ConversationEntryCard(props: CardProps) {
                       {t("common.chatApproved")}
                     </span>
                   </Show>
-                  <MessageCopy text={props.entry.body} scope={props.entry.id} />
-                  <Show when={clock()}>
-                    <time class="font-sans text-xs tabular-nums text-ink-faint/80 select-none">
-                      {clock()}
-                    </time>
-                  </Show>
+                  <span class="opacity-0 transition-opacity duration-[var(--duration-fast)] group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 pointer-coarse:opacity-100">
+                    <MessageCopy text={props.entry.body} scope={props.entry.id} />
+                  </span>
+                  <BubbleTimestamp time={clock()} class="mt-0" />
                 </div>
                 <Show when={c().cta}>
                   {(cta) => (
@@ -620,7 +660,7 @@ export function ConversationEntryCard(props: CardProps) {
           const choices = createMemo(() => interviewOptions(q()));
           const msgHTML = createMemo(() => {
             const m = trimStr(props.entry.payload["message"]);
-            return m ? markdownHTML(m, false, conversationCitationRefs(props.entry.citations)) : "";
+            return m ? markdownHTML(m, true, conversationCitationRefs(props.entry.citations)) : "";
           });
           const selectedIds = createMemo(() => new Set(props.selectedOptionIds ?? []));
           return (
@@ -628,9 +668,9 @@ export function ConversationEntryCard(props: CardProps) {
               <article
                 class={[
                   CARD_BASE,
-                  "conversation-question gap-2 mt-2.5 py-3 border rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-card",
+                  `conversation-question gap-2 mt-2.5 py-3 ${BUBBLE_CARD_SURFACE}`,
                   props.answered
-                    ? "is-answered w-full border-glass-border [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-md [&>strong]:font-semibold [&>strong]:leading-[1.45]"
+                    ? "is-answered w-full border-glass-border-strong [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
                     : "w-full border-line-accent",
                 ]}
                 id={`conversation-entry-${props.entry.id}`}
@@ -638,13 +678,11 @@ export function ConversationEntryCard(props: CardProps) {
                 title={clock() || undefined}
               >
                 <Show when={msgHTML()}>
-                  {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: Parsed citation buttons handle keyboard activation; container delegates clicks. */}
+                  {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: Parsed citation and code-copy buttons handle keyboard activation; container delegates clicks. */}
                   <div
                     class={[MARKDOWN_BODY_CLASS, "text-ink-muted"]}
                     innerHTML={msgHTML()}
-                    onClick={(ev) =>
-                      delegateCitationClick(ev, props.entry.citations, props.onCitation)
-                    }
+                    onClick={handleBodyClick}
                   />
                 </Show>
                 <strong>
@@ -658,7 +696,7 @@ export function ConversationEntryCard(props: CardProps) {
                   }
                 >
                   <Match when={props.answered}>
-                    <Show when={choices().options.length > 0}>
+                    <Show when={!props.answerSummary && choices().options.length > 0}>
                       <ul
                         class="interview-poll-frozen grid gap-1 mt-0.5 mb-0 mx-0 p-0 list-none"
                         aria-label={t("common.chatAnsweredOptionsAria")}
@@ -687,9 +725,7 @@ export function ConversationEntryCard(props: CardProps) {
                         </For>
                       </ul>
                     </Show>
-                    <Show when={clock()}>
-                      <time class={BUBBLE_TIME_CLASS}>{clock()}</time>
-                    </Show>
+                    <BubbleTimestamp time={clock()} />
                   </Match>
                   <Match
                     when={
@@ -699,40 +735,15 @@ export function ConversationEntryCard(props: CardProps) {
                     }
                   >
                     {(quick) => (
-                      <div class="interview-quick-choices -mx-3 -mb-2 mt-1 border-t border-line-subtle/80">
-                        <fieldset
-                          class={`interview-choice-chips flex flex-col divide-y divide-line-subtle/75 m-0 p-0 border-0 ${OPTION_TEXT_CLS}`}
-                          aria-label={t("common.chatAnswerOptionsAria")}
-                        >
-                          <For each={choices().options} keyed={(o) => o.id}>
-                            {(o, idx) => (
-                              <button
-                                type="button"
-                                class="interview-choice-chip flex items-center justify-between gap-2.5 w-full py-2.5 px-3.5 max-[760px]:min-h-11 pointer-coarse:min-h-11 border-0 rounded-none bg-transparent text-ink text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-soft/55 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus last:rounded-b-md"
-                                disabled={props.pending}
-                                onClick={() =>
-                                  quick()(q(), { selectedOptionIds: [o().id], customText: "" })
-                                }
-                              >
-                                <span
-                                  class="inline-grid size-5 flex-none place-items-center rounded-xs border border-line-subtle bg-chrome/60 font-mono text-[11px] font-medium text-ink-faint select-none"
-                                  aria-hidden="true"
-                                >
-                                  {idx() + 1}
-                                </span>
-                                <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                                  <OptionLabel label={o().label} description={o().description} />
-                                </span>
-                                <span
-                                  class="flex-none text-xs text-river-deep/70 select-none"
-                                  aria-hidden="true"
-                                >
-                                  →
-                                </span>
-                              </button>
-                            )}
-                          </For>
-                        </fieldset>
+                      <div class="interview-quick-choices mt-1">
+                        <BubbleChoiceList
+                          options={choices().options}
+                          ariaLabel={t("common.chatAnswerOptionsAria")}
+                          disabled={props.pending}
+                          onSelect={(opt) =>
+                            quick()(q(), { selectedOptionIds: [opt.id], customText: "" })
+                          }
+                        />
                       </div>
                     )}
                   </Match>
@@ -752,12 +763,14 @@ export function ConversationEntryCard(props: CardProps) {
                   </Match>
                   <Match when={props.canAnswer && q().type === "free-text"}>{null}</Match>
                 </Switch>
-                <MessageCopy
-                  text={[String(props.entry.payload["message"] ?? ""), props.entry.body]
-                    .filter(Boolean)
-                    .join("\n\n")}
-                  scope={props.entry.id}
-                />
+                <div class={`${BUBBLE_FLOATING_COPY_CLASS} right-2`}>
+                  <MessageCopy
+                    text={[String(props.entry.payload["message"] ?? ""), props.entry.body]
+                      .filter(Boolean)
+                      .join("\n\n")}
+                    scope={props.entry.id}
+                  />
+                </div>
               </article>
               <Show when={props.answered && props.answerSummary}>
                 <ChatMessageBubble

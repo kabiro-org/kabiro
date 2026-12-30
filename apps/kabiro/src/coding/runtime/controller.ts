@@ -33,6 +33,10 @@ import {
   SystemContractError,
 } from "#domain/system-contract";
 import type { createForgejoClient } from "#forge/forge";
+import {
+  readDefaultBranchCompanionSlugs,
+  verificationSystemContract,
+} from "./companion-repositories";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
 import {
@@ -458,12 +462,15 @@ export function createRuntimeController(
     branch: string;
     revision: string;
     workloadImage: string;
+    defaultBranch?: string;
     prior?: WorkspaceActorRow | null | undefined;
   }) {
-    if (canReusePriorSpec(p.prior, p.revision))
+    const shared = p.kind === "ticket" || p.kind === "verification";
+    if (!shared && canReusePriorSpec(p.prior, p.revision))
       return {
         revision: p.prior.revision,
         contract: p.prior.spec.systemContract,
+        approvedCompanionProjectSlugs: undefined,
       };
     const { revision, contract: rawContract } = await readFreshConfiguration(
       p.kind,
@@ -471,16 +478,41 @@ export function createRuntimeController(
       p.branch,
       p.revision,
     );
-    const isDev = p.kind === "personal" || p.kind === "ticket";
-    const contract =
-      p.kind === "staging"
-        ? ((await readContract?.(p.repository, p.revision)) ?? null)
-        : isDev
-          ? rawContract
-          : null;
+    let approvedCompanionProjectSlugs: string[] = [];
+    if (shared && rawContract?.companionRepos?.length) {
+      if (!p.defaultBranch || !readConfiguration)
+        throw new CommandError(
+          "forbidden",
+          "Companion approval requires the primary Project default branch configuration",
+        );
+      approvedCompanionProjectSlugs = await readDefaultBranchCompanionSlugs(
+        p.repository,
+        p.defaultBranch,
+        readConfiguration,
+      );
+    }
+    if (
+      shared &&
+      rawContract?.companionRepos?.some(
+        (repo) => !approvedCompanionProjectSlugs.includes(repo.projectSlug),
+      )
+    )
+      throw new CommandError(
+        "forbidden",
+        "Companion project is not approved on the primary Project default branch",
+      );
+    let contract = rawContract;
+    if (p.kind === "staging") contract = (await readContract?.(p.repository, p.revision)) ?? null;
+    else if (p.kind === "verification")
+      contract = verificationSystemContract(rawContract, approvedCompanionProjectSlugs);
+    else if (p.kind === "publication") contract = null;
     const runtime =
       contract?.runtime ?? rawContract?.runtime ?? defaultSystemRuntime(p.workloadImage);
-    return { revision, contract: { version: 1 as const, apps: [], ...contract, runtime } };
+    return {
+      revision,
+      contract: { version: 1 as const, apps: [], ...contract, runtime },
+      ...(shared ? { approvedCompanionProjectSlugs } : {}),
+    };
   }
 
   async function provisionActor(
@@ -511,14 +543,19 @@ export function createRuntimeController(
       applyTier: p.kind !== "publication",
       ...(isStaging ? { kind: "preview" as const } : {}),
     });
-    const { revision, contract } = await resolveTemplateAndContract({
+    const shared = p.kind === "ticket" || p.kind === "verification";
+    const primary = shared ? await loadProject(db, p.projectID) : null;
+    const { revision, contract, approvedCompanionProjectSlugs } = await resolveTemplateAndContract({
       kind: p.kind,
       repository: p.repository,
       branch: p.branch,
       revision: p.revision,
       workloadImage: effectiveInstall.workloadImage,
       prior: p.prior,
+      ...(primary ? { defaultBranch: primary.branch } : {}),
     });
+    if (shared && contract.companionRepos?.length)
+      await projectDevelopmentAuthorityIn(db, p.userID, p.projectID);
     const nativeProject = contract.runtime;
     if (!nativeProject) throw new CommandError("invalid", "Native Project runtime is missing");
     const atespace = projectAtespaceName(p.projectID);
@@ -540,6 +577,7 @@ export function createRuntimeController(
       nativeProject,
     );
     const mutable = {
+      ...(shared ? { ownerUserId: p.userID } : {}),
       branch: p.branch,
       revision,
       actorName: freshActorName(p.id),
@@ -547,6 +585,7 @@ export function createRuntimeController(
       spec: {
         environment: resolveEnvironmentSpec(p.environments, p.prior?.spec?.environment, envScope),
         systemContract: contract,
+        ...(approvedCompanionProjectSlugs ? { approvedCompanionProjectSlugs } : {}),
       } satisfies WorkspaceSpec,
       updatedAt: expression`now()`,
     };

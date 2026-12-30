@@ -7,6 +7,7 @@ import {
   type EffectiveModel,
   type InheritedModelSettingsView,
   type ModelConnectionMetadata,
+  type ModelConnectionReference,
   type ModelConnectionView,
   type ModelConnectionWrite,
   type ModelRole,
@@ -47,12 +48,26 @@ export type ModelSecrets = {
 type ModelsDatabase = ReturnType<typeof createDatabase>;
 
 const CONNECTION_CONFLICT = "Model connection settings changed concurrently. Reload and try again.";
-const emptyOverrides = { version: 0, planningModelId: null, buildModelId: null };
+const emptyOverrides = {
+  version: 0,
+  planningModelId: null,
+  buildModelId: null,
+  subagentModelId: null,
+};
 const personalKey = (projectID: string, userID: string) => `${projectID}:${userID}`;
 const roleIdOf = (
-  record: { planningModelId: string | null; buildModelId: string | null },
+  record: {
+    planningModelId: string | null;
+    buildModelId: string | null;
+    subagentModelId?: string | null | undefined;
+  },
   role: ModelRole,
-) => (role === "planning" ? record.planningModelId : record.buildModelId);
+) =>
+  role === "planning"
+    ? record.planningModelId
+    : role === "subagent"
+      ? (record.subagentModelId ?? null)
+      : record.buildModelId;
 
 export function readModelEnv(role?: ModelRole) {
   const pick = (key: string) =>
@@ -128,7 +143,11 @@ async function upsertScopedPreferenceIn(
     projectId: string;
     userId: string;
     version: number;
-    settings: { planningModelId: string | null; buildModelId: string | null };
+    settings: {
+      planningModelId: string | null;
+      buildModelId: string | null;
+      subagentModelId?: string | null;
+    };
   },
 ) {
   const [changed] =
@@ -262,17 +281,20 @@ export function createModelsController(
     const catalogue = providerCatalogue();
     const modelOf = (b: (typeof connections)[number] | undefined) =>
       typeof b?.settings["modelId"] === "string" ? b.settings["modelId"] : undefined;
-    const [plan, build] = [
+    const [plan, build, subagent] = [
       connections.find((b) => b.role === "planning"),
       connections.find((b) => b.role === "build"),
+      connections.find((b) => b.role === "subagent"),
     ];
     const settings: ModelSettingsView = {
       version: connections.reduce((max, e) => Math.max(max, e.version), 0),
       planningModelId: modelOf(plan) ?? environment.planningModelId,
       buildModelId: modelOf(build) ?? environment.buildModelId,
+      subagentModelId: modelOf(subagent) ?? null,
       reasoning: modelReasoningInput.parse({
         planning: plan?.settings["reasoningEffort"],
         build: build?.settings["reasoningEffort"],
+        subagent: subagent?.settings["reasoningEffort"],
       }),
       source: connections.length > 0 ? "administrator" : "environment",
       models: [
@@ -328,16 +350,24 @@ export function createModelsController(
             version: r.version,
             planningModelId: (r.settings["planningModelId"] as string | null | undefined) ?? null,
             buildModelId: (r.settings["buildModelId"] as string | null | undefined) ?? null,
+            subagentModelId: (r.settings["subagentModelId"] as string | null | undefined) ?? null,
           }
         : emptyOverrides;
     const [project, personal] = [decode(projectRow), decode(personalRow)];
     const resolve = (role: ModelRole, includePersonal = true): EffectiveModel => {
       const personalId = includePersonal ? roleIdOf(personal, role) : null;
       const projectId = roleIdOf(project, role);
-      const modelId = personalId ?? projectId ?? roleIdOf(system, role) ?? "";
+      const fallback = role === "subagent" ? resolve("build", includePersonal) : undefined;
+      const modelId = personalId ?? projectId ?? roleIdOf(system, role) ?? fallback?.modelId ?? "";
       return {
         modelId,
-        source: personalId ? "personal" : projectId ? "project" : "system",
+        source: personalId
+          ? "personal"
+          : projectId
+            ? "project"
+            : roleIdOf(system, role)
+              ? "system"
+              : (fallback?.source ?? "system"),
         available: Boolean(modelId) && system.models.includes(modelId),
       };
     };
@@ -345,8 +375,16 @@ export function createModelsController(
       system,
       project,
       personal,
-      effective: { planning: resolve("planning"), build: resolve("build") },
-      projectEffective: { planning: resolve("planning", false), build: resolve("build", false) },
+      effective: {
+        planning: resolve("planning"),
+        build: resolve("build"),
+        subagent: resolve("subagent"),
+      },
+      projectEffective: {
+        planning: resolve("planning", false),
+        build: resolve("build", false),
+        subagent: resolve("subagent", false),
+      },
       canManageProject,
     };
   }
@@ -355,7 +393,12 @@ export function createModelsController(
     scopeType: "project" | "personal",
     projectID: string,
     userID: string,
-    input: { version: number; planningModelId: string | null; buildModelId: string | null },
+    input: {
+      version: number;
+      planningModelId: string | null;
+      buildModelId: string | null;
+      subagentModelId?: string | null | undefined;
+    },
   ) =>
     database.db.transaction(async (tx) => {
       if (scopeType === "project") await projectAuthorityIn(tx, userID, projectID, true);
@@ -371,7 +414,11 @@ export function createModelsController(
         projectId: projectID,
         userId: userID,
         version: input.version,
-        settings: { planningModelId: input.planningModelId, buildModelId: input.buildModelId },
+        settings: {
+          planningModelId: input.planningModelId,
+          buildModelId: input.buildModelId,
+          subagentModelId: input.subagentModelId ?? null,
+        },
       });
       return inherited(tx, projectID, userID);
     });
@@ -401,9 +448,50 @@ export function createModelsController(
     return { provider: stored.provider, baseURL: row.endpoint, apiKey: stored.apiKey };
   }
 
+  async function resolveConnectionForModel(
+    tx: DbExecutor,
+    modelId: string,
+    fallbackConnection?: ModelConnectionReference,
+  ): Promise<ModelConnectionReference | undefined> {
+    const [rows, roles] = await Promise.all([
+      tx.select(connectionColumns).from(modelConnection).orderBy(asc(modelConnection.id)),
+      readRolePrefs(tx),
+    ]);
+    const catalogue = providerCatalogue();
+    const owns = (row: (typeof rows)[number]) =>
+      roles.some((role) => role.connectionID === row.id && role.settings["modelId"] === modelId) ||
+      row.discoveredModels.includes(modelId) ||
+      (catalogue.find((entry) => entry.provider === row.provider)?.models.includes(modelId) ??
+        false);
+    const fallback = rows.find((row) => row.id === fallbackConnection?.connectionID);
+    const match = (fallback && owns(fallback) ? fallback : undefined) ?? rows.find(owns);
+    if (match) return { connectionID: match.id };
+    if (environment.models.includes(modelId) && fallback?.provider !== readModelEnv().provider)
+      return undefined;
+    return fallbackConnection;
+  }
+
+  async function subagentAdmissionIn(
+    tx: DbExecutor,
+    modelId: string,
+    roles: readonly ModelRoleConnectionView[],
+    fallback?: ModelConnectionReference,
+  ) {
+    const active = roles.find((role) => role.role === "subagent")?.active;
+    return {
+      subagentModelId: modelId,
+      subagentModelConnection: await resolveConnectionForModel(
+        tx,
+        modelId,
+        active ? { connectionID: active.connectionID } : fallback,
+      ),
+    };
+  }
+
   return {
     get,
     resolveConnection,
+    resolveConnectionForModel,
     getForManager: (userID: string) =>
       database.db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, userID);
@@ -426,22 +514,47 @@ export function createModelsController(
             settings,
           )
         : undefined;
-      const effective = view
-        ? (context?.personal === false ? view.projectEffective : view.effective)[role]
+      const effectiveRoles = view
+        ? context?.personal === false
+          ? view.projectEffective
+          : view.effective
         : undefined;
-      if (effective && !effective.available)
+      const effective = effectiveRoles?.[role];
+      if (
+        (effective && !effective.available) ||
+        (role === "build" && effectiveRoles?.subagent?.available === false)
+      )
         throw new CommandError(
           "unavailable",
           "The effective model is no longer approved. Ask a manager to update model settings.",
         );
-      const active = data.roles.find((r) => r.role === role)?.active;
+      const active =
+        data.roles.find((r) => r.role === role)?.active ??
+        (role === "subagent" ? data.roles.find((r) => r.role === "build")?.active : null);
+      const modelId = effective?.modelId ?? roleIdOf(settings, role) ?? settings.buildModelId;
+      const connection = await resolveConnectionForModel(
+        tx,
+        modelId,
+        active ? { connectionID: active.connectionID } : undefined,
+      );
+      const subagent =
+        role === "build"
+          ? await subagentAdmissionIn(
+              tx,
+              effectiveRoles?.subagent?.modelId ?? settings.subagentModelId ?? modelId,
+              data.roles,
+              connection,
+            )
+          : { subagentModelId: undefined, subagentModelConnection: undefined };
       return {
-        modelId: effective?.modelId ?? roleIdOf(settings, role) ?? "",
-        modelConnection: active ? { connectionID: active.connectionID } : undefined,
+        modelId,
+        modelConnection: connection,
         provider:
-          data.connections.find((c) => c.connectionID === active?.connectionID)?.provider ??
+          data.connections.find((c) => c.connectionID === connection?.connectionID)?.provider ??
           readModelEnv(role).provider,
         reasoning: settings.reasoning,
+        subagentReasoning: settings.reasoning.subagent,
+        ...subagent,
       };
     },
     setProject: (projectID: string, userID: string, value: ProjectModelSettings) =>

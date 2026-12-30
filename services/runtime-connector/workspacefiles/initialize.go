@@ -5,19 +5,48 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"kabiro.dev/services/runtime-connector/internal/gitops"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 type Initialization struct {
-	WorkspaceID   string `json:"workspaceId"`
+	WorkspaceID   string                    `json:"workspaceId"`
+	ProjectID     string                    `json:"projectId"`
+	Revision      string                    `json:"revision"`
+	RepositoryURL string                    `json:"repositoryUrl"`
+	OriginURL     string                    `json:"originUrl"`
+	Branch        string                    `json:"branch,omitempty"`
+	Shallow       bool                      `json:"shallow,omitempty"`
+	Companions    []CompanionInitialization `json:"companions,omitempty"`
+}
+
+type CompanionInitialization struct {
+	Alias         string `json:"alias"`
 	ProjectID     string `json:"projectId"`
 	Revision      string `json:"revision"`
 	RepositoryURL string `json:"repositoryUrl"`
 	OriginURL     string `json:"originUrl"`
 	Branch        string `json:"branch,omitempty"`
-	Shallow       bool   `json:"shallow,omitempty"`
+}
+
+var companionAlias = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
+
+func validateCompanions(companions []CompanionInitialization) error {
+	if len(companions) > 8 {
+		return errors.New("at most eight companion repositories are allowed")
+	}
+	aliases := make(map[string]bool, len(companions))
+	for _, c := range companions {
+		if !companionAlias.MatchString(c.Alias) || aliases[c.Alias] || !protocol.UUIDPattern.MatchString(c.ProjectID) ||
+			!protocol.ValidCommitSHA(c.Revision) || !protocol.ValidRepositoryURL(c.RepositoryURL) || !protocol.ValidRepositoryURL(c.OriginURL) ||
+			(c.Branch != "" && !gitops.ValidGitBranchName(c.Branch)) {
+			return errors.New("invalid companion repository initialization")
+		}
+		aliases[c.Alias] = true
+	}
+	return nil
 }
 
 func initGit(ctx context.Context, dir string, args ...string) (string, error) {
@@ -43,6 +72,24 @@ func InitializeActor(ctx context.Context, parent string, in Initialization) erro
 		(in.Branch != "" && !gitops.ValidGitBranchName(in.Branch)) {
 		return errors.New("invalid source initialization identity")
 	}
+	if err := validateCompanions(in.Companions); err != nil {
+		return err
+	}
+	if err := initializePrimary(ctx, parent, in); err != nil {
+		return err
+	}
+	if err := pruneCompanions(parent, in.Companions); err != nil {
+		return err
+	}
+	for _, c := range in.Companions {
+		if err := initializeCompanion(ctx, parent, in.WorkspaceID, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func initializePrimary(ctx context.Context, parent string, in Initialization) error {
 	if err := os.MkdirAll(parent, 0755); err != nil {
 		return errors.New("source parent could not be created")
 	}
@@ -119,6 +166,97 @@ func InitializeActor(ctx context.Context, parent string, in Initialization) erro
 	}
 	if os.Rename(checkout, canonical) != nil || os.WriteFile(published, []byte("published\n"), 0600) != nil {
 		return errors.New("source checkout could not be published")
+	}
+	return nil
+}
+
+func pruneCompanions(parent string, companions []CompanionInitialization) error {
+	repos := filepath.Join(parent, "repos")
+	if info, err := os.Lstat(repos); err == nil {
+		if !info.IsDir() {
+			return errors.New("companion repository parent must be a directory")
+		}
+	} else if !os.IsNotExist(err) {
+		return errors.New("companion repository parent is unavailable")
+	} else if len(companions) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(repos, 0755); err != nil {
+		return errors.New("companion repository parent could not be created")
+	}
+	wanted := make(map[string]bool, len(companions))
+	for _, c := range companions {
+		wanted[c.Alias] = true
+	}
+	entries, err := os.ReadDir(repos)
+	if err != nil {
+		return errors.New("companion repository parent is unavailable")
+	}
+	for _, entry := range entries {
+		if !wanted[entry.Name()] {
+			if err := os.RemoveAll(filepath.Join(repos, entry.Name())); err != nil {
+				return errors.New("removed companion repository could not be pruned")
+			}
+		}
+	}
+	return nil
+}
+
+func initializeCompanion(ctx context.Context, parent, workspaceID string, c CompanionInitialization) error {
+	repos := filepath.Join(parent, "repos")
+	canonical := filepath.Join(repos, c.Alias)
+	existing := false
+	if info, err := os.Lstat(canonical); err == nil {
+		existing = true
+		if info.IsDir() {
+			id, gitErr := initGit(ctx, canonical, "config", "--local", "--get", "kabiro.repositoryIdentity")
+			head, headErr := initGit(ctx, canonical, "rev-parse", "HEAD")
+			if gitErr == nil && id == c.ProjectID && headErr == nil && head == c.Revision {
+				_, err := initGit(ctx, canonical, "remote", "set-url", "origin", c.OriginURL)
+				return err
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return errors.New("companion repository checkout is unavailable")
+	}
+	staging := filepath.Join(parent, ".kabiro-companion-init-"+workspaceID+"-"+c.Alias)
+	if info, err := os.Lstat(staging); err == nil && !info.IsDir() {
+		return errors.New("companion initialization staging must be a directory")
+	}
+	defer os.RemoveAll(staging)
+	checkout := filepath.Join(staging, "checkout")
+	if os.MkdirAll(staging, 0700) != nil || os.RemoveAll(checkout) != nil {
+		return errors.New("companion initialization staging is unavailable")
+	}
+	args := []string{"clone", "--depth", "1", "--single-branch", "--no-checkout", "--no-hardlinks", "-c", "kabiro.repositoryIdentity=" + c.ProjectID}
+	if c.Branch != "" {
+		args = append(args, "--branch", c.Branch)
+	}
+	if _, err := initGit(ctx, "", append(args, "--", c.RepositoryURL, checkout)...); err != nil {
+		return err
+	}
+	if _, err := initGit(ctx, checkout, "cat-file", "-e", c.Revision+"^{commit}"); err != nil {
+		if _, err := initGit(ctx, checkout, "fetch", "--depth", "1", "--no-write-fetch-head", "origin", c.Revision); err != nil {
+			return err
+		}
+	}
+	if _, err := initGit(ctx, checkout, "checkout", "--detach", c.Revision); err != nil {
+		return errors.New("companion revision checkout failed")
+	}
+	if _, err := initGit(ctx, checkout, "remote", "set-url", "origin", c.OriginURL); err != nil {
+		return errors.New("companion origin configuration failed")
+	}
+	previous := filepath.Join(staging, "previous")
+	if existing {
+		if err := os.Rename(canonical, previous); err != nil {
+			return errors.New("stale companion checkout could not be replaced")
+		}
+	}
+	if err := os.Rename(checkout, canonical); err != nil {
+		if existing {
+			_ = os.Rename(previous, canonical)
+		}
+		return errors.New("companion checkout could not be published")
 	}
 	return nil
 }

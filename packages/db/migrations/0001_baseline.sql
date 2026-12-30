@@ -176,6 +176,7 @@ CREATE TABLE "kabiro"."library_choice" (
 
 CREATE TABLE "kabiro"."library_item" (
 	"id" uuid PRIMARY KEY,
+	"kind" text DEFAULT 'skill' NOT NULL,
 	"scope" text NOT NULL,
 	"owner_id" uuid,
 	"project_id" uuid,
@@ -479,6 +480,7 @@ CREATE INDEX "knowledge_page_parent_order" ON "kabiro"."knowledge_page" ("projec
 CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (research_vector(title, current_body) tsvector_ops);
 CREATE INDEX "library_choice_project_idx" ON "kabiro"."library_choice" ("project_id") WHERE "project_id" IS NOT NULL;
 CREATE INDEX "library_item_scope_idx" ON "kabiro"."library_item" ("scope");
+CREATE INDEX "library_item_kind_scope_idx" ON "kabiro"."library_item" ("kind","scope");
 CREATE INDEX "library_item_project_idx" ON "kabiro"."library_item" ("project_id");
 CREATE INDEX "library_item_owner_idx" ON "kabiro"."library_item" ("owner_id");
 CREATE INDEX "monitoring_hook_project_idx" ON "kabiro"."monitoring_hook" ("project_id");

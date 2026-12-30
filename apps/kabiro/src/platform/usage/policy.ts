@@ -37,6 +37,46 @@ export class ComputeCapacityError extends CommandError {
   }
 }
 
+export class TokenQuotaError extends CommandError {
+  constructor() {
+    super(
+      "conflict",
+      "Monthly token quota has been reached. Adjust the limit in Usage settings or wait until the next billing month.",
+    );
+  }
+}
+
+export async function admitTokenUsageIn(sql: DbExecutor, projectID: string | null): Promise<void> {
+  const policy = await policyIn(sql, projectID);
+  const globalCap = policy.kabiro.monthlyTokens;
+  const projectCap = projectID ? policy.effective.monthlyTokens : null;
+  if (globalCap === null && projectCap === null) return;
+  const totalIn = async (id: string | null) => {
+    const [row] = await sql
+      .select({
+        tokens: query<string>`coalesce(sum(coalesce(${usageOperation.inputTokens}, 0) + coalesce(${usageOperation.outputTokens}, 0)), 0)::text`,
+      })
+      .from(usageOperation)
+      .where(
+        and(
+          query`${usageOperation.createdAt} >= (date_trunc('month', now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone})`,
+          query`${usageOperation.createdAt} < ((date_trunc('month', now() AT TIME ZONE ${policy.timezone}) + interval '1 month') AT TIME ZONE ${policy.timezone})`,
+          id ? eq(usageOperation.projectId, id) : undefined,
+        ),
+      );
+    return BigInt(row?.tokens ?? "0");
+  };
+  const [globalUsed, projectUsed] = await Promise.all([
+    globalCap !== null ? totalIn(null) : 0n,
+    projectCap !== null && projectID ? totalIn(projectID) : 0n,
+  ]);
+  if (
+    (globalCap !== null && globalUsed >= BigInt(globalCap)) ||
+    (projectCap !== null && projectUsed >= BigInt(projectCap))
+  )
+    throw new TokenQuotaError();
+}
+
 const fmtMonth = (y: number, m: number) =>
   `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`;
 

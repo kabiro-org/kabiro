@@ -16,6 +16,7 @@ import {
   feedbackDispatchInput,
   feedbackUpdateInput,
   pendingReviewThreads,
+  reviewCueSchema,
   type ReviewFeedback,
   type VisualReview,
 } from "#domain/review";
@@ -240,6 +241,7 @@ export function createVisualReviewController(database: Database) {
             reason: RM.reason,
             reviewId: RM.reviewId,
             browserSessionId: RM.browserSessionId,
+            sourceContext: RM.sourceContext,
           })
           .from(RM)
           .where(and(eq(RM.ticketId, ticketID), eq(RM.kind, "recording")))
@@ -266,12 +268,30 @@ export function createVisualReviewController(database: Database) {
                 .where(eq(V.reviewId, scenReviewId))
             )[0]
           : rev;
+      const activeRun = activeRuns.byChange(ticketID);
+      const hasActiveBuildOrRepair = Boolean(activeRun && activeRun.kind !== "review");
+      const recordingCurrent = Boolean(
+        rec?.reviewId &&
+          rec.reviewId === rev?.id &&
+          (!cur.commitSHA || rec.commitSha === cur.commitSHA) &&
+          !hasActiveBuildOrRepair,
+      );
+      const parsedCues =
+        rec?.state === "complete" &&
+        rec.sourceContext &&
+        typeof rec.sourceContext === "object" &&
+        "cues" in rec.sourceContext
+          ? reviewCueSchema
+              .array()
+              .max(256)
+              .safeParse((rec.sourceContext as { cues?: unknown }).cues)
+          : undefined;
       return {
         feedback,
         readOnly: !cur.editable,
         currentCommitSha: cur.commitSHA,
         canSendCorrections: !activeRuns.hasActiveChange(ticketID) && cur.editable,
-        recordingCurrent: Boolean(rec && rec.reviewId === rev?.id),
+        recordingCurrent,
         recording: rec
           ? {
               id: rec.id,
@@ -283,6 +303,7 @@ export function createVisualReviewController(database: Database) {
             }
           : null,
         scenarios: projectScenarios(scenSource?.scenarios, rec, Boolean(rev)),
+        ...(parsedCues?.success && parsedCues.data.length > 0 ? { cues: parsedCues.data } : {}),
       };
     },
     async create(ticketID: string, userID: string, raw: unknown) {

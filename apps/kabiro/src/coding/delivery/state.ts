@@ -91,6 +91,7 @@ export function createBoundedSet(max = 512) {
   const set = new Set<string>();
   return {
     has: (id: string) => set.has(id),
+    delete: (id: string) => set.delete(id),
     add(id: string) {
       if (set.size >= max && !set.has(id)) set.delete(set.values().next().value as string);
       set.add(id);
@@ -205,6 +206,7 @@ type DiagnosisMeta =
 
 type ReviewResultShape = {
   summary?: string | null;
+  delivery?: "ordinary" | "human-required" | "unverified" | null;
   criteria?: DeliveryView["reviewCriteria"] | null;
   findings?: DeliveryView["reviewFindings"] | null;
 } | null;
@@ -384,6 +386,9 @@ async function loadDeliveryStates(
       defaultBranch: project.defaultBranch,
       workspace: WORKSPACE_COLUMNS,
       openReviewThreads: query<number>`(SELECT count(*)::int FROM kabiro.review_feedback rf WHERE rf.ticket_id=${T.id} AND rf.state<>'resolved')`,
+      recordingId: query<
+        string | null
+      >`(SELECT rm.id::text FROM kabiro.review_media rm WHERE rm.ticket_id=${T.id} AND rm.kind='recording' AND rm.state='complete' AND rm.commit_sha=${T.headSha} ORDER BY rm.created_at DESC, rm.id DESC LIMIT 1)`,
       candidate: verificationColumns,
       verificationActor: {
         id: vw.id,
@@ -522,6 +527,12 @@ function toSummary(row: DeliveryState): TicketDeliverySummary {
     ...(row.deliveryError ? { failure: row.deliveryError } : {}),
     ...(row.workspaceState ? { runtimeState: row.workspaceState } : {}),
     ...(verState ? { verificationState: verState } : {}),
+    ...(row.latestReview?.state ? { reviewState: row.latestReview.state } : {}),
+    ...(row.latestReview?.result?.delivery
+      ? { reviewDelivery: row.latestReview.result.delivery }
+      : {}),
+    ...(row.openReviewThreads > 0 ? { openReviewThreads: row.openReviewThreads } : {}),
+    ...(row.recordingId ? { hasRecording: true, recordingId: row.recordingId } : {}),
     ...(run
       ? {
           buildTurnState: "running" as const,

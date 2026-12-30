@@ -15,11 +15,12 @@ import (
 const AssignmentVersion = 1
 
 var (
-	IdentityPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	ChannelPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-	EnvNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	UUIDPattern    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	serviceName    = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.svc$`)
+	IdentityPattern          = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	ChannelPattern           = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	languageExtensionPattern = regexp.MustCompile(`^\.[a-z0-9]{1,12}$`)
+	EnvNamePattern           = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	UUIDPattern              = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	serviceName              = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.svc$`)
 )
 
 func ValidRepositoryURL(value string) bool {
@@ -52,17 +53,18 @@ func PrivateHost(host string) bool {
 }
 
 type Assignment struct {
-	Version            int               `json:"version"`
-	RuntimeAttemptID   string            `json:"runtimeAttemptId"`
-	WorkspaceFolder    string            `json:"workspaceFolder"`
-	RepositoryURL      string            `json:"repositoryUrl"`
-	Revision           string            `json:"revision"`
-	ControlURL         string            `json:"controlUrl"`
-	Interactive        bool              `json:"interactive,omitempty"`
-	Channels           []Channel         `json:"channels"`
-	Processes          []Process         `json:"processes"`
-	EnvironmentVersion *uint64           `json:"environmentVersion,omitempty"`
-	RuntimeEnvironment map[string]string `json:"-"`
+	Version            int                           `json:"version"`
+	RuntimeAttemptID   string                        `json:"runtimeAttemptId"`
+	WorkspaceFolder    string                        `json:"workspaceFolder"`
+	RepositoryURL      string                        `json:"repositoryUrl"`
+	Revision           string                        `json:"revision"`
+	ControlURL         string                        `json:"controlUrl"`
+	Interactive        bool                          `json:"interactive,omitempty"`
+	Channels           []Channel                     `json:"channels"`
+	Processes          []Process                     `json:"processes"`
+	EnvironmentVersion *uint64                       `json:"environmentVersion,omitempty"`
+	RuntimeEnvironment map[string]string             `json:"-"`
+	LanguageServers    map[string]LanguageServerSpec `json:"languageServers,omitempty"`
 	nativeActorUID     string
 	nativeSource       http.Handler
 }
@@ -79,6 +81,12 @@ type Channel struct {
 	HealthPath string `json:"healthPath"`
 }
 
+type LanguageServerSpec struct {
+	Command    []string `json:"command,omitempty"`
+	Extensions []string `json:"extensions,omitempty"`
+	Disabled   bool     `json:"disabled,omitempty"`
+}
+
 type Process struct {
 	Name      string            `json:"name"`
 	Label     string            `json:"label,omitempty"`
@@ -90,6 +98,24 @@ type Process struct {
 func (p Process) ShouldAutoStart() bool { return p.AutoStart == nil || *p.AutoStart }
 
 func (a Assignment) Validate() error {
+	if len(a.LanguageServers) > 16 {
+		return errors.New("at most 16 language server overrides are allowed")
+	}
+	for lang, spec := range a.LanguageServers {
+		if !ChannelPattern.MatchString(lang) || (!spec.Disabled && len(spec.Command) == 0) || len(spec.Command) > 32 || len(spec.Extensions) > 16 || (spec.Extensions != nil && len(spec.Extensions) == 0) || (spec.Disabled && (len(spec.Command) > 0 || len(spec.Extensions) > 0)) {
+			return fmt.Errorf("language server %q is invalid", lang)
+		}
+		for _, arg := range spec.Command {
+			if strings.TrimSpace(arg) == "" || len(arg) > 1024 || strings.ContainsRune(arg, '\x00') {
+				return fmt.Errorf("language server %q has invalid command", lang)
+			}
+		}
+		for _, ext := range spec.Extensions {
+			if !languageExtensionPattern.MatchString(ext) {
+				return fmt.Errorf("language server %q has invalid extension", lang)
+			}
+		}
+	}
 	if a.Version != AssignmentVersion || a.RuntimeAttemptID == "" {
 		return errors.New("assignment version or attempt identity is invalid")
 	}

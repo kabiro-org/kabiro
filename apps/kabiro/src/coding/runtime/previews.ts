@@ -28,6 +28,7 @@ export function createProjectAppPreviews(
   database: ReturnType<typeof createDatabase>,
   forge: PreviewForge,
   processes: (workspaceID: string, channel: string) => PreviewProcess | undefined = () => undefined,
+  adHocPorts: (workspaceID: string) => readonly number[] = () => [],
 ) {
   const repositoryFor = (url: string) =>
     forgeRepositoryFromURL(
@@ -128,16 +129,21 @@ export function createProjectAppPreviews(
 
     const development = workspaces.flatMap((ws) => {
       const status = compute.get(ws.id);
-      return (appsFromContractJson(ws.systemContract) ?? []).map(({ channel, label, port }) => {
+      const declared = appsFromContractJson(ws.systemContract) ?? [];
+      const discovered = adHocPorts(ws.id)
+        .filter((port) => !declared.some((app) => app.port === port))
+        .map((port) => ({ channel: `app-port-${port}`, label: `Port ${port}`, port }));
+      return [...declared, ...discovered].map(({ channel, label, port }) => {
+        const adHoc = discovered.some((app) => app.channel === channel);
         const proc = processes(ws.id, channel);
         return {
           attemptID: ws.id,
           projectID,
           channel,
           label: `${label} · ${ws.title ?? ws.owner ?? "Development"}`,
-          state: status?.state ?? "unknown",
+          state: status?.state ?? (adHoc ? "ready" : "unknown"),
           port,
-          ...(proc ? { process: proc } : {}),
+          ...(adHoc ? { process: { state: "running" } } : proc ? { process: proc } : {}),
         };
       });
     });

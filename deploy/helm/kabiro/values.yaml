@@ -166,36 +166,29 @@ substrate:
   # Actor calls use the application's projected editor token, never this one.
   provisionerTokenSecret: ""
 
-# Built-in cluster-local Speech-to-Text service (OpenAI-compatible /v1/audio/transcriptions)
-# for zero-setup voice dictation in the Genie Bar, Chat, and Review composers.
-# Uses digest-pinned C++ whisper.cpp (whisper-server + ffmpeg) from image-pins.json with a
-# quantized ggml-base-q5_1.bin model (~57 MiB on disk, ~155 MiB peak RAM, ~100 languages).
+# Built-in cluster-local Speech-to-Text service (parakeet.cpp /v1/audio/transcriptions)
+# for zero-setup multilingual voice dictation in the Composer, Wiki, and Review editors.
+# Uses digest-pinned multi-arch C++ parakeet.cpp-server from image-pins.json with packed ternary
+# Parakeet Redux (derived from NVIDIA Parakeet TDT 0.6B v3: ~213 MiB on disk, ~450-650 MiB RAM,
+# 25 European languages with automatic language detection, punctuation & casing, direct WAV decode).
 voice:
   enabled: true
-  # Optional digest-pinned image override (e.g. a multi-arch image built from deploy/voice/Dockerfile).
-  # Empty uses the upstream ghcr.io/ggml-org/whisper.cpp pin in image-pins.json.
+  # Optional digest-pinned image override; empty uses the upstream multi-arch parakeet.cpp-server pin.
   image: ""
-  # Target architecture for the upstream whisper.cpp pin ("amd64" or "arm64"; empty follows
-  # starterImages.platform and defaults to amd64). Ignored when voice.image is set.
-  arch: ""
   replicas: 1
   port: 8000
-  model: "ggml-base-q5_1.bin"
-  # Base URL for one-time GGML model download into the retained PVC (used only when allowModelDownloadEgress is true).
-  modelBaseURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
-  # CPU threads used by whisper-server for inference.
-  threads: 2
-  # Optional external OpenAI-compatible transcription URL (used only when voice.enabled is false).
-  externalURL: ""
-  # Optional Secret name (key: api-key) for an authenticated external transcription endpoint.
-  apiKeySecret: ""
-  # PVC storing downloaded GGML model weights across Pod restarts.
-  cacheSize: 512Mi
+  model: "redux-packed.gguf"
+  # Base URL for one-time GGUF model download into the retained PVC (used only when allowModelDownloadEgress is true).
+  modelBaseURL: "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/main"
+  # CPU threads used by parakeet-server for inference.
+  threads: 4
+  # PVC storing downloaded GGUF model weights across Pod restarts.
+  cacheSize: 1Gi
   # Allows one-time initial weight pull into the retained PVC; set false for pre-seeded air-gapped installs.
   allowModelDownloadEgress: true
   resources:
-    requests: {cpu: 50m, memory: 128Mi}
-    limits: {cpu: "1", memory: 512Mi}
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "4", memory: 1536Mi}
 
 # Native TCP SSH gateway for direct OpenSSH / Remote-SSH IDE access into Substrate Workspaces
 # using SSH public keys stored in user settings (no CLI). Fronted automatically on port 2222 by

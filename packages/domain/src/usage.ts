@@ -15,7 +15,7 @@ export const unknownCounters = (): UsageCounters => ({
   cacheRead: null,
 });
 
-const computeTier = z.enum(["small", "medium", "large"]);
+const computeTier = z.enum(["small", "medium", "large", "xlarge"]);
 export type ComputeTier = z.infer<typeof computeTier>;
 type ComputeWorkloadKind = "workspace" | "browser" | "preview";
 export type ComputeSize = { readonly cpuMilli: number; readonly memoryMiB: number };
@@ -27,6 +27,7 @@ const COMPUTE_TIER_RESOURCES: Record<
   small: { workspace: [1000, 1536], browser: [1500, 1536], preview: [1000, 1024] },
   medium: { workspace: [2500, 6144], browser: [2000, 2560], preview: [1500, 1536] },
   large: { workspace: [4000, 12288], browser: [3000, 4096], preview: [2000, 2560] },
+  xlarge: { workspace: [8000, 24576], browser: [4000, 6144], preview: [3000, 4096] },
 };
 
 export const computeTierResources = (tier: ComputeTier, kind: ComputeWorkloadKind): ComputeSize => {
@@ -54,6 +55,7 @@ export function isAllowedEgressHostname(host: string): boolean {
 
 const executionPolicy = z.strictObject({
   sandboxes: nonNegInt.max(256).nullable().default(null),
+  monthlyTokens: z.number().int().min(1).max(100_000_000_000).nullable().default(null),
   computeTier: computeTier.default("small"),
   egressHosts: z
     .array(
@@ -99,15 +101,22 @@ export function effectiveExecutionPolicy(
   project: ExecutionPolicy | null,
 ): ExecutionPolicy {
   const [a, b] = [kabiro.sandboxes, project?.sandboxes ?? null];
+  const [ka, pa] = [kabiro.monthlyTokens, project?.monthlyTokens ?? null];
   return {
     sandboxes: a === null ? b : b === null ? a : Math.min(a, b),
+    monthlyTokens: ka === null ? pa : pa === null ? ka : Math.min(ka, pa),
     computeTier: project?.computeTier ?? kabiro.computeTier,
     egressHosts: [...new Set([...kabiro.egressHosts, ...(project?.egressHosts ?? [])])],
   };
 }
 
 export const tighterExecutionPolicy = (kabiro: ExecutionPolicy, project: ExecutionPolicy) =>
-  project.sandboxes === null || kabiro.sandboxes === null || project.sandboxes <= kabiro.sandboxes;
+  (project.sandboxes === null ||
+    kabiro.sandboxes === null ||
+    project.sandboxes <= kabiro.sandboxes) &&
+  (project.monthlyTokens === null ||
+    kabiro.monthlyTokens === null ||
+    project.monthlyTokens <= kabiro.monthlyTokens);
 
 type TokenTotals = {
   input: string;

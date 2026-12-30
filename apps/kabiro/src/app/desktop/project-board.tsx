@@ -6,21 +6,72 @@ import type { Ticket } from "../../planning/tickets/contracts";
 import type { EpicEdit } from "../../planning/tickets/epic-controls";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
 import { rpc } from "../../platform/rpc/client";
-import { plainErrorMessage } from "../../shared/command-error";
-import { t } from "../i18n/client";
+import { plainErrorFor, plainErrorMessage } from "../../shared/command-error";
+import { formatPlural, t } from "../i18n/client";
+import { createAsyncRead } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { hasOpenDialog } from "../ui/client";
+import { definePanel } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { notify } from "../ui/toast";
 import { DesktopEmpty } from "../ui/workspace-chrome";
 import { useDesktopShell } from "./desktop-space-state";
+import { latestAgentToolActivity } from "./kabiro-agent-state";
+
+const TrashPanel = definePanel(
+  async () => (await import("../../planning/tickets/trash-workspace")).TrashWorkspace,
+);
+
+async function withViewTransition(run: () => void | Promise<void>): Promise<void> {
+  const doc = document as Document & {
+    startViewTransition?: (cb: () => void | Promise<void>) => {
+      updateCallbackDone?: Promise<void>;
+    };
+  };
+  if (
+    typeof doc.startViewTransition !== "function" ||
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+  ) {
+    await run();
+    return;
+  }
+  let transition: { updateCallbackDone?: Promise<void> } | undefined;
+  try {
+    transition = doc.startViewTransition(() => run());
+  } catch {
+    await run();
+    return;
+  }
+  await transition?.updateCallbackDone;
+}
 
 export function ProjectBoard() {
   const s = useDesktopShell();
+  const archiveTab = () => s.store.boardArchiveTab;
+  const trashQuery = createAsyncRead({
+    scope: () => {
+      const projectId = s.selectedProjectID();
+      return projectId && archiveTab() === "trash"
+        ? { projectId, limit: s.planning.trashLimit() + 1 }
+        : undefined;
+    },
+    readSource: (tr) => ({ projectId: tr.projectId, scope: "planning", resourceId: tr.projectId }),
+    fetch: (tr, signal) => rpc.getPlanningTrash(tr, signal),
+    fallbackError: "Unable to load planning data.",
+    formatError: plainErrorFor,
+  });
+
   const canMoveToStage = (tk: Ticket, target: BoardStage): boolean => {
-    if (s.pending() || s.changes().some((c) => c.id === tk.id)) return false;
+    if (s.pending()) return false;
     const from = s.board.lane(tk);
-    if (from === target || from === "implementation" || from === "review") return false;
+    if (from === target || from === "implementation") return false;
+    if (from === "review")
+      return (
+        target === "implementation" &&
+        s.permissions.canDevelopProject() &&
+        s.board.changeFor(tk.id)?.state !== "delivering"
+      );
+    if (s.changes().some((c) => c.id === tk.id)) return false;
     if (target === "ideas") return from === "requirements" && tk.state === "ready";
     if (target === "requirements") return from === "ideas";
     return (
@@ -30,31 +81,83 @@ export function ProjectBoard() {
       s.board.blockersFor(tk.id).length === 0
     );
   };
+  const sendReviewBackToBuild = async (tk: Ticket) => {
+    const ch = s.board.changeFor(tk.id);
+    if ((ch?.openReviewThreads ?? 0) > 0) {
+      const view = await rpc.getVisualReview(tk.id);
+      const pending = view.feedback.filter((i) => i.state !== "resolved");
+      if (pending.length > 0) {
+        await rpc.sendReviewRevision({
+          id: tk.id,
+          input: { feedback: pending.map((i) => ({ id: i.id })) },
+        });
+        notify.info(t("workspace.reviewRevisionRequestedNotice"));
+        await withViewTransition(() => s.planning.boardQuery.reload());
+        return;
+      }
+    }
+    s.nav.selectTicket(tk.id);
+  };
+  const startSpecBuild = async (tk: Ticket) => {
+    if (!(await rpc.getTicketDetail(tk.id)).requirement) {
+      s.nav.selectTicket(tk.id);
+      return void s.setStore((st) => {
+        st.islandNotification = {
+          id: `spec-incomplete:${tk.id}:${Date.now()}`,
+          badge: ticketReference(tk.id),
+          title: t("tickets.incompleteRequirementsReason"),
+          tone: "info",
+        };
+      });
+    }
+    await rpc.implementTicket({ id: tk.id });
+    await withViewTransition(() => s.planning.boardQuery.reload());
+  };
   const moveToStage = async (tk: Ticket, target: BoardStage) => {
     const projectId = s.selectedProjectID();
     if (!projectId || !canMoveToStage(tk, target)) return;
+    const from = s.board.lane(tk);
     try {
-      if (target === "ideas" || target === "requirements") {
-        await rpc.movePlanningTicket({
-          projectId,
-          ticketId: tk.id,
-          state: target === "ideas" ? "inbox" : "ready",
-        });
-      } else if (target === "implementation") {
-        if (!(await rpc.getTicketDetail(tk.id)).requirement) {
-          s.nav.selectTicket(tk.id);
-          return void s.setStore((st) => {
-            st.islandNotification = {
-              id: `spec-incomplete:${tk.id}:${Date.now()}`,
-              badge: ticketReference(tk.id),
-              title: t("tickets.incompleteRequirementsReason"),
-              tone: "info",
-            };
-          });
-        }
-        await rpc.implementTicket({ id: tk.id });
-      }
-      await s.planning.boardQuery.reload();
+      if (from === "review" && target === "implementation") return await sendReviewBackToBuild(tk);
+      if (target === "implementation") return await startSpecBuild(tk);
+      await rpc.movePlanningTicket({
+        projectId,
+        ticketId: tk.id,
+        state: target === "ideas" ? "inbox" : "ready",
+      });
+      await withViewTransition(() => s.planning.boardQuery.reload());
+    } catch (err) {
+      notify.error(plainErrorMessage(err instanceof Error ? err.message : String(err)));
+    }
+  };
+
+  const canPublishTicket = (tk: Ticket): boolean => {
+    const ch = s.board.changeFor(tk.id);
+    return Boolean(
+      !s.pending() &&
+        s.permissions.canDevelopProject() &&
+        s.board.lane(tk) === "review" &&
+        ch?.deliveryState === "ready" &&
+        (ch.openReviewThreads ?? 0) === 0,
+    );
+  };
+  const publishTicket = (tk: Ticket) => {
+    if (!canPublishTicket(tk)) return;
+    void withViewTransition(() => s.commands.ticket.approveDelivery(tk.id));
+  };
+  const canTrashTicket = (tk: Ticket): boolean =>
+    Boolean(!s.pending() && !tk.trashedAt && s.board.changeFor(tk.id)?.state !== "delivering");
+  const trashTicketFromBoard = async (tk: Ticket) => {
+    if (!canTrashTicket(tk)) return;
+    try {
+      await withViewTransition(() => s.commands.ticket.ticketTrashCommand(tk.id, "trash"));
+      notify.info(t("tickets.movedToTrash", { title: tk.title }), {
+        action: {
+          label: t("common.restore"),
+          onAction: () => void s.commands.ticket.ticketTrashCommand(tk.id, "restore"),
+          dismiss: true,
+        },
+      });
     } catch (err) {
       notify.error(plainErrorMessage(err instanceof Error ? err.message : String(err)));
     }
@@ -78,17 +181,20 @@ export function ProjectBoard() {
     if (s.selectedProjectID() === projectId) s.planning.setSelectedEpicID(id);
     return true;
   };
+
   const boardHasMore = () =>
-    s.store.boardHistoryOpen
+    archiveTab() === "completed"
       ? (s.planning.history()?.length ?? 0) > s.planning.historyLimit()
-      : (s.planning.tickets()?.length ?? 0) > s.planning.ticketLimit();
+      : archiveTab() === "closed"
+        ? (s.planning.tickets()?.length ?? 0) > s.planning.ticketLimit()
+        : false;
   const boardPageLabel = () =>
     t(
       s.planning.boardQuery.loading()
-        ? s.store.boardHistoryOpen
+        ? archiveTab() === "completed"
           ? "desktop.loadingCompletedTickets"
           : "desktop.loadingActiveTickets"
-        : s.store.boardHistoryOpen
+        : archiveTab() === "completed"
           ? "desktop.showMoreCompletedTickets"
           : "desktop.showMoreActiveTickets",
     );
@@ -118,70 +224,166 @@ export function ProjectBoard() {
           )
         }
       >
-        {s.store.boardHistoryOpen && (
-          <div class="home-history-bar-wrap flex justify-center px-4 pt-2">
-            <div
-              class="home-history-bar glass-chrome inline-flex items-center gap-2 rounded-pill bg-window px-3 py-1 text-xs text-ink-muted"
-              role="status"
+        <Show when={archiveTab() !== "closed"}>
+          <div class="home-history-bar-wrap mx-auto flex w-[min(1240px,100%)] flex-wrap items-center justify-between gap-2 px-6 pt-3 max-[760px]:px-3">
+            <button
+              type="button"
+              class="home-history-return glass-chrome inline-flex h-7 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill px-2.5 text-xs font-medium text-ink-muted shadow-control transition-[color,background-color] duration-[var(--duration-fast)] ease-standard hover:text-ink [&_svg]:size-3.5"
+              onClick={() =>
+                s.setStore((st) => {
+                  st.boardArchiveTab = "closed";
+                })
+              }
             >
-              <Icon name="history" />
-              <span>{t("desktop.viewingHistory")}</span>
-              <span aria-hidden="true">·</span>
+              <Icon name="chevron-left" />
+              <span>{t("desktop.returnToActiveWork")}</span>
+            </button>
+            <nav
+              class="home-history-bar glass-chrome inline-flex items-center gap-0.5 rounded-pill p-0.5 shadow-control"
+              aria-label={t("tickets.boardArchiveAria")}
+            >
               <button
                 type="button"
-                class="home-history-return cursor-pointer border-0 bg-transparent p-0 font-semibold text-river-deep shadow-none"
+                aria-current={archiveTab() === "completed" ? "page" : undefined}
+                data-active={archiveTab() === "completed" ? "true" : "false"}
+                class="inline-flex h-6 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-3"
                 onClick={() =>
                   s.setStore((st) => {
-                    st.boardHistoryOpen = false;
+                    st.boardArchiveTab = "completed";
                   })
                 }
               >
-                {t("desktop.returnToActiveWork")}
+                <Icon name="check" />
+                <span>{t("tickets.boardArchive")}</span>
+                <span class="font-mono text-[11px] tabular-nums text-ink-muted">
+                  {s.board.historyTickets().length}
+                </span>
               </button>
-            </div>
+              <button
+                type="button"
+                aria-current={archiveTab() === "trash" ? "page" : undefined}
+                data-active={archiveTab() === "trash" ? "true" : "false"}
+                class="inline-flex h-6 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-3"
+                onClick={() =>
+                  s.setStore((st) => {
+                    st.boardArchiveTab = "trash";
+                  })
+                }
+              >
+                <Icon name="trash" />
+                <span>{t("common.trash")}</span>
+              </button>
+            </nav>
           </div>
-        )}
+        </Show>
 
-        <TicketBoardContents
-          tickets={s.board.scopedTickets()}
-          epics={s.board.epicList()}
-          archivedTickets={s.board.historyTickets()}
-          historyOpen={s.store.boardHistoryOpen}
-          pending={s.pending()}
-          selectedTicketID={s.selectedTicketID()}
-          stage={s.board.lane}
-          status={s.board.boardStatus}
-          blockers={s.board.blockersFor}
-          reference={ticketReference}
-          onSelect={(ticketID, beside) => {
-            const pid = s.selectedProjectID();
-            if (beside && pid && !s.windowState.narrowViewport()) {
-              s.windowState.showStage();
-              void s.nav.navigate({
-                to: "/projects/$projectId/tickets/$ticketId",
-                params: { projectId: pid, ticketId: ticketID },
-                search: { beside: "board" },
-              });
-              return;
-            }
-            s.nav.selectTicket(ticketID);
-          }}
-          onCreateTicket={() => s.commands.project.openTicketDraft()}
-          needsYouItems={s.inbox
-            .allNeedsYou()
-            .filter((i) => !s.selectedProjectID() || i.projectId === s.selectedProjectID())}
-          onOpenInboxItem={(item) => void s.inbox.open(item)}
-          canMoveToStage={canMoveToStage}
-          onMoveToStage={moveToStage}
-          epicID={s.planning.selectedEpicID()}
-          onEpic={s.planning.setSelectedEpicID}
-          onSaveEpic={saveEpic}
-          ticketsIncomplete={
-            s.planning.boardQuery.loading() ||
-            (s.planning.tickets()?.length ?? 0) > s.planning.ticketLimit() ||
-            (s.planning.history()?.length ?? 0) > s.planning.historyLimit()
+        <Show
+          when={archiveTab() === "trash"}
+          fallback={
+            <TicketBoardContents
+              tickets={s.board.scopedTickets()}
+              epics={s.board.epicList()}
+              archivedTickets={s.board.historyTickets()}
+              historyOpen={archiveTab() === "completed"}
+              pending={s.pending()}
+              selectedTicketID={s.selectedTicketID()}
+              stage={s.board.lane}
+              status={s.board.boardStatus}
+              changeFor={s.board.changeFor}
+              liveProgressFor={(ticketID) => {
+                const ch = s.board.changeFor(ticketID);
+                if (!ch) return undefined;
+                const ag = s.agentState.agent(ch.id);
+                const todos = ag.todos ?? [];
+                const active = s.presentation.agentTurnBusy(ch.id);
+                const activity = active ? latestAgentToolActivity(ag.messages) : undefined;
+                if (!todos.length && !activity) return undefined;
+                return {
+                  done: todos.filter((i) => i.status === "completed").length,
+                  total: todos.length,
+                  activity,
+                };
+              }}
+              blockers={s.board.blockersFor}
+              dependencies={s.planning.dependencies() ?? []}
+              reference={ticketReference}
+              onSelect={(ticketID, beside) => {
+                const pid = s.selectedProjectID();
+                if (beside && pid && !s.windowState.narrowViewport()) {
+                  s.windowState.showStage();
+                  void s.nav.navigate({
+                    to: "/projects/$projectId/tickets/$ticketId",
+                    params: { projectId: pid, ticketId: ticketID },
+                    search: { beside: "board" },
+                  });
+                  return;
+                }
+                s.nav.selectTicket(ticketID);
+              }}
+              onCreateTicket={() => s.commands.project.openTicketDraft()}
+              needsYouItems={s.inbox
+                .allNeedsYou()
+                .filter((i) => !s.selectedProjectID() || i.projectId === s.selectedProjectID())}
+              onOpenInboxItem={(item) => void s.inbox.open(item)}
+              canMoveToStage={canMoveToStage}
+              onMoveToStage={moveToStage}
+              canPublishTicket={canPublishTicket}
+              onPublishTicket={publishTicket}
+              canTrashTicket={canTrashTicket}
+              onTrashTicket={trashTicketFromBoard}
+              onOpenArchive={(tab) =>
+                s.setStore((st) => {
+                  st.boardArchiveTab = tab;
+                })
+              }
+              epicID={s.planning.selectedEpicID()}
+              onEpic={s.planning.setSelectedEpicID}
+              onSaveEpic={saveEpic}
+              ticketsIncomplete={
+                s.planning.boardQuery.loading() ||
+                (s.planning.tickets()?.length ?? 0) > s.planning.ticketLimit() ||
+                (s.planning.history()?.length ?? 0) > s.planning.historyLimit()
+              }
+            />
           }
-        />
+        >
+          <div class="board board-history board-enter mx-auto block min-h-0 w-[min(1240px,100%)] flex-1 overflow-auto px-6 pt-3 pb-20 max-[760px]:px-3">
+            <section
+              class="ticket-archive glass-window grid w-full gap-0.5 rounded-lg p-3"
+              aria-label={t("common.trash")}
+            >
+              <header class="ticket-archive-heading mb-1 flex justify-between gap-3 border-b border-line-subtle px-2 pt-1 pb-2 text-sm font-medium text-ink">
+                <span>{t("common.trash")}</span>
+                <span class="whitespace-nowrap text-ink-muted">
+                  {formatPlural(
+                    (trashQuery.data()?.tickets.slice(0, s.planning.trashLimit()) ?? []).length,
+                    {
+                      one: "tickets.boardTicketCountOne",
+                      other: "tickets.boardTicketCountOther",
+                    },
+                  )}
+                </span>
+              </header>
+              <TrashPanel
+                embedded
+                tickets={
+                  (trashQuery.data()?.tickets as Ticket[] | undefined)?.slice(
+                    0,
+                    s.planning.trashLimit(),
+                  ) ?? []
+                }
+                loading={trashQuery.loading()}
+                error={trashQuery.error() || undefined}
+                onRetry={() => void trashQuery.reload()}
+                pending={s.pending()}
+                onOpen={s.nav.selectTicket}
+                onRestore={(id) => void s.commands.ticket.ticketTrashCommand(id, "restore")}
+                hasMore={(trashQuery.data()?.tickets.length ?? 0) > s.planning.trashLimit()}
+                onShowMore={() => s.planning.setTrashLimit((l) => l + 50)}
+              />
+            </section>
+          </div>
+        </Show>
 
         {boardHasMore() && (
           <div class="home-board-more flex justify-center pt-2 pb-24">
@@ -191,7 +393,7 @@ export function ProjectBoard() {
               class="home-board-more-button"
               disabled={s.planning.boardQuery.loading()}
               onClick={() =>
-                s.store.boardHistoryOpen
+                archiveTab() === "completed"
                   ? s.planning.setHistoryLimit((l) => l + 50)
                   : s.planning.setTicketLimit((l) => l + 200)
               }

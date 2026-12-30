@@ -150,10 +150,17 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   await sql`
     INSERT INTO kabiro.review_media (
       id, ticket_id, review_id, browser_session_id, kind, state,
-      commit_sha, duration_ms
+      commit_sha, duration_ms, source_context
     ) VALUES (
       ${recordingID}, ${ticketID}, ${reviewID}, ${browserSessionID},
-      'recording', 'complete', ${headSha}, 12000
+      'recording', 'complete', ${headSha}, 12000,
+      ${JSON.stringify({
+        cues: [
+          { tMs: 0, kind: "click", region: { x: 0.72, y: 0.18, width: 0.12, height: 0.08 } },
+          { tMs: 1_500, kind: "click", region: { x: 0.72, y: 0.18, width: 0.12, height: 0.08 } },
+          { tMs: 7_000, kind: "navigate" },
+        ],
+      })}::text::jsonb
     )`;
 
   // Keep the real DB-backed Delivery projection; only Forgejo is an external fixture.
@@ -347,18 +354,30 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   expect(mediaAndLayout.transportDelta).toBeLessThanOrEqual(2);
   expect(mediaAndLayout.commentDelta).toBeLessThanOrEqual(2);
 
-  // Pin a frame comment on the paused recording and verify normalized coordinates + popover placement.
+  // Verify Focus Camera zoom activates from element cues, locks transport while pinning,
+  // and unprojects zoomed pin clicks accurately back to original video coordinates.
+  const focusBtn = reviewPanel.getByRole("button", { name: "Toggle Focus Camera zoom" });
+  await expect(focusBtn).toBeEnabled();
+  await expect(focusBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(reviewPanel.locator("[data-focus-zoom='active']")).toHaveCount(1);
+
+  // Pin a frame comment while zoomed in on cue { x: 0.72, y: 0.18, width: 0.12, height: 0.08 }
+  // (center ~0.78, 0.22). Transport controls must stay frozen during pinning.
   await commentBtn.click();
+  await expect(reviewPanel.getByRole("button", { name: "Play recording" })).toBeDisabled();
+  await expect(focusBtn).toBeDisabled();
   const markOverlay = reviewPanel.getByRole("button", {
     name: "Choose a point on the paused QA frame",
   });
   await expect(markOverlay).toBeVisible();
   const overlayBox = await markOverlay.boundingBox();
   expect(overlayBox).not.toBeNull();
+  // Clicking the zoomed viewport's top-right-ish area should unproject cleanly into original frame bounds
+  // well past 0.5 (since the camera is zoomed into the right-hand cue at x=0.78, y=0.22).
   await markOverlay.click({
     position: {
-      x: Math.round((overlayBox?.width ?? 400) * 0.25),
-      y: Math.round((overlayBox?.height ?? 225) * 0.25),
+      x: Math.round((overlayBox?.width ?? 400) * 0.5),
+      y: Math.round((overlayBox?.height ?? 225) * 0.5),
     },
   });
   const floatingComposer = reviewPanel.locator(".review-composer-placement.is-floating");
@@ -374,8 +393,14 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
     SELECT annotation FROM kabiro.review_feedback WHERE ticket_id = ${ticketID}`;
   const pinnedRegion = pinnedRows.find((r) => r.annotation?.region)?.annotation?.region;
   expect(pinnedRegion).toBeDefined();
-  expect(pinnedRegion?.x).toBeCloseTo(0.25, 1);
-  expect(pinnedRegion?.y).toBeCloseTo(0.25, 1);
+  expect(pinnedRegion?.x).toBeGreaterThan(0.65);
+  expect(pinnedRegion?.y).toBeLessThan(0.4);
+
+  // Toggling Focus off returns cleanly to 1x.
+  await expect(focusBtn).toBeEnabled();
+  await focusBtn.click();
+  await expect(focusBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(reviewPanel.locator("[data-focus-zoom='idle']")).toHaveCount(1);
 
   // Cycle playback speed.
   const speedBtn = reviewPanel.getByRole("button", { name: /Playback speed/i });

@@ -494,7 +494,7 @@ export function CompanionThreadSwitcher(
 ) {
   const s = useDesktopShell();
   const isSidebar = () => p.surface === "sidebar";
-  const coding = () => (isSidebar() ? s.coding : undefined);
+  const coding = () => s.coding;
   return (
     <ThreadSwitcher
       {...omit(p, "surface", "runningBuilds")}
@@ -505,14 +505,12 @@ export function CompanionThreadSwitcher(
       activeKind={s.store.chatTarget.kind}
       activeTicketID={s.assistantTicketID()}
       activeOrchestratorSessionID={selectedSessionId(s.store.session)}
-      activeCodingSessionID={coding()?.view()?.sessionId}
+      activeCodingSessionID={coding().view()?.sessionId}
       needsYou={s.inbox.allNeedsYou()}
       runningBuilds={p.runningBuilds}
       orchestratorSessions={s.sessions()}
-      codingSessions={
-        coding() && s.permissions.canDevelopProject() ? coding()?.sessions() : undefined
-      }
-      codingAvailable={coding()?.isAvailable()}
+      codingSessions={s.permissions.canDevelopProject() ? coding().sessions() : undefined}
+      codingAvailable={coding().isAvailable()}
       tickets={s.board.ticketList()}
       onSelectOrchestrator={(sessionID) => {
         if (sessionID) void s.commands.space.selectSession(sessionID, { dock: isSidebar() });
@@ -560,27 +558,31 @@ export function CompanionThreadSwitcher(
       onSelectCoding={
         s.permissions.canDevelopProject()
           ? (sessionID) => {
-              if (sessionID) coding()?.selectSession(sessionID);
-              if (coding())
-                s.setStore((st) => {
-                  st.chatTarget = { kind: "coding" };
-                });
+              if (sessionID) coding().selectSession(sessionID);
+              s.setStore((st) => {
+                st.chatTarget = { kind: "coding" };
+                st.islandMode = "idle";
+              });
+              s.windowState.setAgentOpen(true);
               if (s.windowState.desktopSpace() !== "ide") void s.commands.space.openPersonalIDE();
             }
           : undefined
       }
       onNewCoding={
-        coding() && s.permissions.canDevelopProject()
+        s.permissions.canDevelopProject()
           ? () => {
               s.setStore((st) => {
                 st.chatTarget = { kind: "coding" };
+                st.islandMode = "idle";
               });
-              void coding()?.newSession();
+              s.windowState.setAgentOpen(true);
+              if (s.windowState.desktopSpace() !== "ide") void s.commands.space.openPersonalIDE();
+              void coding().newSession();
             }
           : undefined
       }
-      onRenameCoding={coding() ? (id, title) => void coding()?.renameSession(id, title) : undefined}
-      onDeleteCoding={coding() ? (id) => void coding()?.deleteSession(id) : undefined}
+      onRenameCoding={(id, title) => void coding().renameSession(id, title)}
+      onDeleteCoding={(id) => void coding().deleteSession(id)}
     />
   );
 }

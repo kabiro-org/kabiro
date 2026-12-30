@@ -120,7 +120,7 @@ export const defaultStagingTarget = (
   ...(staging ? { attemptId: staging.id } : { projectId }),
 });
 
-function appPreviewTarget(
+export function appPreviewTarget(
   projectId: string,
   preview: AppPreview,
   staging: RuntimeAttempt | undefined,

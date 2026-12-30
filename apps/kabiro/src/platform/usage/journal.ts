@@ -273,9 +273,26 @@ export function extractRelayUsage(raw: string, provider: string): UsageCounters 
 
 export async function recordRelayUsage(
   { db }: Database,
-  operationID: string,
+  operationID: string | (UsageOperation & { createdAt: Date }),
   counters: Partial<UsageCounters>,
 ) {
+  if (typeof operationID !== "string") {
+    const op = operationID;
+    await db.insert(usageOperation).values({
+      id: op.id,
+      projectId: op.projectID,
+      userId: op.userID,
+      purpose: op.purpose,
+      provider: op.provider,
+      model: op.model,
+      createdAt: op.createdAt,
+      inputTokens: toBigInt(counters.input ?? undefined),
+      outputTokens: toBigInt(counters.output ?? undefined),
+      cacheReadTokens: toBigInt(counters.cacheRead ?? undefined),
+    });
+    await notifyUsage(db, op.projectID);
+    return;
+  }
   const [row] = await db
     .update(usageOperation)
     .set({

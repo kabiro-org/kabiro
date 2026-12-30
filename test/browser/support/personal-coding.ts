@@ -12,7 +12,7 @@ export type ProbeWin = Window & {
   __activeCodingIntervals?: Set<number>;
 };
 type QueryOpts = { sessionId?: string };
-type PromptLog = { text: string; mode?: string | undefined };
+type PromptLog = { text: string; mode?: string | undefined; modelId?: string | undefined };
 
 export const unavailableCompute = unavailableWorkspaceMocks("Compute is outside this UI fixture.");
 
@@ -125,6 +125,8 @@ export async function mountCodingStore(
     workspaceID,
     sessionId: null,
     sessionTitle: "",
+    modelId: null,
+    availableModels: [],
     sessions: [],
     available: false,
     workspaceState: "waking",
@@ -151,9 +153,17 @@ export async function mountCodingStore(
         opts.onView?.(view, q);
         return structuredClone(view);
       },
-      prompt: async (_a: string, id: string, input: { text: string; mode?: string }) => {
+      prompt: async (
+        _a: string,
+        id: string,
+        input: { text: string; mode?: string; modelId?: string },
+      ) => {
         expect(id).toBe(workspaceID);
-        prompts.push({ text: input.text, mode: input.mode });
+        prompts.push({
+          text: input.text,
+          mode: input.mode,
+          ...(input.modelId ? { modelId: input.modelId } : {}),
+        });
         view = {
           ...view,
           ...(opts.onPrompt?.() ?? {}),

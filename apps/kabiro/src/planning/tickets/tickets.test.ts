@@ -84,6 +84,16 @@ test("canonical workspace starting state remains visible", () => {
   expect(m.status.buildStatus?.activePhase).toBe("workspace");
 });
 
+test.each([
+  [{ hasReviewView: true, buildStatus: undefined }, "review"],
+  [{ hasReviewView: true, buildStatus: { activePhase: "code" as const } }, "activity"],
+  [{ hasReviewView: true, buildStatus: { activePhase: "checks" as const } }, "activity"],
+  [{ hasReviewView: true, buildStatus: { activePhase: "review" as const } }, "review"],
+  [{ hasReviewView: false, buildStatus: undefined }, "spec"],
+] as const)("resolveDefaultTicketTab(%o) -> %s", (input, expected) => {
+  expect(state.resolveDefaultTicketTab(input)).toBe(expected);
+});
+
 test("ticket model, actions, status, recovery, markdown, stages, and drafts", () => {
   const ids = ["restore", "revision", "deliver", "follow-up", "implement"] as const;
   let pool: Array<{ id: state.TicketActionId }> = ["interview", ...ids]

@@ -9,7 +9,12 @@ import {
 } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
+import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
+import {
+  notificationSoundEnabled,
+  setNotificationSoundEnabled,
+} from "../../app/ui/notification-sound";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
   SettingsCard,
@@ -349,21 +354,47 @@ export function SecuritySettings(props: {
           title={t("common.languageLabel")}
           description={t("settingsCore.preferencesLanguageDescription")}
         >
-          <div class="control-field max-w-[18rem]">
-            <span id="settings-language-label" class="text-sm font-medium text-ink-soft">
-              {t("common.languageLabel")}
-            </span>
-            <ChoiceSelect
-              id="settings-language-select"
-              aria-labelledby="settings-language-label"
-              value={localePreference()}
-              options={[
-                { value: "system", label: t("common.system") },
-                { value: "en", label: t("common.languageEn") },
-                { value: "de", label: t("common.languageDe") },
-              ]}
-              onChange={(v) => isLocalePreference(v) && void setLocalePreference(v)}
-            />
+          <div class="grid gap-4">
+            <div class="control-field max-w-[18rem]">
+              <span id="settings-language-label" class="text-sm font-medium text-ink-soft">
+                {t("common.languageLabel")}
+              </span>
+              <ChoiceSelect
+                id="settings-language-select"
+                aria-labelledby="settings-language-label"
+                value={localePreference()}
+                options={[
+                  { value: "system", label: t("common.system") },
+                  { value: "en", label: t("common.languageEn") },
+                  { value: "de", label: t("common.languageDe") },
+                ]}
+                onChange={(v) => isLocalePreference(v) && void setLocalePreference(v)}
+              />
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-3">
+              <div class="grid gap-0.5">
+                <span class="text-sm font-medium text-ink-soft">
+                  {t("settingsCore.preferencesSoundLabel")}
+                </span>
+                <span class="text-xs text-ink-muted">{t("settingsCore.preferencesSoundHint")}</span>
+              </div>
+              <Button
+                type="button"
+                variant={notificationSoundEnabled() ? "primary" : "quiet"}
+                size="sm"
+                aria-pressed={notificationSoundEnabled() ? "true" : "false"}
+                onClick={() => setNotificationSoundEnabled(!notificationSoundEnabled())}
+              >
+                <Icon name={notificationSoundEnabled() ? "sound-on" : "sound-off"} />
+                <span>
+                  {t(
+                    notificationSoundEnabled()
+                      ? "settingsCore.preferencesSoundOn"
+                      : "settingsCore.preferencesSoundOff",
+                  )}
+                </span>
+              </Button>
+            </div>
           </div>
         </SettingsCard>
         <Show when={overview.data()?.canChangePassword}>

@@ -82,10 +82,10 @@
       font-family: var(--font-technical);
     }
     :not(pre) > code {
-      @apply rounded-[4px] border border-line-subtle bg-code px-[0.35em] py-[0.1em] text-[0.875em] font-[450] text-ink;
+      @apply rounded-[5px] bg-code px-[0.38em] py-[0.08em] text-[0.875em] font-[450] text-ink;
     }
     pre {
-      @apply my-3 overflow-auto rounded-sm border border-line-subtle bg-code p-3 text-sm leading-[1.55];
+      @apply my-2 overflow-auto rounded-md border border-line-subtle bg-code px-3 pt-2 pb-2.5 text-sm leading-[1.55];
       > code {
         @apply border-0 bg-transparent p-0 text-[inherit];
       }
@@ -159,7 +159,7 @@
   .reader-code-controls {
     @apply absolute inset-x-0 top-0 flex items-center justify-between gap-2 border-b border-line-subtle bg-subpane py-1 pr-2 pl-3 font-sans text-xs text-ink-muted;
     button {
-      @apply min-h-0 rounded-xs border-0 bg-transparent px-2 py-0.5 font-[inherit] text-inherit hover:bg-accent hover:text-ink;
+      @apply min-h-0 cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 font-[inherit] text-[11px] font-medium text-ink-muted transition-colors hover:bg-accent hover:text-ink;
     }
   }
 

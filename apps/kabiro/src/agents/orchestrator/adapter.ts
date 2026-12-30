@@ -23,6 +23,7 @@ import {
 } from "#domain/conversation";
 import type { SkillRevision } from "#domain/skills-and-mcp";
 import { codeReadInput, type codeReadResult } from "../../planning/knowledge/contracts";
+import { reportFailure } from "../../platform/server/failure-log";
 import { createModelUsage, type ModelUsageSink } from "../../platform/usage/api";
 import type { ConversationEntry } from "../conversations/api";
 import type { ResolvedModelConnection } from "../models/api";
@@ -160,12 +161,33 @@ type ProjectResponseInput = {
   };
   skills?: SkillRevision[];
   kabiroTools?: ReturnType<typeof createKabiroTools>;
+  mcpTools?: ExecutableTool[];
   usageSink?: ModelUsageSink;
+  admitStep?: () => Promise<void>;
   progress?: (value: ProjectAgentProgress) => void;
   answerText?: (text: string) => void;
 };
 
 type BoundedLookup = <T>(key: string, load: () => Promise<T>) => Promise<T>;
+
+export function addRemoteMCPTools(
+  tools: Record<string, ExecutableTool>,
+  remote: readonly ExecutableTool[],
+) {
+  for (const entry of remote) {
+    if (
+      entry.name.length > 64 ||
+      !/^[a-zA-Z0-9_-]+$/.test(entry.name) ||
+      Object.hasOwn(tools, entry.name)
+    ) {
+      reportFailure("MCP tool name rejected")(
+        new Error("Remote tool names must be unique and at most 64 characters"),
+      );
+      continue;
+    }
+    tools[entry.name] = entry;
+  }
+}
 
 const formatSkillDoc = (rev: SkillRevision) =>
   [
@@ -314,6 +336,7 @@ function buildProjectTools(
       },
     );
   }
+  addRemoteMCPTools(tools, input.mcpTools ?? []);
   return Object.values(tools);
 }
 
@@ -494,6 +517,7 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
   const usage = createModelUsage(input.usageSink, input.connection.provider ?? "openai");
   await usage.begin();
   try {
+    await input.admitStep?.();
     progress("guidance");
     const guidance = collectSkillGuidance(input, eligible, explicit);
     progress("thinking");
@@ -536,6 +560,7 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
           break;
         case "step-finish":
           await usage.onStepFinish(event);
+          await input.admitStep?.();
           break;
         case "finish":
           if ("object" in event) object = event.object;

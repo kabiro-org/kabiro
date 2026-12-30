@@ -36,7 +36,9 @@ export type Ticket = Pick<
   | "version"
   | "updatedAt"
   | "trashedAt"
+  | "responsibleName"
   | "requirementApprovedAt"
+  | "criteriaCount"
 > & {
   currentContent?: string | null | undefined;
 };

@@ -15,6 +15,53 @@ func validAssignment() Assignment {
 	}
 }
 
+func TestLanguageServerAssignmentValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		spec  LanguageServerSpec
+		valid bool
+	}{
+		{"python", LanguageServerSpec{Command: []string{"pyright-langserver", "--stdio"}, Extensions: []string{".py", ".pyi"}}, true},
+		{"custom-ls", LanguageServerSpec{Command: []string{"/usr/local/bin/server"}}, true},
+		{"go", LanguageServerSpec{Disabled: true}, true},
+		{"Invalid", LanguageServerSpec{Command: []string{"server"}}, false},
+		{"missing", LanguageServerSpec{}, false},
+		{"empty", LanguageServerSpec{Command: []string{""}}, false},
+		{"nul", LanguageServerSpec{Command: []string{"server\x00"}}, false},
+		{"disabled", LanguageServerSpec{Command: []string{"server"}, Disabled: true}, false},
+		{"extension", LanguageServerSpec{Command: []string{"server"}, Extensions: []string{"bad"}}, false},
+		{"empty-extensions", LanguageServerSpec{Command: []string{"server"}, Extensions: []string{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := validAssignment()
+			a.LanguageServers = map[string]LanguageServerSpec{tc.name: tc.spec}
+			if (a.Validate() == nil) != tc.valid {
+				t.Fatalf("validation mismatch: %v", a.Validate())
+			}
+		})
+	}
+}
+
+func TestLanguageAvailabilitySerialization(t *testing.T) {
+	for _, langs := range [][]string{{}, {"typescript", "vue"}} {
+		body, err := json.Marshal(Message{Type: "hello", AvailableLanguages: &langs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value map[string]json.RawMessage
+		if err = json.Unmarshal(body, &value); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := value["availableLanguages"]; !ok || string(value["availableLanguages"]) == "null" {
+			t.Fatalf("hello omitted authoritative languages: %s", body)
+		}
+	}
+	body, err := json.Marshal(Message{Type: "process-state"})
+	if err != nil || strings.Contains(string(body), "availableLanguages") {
+		t.Fatalf("non-hello languages: %s %v", body, err)
+	}
+}
+
 func TestAssignmentValidationURLsAndRoundTrip(t *testing.T) {
 	if err := validAssignment().Validate(); err != nil {
 		t.Fatal(err)

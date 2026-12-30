@@ -10,28 +10,32 @@ const act = (o: Partial<BoardIn> = {}): BoardIn => ({
 const rv = (o: Partial<BoardIn>) =>
   act({ verificationState: "succeeded", buildTurnPurpose: "review", ...o });
 
-test.each<[BoardIn, ReturnType<typeof I.ticketBoardStage>, string]>([
-  [{ ticketState: "inbox" }, "ideas", "Idea"],
-  [{ ticketState: "ready" }, "requirements", "Requirements"],
-  [act(), "implementation", "Implementation"],
-  [act({ verificationState: "running" }), "review", "Verification running"],
+test.each<[BoardIn, ReturnType<typeof I.ticketBoardStage>, I.TicketBoardStatusCode]>([
+  [{ ticketState: "inbox" }, "ideas", "idea"],
+  [{ ticketState: "ready" }, "requirements", "requirements"],
+  [act(), "implementation", "implementation"],
+  [act({ verificationState: "pending" }), "implementation", "verification-pending"],
+  [act({ verificationState: "runner-starting" }), "implementation", "verification-starting"],
+  [act({ verificationState: "running" }), "implementation", "verification-running"],
+  [act({ verificationState: "failed" }), "implementation", "verification-failed"],
+  [act({ verificationState: "succeeded" }), "review", "verified"],
   [
     act({ verificationState: "succeeded", buildTurnState: "running" }),
     "implementation",
-    "Implementation",
+    "implementation",
   ],
-  [act({ changeState: "delivered" }), "history", "Delivered"],
-  [act({ changeState: "cancelled" }), "history", "Cancelled"],
-  [act({ changeState: "delivering", buildTurnState: "pending" }), "review", "Delivering"],
-  [rv({ buildTurnState: "pending" }), "review", "Independent review"],
-  [rv({ changeState: "failed", buildTurnState: "failed" }), "review", "Review needs attention"],
-  [act({ changeState: "failed" }), "implementation", "Change failed"],
-  [rv({ buildTurnState: "completed" }), "review", "Verified"],
-  [act({ buildTurnState: "failed" }), "implementation", "Implementation paused"],
-  [act({ buildTurnState: "stopped" }), "implementation", "Stopped"],
-  [act({ buildTurnState: "running" }), "implementation", "Implementation"],
-])("board stage/status precedence %j -> %s", (inp, stage, label) => {
-  expect([I.ticketBoardStage(inp), I.ticketBoardStatus(inp)]).toEqual([stage, label]);
+  [act({ changeState: "delivered" }), "history", "delivered"],
+  [act({ changeState: "cancelled" }), "history", "cancelled"],
+  [act({ changeState: "delivering", buildTurnState: "pending" }), "review", "delivering"],
+  [rv({ buildTurnState: "pending" }), "review", "independent-review"],
+  [rv({ changeState: "failed", buildTurnState: "failed" }), "review", "review-needs-attention"],
+  [act({ changeState: "failed" }), "implementation", "change-failed"],
+  [rv({ buildTurnState: "completed" }), "review", "verified"],
+  [act({ buildTurnState: "failed" }), "implementation", "implementation-paused"],
+  [act({ buildTurnState: "stopped" }), "implementation", "stopped"],
+  [act({ buildTurnState: "running" }), "implementation", "implementation"],
+])("board stage/status precedence %j -> %s", (inp, stage, code) => {
+  expect([I.ticketBoardStage(inp), I.ticketBoardStatusCode(inp)]).toEqual([stage, code]);
 });
 
 test("epic hierarchy grouping", () => {

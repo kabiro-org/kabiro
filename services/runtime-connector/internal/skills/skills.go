@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
@@ -32,8 +33,9 @@ type skillFileSpec struct {
 }
 
 type skillManifest struct {
-	Digest string          `json:"digest"`
-	Files  []skillFileSpec `json:"files"`
+	Digest  string          `json:"digest"`
+	Files   []skillFileSpec `json:"files"`
+	Replace bool            `json:"replace,omitempty"`
 }
 
 func InstallAdmittedSkills(ctx context.Context, a protocol.Assignment, data string) error {
@@ -51,7 +53,9 @@ func installSkillsToRoot(data, root string) error {
 	if len(data) > 7_100_000 || json.Unmarshal([]byte(data), &manifest) != nil || manifest.Files == nil || len(manifest.Files) > 1100 || !skillDigestPattern.MatchString(manifest.Digest) {
 		return errors.New("invalid admitted skill manifest")
 	}
-	if info, err := os.Lstat(root); err == nil {
+	oldTarget := ""
+	legacyDirectory := false
+	if info, err := os.Stat(root); err == nil {
 		if !info.Mode().IsDir() {
 			return errors.New("admitted skill root is not a directory")
 		}
@@ -60,10 +64,20 @@ func installSkillsToRoot(data, root string) error {
 			return fmt.Errorf("read admitted skill manifest: %w", err)
 		}
 		var saved struct{ Digest string }
-		if json.Unmarshal(savedRaw, &saved) != nil || saved.Digest != manifest.Digest {
+		if json.Unmarshal(savedRaw, &saved) == nil && saved.Digest == manifest.Digest {
+			return nil
+		}
+		if !manifest.Replace {
 			return errors.New("runtime is already bound to another admitted skill set")
 		}
-		return nil
+		if target, err := os.Readlink(root); err == nil {
+			if filepath.Base(target) != target || !strings.HasPrefix(target, filepath.Base(root)+".v-") {
+				return errors.New("admitted skill root has an unmanaged target")
+			}
+			oldTarget = filepath.Join(filepath.Dir(root), target)
+		} else {
+			legacyDirectory = true
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -78,12 +92,14 @@ func installSkillsToRoot(data, root string) error {
 		}
 		seen[f.Path], decoded[i] = struct{}{}, raw
 	}
-	tempDir, err := os.MkdirTemp(filepath.Dir(root), filepath.Base(root)+".pending-")
+	tempDir, err := os.MkdirTemp(filepath.Dir(root), filepath.Base(root)+".v-"+manifest.Digest[:16]+"-")
 	if err != nil {
 		return err
 	}
 	committed := false
+	tmpLink := tempDir + ".link"
 	defer func() {
+		_ = os.Remove(tmpLink)
 		if !committed {
 			_ = os.RemoveAll(tempDir)
 		}
@@ -110,9 +126,32 @@ func installSkillsToRoot(data, root string) error {
 	if err := os.WriteFile(filepath.Join(tempDir, ".manifest.json"), digestBytes, 0o644); err != nil {
 		return err
 	}
-	if err := os.Rename(tempDir, root); err != nil {
+	if err := os.Symlink(filepath.Base(tempDir), tmpLink); err != nil {
+		return err
+	}
+	// New installs always use a symlink. A legacy real directory needs a one-time
+	// migration because POSIX rename cannot replace a directory with a symlink.
+	if legacyDirectory {
+		oldTarget, err = os.MkdirTemp(filepath.Dir(root), filepath.Base(root)+".legacy-")
+		if err != nil {
+			return err
+		}
+		if err := os.Remove(oldTarget); err != nil {
+			return err
+		}
+		if err := os.Rename(root, oldTarget); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(tmpLink, root); err != nil {
+		if legacyDirectory {
+			return errors.Join(err, os.Rename(oldTarget, root))
+		}
 		return err
 	}
 	committed = true
+	if oldTarget != "" {
+		return os.RemoveAll(oldTarget)
+	}
 	return nil
 }

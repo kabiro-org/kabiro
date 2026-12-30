@@ -1,7 +1,12 @@
-import { createStore, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
+import { createStore, For, Show, untrack } from "solid-js";
+import {
+  BUBBLE_CARD_SURFACE,
+  BUBBLE_CHOICE_CARD_CLASS,
+  BubbleChoiceList,
+} from "../../agents/conversations/conversation-message-parts";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
-import { hasOpenDialog } from "../../app/ui/client";
+import { Checkbox } from "../../app/ui/checkbox";
 import { Input } from "../../app/ui/input";
 import { CodeDiffFileBlock } from "../review/code-diff-file";
 import type {
@@ -83,7 +88,6 @@ export function PersonalCodingFormCard(props: {
     return parseScalarField(f.type, formState.values[f.key]);
   };
   const valid = () => props.form.fields.every((f) => !f.required || valOf(f) !== undefined);
-  let formEl: HTMLFormElement | undefined;
   const singleQuickField = () =>
     props.form.fields.length === 1 &&
     props.form.fields[0]?.type !== "multiselect" &&
@@ -91,38 +95,9 @@ export function PersonalCodingFormCard(props: {
       ? props.form.fields[0]
       : undefined;
 
-  onSettled(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const f = singleQuickField();
-      const el = e.target as HTMLElement | null;
-      if (
-        !f ||
-        !formEl ||
-        formEl.offsetParent === null ||
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey ||
-        e.shiftKey ||
-        props.submitting ||
-        hasOpenDialog() ||
-        (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) ||
-        el?.isContentEditable
-      )
-        return;
-      const num = Number(e.key);
-      const opt = Number.isInteger(num) && num >= 1 && num <= 8 ? f.options?.[num - 1] : undefined;
-      if (!opt) return;
-      e.preventDefault();
-      props.onReply({ [f.key]: parseScalarField(f.type, opt.value) ?? opt.value });
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  });
-
   return (
     <form
-      ref={formEl}
-      class="agent-message assistant conversation-question mt-2.5 flex w-full max-w-full flex-col self-start overflow-hidden rounded-md border border-line-accent bg-subpane text-ink shadow-card"
+      class={`agent-message assistant conversation-question mt-2.5 flex w-full max-w-[94%] flex-col self-start overflow-hidden border-line-accent ${BUBBLE_CARD_SURFACE}`}
       aria-label={props.form.title}
       onSubmit={(e) => {
         e.preventDefault();
@@ -135,14 +110,14 @@ export function PersonalCodingFormCard(props: {
         props.onReply(out);
       }}
     >
-      <h4 class="m-0 px-3 pt-2.5 pb-1 text-sm font-semibold text-ink">{props.form.title}</h4>
-      <div class="flex flex-col gap-2.5 px-3 py-1.5 text-xs">
+      <h4 class="m-0 px-3.5 pt-3 pb-1 text-sm font-semibold text-ink">{props.form.title}</h4>
+      <div class="flex flex-col gap-2.5 px-3.5 py-1.5 text-xs">
         <For each={props.form.fields} keyed={(f) => f.key}>
           {(field) => {
             const label = () => field().title || field().key;
             const multi = () => field().type === "multiselect";
             return (
-              <div class="flex flex-col gap-1">
+              <div class="flex flex-col gap-1.5">
                 <div class="flex items-baseline justify-between gap-2">
                   <span class="font-medium text-ink">
                     {label()}
@@ -160,103 +135,91 @@ export function PersonalCodingFormCard(props: {
                   <p class="m-0 text-[11px] text-ink-muted">{field().description}</p>
                 )}
                 <Show when={field().options?.length}>
-                  <fieldset
-                    aria-label={label()}
-                    class="m-0 -mx-3 flex flex-col divide-y divide-line-subtle/75 border-0 border-y border-line-subtle/80 p-0"
-                  >
-                    <For each={field().options ?? []} keyed={(o) => o.value}>
-                      {(opt, optIdx) => {
-                        const checked = () => {
-                          const v = formState.values[field().key];
-                          return multi()
-                            ? Array.isArray(v) && v.includes(opt().value)
-                            : v === opt().value;
-                        };
-                        const rowCls = () =>
-                          `flex cursor-pointer items-center gap-2.5 px-3 py-2 transition-colors ${checked() ? "bg-river-soft/65" : "hover:bg-river-soft/35"}`;
-                        const copy = () => (
-                          <span class="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-                            <span class="font-medium text-ink">{opt().label}</span>
-                            <Show when={opt().description}>
-                              {(desc) => <span class="text-[11px] text-ink-muted">{desc()}</span>}
-                            </Show>
-                          </span>
-                        );
-                        return (
-                          <Switch
-                            fallback={
-                              <label class={rowCls()}>
-                                <input
-                                  type="radio"
-                                  class="mt-0.5 accent-river-deep"
-                                  name={`pc-${props.form.id}-${field().key}`}
-                                  value={opt().value}
-                                  checked={checked()}
-                                  disabled={Boolean(props.submitting)}
-                                  onChange={() =>
-                                    setFormState((d) => {
-                                      d.values[field().key] = opt().value;
-                                    })
-                                  }
-                                />
-                                {copy()}
-                              </label>
-                            }
-                          >
-                            <Match when={singleQuickField()?.key === field().key}>
-                              <button
-                                type="button"
-                                class={`${rowCls()} w-full border-0 bg-transparent`}
-                                disabled={Boolean(props.submitting)}
-                                onClick={() =>
-                                  props.onReply({
-                                    [field().key]:
-                                      parseScalarField(field().type, opt().value) ?? opt().value,
-                                  })
-                                }
+                  <Show
+                    when={singleQuickField()?.key === field().key}
+                    fallback={
+                      <fieldset aria-label={label()} class="m-0 flex flex-col gap-1.5 border-0 p-0">
+                        <For each={field().options ?? []} keyed={(o) => o.value}>
+                          {(opt) => {
+                            const checked = () => {
+                              const v = formState.values[field().key];
+                              return multi()
+                                ? Array.isArray(v) && v.includes(opt().value)
+                                : v === opt().value;
+                            };
+                            const copy = () => (
+                              <span class="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
+                                <span class="text-sm font-medium text-ink">{opt().label}</span>
+                                <Show when={opt().description}>
+                                  {(desc) => <span class="text-xs text-ink-muted">{desc()}</span>}
+                                </Show>
+                              </span>
+                            );
+                            return (
+                              <label
+                                class={[
+                                  BUBBLE_CHOICE_CARD_CLASS,
+                                  checked() ? "border-line-accent bg-river-soft/60" : "",
+                                ]}
                               >
-                                <span
-                                  class="inline-grid size-5 flex-none place-items-center rounded-xs border border-line-subtle bg-chrome/60 font-mono text-[11px] font-medium text-ink-faint select-none"
-                                  aria-hidden="true"
-                                >
-                                  {optIdx() + 1}
-                                </span>
-                                {copy()}
-                                <span
-                                  class="flex-none text-xs text-river-deep/70"
-                                  aria-hidden="true"
-                                >
-                                  →
-                                </span>
-                              </button>
-                            </Match>
-                            <Match when={multi()}>
-                              <label class={rowCls()}>
-                                <input
-                                  type="checkbox"
-                                  class="mt-0.5 accent-river-deep"
-                                  value={opt().value}
-                                  checked={checked()}
-                                  disabled={Boolean(props.submitting)}
-                                  onChange={(e) =>
-                                    setFormState((d) => {
-                                      const cur = Array.isArray(d.values[field().key])
-                                        ? (d.values[field().key] as string[])
-                                        : [];
-                                      d.values[field().key] = e.currentTarget.checked
-                                        ? [...new Set([...cur, opt().value])]
-                                        : cur.filter((x) => x !== opt().value);
-                                    })
+                                <Show
+                                  when={multi()}
+                                  fallback={
+                                    <input
+                                      type="radio"
+                                      class="mt-0.5 accent-river-deep"
+                                      name={`pc-${props.form.id}-${field().key}`}
+                                      value={opt().value}
+                                      checked={checked()}
+                                      disabled={Boolean(props.submitting)}
+                                      onChange={() =>
+                                        setFormState((d) => {
+                                          d.values[field().key] = opt().value;
+                                        })
+                                      }
+                                    />
                                   }
-                                />
+                                >
+                                  <Checkbox
+                                    value={opt().value}
+                                    checked={checked()}
+                                    disabled={Boolean(props.submitting)}
+                                    onCheckedChange={(isChecked) =>
+                                      setFormState((d) => {
+                                        const cur = Array.isArray(d.values[field().key])
+                                          ? (d.values[field().key] as string[])
+                                          : [];
+                                        d.values[field().key] =
+                                          isChecked === true
+                                            ? [...new Set([...cur, opt().value])]
+                                            : cur.filter((x) => x !== opt().value);
+                                      })
+                                    }
+                                  />
+                                </Show>
                                 {copy()}
                               </label>
-                            </Match>
-                          </Switch>
-                        );
-                      }}
-                    </For>
-                  </fieldset>
+                            );
+                          }}
+                        </For>
+                      </fieldset>
+                    }
+                  >
+                    <BubbleChoiceList
+                      options={(field().options ?? []).map((o) => ({
+                        id: o.value,
+                        label: o.label,
+                        description: o.description,
+                      }))}
+                      ariaLabel={label()}
+                      disabled={Boolean(props.submitting)}
+                      onSelect={(opt) =>
+                        props.onReply({
+                          [field().key]: parseScalarField(field().type, opt.id) ?? opt.id,
+                        })
+                      }
+                    />
+                  </Show>
                 </Show>
                 <Show when={!field().options?.length || field().custom}>
                   <Input

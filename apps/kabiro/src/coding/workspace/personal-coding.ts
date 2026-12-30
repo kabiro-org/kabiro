@@ -1,6 +1,6 @@
 import { and, desc, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import type { createDatabase } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import {
   changeInvalidationEvents,
   notifyInvalidation,
@@ -12,17 +12,25 @@ import { type CodingAdmission, codingAdmissionInput } from "#domain/agent-execut
 import { contextItemInput } from "#domain/conversation";
 import { canonicalRequirementContent } from "#domain/requirement";
 import {
+  connectOpenCodeBrowser,
   createAttemptOpenCodeClient,
+  type createBuildBrowserController,
   createOpenCodeSessions,
+  createWorkspaceDispatch,
   projectOpenCodeSession,
 } from "../../agents/agent/api";
 import type { AgentMessage } from "../../agents/agent/contracts";
 import type { createModelsController } from "../../agents/models/api";
+import {
+  createSkillController,
+  nativeInputSkills,
+  nativeSkillManifest,
+} from "../../agents/skills/api";
 import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
-import { prepareOpenCodeUsage } from "../../platform/usage/api";
+import { admitTokenUsageIn, prepareOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
-import { createLiveTTLCache } from "../../shared/singleflight";
+import { createLiveTTLCache, withRuntimeSingleflight } from "../../shared/singleflight";
 import { readWorkspaceCompute } from "../runtime/actor-lifecycle";
 import type { RuntimeHub } from "../runtime/api";
 import type {
@@ -42,6 +50,7 @@ export const personalCodingPromptInput = z.strictObject({
   text: z.string().trim().min(1).max(32_000),
   mode: z.enum(["build", "plan"]).default("build"),
   reasoning: z.enum(["low", "medium", "high"]).optional(),
+  modelId: z.string().trim().min(1).max(200).optional(),
   files: z.array(z.string().trim().min(1).max(400)).max(8).optional(),
   contextItems: z.array(contextItemInput).max(6).optional(),
   images: z
@@ -111,7 +120,6 @@ export type ShippedWorkspaceRecord = {
   canonicalSpec: string;
 };
 
-const DEFAULT_MODEL = "kabiro-coding-model";
 const NO_MODEL_ERR =
   "No Coding model is configured. Configure a Coding model in Settings → Models before continuing.";
 const INJECTED_CONTEXT_RE =
@@ -380,12 +388,42 @@ export function createPersonalCoding(
   git: PersonalGit = createPersonalGit(database, hub),
   sharedSessions?: ReturnType<typeof createOpenCodeSessions>,
   onShipped?: (ticketID: string) => void,
+  browser?: Pick<ReturnType<typeof createBuildBrowserController>, "prepare" | "closeTurn">,
 ) {
   const { db } = database;
   const sess = workspaceCodingSession;
   const clientFor = (attemptID: string) => createAttemptOpenCodeClient(hub, attemptID);
   const ownsSessions = !sharedSessions;
   const nativeSessions = sharedSessions ?? createOpenCodeSessions(clientFor);
+  const dispatchWorkspace = createWorkspaceDispatch(database, hub, nativeSessions);
+  const skills = createSkillController(database);
+  const browserWorkspaces = new Set<string>();
+  const connectedBrowserActors = new Map<string, string | null>();
+  const removeBrowser = (workspaceID: string) =>
+    clientFor(workspaceID)
+      .experimental.mcp.remove({ server: "kabiro_browser" }, sig(5_000))
+      .catch((cause) => {
+        if (
+          cause &&
+          typeof cause === "object" &&
+          "_tag" in cause &&
+          cause._tag === "McpServerNotFoundError"
+        )
+          return;
+        reportFailure("Personal Coding browser registration cleanup")(cause);
+      });
+  const closeWorkspaceBrowser = async (workspaceID: string) => {
+    connectedBrowserActors.delete(workspaceID);
+    await removeBrowser(workspaceID);
+    await browser?.closeTurn(workspaceID).catch(reportFailure("Personal Coding browser cleanup"));
+    browserWorkspaces.delete(workspaceID);
+  };
+  const closeIdleBrowser = (workspaceID: string, force = false) =>
+    withRuntimeSingleflight(`personal-browser:${workspaceID}`, async () => {
+      if (!browser || (!force && (await loadSessions(workspaceID)).some((s) => s.admission)))
+        return;
+      await closeWorkspaceBrowser(workspaceID);
+    });
   const observing = new AbortController();
   let closed = false;
   const newId = (p: "ses" | "msg") => `${p}_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -406,10 +444,40 @@ export function createPersonalCoding(
       workspaceID: r.workspaceID,
       projectID: r.projectID,
       attemptID: r.attemptID,
+      workspaceActorUID: r.workspaceActorUID,
       computeState: compute?.state ?? null,
     };
   };
   type Target = Awaited<ReturnType<typeof resolveWs>>;
+  const prepareBrowser = (t: Target, client: OpenCodeClient) =>
+    withRuntimeSingleflight(`personal-browser:${t.workspaceID}`, async () => {
+      if (!browser || closed) return;
+      browserWorkspaces.add(t.workspaceID);
+      let connecting = false;
+      try {
+        const grant = await browser.prepare(t.workspaceID);
+        if (closed) return void (await closeWorkspaceBrowser(t.workspaceID));
+        if (
+          connectedBrowserActors.has(t.workspaceID) &&
+          connectedBrowserActors.get(t.workspaceID) === t.workspaceActorUID
+        )
+          return;
+        connecting = true;
+        await connectOpenCodeBrowser(client, grant.runtimeEndpoint, grant.runtimeBearer);
+        if (closed) await closeWorkspaceBrowser(t.workspaceID);
+        else {
+          browserWorkspaces.add(t.workspaceID);
+          connectedBrowserActors.set(t.workspaceID, t.workspaceActorUID);
+        }
+      } catch (cause) {
+        reportFailure("Personal Coding browser connection")(cause);
+        if (connecting) {
+          connectedBrowserActors.delete(t.workspaceID);
+          await removeBrowser(t.workspaceID);
+        }
+        if (closed) await closeWorkspaceBrowser(t.workspaceID);
+      }
+    });
   const isReady = (t: Target, _strict = true): t is Target & { attemptID: string } =>
     Boolean(t.attemptID && hub.connected(t.attemptID));
   const requireReady = async (wsID: string, userID: string, msg: string, strict = true) => {
@@ -417,8 +485,8 @@ export function createPersonalCoding(
     if (!isReady(target, strict)) throw new CommandError("unavailable", msg);
     return target;
   };
-  const loadSessions = (wsID: string, exactId?: string) =>
-    db
+  const loadSessions = (wsID: string, exactId?: string, executor: DbExecutor = db) =>
+    executor
       .select(SESSION_COLS)
       .from(sess)
       .where(
@@ -445,6 +513,62 @@ export function createPersonalCoding(
       .update(sess)
       .set({ ...values, updatedAt: query`now()` })
       .where(eq(sess.id, id));
+  const admitSession = (
+    wsID: string,
+    values: typeof sess.$inferInsert & { id: string; admission: CodingAdmission },
+    existing: boolean,
+  ) =>
+    db.transaction(async (tx) => {
+      await tx.update(workspace).set({ updatedAt: query`now()` }).where(eq(workspace.id, wsID));
+      const sessions = await loadSessions(wsID, undefined, tx);
+      const next = values.admission;
+      if (
+        next &&
+        sessions.some(
+          (session) =>
+            session.admission &&
+            (session.admission.subagentModelId ?? session.admission.modelId) !==
+              (next.subagentModelId ?? next.modelId),
+        )
+      )
+        throw new CommandError(
+          "conflict",
+          "Stop the active coding sessions before changing the fast model.",
+        );
+      if (existing)
+        await tx
+          .update(sess)
+          .set({ admission: next, updatedAt: query`now()` })
+          .where(eq(sess.id, values.id));
+      else await tx.insert(sess).values(values);
+    });
+  const configureSubagents = (
+    t: Target,
+    rowID: string,
+    admission: CodingAdmission,
+    client: OpenCodeClient,
+  ) =>
+    db.transaction(async (tx) => {
+      await tx
+        .update(workspace)
+        .set({ updatedAt: query`now()` })
+        .where(eq(workspace.id, t.workspaceID));
+      const [current] = await loadSessions(t.workspaceID, rowID, tx);
+      if (current?.admission?.id !== admission.id)
+        throw new CommandError("conflict", "Coding admission was revoked before dispatch");
+      if (admission.subagentModelId)
+        await client.experimental.config
+          .update(
+            {
+              agents: {
+                explore: { model: `kabiro/${admission.subagentModelId}` },
+                general: { model: `kabiro/${admission.subagentModelId}` },
+              },
+            },
+            sig(5_000),
+          )
+          .catch(reportFailure("Personal Coding subagent config update unavailable"));
+    });
   const notifyCoding = (t: Target, includeSystem = false) =>
     notifyInvalidation(db, [
       ...(includeSystem ? [{ projectId: t.projectID, scope: "system" as const }] : []),
@@ -461,6 +585,41 @@ export function createPersonalCoding(
     if (!modelConnection) throw new CommandError("unavailable", NO_MODEL_ERR);
     return { ...model, modelConnection };
   };
+  async function resolveThreadModel(
+    t: Target & { attemptID: string },
+    session: Awaited<ReturnType<typeof loadSessions>>[number] | undefined,
+    fallback: Awaited<ReturnType<typeof resolveBuildModel>>,
+    selected?: string,
+  ) {
+    const { models: approved } = await models.get(db);
+    if (
+      (selected && !approved.includes(selected)) ||
+      (fallback.subagentModelId && !approved.includes(fallback.subagentModelId))
+    )
+      throw new CommandError("conflict", "Choose a model from the approved catalogue");
+    const current =
+      session?.admission?.modelId ??
+      (session
+        ? await nativeSessions.get(t.attemptID, session.opencodeSessionId).then(
+            (s) => s.model?.id,
+            () => undefined,
+          )
+        : undefined);
+    const modelId =
+      selected ?? (current && approved.includes(current) ? current : fallback.modelId);
+    if (!approved.includes(modelId))
+      throw new CommandError("conflict", "Choose a model from the approved catalogue");
+    return {
+      modelId,
+      modelConnection: await models.resolveConnectionForModel(
+        db,
+        modelId,
+        modelId === session?.admission?.modelId
+          ? (session.admission.modelConnection ?? fallback.modelConnection)
+          : fallback.modelConnection,
+      ),
+    };
+  }
 
   const gitStatusCache = createLiveTTLCache<Awaited<ReturnType<typeof readGitStatus>>>();
   const cachedGitStatus = (workspaceID: string, userID: string, watching: boolean) =>
@@ -498,10 +657,24 @@ export function createPersonalCoding(
     const nativeTitles = new Map(nativeList.map((s) => [s.id, s.title]));
     const live = projectPersonalSession(snapshot);
     const r = active?.admission?.codingReasoning ?? snapshot?.work.session.model?.variant;
+    const catalogue = await models.get(db);
+    const personalModel = await models
+      .resolveRole("build", db, {
+        projectID: t.projectID,
+        userID: t.userID,
+        personal: true,
+      })
+      .catch(() => null);
     return {
       workspaceID: t.workspaceID,
       sessionId: active?.id ?? null,
       sessionTitle: snapshot?.work.session.title ?? active?.offlineTitle ?? "",
+      modelId:
+        active?.admission?.modelId ??
+        snapshot?.work.session.model?.id ??
+        personalModel?.modelId ??
+        null,
+      availableModels: catalogue.models,
       sessions: sessions.map((s) => ({
         id: s.id,
         title: nativeTitles.get(s.opencodeSessionId) ?? (s.offlineTitle || "New session"),
@@ -548,6 +721,7 @@ export function createPersonalCoding(
     dispatch?: (signal: AbortSignal) => Promise<unknown>,
     previous?: CodingAdmission | null,
   ) {
+    if (browser) browserWorkspaces.add(t.workspaceID);
     return nativeSessions.dispatch(t.attemptID, sessionID, inputID(admission), {
       signal: observing.signal,
       ...(dispatch && { dispatch }),
@@ -555,6 +729,7 @@ export function createPersonalCoding(
       onError: reportFailure("Personal Coding observation is unavailable"),
       onSettled: async () => {
         gitStatusCache.delete(t.workspaceID);
+        await closeIdleBrowser(t.workspaceID);
       },
       release: async (rejected?: boolean) => {
         await db
@@ -563,6 +738,7 @@ export function createPersonalCoding(
           .where(
             and(eq(sess.id, rowID), eq(query<string>`${sess.admission}->>'id'`, admission.id)),
           );
+        await closeIdleBrowser(t.workspaceID);
         await notifyCoding(t, true);
         if (rejected && previous) await execute(t, rowID, sessionID, previous);
       },
@@ -608,6 +784,7 @@ export function createPersonalCoding(
       closed = true;
       detachRecovery?.();
       observing.abort();
+      await Promise.all([...browserWorkspaces].map((id) => closeIdleBrowser(id, true)));
       if (ownsSessions) await nativeSessions.shutdown();
     },
     view: async (userID: string, wsID: string, options?: ViewInput) =>
@@ -618,26 +795,38 @@ export function createPersonalCoding(
         userID,
         "Workspace is waking up — please retry in a moment.",
       );
-      const [model, sessions] = await Promise.all([
+      const [model, sessions, assigned] = await Promise.all([
         resolveBuildModel(t.projectID, userID),
         loadSessions(wsID),
+        skills.resolveAssignment("build", db, { projectID: t.projectID, userID, personal: true }),
       ]);
+      await admitTokenUsageIn(db, t.projectID);
       const existing = pick(sessions, input.sessionId);
+      const { modelId, modelConnection } = await resolveThreadModel(
+        t,
+        existing,
+        model,
+        input.modelId,
+      );
       const rowID = existing?.id ?? crypto.randomUUID();
       const sessionID = existing?.opencodeSessionId ?? newId("ses");
       const admission = codingAdmissionInput.parse({
+        mode: input.mode,
         id: crypto.randomUUID(),
         commandId: rowID,
         kind: "build",
         userId: userID,
-        modelId: existing?.admission?.modelId ?? model.modelId,
-        modelConnection: existing?.admission?.modelConnection ?? model.modelConnection,
+        modelId,
+        modelConnection,
+        subagentModelId: model.subagentModelId,
+        subagentModelConnection: model.subagentModelConnection,
+        subagentReasoning: model.subagentReasoning,
         codingReasoning:
           input.reasoning ??
           existing?.admission?.codingReasoning ??
           model.reasoning.build ??
           "medium",
-        skillRevisionIds: [],
+        skillRevisionIds: assigned.revisionIds,
       });
       const promptID = inputID(admission);
       const clean = input.text.replace(/\s+/g, " ").trim();
@@ -650,31 +839,17 @@ export function createPersonalCoding(
           : null) ||
         existing?.offlineTitle ||
         (clean.length > 56 ? `${clean.slice(0, 55)}…` : clean || "Session");
-      await nativeSessions.ensure(t.attemptID, {
-        hasSession: Boolean(existing),
-        sessionID,
-        title,
-        modelID: admission.modelId,
-        variant: admission.codingReasoning,
-        defaultModelID: DEFAULT_MODEL,
-        permissions: sessionPermissionsForMode(input.mode),
-      });
-      await (existing
-        ? updateSession(rowID, { admission })
-        : db.insert(sess).values({
-            id: rowID,
-            workspaceId: wsID,
-            opencodeSessionId: sessionID,
-            offlineTitle: title,
-            admission,
-          }));
-      await prepareOpenCodeUsage(database, {
-        operationID: opKey(rowID, promptID),
-        projectID: t.projectID,
-        userID,
-        modelID: admission.modelId,
-        modelConnection: admission.modelConnection,
-      }).catch(() => {});
+      await admitSession(
+        wsID,
+        {
+          id: rowID,
+          workspaceId: wsID,
+          opencodeSessionId: sessionID,
+          offlineTitle: title,
+          admission,
+        },
+        Boolean(existing),
+      );
       await notifyPersonalWorkspaceInvalidation(db, { workspaceId: wsID });
       await execute(
         t,
@@ -682,12 +857,43 @@ export function createPersonalCoding(
         sessionID,
         admission,
         (signal) =>
-          nativeSessions.prompt(
-            t.attemptID,
-            {
+          dispatchWorkspace({
+            personal: true,
+            mode: input.mode,
+            workspaceID: t.attemptID,
+            workspaceActorUID: t.workspaceActorUID,
+            signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
+            authorized: () => !closed && !signal.aborted,
+            skillManifest: { ...nativeSkillManifest(assigned.revisions), replace: true },
+            session: {
+              hasSession: Boolean(existing),
+              sessionID,
+              title,
+              modelID: admission.modelId,
+              variant: admission.codingReasoning,
+              permissions: sessionPermissionsForMode(input.mode),
+            },
+            afterEnsure: async (client) => {
+              await configureSubagents(t, rowID, admission, client);
+              await prepareBrowser(t, client);
+            },
+            usage: {
+              operationID: opKey(rowID, promptID),
+              projectID: t.projectID,
+              userID,
+              modelID: admission.modelId,
+              modelConnection: admission.modelConnection,
+            },
+            beforePrompt: async () => {
+              const row = await requireSession(wsID, rowID);
+              if (row.admission?.id !== admission.id)
+                throw new CommandError("conflict", "Coding admission was revoked before dispatch");
+            },
+            prompt: {
               sessionID,
               id: promptID,
               text: composeCodingPromptText(input),
+              skills: nativeInputSkills(input.text, assigned.revisions),
               ...(input.images?.length
                 ? {
                     files: input.images.map((img, i) => ({
@@ -700,8 +906,7 @@ export function createPersonalCoding(
               delivery: input.delivery ?? "queue",
               resume: true,
             },
-            signal,
-          ),
+          }),
         existing?.admission,
       );
       return withOptimisticUserMessage(await notifyAndRead(t, rowID), promptID, input.text, {
@@ -735,6 +940,7 @@ export function createPersonalCoding(
       const session = pick(await loadSessions(wsID), options?.sessionId);
       if (!session) return buildView(t);
       await db.transaction(async (tx) => {
+        await tx.update(workspace).set({ updatedAt: query`now()` }).where(eq(workspace.id, wsID));
         const claimed = await tx
           .update(sess)
           .set({ updatedAt: query`now()` })
@@ -761,6 +967,7 @@ export function createPersonalCoding(
           .set({ admission: null, updatedAt: query`now()` })
           .where(eq(sess.id, session.id));
       });
+      await closeIdleBrowser(wsID);
       return notifyAndRead(t, session.id);
     },
     async reset(userID: string, wsID: string) {
@@ -807,6 +1014,7 @@ export function createPersonalCoding(
       const session = await requireSession(wsID, input.sessionId);
       await nativeSessions.remove(t.attemptID, session.opencodeSessionId);
       await db.delete(sess).where(eq(sess.id, session.id));
+      await closeIdleBrowser(wsID);
       return notifyAndRead(t);
     },
     async compactSession(userID: string, wsID: string, options?: ViewInput) {
@@ -816,17 +1024,31 @@ export function createPersonalCoding(
         "Workspace must be awake to compact this session.",
       );
       const session = await requireSession(wsID, options?.sessionId);
+      await admitTokenUsageIn(db, t.projectID);
       const model = await resolveBuildModel(t.projectID, userID);
+      const { modelId, modelConnection } = await resolveThreadModel(t, session, model);
       const admission = codingAdmissionInput.parse({
         id: crypto.randomUUID(),
         commandId: session.id,
         kind: "build",
         userId: userID,
-        modelId: model.modelId,
-        modelConnection: model.modelConnection,
+        modelId,
+        modelConnection,
+        subagentModelId: model.subagentModelId,
+        subagentModelConnection: model.subagentModelConnection,
+        subagentReasoning: model.subagentReasoning,
         skillRevisionIds: [],
       });
-      await updateSession(session.id, { admission });
+      await admitSession(
+        wsID,
+        {
+          id: session.id,
+          workspaceId: wsID,
+          opencodeSessionId: session.opencodeSessionId,
+          admission,
+        },
+        true,
+      );
       await prepareOpenCodeUsage(database, {
         operationID: opKey(session.id, inputID(admission)),
         projectID: t.projectID,

@@ -1,10 +1,302 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { anthropic } from "@opencode/ai/providers/anthropic";
 import { openai } from "@opencode/ai/providers/openai";
 import { createRoot, createSignal, flush } from "solid-js";
 import { withEnv } from "../../../../../test/fixtures/integration-helpers";
 import { knownModelRejection } from "../orchestrator/turn-publication";
-import { modelEnvironment } from "./controller";
+import { createModelsController, modelEnvironment } from "./controller";
+import {
+  authUser,
+  modelConnection,
+  modelPreference,
+  workspace,
+  ticket,
+  installationSetting,
+} from "#db/schema";
+import { modelRoleConnectionInput } from "#domain/models";
+import { runtimeModelToken } from "#domain/runtime";
+import { createModelRelay } from "./relay";
+
+test.each(["planning", "build", "subagent"] as const)("low reasoning role %s", (role) => {
+  expect(
+    modelRoleConnectionInput.safeParse({
+      role,
+      connectionID: "01994a7d-0000-7000-8000-000000000010",
+      modelId: "fast",
+      reasoningEffort: "low",
+    }).success,
+  ).toBe(role !== "build");
+});
+
+test.each([null, "fast"] as const)("subagent role falls back cleanly: %s", async (fast) => {
+  const connectionID = "01994a7d-0000-7000-8000-000000000010";
+  const rows = [
+    {
+      id: connectionID,
+      provider: "openai",
+      endpoint: "https://api.openai.com/v1",
+      discoveredModels: ["primary", "fast"],
+      version: 1,
+    },
+  ];
+  const roles = [
+    { scopeKey: "build", connectionID, version: 1, settings: { modelId: "primary" } },
+    ...(fast
+      ? [
+          {
+            scopeKey: "subagent",
+            connectionID,
+            version: 1,
+            settings: { modelId: fast, reasoningEffort: "low" },
+          },
+        ]
+      : []),
+  ];
+  const db = {
+    select: () => ({
+      from: (table: unknown) => {
+        const chain = {
+          where: () => chain,
+          orderBy: () => chain,
+          // biome-ignore lint/suspicious/noThenProperty: Drizzle query fixture.
+          then: (resolve: (rows: unknown) => unknown) =>
+            Promise.resolve(table === modelConnection ? rows : roles).then(resolve),
+        };
+        return chain;
+      },
+    }),
+  };
+  const ctrl = createModelsController({ db } as never, {
+    environment: {
+      planningModelId: "primary",
+      buildModelId: "primary",
+      models: ["primary", "fast"],
+      baseURL: undefined,
+      apiKey: undefined,
+    },
+  });
+  expect((await ctrl.get()).subagentModelId).toBe(fast);
+  expect(await ctrl.resolveRole("subagent", db as never)).toMatchObject({
+    modelId: fast ?? "primary",
+    modelConnection: { connectionID },
+  });
+});
+
+test.each(["anthropic", "openai"] as const)(
+  "environment model avoids unrelated %s credentials",
+  async (provider) => {
+    const connectionID = "01994a7d-0000-7000-8000-000000000010";
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          const chain = {
+            where: () => chain,
+            orderBy: () => chain,
+            // biome-ignore lint/suspicious/noThenProperty: Drizzle query fixture.
+            then: (resolve: (rows: unknown) => unknown) =>
+              Promise.resolve(
+                table === modelConnection
+                  ? [{ id: connectionID, provider, discoveredModels: [] }]
+                  : [],
+              ).then(resolve),
+          };
+          return chain;
+        },
+      }),
+    };
+    const ctrl = createModelsController({ db } as never, {
+      environment: {
+        planningModelId: "env-model",
+        buildModelId: "env-model",
+        models: ["env-model"],
+        baseURL: "https://env.test/v1",
+        apiKey: "test",
+      },
+    });
+    await withEnv({ KABIRO_MODEL_PROVIDER: "openai" }, async () => {
+      expect(
+        await ctrl.resolveConnectionForModel(db as never, "env-model", { connectionID }),
+      ).toEqual(provider === "openai" ? { connectionID } : undefined);
+    });
+  },
+);
+
+test.each([
+  [true, "removed-fast"],
+  [false, "removed-fast"],
+  [true, "fast"],
+  [false, "fast"],
+] as const)("build validates %s scoped subagent %s", async (personal, subagentModelId) => {
+  const connectionID = "01994a7d-0000-7000-8000-000000000010";
+  const db = {
+    select: (columns: Record<string, unknown>) => ({
+      from: (table: unknown) => {
+        const rows =
+          table === modelConnection
+            ? [
+                {
+                  id: connectionID,
+                  provider: "openai",
+                  endpoint: "https://api.openai.com/v1",
+                  discoveredModels: ["primary", "fast"],
+                  version: 1,
+                },
+              ]
+            : table === authUser
+              ? [
+                  {
+                    accountID: connectionID,
+                    projectId: connectionID,
+                    disabledAt: null,
+                    administratorSince: null,
+                    role: "developer",
+                    manageProject: false,
+                  },
+                ]
+              : table === modelPreference && "scopeKey" in columns
+                ? [
+                    {
+                      scopeKey: "build",
+                      connectionID,
+                      version: 1,
+                      settings: { modelId: "primary" },
+                    },
+                  ]
+                : [
+                    {
+                      version: 1,
+                      settings: { planningModelId: null, buildModelId: null, subagentModelId },
+                    },
+                  ];
+        const chain = {
+          where: () => chain,
+          orderBy: () => chain,
+          leftJoin: () => chain,
+          // biome-ignore lint/suspicious/noThenProperty: Drizzle query fixture.
+          then: (resolve: (rows: unknown) => unknown) => Promise.resolve(rows).then(resolve),
+        };
+        return chain;
+      },
+    }),
+  };
+  const ctrl = createModelsController({ db } as never, {
+    environment: {
+      planningModelId: "primary",
+      buildModelId: "primary",
+      models: ["primary", "fast"],
+      baseURL: undefined,
+      apiKey: undefined,
+    },
+  });
+  const resolution = ctrl.resolveRole("build", db as never, {
+    projectID: connectionID,
+    userID: connectionID,
+    personal,
+  });
+  if (subagentModelId === "removed-fast")
+    await expect(resolution).rejects.toThrow("The effective model is no longer approved");
+  else expect(await resolution).toMatchObject({ modelId: "primary", subagentModelId: "fast" });
+});
+
+test.each([
+  ["root", "fast", "primary", false, false],
+  ["child", "fast", "fast", false, false],
+  ["child", null, "primary", false, false],
+  ["child", "fast", "fast", true, false],
+  ["child", "fast", "fast", false, true],
+] as const)(
+  "relay session %s fast %s quota %s",
+  async (sessionID, fast, expected, blocked, accountingFails) => {
+    const id = "01994a7d-0000-7000-8000-000000000010";
+    const childConnection = "01994a7d-0000-7000-8000-000000000020";
+    const admission = {
+      id,
+      commandId: id,
+      userId: id,
+      kind: "build",
+      modelId: "primary",
+      modelConnection: { connectionID: id },
+      skillRevisionIds: [],
+      subagentReasoning: "low",
+      ...(fast
+        ? { subagentModelId: fast, subagentModelConnection: { connectionID: childConnection } }
+        : {}),
+    };
+    const db = {
+      insert: () => ({
+        values: async () => {
+          throw new Error("Ledger unavailable");
+        },
+      }),
+      select: (columns: Record<string, unknown>) => ({
+        from: (table: unknown) => ({
+          where: async () => {
+            if (table === workspace) return [{ id, kind: "ticket", ticketId: id, projectId: id }];
+            if (table === ticket) return [{ id, sessionID: "root", admission }];
+            if (table === installationSetting)
+              return [{ payload: { policy: { monthlyTokens: blocked ? 1 : null } } }];
+            if ("tokens" in columns) return [{ tokens: "1" }];
+            return [];
+          },
+        }),
+      }),
+    };
+    const connections: string[] = [];
+    let requests = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        requests++;
+        const payload = await request.json();
+        expect(payload.model).toBe(expected);
+        if (sessionID === "child" && fast) expect(payload.reasoning?.effort).toBe("low");
+        return Response.json(
+          accountingFails ? { usage: { input_tokens: 10, output_tokens: 2 } } : { ok: true },
+        );
+      },
+    });
+    const logs = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const relay = createModelRelay(
+        { db } as never,
+        "secret",
+        undefined,
+        {
+          resolveConnection: async (connectionID: string) => {
+            connections.push(connectionID);
+            return { provider: "openai", baseURL: server.url.origin, apiKey: "key" };
+          },
+        } as never,
+        { root: async () => "root" },
+      );
+      const response = await relay(
+        new Request("http://kabiro.test/relay", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${runtimeModelToken("secret", id, 1)}`,
+            "x-opencode-session-id": sessionID,
+          },
+          body: JSON.stringify({ model: "primary" }),
+        }),
+        id,
+        "responses",
+      );
+      expect(response.status).toBe(blocked ? 429 : 200);
+      expect(requests).toBe(blocked ? 0 : 1);
+      expect(connections).toEqual(
+        blocked ? [] : [sessionID === "child" && fast ? childConnection : id],
+      );
+      if (blocked) expect((await response.json()).error.message).toContain("Monthly token quota");
+      else await response.text();
+      expect(
+        logs.mock.calls.some((call) => String(call[0]).includes("Relay usage accounting failed")),
+      ).toBe(accountingFails);
+    } finally {
+      logs.mockRestore();
+      server.stop(true);
+    }
+  },
+);
 import * as nm from "./native";
 
 test.each(["system", "project", "personal"] as const)(

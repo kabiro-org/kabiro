@@ -8,6 +8,22 @@ export type PreviewPaneTarget = {
   readonly preparationFailure?: string | undefined;
 };
 
+export function closedPreviewPort(
+  target: PreviewPaneTarget | undefined,
+  previews: readonly Pick<AppPreview, "attemptID" | "channel">[],
+  loaded = true,
+) {
+  if (!loaded) return undefined;
+  const match = /^app-port-(\d+)$/.exec(target?.appChannel ?? "");
+  return match &&
+    !previews.some(
+      (preview) =>
+        preview.attemptID === target?.attemptID && preview.channel === target?.appChannel,
+    )
+    ? Number(match[1])
+    : undefined;
+}
+
 export function previewRuntimeURL(
   target: Pick<PreviewPaneTarget, "attemptID" | "appChannel">,
   embedded = false,
@@ -193,7 +209,10 @@ export function runtimeWorkspaceURL(
   previews: readonly AppPreview[] = [],
   active = true,
   prewarm = false,
+  previewsLoaded = true,
 ) {
+  if (!previewsLoaded && /^app-port-\d+$/.test(target.appChannel ?? "")) return undefined;
+  if (closedPreviewPort(target, previews) !== undefined) return undefined;
   const workspaceID = target.attemptID;
   const runtime = attempts.find((c) => c.id === workspaceID && c.projectId === projectID);
   const proj = previews.find(
@@ -246,6 +265,9 @@ export const appProcessCause = (process: AppPreview["process"]) =>
     : undefined;
 
 type PreviewStatusInput = {
+  target?: PreviewPaneTarget | undefined;
+  previews?: readonly AppPreview[] | undefined;
+  previewsLoaded?: boolean | undefined;
   attempt?: Pick<RuntimeAttempt, "state" | "failure"> | undefined;
   app?: Pick<AppPreview, "port" | "process" | "state"> | undefined;
   waited: number;
@@ -280,6 +302,16 @@ export function previewStatus(input: PreviewStatusInput): {
   detail?: string;
   cause?: string;
 } {
+  const closedPort = closedPreviewPort(
+    input.target,
+    input.previews ?? [],
+    input.previewsLoaded !== false,
+  );
+  if (closedPort !== undefined)
+    return {
+      headline: t("workspace.previewPortClosed", { port: closedPort }),
+      detail: t("workspace.previewPortClosedDetail"),
+    };
   const { attempt, app } = input;
   const processCause = appProcessCause(app?.process);
   if (input.phase === "failed") return failedStatus(input, processCause);

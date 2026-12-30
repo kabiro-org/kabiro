@@ -75,6 +75,9 @@ export type WorkspaceGitStatus = {
 };
 
 export type WorkspaceRuntimeContext = {
+  readonly adHocPorts?: readonly number[] | undefined;
+  readonly availableLanguages?: readonly string[] | undefined;
+  readonly languageServerExtensions?: Readonly<Record<string, readonly string[]>> | undefined;
   readonly workspaceID: string;
   readonly kind?: string | undefined;
   readonly state: string;

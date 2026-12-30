@@ -159,3 +159,182 @@ export function librarySkillAssignments(
   if (assignments.length > 16) throw new Error("At most 16 skills can be enabled per role");
   return assignments;
 }
+
+export const mcpAuthTypeInput = z.enum(["none", "bearer", "header"]);
+export const mcpProviderInput = z.enum(["sentry", "datadog", "custom"]);
+
+/** URL parsing canonicalizes numeric IPv4 spellings before the host check. */
+export function isPublicMCPHost(raw: string): boolean {
+  const host = raw
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "");
+  if (host.includes(":")) {
+    if (host.startsWith("::ffff:")) {
+      const mapped = host.slice(7);
+      if (mapped.includes(".")) return isPublicMCPHost(mapped);
+      const parts = mapped.split(":");
+      if (parts.length !== 2 || parts.some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return false;
+      const high = Number.parseInt(parts[0] as string, 16);
+      const low = Number.parseInt(parts[1] as string, 16);
+      return isPublicMCPHost(`${high >>> 8}.${high & 255}.${low >>> 8}.${low & 255}`);
+    }
+    return /^[23][0-9a-f]{3}:/.test(host) && !/^2001:(db8|0):/.test(host);
+  }
+  if (!host.includes(".") || /(?:^|\.)(localhost|local|internal|svc|cluster\.local)$/.test(host))
+    return false;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const [a = 0, b = 0] = host.split(".").map(Number);
+    return !(
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 168 || b === 0)) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 198 && (b === 18 || b === 19))
+    );
+  }
+  return true;
+}
+
+export const mcpDefinitionInput = z
+  .strictObject({
+    key: z.string().regex(/^[a-z][a-z0-9-]{1,63}$/),
+    name: trimmed(100),
+    description: trimmed(500),
+    provider: mcpProviderInput,
+    endpoint: z
+      .url()
+      .max(2000)
+      .refine((raw) => {
+        const url = new URL(raw);
+        return (
+          url.protocol === "https:" &&
+          !url.username &&
+          !url.password &&
+          !url.hash &&
+          isPublicMCPHost(url.hostname)
+        );
+      }, "Use a public HTTPS MCP endpoint without embedded credentials"),
+    roles: z.array(skillRoleInput).min(1).max(2),
+    authType: mcpAuthTypeInput,
+    authHeader: z
+      .string()
+      .max(100)
+      .regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/)
+      .optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (!hasUnique(v.roles))
+      ctx.addIssue({ code: "custom", message: "Duplicate role", path: ["roles"] });
+    if (
+      v.authType === "header" &&
+      (!v.authHeader ||
+        /^(host|cookie|connection|content-length|transfer-encoding|origin|proxy-authorization)$/i.test(
+          v.authHeader,
+        ))
+    )
+      ctx.addIssue({
+        code: "custom",
+        message: "Choose a valid authentication header",
+        path: ["authHeader"],
+      });
+  });
+export type MCPDefinition = z.infer<typeof mcpDefinitionInput>;
+export const mcpSaveInput = z.strictObject({
+  libraryId: z.uuid(),
+  scope: skillScopeInput,
+  projectId: z.uuid().optional(),
+  content: mcpDefinitionInput,
+  secret: z
+    .string()
+    .trim()
+    .min(1)
+    .max(16000)
+    .regex(/^[^\r\n]+$/)
+    .nullable()
+    .optional(),
+});
+export const mcpChoiceInput = skillChoiceInput.clone();
+export type MCPLibraryEntry = Omit<SkillLibraryEntry, "current"> & {
+  current: { id: string; revision: number; content: MCPDefinition };
+  hasSecret: boolean;
+  cover: string;
+};
+export type MCPLibraryView = LibraryCapabilities & {
+  entries: MCPLibraryEntry[];
+  choices: LibraryChoice[];
+};
+
+const MCP_ART = [
+  "ascending-forms",
+  "balanced-blocks",
+  "braided-loop",
+  "branching-paths",
+  "carved-aperture",
+  "converging-lines",
+  "dovetail-joint",
+  "folded-planes",
+  "folded-triangles",
+  "interlocking-loops",
+  "joined-ends",
+  "nested-arches",
+  "offset-discs",
+  "offset-windows",
+  "open-folio",
+  "open-passage",
+  "orbital-bands",
+  "paired-conduits",
+  "patchwork-fields",
+  "river-confluence",
+  "root-system",
+  "spanning-bridge",
+  "spiral-cut",
+  "split-prism",
+  "stacked-horizons",
+  "terraced-steps",
+  "turning-planes",
+  "wave-rhythm",
+  "woven-lattice",
+  "woven-ribbons",
+] as const;
+export function mcpCover(id: string, provider: string): string {
+  if (provider === "sentry" || provider === "datadog") return `/art/mcp/${provider}.webp`;
+  if (!id) return "/art/mcp/custom.webp";
+  let hash = 0;
+  for (const ch of id) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
+  return `/art/library/${MCP_ART[hash % MCP_ART.length]}-mcp.webp`;
+}
+export const recommendedMCPs: MCPDefinition[] = [
+  {
+    key: "sentry",
+    name: "Sentry",
+    description: "Investigate errors and issues with Sentry tools.",
+    provider: "sentry",
+    endpoint: "https://mcp.sentry.dev/mcp",
+    roles: ["planning", "build"],
+    authType: "bearer",
+  },
+  {
+    key: "datadog",
+    name: "Datadog",
+    description: "Investigate infrastructure and service signals with Datadog tools.",
+    provider: "datadog",
+    endpoint: "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp",
+    roles: ["planning", "build"],
+    authType: "header",
+    authHeader: "DD-API-KEY",
+  },
+  {
+    key: "custom-mcp",
+    name: "Custom connection",
+    description: "Connect a remote MCP server using HTTPS and an optional token.",
+    provider: "custom",
+    endpoint: "",
+    roles: ["planning", "build"],
+    authType: "none",
+  },
+];

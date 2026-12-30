@@ -70,7 +70,9 @@ export interface PlanningTicket {
   epicId: string | null;
   trashedAt: number | null;
   responsibleUserId: string | null;
+  responsibleName?: string | null | undefined;
   requirementApprovedAt: number | null;
+  criteriaCount?: number | undefined;
 }
 
 export interface PlanningKnowledgePageOutline {

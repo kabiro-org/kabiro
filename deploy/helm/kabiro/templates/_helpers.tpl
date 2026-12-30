@@ -97,14 +97,7 @@ resources:
 {{- end -}}
 {{- $override -}}
 {{- else -}}
-{{- $arch := default "" (get $voice "arch") -}}
-{{- if and $arch (not (has $arch (list "amd64" "arm64"))) -}}
-{{- fail "voice.arch must be empty, amd64, or arm64" -}}
-{{- end -}}
-{{- if and (not $arch) (eq (default "" (get (default (dict) .Values.starterImages) "platform")) "linux/arm64") -}}
-{{- $arch = "arm64" -}}
-{{- end -}}
-{{- include "kabiro.serviceImage" (dict "root" . "name" (ternary "voiceArm64" "voice" (eq $arch "arm64"))) -}}
+{{- include "kabiro.serviceImage" (dict "root" . "name" "voice") -}}
 {{- end -}}
 {{- end -}}
 

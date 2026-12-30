@@ -8,6 +8,7 @@ export const libraryItem = kabiroSchema.table(
   "library_item",
   {
     id: uuid("id").primaryKey().notNull(),
+    kind: text("kind").$type<"skill" | "mcp">().notNull().default("skill"),
     scope: text("scope").$type<"system" | "project" | "personal">().notNull(),
     ownerId: uuid("owner_id").references(() => authUser.id),
     projectId: uuid("project_id").references(() => project.id),
@@ -16,6 +17,7 @@ export const libraryItem = kabiroSchema.table(
   },
   (t) => [
     index("library_item_scope_idx").on(t.scope),
+    index("library_item_kind_scope_idx").on(t.kind, t.scope),
     index("library_item_project_idx").on(t.projectId),
     index("library_item_owner_idx").on(t.ownerId),
     check(

@@ -11,7 +11,9 @@ import {
 import { runtimeModelToken } from "#domain/runtime";
 import type { UsageCounters } from "#domain/usage";
 import { json, maximumHTTPRequestBytes, readBoundedRequestBody } from "../../platform/server/http";
+import { reportFailure } from "../../platform/server/failure-log";
 import { extractRelayUsage, mergeUsageCounters, recordRelayUsage } from "../../platform/usage/api";
+import { admitTokenUsageIn, TokenQuotaError } from "../../platform/usage/api";
 import { timingSafeEqualString } from "../active-runs";
 import type { createOpenCodeSessions } from "../agent/opencode-adapter";
 import { createModelsController, readModelEnv } from "./controller";
@@ -30,6 +32,7 @@ type RelayTarget = {
   rewriteReasoning?: PlanningReasoning | null | undefined;
   modelLabel?: string | undefined;
   usageOperationId?: string | undefined;
+  userID?: string | undefined;
 };
 
 function safeProviderError(raw: string, status: number, label?: string): string {
@@ -144,7 +147,7 @@ function tapRelayUsage(
           const tail = decoder.decode();
           if (isSSE) onLine(pending + tail, oversizedLine);
           else consume(oversizedJson ? (rawJson + tail).slice(-ROLLING_TAIL) : rawJson + tail);
-          if (acc) await onUsage(acc).catch(() => {});
+          if (acc) await onUsage(acc).catch(reportFailure("Relay usage accounting failed"));
         } catch {}
       },
     }),
@@ -172,7 +175,7 @@ function applyRelayPayloadOverrides(
       const prev = isRecord(next["reasoning"]) ? next["reasoning"] : {};
       next["reasoning"] = { ...prev, effort: opts.reasoning };
       mutated = true;
-    } else if (opts.suffix.endsWith("chat/completions") && "reasoning_effort" in next) {
+    } else if (opts.suffix.endsWith("chat/completions")) {
       next["reasoning_effort"] = opts.reasoning;
       mutated = true;
     } else if (opts.suffix.endsWith("messages") && isRecord(next["thinking"])) {
@@ -229,11 +232,17 @@ async function resolveWorkspaceRelayTarget(
   const binding = admitted.find((binding) => binding.sessionID === root);
   const active = binding?.admission;
   if (!active) return json({ error: "No active Build authority for model inference" }, 403);
+  const child = nativeSessionID !== root && Boolean(active.subagentModelId);
+  const modelId = child ? active.subagentModelId : active.modelId;
   return {
-    modelConnection: active.modelConnection ?? null,
-    rewriteModelId: active.modelId,
-    rewriteReasoning: active.codingReasoning,
-    modelLabel: active.modelId,
+    modelConnection:
+      (child
+        ? (active.subagentModelConnection ?? active.modelConnection)
+        : active.modelConnection) ?? null,
+    rewriteModelId: modelId,
+    rewriteReasoning: child ? active.subagentReasoning : active.codingReasoning,
+    userID: active.userId,
+    modelLabel: modelId,
     usageOperationId:
       ws.kind === "personal"
         ? `personal:${binding.id}:msg_kabiro_${active.id.replaceAll("-", "")}`
@@ -248,7 +257,9 @@ async function executeRelay(
   request: Request,
   suffix: string,
   target: RelayTarget,
+  projectID: string,
 ): Promise<Response> {
+  const requestStartedAt = new Date();
   const googleModel = GOOGLE_RELAY_SUFFIX.exec(suffix)?.[1] ?? null;
   const fallbackProvider = (process.env["KABIRO_MODEL_PROVIDER"]?.trim() ||
     "openai") as ModelProvider;
@@ -316,7 +327,19 @@ async function executeRelay(
     const responseBody =
       response.body && target.usageOperationId
         ? tapRelayUsage(response.body, contentType, resolved.provider, (counters) =>
-            recordRelayUsage(database, target.usageOperationId as string, counters),
+            recordRelayUsage(
+              database,
+              {
+                id: `relay:${crypto.randomUUID()}`,
+                projectID,
+                userID: target.userID ?? null,
+                purpose: "coding",
+                provider: resolved.provider,
+                model: target.rewriteModelId ?? googleModel ?? "unknown",
+                createdAt: requestStartedAt,
+              },
+              counters,
+            ),
           )
         : response.body;
     return new Response(responseBody, {
@@ -347,7 +370,12 @@ export function createModelRelay(
       return new Response("Not found", { status: 404 });
 
     const [ws] = await database.db
-      .select({ id: workspace.id, kind: workspace.kind, ticketId: workspace.ticketId })
+      .select({
+        id: workspace.id,
+        kind: workspace.kind,
+        ticketId: workspace.ticketId,
+        projectId: workspace.projectId,
+      })
       .from(workspace)
       .where(eq(workspace.id, attemptID));
     const token = ws ? runtimeModelToken(secret, attemptID, 1) : "";
@@ -369,8 +397,27 @@ export function createModelRelay(
       nativeSessionID,
       sessions,
     );
-    return target instanceof Response
-      ? target
-      : executeRelay(database, models, fallbackConnection, request, suffix, target);
+    if (target instanceof Response) return target;
+    try {
+      await admitTokenUsageIn(database.db, ws.projectId);
+    } catch (error) {
+      if (!(error instanceof TokenQuotaError)) throw error;
+      return json(
+        {
+          type: "error",
+          error: { type: "rate_limit_error", code: "monthly_token_quota", message: error.message },
+        },
+        429,
+      );
+    }
+    return executeRelay(
+      database,
+      models,
+      fallbackConnection,
+      request,
+      suffix,
+      target,
+      ws.projectId,
+    );
   };
 }

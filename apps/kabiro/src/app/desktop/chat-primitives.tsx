@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { type Accessor, createSignal, For, onCleanup, Show, useContext } from "solid-js";
+import { BUBBLE_CARD_SURFACE } from "../../agents/conversations/conversation-message-parts";
 import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import { insertDictatedText } from "../../integrations/voice/voice-input";
 import { attachmentText, replaceAttachmentText } from "../../planning/attachments/composer";
@@ -37,7 +38,7 @@ export const ChatWorkingBubble = (p: {
   steps?: readonly string[] | undefined;
 }) => (
   <div
-    class="agent-message assistant is-working-bubble mt-2 first:mt-0 flex min-h-7 w-full flex-col self-start px-1 py-0.5 text-sm select-none"
+    class={`agent-message assistant is-working-bubble mt-2.5 first:mt-0 flex min-h-8 w-fit max-w-[92%] shrink-0 flex-col self-start border-glass-border-strong px-3.5 py-2 text-sm select-none animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none ${BUBBLE_CARD_SURFACE}`}
     role="status"
     aria-label={p.ariaLabel}
     aria-busy="true"

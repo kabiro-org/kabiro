@@ -3,7 +3,8 @@ import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-j
 import type { ContextItem } from "#domain/conversation";
 import type { SkillRole } from "#domain/skills-and-mcp";
 import { ChatSkillPicker, type SlashQuickAction } from "../../agents/skills/chat-picker";
-import { VoiceInputButton } from "../../integrations/voice/voice-input";
+import { VOICE_TRIGGER_BTN_CLASS, VoiceComposerBar } from "../../integrations/voice/voice-input";
+import { useVoiceDictation } from "../../integrations/voice/voice-recorder";
 import {
   attachmentCount,
   attachmentText,
@@ -129,7 +130,6 @@ export function KabiroComposer(p: {
   error?: Opt<string>;
   leadingSlot?: Opt<JSX.Element>;
   modeControls?: Opt<JSX.Element>;
-  voiceContextHint?: Opt<string>;
   allowEmptySubmit?: Opt<boolean>;
   primaryAction?: Opt<{
     icon?: Opt<"send" | "play">;
@@ -146,6 +146,7 @@ export function KabiroComposer(p: {
   onKeyDownExtra?: Opt<(e: KeyboardEvent) => boolean>;
   onTextareaRef?: Opt<(el: HTMLTextAreaElement) => void>;
 }) {
+  const [composerEl, setComposerEl] = createSignal<HTMLDivElement | undefined>();
   const [textareaEl, setTextareaEl] = createSignal<HTMLTextAreaElement | undefined>();
   const [interim, setInterim] = createSignal("");
   const [pasteError, setPasteError] = createSignal("");
@@ -158,6 +159,33 @@ export function KabiroComposer(p: {
   const activeDraft = () => (editingQueued() ? editBuffer() : p.draft);
   const setActiveDraft = (next: string) =>
     editingQueued() ? setEditBuffer(next) : p.onDraftChange(next);
+
+  const canDirectSendVoice = () =>
+    !editingQueued() && !p.primaryAction?.disabled && !p.disabled && browserOnline();
+
+  const voice = useVoiceDictation({
+    disabled: () => p.disabled,
+    enterToFinish: () => true,
+    canDirectSend: canDirectSendVoice,
+    scopeEl: composerEl,
+    onInterim: setInterim,
+    onTranscript: (tr, action) => {
+      setInterim("");
+      dictateIntoTextarea(textareaEl(), tr, {
+        fallback: untrack(activeDraft),
+        onValue: setActiveDraft,
+      });
+      if (action === "send" && canDirectSendVoice()) {
+        const text = untrack(activeDraft).trim();
+        if (text) {
+          setPasteError("");
+          setAtQuery(undefined);
+          p.onSubmit(text);
+        }
+      }
+    },
+  });
+  const voiceActive = () => voice.phase() !== "idle";
 
   onCleanup(() => {
     if (untrack(() => p.queue?.editingId)) p.queue?.onEditingChange?.(undefined);
@@ -357,6 +385,7 @@ export function KabiroComposer(p: {
 
   return (
     <div
+      ref={setComposerEl}
       class={
         isSidebar()
           ? "kabiro-composer relative flex shrink-0 flex-col mx-2 mb-2"
@@ -405,9 +434,15 @@ export function KabiroComposer(p: {
       <div
         class={
           isSidebar()
-            ? "flex min-w-0 flex-col overflow-hidden rounded-md border border-line-default bg-input transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-standard focus-within:border-line-accent focus-within:shadow-[var(--shadow-selection-ring)]"
+            ? [
+                "flex min-w-0 flex-col overflow-hidden rounded-md border bg-input transition-[border-color,box-shadow] duration-[var(--duration-fast)] ease-standard focus-within:border-line-accent focus-within:shadow-[var(--shadow-selection-ring)]",
+                voiceActive()
+                  ? "border-line-accent shadow-[var(--shadow-selection-ring)]"
+                  : "border-line-default",
+              ]
             : "flex min-w-0 flex-col overflow-hidden rounded-[inherit]"
         }
+        data-voice-active={voiceActive() ? "true" : undefined}
       >
         <Show when={p.topBanner}>
           {(banner) => <div class="flex w-full flex-col [&:not(:has(>*))]:hidden">{banner()}</div>}
@@ -525,13 +560,7 @@ export function KabiroComposer(p: {
           )}
         </Show>
 
-        <Show when={!isSidebar()}>
-          {renderContextBubbles(
-            "flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto px-3 pt-2 pb-0.5",
-          )}
-        </Show>
-
-        <Show when={p.error || pasteError()}>
+        <Show when={p.error || pasteError() || voice.notice()}>
           {(err) => (
             <p
               role="alert"
@@ -576,12 +605,27 @@ export function KabiroComposer(p: {
             }
           }}
         >
+          <Show when={voiceActive()}>
+            <VoiceComposerBar
+              phase={voice.phase()}
+              levels={voice.levels()}
+              elapsedMs={voice.elapsedMs()}
+              maxSeconds={voice.maxSeconds()}
+              canSend={canDirectSendVoice()}
+              onCancel={voice.cancel}
+              onInsert={() => voice.finish("insert")}
+              onSend={() => voice.finish("send")}
+            />
+          </Show>
           <div
             class={[
-              "grid min-w-0 items-center [&_.attachment-composer]:contents [&_.attachment-insert]:contents [&_.attachment-files]:[grid-area:files] [&_.attachment-files]:mb-1 [&_.attachment-text-entry]:[grid-area:input] [&_.attachment-text-entry]:min-w-0 [&_.attachment-toolbar]:[grid-area:attach] [&_.attachment-toolbar]:w-auto [&_.attachment-toolbar]:basis-auto [&_.attachment-toolbar]:flex-nowrap [&_.attachment-insert>.inline-error]:col-span-full [&>textarea]:[grid-area:input]",
-              isSidebar()
-                ? "grid-cols-[auto_auto_minmax(0,1fr)_auto] gap-x-1 gap-y-1 [grid-template-areas:'files_files_files_files'_'input_input_input_input'_'lead_attach_spacer_send']"
-                : "grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-1.5 gap-y-0 [grid-template-areas:'files_files_files_files'_'lead_input_attach_send']",
+              voiceActive()
+                ? "hidden"
+                : "grid min-w-0 items-center [&_.attachment-composer]:contents [&_.attachment-insert]:contents [&_.attachment-files]:[grid-area:files] [&_.attachment-files]:mb-1 [&_.attachment-text-entry]:[grid-area:input] [&_.attachment-text-entry]:min-w-0 [&_.attachment-toolbar]:[grid-area:attach] [&_.attachment-toolbar]:w-auto [&_.attachment-toolbar]:basis-auto [&_.attachment-toolbar]:flex-nowrap [&_.attachment-insert>.inline-error]:col-span-full [&>textarea]:[grid-area:input]",
+              !voiceActive() &&
+                (isSidebar()
+                  ? "grid-cols-[auto_auto_minmax(0,1fr)_auto] gap-x-1 gap-y-1 [grid-template-areas:'files_files_files_files'_'input_input_input_input'_'lead_attach_spacer_send']"
+                  : "grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-1.5 gap-y-0 [grid-template-areas:'files_files_files_files'_'lead_input_attach_send']"),
             ]}
           >
             <div class="[grid-area:lead] flex min-w-0 items-center gap-1 empty:hidden">
@@ -626,19 +670,18 @@ export function KabiroComposer(p: {
               />
             </Show>
             <div class="[grid-area:send] flex flex-none items-center gap-1 justify-self-end">
-              <VoiceInputButton
-                compact
-                disabled={Boolean(p.disabled)}
-                contextHint={p.voiceContextHint ?? t("voice.contextHintDefault")}
-                onTranscript={(tr) => {
-                  setInterim("");
-                  dictateIntoTextarea(textareaEl(), tr, {
-                    fallback: untrack(activeDraft),
-                    onValue: setActiveDraft,
-                  });
-                }}
-                onInterim={setInterim}
-              />
+              <Show when={voice.supported()}>
+                <button
+                  type="button"
+                  class={VOICE_TRIGGER_BTN_CLASS}
+                  aria-label={t("voice.ariaInput")}
+                  data-tip={voice.triggerTitle()}
+                  disabled={Boolean(p.disabled)}
+                  onClick={voice.start}
+                >
+                  <Icon name="mic" />
+                </button>
+              </Show>
               <Show when={p.busy && p.onStop}>
                 <button
                   type="button"

@@ -1,6 +1,9 @@
 import { createHash, createHmac } from "node:crypto";
 import { deterministicUuid } from "./digests";
 
+export const runtimeKabiroMcpToken = (secret: string, workspaceID: string) =>
+  createHmac("sha256", secret).update(`kabiro-mcp:${workspaceID}`).digest("hex");
+
 const DEV_PACKAGE_REGISTRY_EGRESS_HOSTS =
   "registry.npmjs.org registry.yarnpkg.com pypi.org files.pythonhosted.org proxy.golang.org sum.golang.org index.crates.io static.crates.io crates.io objects.githubusercontent.com codeload.github.com raw.githubusercontent.com release-assets.githubusercontent.com nodejs.org bun.sh rubygems.org repo1.maven.org api.nuget.org".split(
     " ",

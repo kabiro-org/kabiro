@@ -498,6 +498,8 @@ class LanguageConnection {
 }
 
 export function createIDELspManager(options: {
+  availableLanguages?: readonly string[] | undefined;
+  languageServerExtensions?: Readonly<Record<string, readonly string[]>> | undefined;
   monaco: typeof monaco;
   client: WorkspaceIDEClient;
   getContent: (path: string) => string;
@@ -508,6 +510,7 @@ export function createIDELspManager(options: {
   const { monaco: m, client } = options;
   const wsPrefix = `kabiro-workspace://${client.workspaceID}/`;
   const connections = new Map<string, LanguageConnection>();
+  const documentServers = new Map<string, string>();
   const diagsByPath = new Map<string, IDEDiagnostic[]>();
   const statuses: Record<string, LspStatus> = {};
   const disposables: monaco.IDisposable[] = [];
@@ -578,6 +581,7 @@ export function createIDELspManager(options: {
     params: Record<string, unknown>,
   ) => {
     const uri = ownsModel(model);
+    if (!uri || documentServers.get(uri) !== lspId) return null;
     const conn = uri ? await readyConn(lspId) : undefined;
     if (!uri || !conn) return null;
     conn.flushChange(uri);
@@ -792,7 +796,7 @@ export function createIDELspManager(options: {
       delete statuses[id];
     }
     for (const path of Array.from(diagsByPath.keys())) {
-      if (!lspId || set.has(detectLanguage(path).lspId ?? "")) {
+      if (!lspId || set.has(detectLanguage(path, options.languageServerExtensions).lspId ?? "")) {
         diagsByPath.delete(path);
         setMarkers(path, []);
       }
@@ -806,8 +810,10 @@ export function createIDELspManager(options: {
 
   return {
     openDocument(path: string, monacoId: string, lspId: string | undefined, lspLang?: string) {
-      if (!lspId) return;
+      if (!lspId || (options.availableLanguages && !options.availableLanguages.includes(lspId)))
+        return;
       ensureProviders(monacoId, lspId);
+      documentServers.set(toWorkspaceURI(client.workspaceID, path), lspId);
       let conn = connections.get(lspId);
       if (!conn) {
         conn = new LanguageConnection(
@@ -834,6 +840,7 @@ export function createIDELspManager(options: {
     closeDocument(path: string, lspId: string | undefined) {
       if (!lspId) return;
       connections.get(lspId)?.syncClose(path);
+      documentServers.delete(toWorkspaceURI(client.workspaceID, path));
       if (diagsByPath.delete(path)) emitDiags();
     },
     async getDocumentSymbols(path: string, lspId: string | undefined): Promise<IDESymbolItem[]> {
@@ -850,6 +857,7 @@ export function createIDELspManager(options: {
     },
     restart: (lspId?: string) => closeConns(lspId),
     dispose() {
+      documentServers.clear();
       closeConns();
       for (const d of disposables) d.dispose();
       disposables.length = 0;

@@ -45,24 +45,44 @@ export async function installFakeVoiceRecorder(page: Page) {
       configurable: true,
       value: { getUserMedia: async () => fakeStream },
     });
-    class FakeMediaRecorder {
-      static isTypeSupported = () => true;
-      state = "inactive";
-      mimeType = "audio/webm";
-      ondataavailable: ((e: { data: Blob }) => void) | null = null;
-      onstop: (() => void) | null = null;
-      start() {
-        this.state = "recording";
-        setTimeout(
-          () => this.ondataavailable?.({ data: new Blob([new Uint8Array([1, 2, 3, 4])]) }),
-          20,
-        );
+    class FakeAudioContext {
+      sampleRate = 16_000;
+      state = "running";
+      destination = {};
+      createMediaStreamSource() {
+        return { connect() {}, disconnect() {} };
       }
-      stop() {
-        this.state = "inactive";
-        this.onstop?.();
+      createGain() {
+        return { gain: { value: 1 }, connect() {}, disconnect() {} };
       }
+      createAnalyser() {
+        return {
+          fftSize: 256,
+          smoothingTimeConstant: 0.7,
+          getByteTimeDomainData(buf: Uint8Array) {
+            for (let i = 0; i < buf.length; i++)
+              buf[i] = 128 + Math.round(Math.sin(i * 0.4 + performance.now() * 0.02) * 32);
+          },
+        };
+      }
+      createScriptProcessor() {
+        const proc = {
+          onaudioprocess: null as
+            | ((e: { inputBuffer: { getChannelData: () => Float32Array } }) => void)
+            | null,
+          connect() {
+            setTimeout(() => {
+              const samples = new Float32Array(4096);
+              for (let i = 0; i < samples.length; i++) samples[i] = Math.sin(i * 0.1) * 0.2;
+              proc.onaudioprocess?.({ inputBuffer: { getChannelData: () => samples } });
+            }, 20);
+          },
+          disconnect() {},
+        };
+        return proc;
+      }
+      async close() {}
     }
-    (window as unknown as Record<string, unknown>)["MediaRecorder"] = FakeMediaRecorder;
+    (window as unknown as Record<string, unknown>)["AudioContext"] = FakeAudioContext;
   });
 }

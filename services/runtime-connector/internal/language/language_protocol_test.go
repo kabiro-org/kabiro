@@ -10,18 +10,64 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
 type noopWC struct{ bytes.Buffer }
 
 func (*noopWC) Close() error { return nil }
+
+func TestLanguageDiscoveryOverridesAndAvailability(t *testing.T) {
+	for lang, spec := range languageSpecs {
+		t.Run(lang, func(t *testing.T) {
+			root := t.TempDir()
+			a := testutil.ValidAssignment()
+			a.WorkspaceFolder = root
+			t.Setenv("PATH", root)
+			tools, buns := filepath.Join(root, "tools"), filepath.Join(root, "bun")
+			bin := filepath.Join(root, spec.candidates[0][0])
+			testutil.Must(t, os.WriteFile(bin, []byte("#!/bin/sh\n"), 0700))
+			cmd, err := nativeLanguageCommand(t.Context(), a, tools, buns, lang)
+			testutil.Must(t, err)
+			testutil.Check(t, cmd.Path == bin && reflect.DeepEqual(cmd.Args[1:], spec.candidates[0][1:]), cmd.Args)
+			testutil.Check(t, slices.Contains(NewManager(t.Context(), a).AvailableLanguages(), lang), lang)
+			if spec.packagedScript != "" {
+				script := filepath.Join(tools, "node_modules", spec.packagedScript)
+				bun := filepath.Join(buns, nativeLibcOrder()[0], "bun")
+				for _, file := range []string{script, bun} {
+					testutil.Must(t, os.MkdirAll(filepath.Dir(file), 0700))
+					testutil.Must(t, os.WriteFile(file, []byte("fixture"), 0700))
+				}
+				cmd, err = nativeLanguageCommand(t.Context(), a, tools, buns, lang)
+				testutil.Must(t, err)
+				arg := "--stdio"
+				if lang == "shell" {
+					arg = "start"
+				}
+				testutil.Check(t, reflect.DeepEqual(cmd.Args, []string{bun, "--config=/dev/null", "--no-env-file", "--no-install", script, arg}), cmd.Args)
+			}
+			for _, command := range [][]string{{bin, "--custom"}, {filepath.Base(bin), "--custom"}} {
+				a.LanguageServers = map[string]protocol.LanguageServerSpec{lang: {Command: command}}
+				cmd, err = nativeLanguageCommand(t.Context(), a, tools, buns, lang)
+				testutil.Must(t, err)
+				testutil.Check(t, cmd.Path == bin && cmd.Args[1] == "--custom", cmd.Args)
+			}
+			a.LanguageServers[lang] = protocol.LanguageServerSpec{Disabled: true}
+			_, err = nativeLanguageCommand(t.Context(), a, tools, buns, lang)
+			testutil.Check(t, err != nil && !slices.Contains(NewManager(t.Context(), a).AvailableLanguages(), lang), lang)
+			a.LanguageServers["custom-ls"] = protocol.LanguageServerSpec{Command: []string{bin}}
+			testutil.Check(t, slices.Contains(NewManager(t.Context(), a).AvailableLanguages(), "custom-ls"), "custom")
+		})
+	}
+}
 
 type blockedIn struct {
 	*io.PipeWriter

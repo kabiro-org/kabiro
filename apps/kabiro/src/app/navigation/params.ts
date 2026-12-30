@@ -97,6 +97,7 @@ export type SettingsRouteCategory =
   | "people"
   | "models"
   | "skills"
+  | "mcp"
   | "limits"
   | "security"
   | "repositories";
@@ -108,6 +109,7 @@ const SETTINGS_CATEGORIES = new Set<SettingsRouteCategory>([
   "people",
   "models",
   "skills",
+  "mcp",
   "limits",
   "security",
   "repositories",

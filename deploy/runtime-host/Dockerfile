@@ -54,7 +54,7 @@ RUN node -e 'const fs=require("fs");const child=require("child_process");const c
 FROM node AS language-tools
 WORKDIR /opt/kabiro/language-tools
 COPY deploy/language-tools/package.json deploy/language-tools/package-lock.json ./
-# Preserve typescript/lib/*.d.ts (needed by tsc/LSP) and pyright/dist/typeshed-fallback stubs.
+# Preserve TypeScript declarations, Pyright stubs, and framework/WASM assets used by language servers.
 RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund \
   && find node_modules -type f -name '*.map' -delete \
   && find node_modules \
@@ -64,7 +64,8 @@ RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund \
   && find node_modules \
        -path 'node_modules/pyright/dist/typeshed-fallback' -prune -o \
        -path 'node_modules/typescript/lib' -prune -o \
-       -type f \( -name '*.md' -o -name 'LICENSE*' -o -name 'README*' -o -name 'CHANGELOG*' -o -name 'ThirdPartyNoticeText.txt' \) -delete
+        -type f \( -name '*.md' -o -name 'LICENSE*' -o -name 'README*' -o -name 'CHANGELOG*' -o -name 'ThirdPartyNoticeText.txt' \) -delete \
+  && node -e 'const fs=require("fs");for(const p of ["typescript-language-server/lib/cli.mjs","pyright/langserver.index.js","vscode-langservers-extracted/bin/vscode-html-language-server","vscode-langservers-extracted/bin/vscode-css-language-server","vscode-langservers-extracted/bin/vscode-json-language-server","yaml-language-server/bin/yaml-language-server","bash-language-server/out/cli.js","@vue/language-server/bin/vue-language-server.js","svelte-language-server/bin/server.js","@astrojs/language-server/bin/nodeServer.js"])fs.accessSync("node_modules/"+p)'
 
 FROM node AS verification-tool
 ARG TARGETARCH

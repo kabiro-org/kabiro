@@ -23,6 +23,8 @@ export type WorkspaceSpec = {
     secretKey: string | null;
   } | null;
   systemContract?: Record<string, unknown> | null;
+  // Server-authored from the primary default branch, never from a Ticket/PR revision.
+  approvedCompanionProjectSlugs?: string[];
 };
 
 export const workspace = kabiroSchema.table(

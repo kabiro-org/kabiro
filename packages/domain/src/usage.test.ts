@@ -3,6 +3,42 @@ import * as U from "./usage";
 
 const defPol = (o: Partial<U.ExecutionPolicy> = {}) => ({ ...U.defaultExecutionPolicy(), ...o });
 
+test.each([
+  ["workspace", 8000, 24576],
+  ["browser", 4000, 6144],
+  ["preview", 3000, 4096],
+] as const)("xlarge %s resources", (kind, cpuMilli, memoryMiB) => {
+  expect(U.computeTierResources("xlarge", kind)).toEqual({ cpuMilli, memoryMiB });
+  expect(U.parseStoredExecutionPolicy({ computeTier: "xlarge" }).computeTier).toBe("xlarge");
+});
+
+test.each([
+  [null, null, null, true],
+  [10, null, 10, true],
+  [null, 20, 20, true],
+  [10, 5, 5, true],
+  [10, 20, 10, false],
+] as const)("monthly token precedence %s / %s", (global, project, effective, tighter) => {
+  const a = defPol({ monthlyTokens: global });
+  const b = defPol({ monthlyTokens: project });
+  expect(U.effectiveExecutionPolicy(a, b).monthlyTokens).toBe(effective);
+  expect(U.tighterExecutionPolicy(a, b)).toBe(tighter);
+});
+
+test.each([
+  [undefined, true],
+  [null, true],
+  [1, true],
+  [100_000_000_000, true],
+  [0, false],
+  [-1, false],
+  [1.5, false],
+  [100_000_000_001, false],
+] as const)("monthly token schema %s", (monthlyTokens, valid) => {
+  expect(U.executionPolicyCommand.safeParse({ policy: { monthlyTokens } }).success).toBe(valid);
+  expect(U.defaultExecutionPolicy().monthlyTokens).toBeNull();
+});
+
 test("execution policy precedence, egress hostname filtering, and timezone validation", () => {
   const [kabiro, tighter] = [defPol({ sandboxes: 5 }), defPol({ sandboxes: 3 })];
   expect([

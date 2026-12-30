@@ -75,6 +75,9 @@ const esc = (v: string) =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
 
+const renderCodeControls = (language: string) =>
+  `<span class="reader-code-controls"><span>${esc(language === "plaintext" ? "Plain text" : language)}</span><button type="button" data-feedback="idle" aria-label="Copy code"><span data-copy-label>Copy</span></button></span>`;
+
 function createReader(
   codeControls = false,
   citationMap?: ReadonlyMap<number, string | undefined>,
@@ -87,9 +90,7 @@ function createReader(
       code({ text, lang }) {
         const language = lang?.split(/\s+/)[0] ?? "plaintext";
         const content = highlightedCode(text, language) ?? esc(text);
-        const controls = codeControls
-          ? `<span class="reader-code-controls"><span>${esc(language === "plaintext" ? "Plain text" : language)}</span><button type="button" class="copy-feedback" data-feedback="idle" aria-label="Copy code"><span class="feedback-mark" aria-hidden="true"></span><span class="copy-feedback-label" aria-hidden="true"><span class="copy-feedback-reserve">Copy</span><span data-copy-label>Copy</span></span></button></span>`
-          : "";
+        const controls = codeControls ? renderCodeControls(language) : "";
         return `<pre${codeControls ? "" : ' tabindex="0"'}>${controls}<code class="language-${esc(language)}">${content}</code></pre>\n`;
       },
       html: ({ text }) => (/^<br\s*\/?>$/i.test(text) ? "<br>" : esc(text)),
@@ -178,7 +179,7 @@ export function markdownHTML(
 
 const STREAM_FENCE_RE = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/gm;
 
-export function streamingMarkdownHTML(markdown: string): string {
+export function streamingMarkdownHTML(markdown: string, codeControls = false): string {
   if (!markdown) return "";
   let open:
     | { char: string; len: number; start: number; lang: string; bodyStart: number }
@@ -198,7 +199,8 @@ export function streamingMarkdownHTML(markdown: string): string {
     } else if (marker[0] === open.char && marker.length >= open.len && !info.trim())
       open = undefined;
   }
-  if (!open) return markdownHTML(markdown);
-  const prefix = open.start > 0 ? markdownHTML(markdown.slice(0, open.start)) : "";
-  return `${prefix}<pre tabindex="0"><code class="language-${esc(open.lang)}">${esc(markdown.slice(open.bodyStart))}</code></pre>\n`;
+  if (!open) return markdownHTML(markdown, codeControls);
+  const prefix = open.start > 0 ? markdownHTML(markdown.slice(0, open.start), codeControls) : "";
+  const controls = codeControls ? renderCodeControls(open.lang) : "";
+  return `${prefix}<pre${codeControls ? "" : ' tabindex="0"'}>${controls}<code class="language-${esc(open.lang)}">${esc(markdown.slice(open.bodyStart))}</code></pre>\n`;
 }

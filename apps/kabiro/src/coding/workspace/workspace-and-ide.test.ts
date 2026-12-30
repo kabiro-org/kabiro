@@ -31,9 +31,37 @@ import {
   boundedCause,
   previewRuntimeURL,
   previewStatus,
+  runtimeWorkspaceURL,
 } from "../runtime/runtime-workspace-state";
 
 describe("IDE tab document lifetime", () => {
+  test.each([
+    ["a.vue", "vue"],
+    ["a.svelte", "svelte"],
+    ["a.astro", "astro"],
+    ["a.jsonc", "json"],
+    ["a.scss", "css"],
+    ["a.less", "css"],
+    ["a.yml", "yaml"],
+    ["a.sh", "shell"],
+    ["a.c", "cpp"],
+    ["a.cpp", "cpp"],
+    ["a.tf", "terraform"],
+    ["a.java", "java"],
+    ["a.cs", "csharp"],
+    ["a.kt", "kotlin"],
+    ["a.php", "php"],
+    ["a.rb", "ruby"],
+    ["a.sql", "sql"],
+  ])("detects LSP for %s", (path, language) => expect(detectLanguage(path).lspId).toBe(language));
+  test("custom extensions select the configured language server", () => {
+    expect(detectLanguage("a.custom", { "custom-ls": [".custom"] }).lspId).toBe("custom-ls");
+    expect(detectLanguage("a.ts", { alternate: [".ts"] }).lspId).toBe("alternate");
+    expect(detectLanguage("a.jsx", { alternate: [".jsx"] }).lspLanguageId).toBe("javascriptreact");
+    expect(detectLanguage("a.c", { cpp: [".c"] }).lspLanguageId).toBe("c");
+    expect(detectLanguage("a.custom", { alternate: [".custom"] }).lspLanguageId).toBe("alternate");
+    expect(detectLanguage("a.foo", { mydsl: [".foo"] }).lspLanguageId).toBe("mydsl");
+  });
   test.each(["original", "modified"])(
     "model disposal detaches Monaco's registered diff %s model",
     async (side) => {
@@ -360,6 +388,7 @@ describe("IDE tab document lifetime", () => {
           "disposeWorkspaceModel",
           "props",
           "c",
+          "runtimeCtx",
           `${code}\nreturn forceCloseTab;`,
         )(
           setState,
@@ -372,6 +401,7 @@ describe("IDE tab document lifetime", () => {
           (_monaco: unknown, _workspace: string, path: string) => models.push(path),
           { monaco: {} },
           { workspaceID: "w" },
+          () => undefined,
         ) as (id: string, pane?: string) => void;
         close("a", pane);
         if (label === "close all before flush") close("b");
@@ -395,6 +425,81 @@ describe("IDE tab document lifetime", () => {
 });
 
 describe("preview-status, previewRuntimeURL, and source-review", () => {
+  test.each(["personal", "ticket"] as const)(
+    "%s workspace stays ready but a removed ad-hoc port has no live URL",
+    (runtimeKind) => {
+      const target = { attemptID: "workspace", appChannel: "app-port-5174" };
+      const attempt = {
+        id: "workspace",
+        projectId: "project",
+        workspaceId: "workspace",
+        runtimeKind,
+        state: "ready",
+      };
+      const app = {
+        attemptID: "workspace",
+        projectID: "project",
+        channel: "app-port-5174",
+        label: "Port 5174",
+        state: "ready",
+      };
+      const attachedURL = previewRuntimeURL(target, true);
+      expect(
+        previewStatus({
+          target,
+          previews: [],
+          previewsLoaded: false,
+          attempt,
+          phase: "loading",
+          waited: 0,
+        }).headline,
+      ).not.toContain("closed");
+      expect(
+        runtimeWorkspaceURL(target, "project", [attempt], attachedURL, [], true, false, false),
+      ).toBeUndefined();
+      expect(runtimeWorkspaceURL(target, "project", [attempt], undefined, [app])).toBe(attachedURL);
+      for (const previews of [
+        [],
+        [{ ...app, attemptID: "other" }],
+        [{ ...app, channel: "app-port-5175" }],
+      ]) {
+        expect(
+          runtimeWorkspaceURL(target, "project", [attempt], attachedURL, previews),
+        ).toBeUndefined();
+        for (const phase of ["loading", "failed"] as const) {
+          expect(previewStatus({ target, previews, attempt, phase, waited: 0 })).toMatchObject({
+            headline: "Port 5174 is closed.",
+            detail: "Start a server on this port or choose another preview.",
+          });
+        }
+      }
+      // Missing declared apps retain their existing development-preview behavior.
+      expect(
+        runtimeWorkspaceURL({ ...target, appChannel: "app-web" }, "project", [attempt]),
+      ).toBeDefined();
+    },
+  );
+  test("ad-hoc port preview keeps the channel and workspace labels distinct", () => {
+    const target = appPreviewTarget(
+      "project",
+      {
+        projectID: "project",
+        attemptID: "workspace",
+        channel: "app-port-5174",
+        label: "Port 5174 · Max",
+        port: 5174,
+        process: { state: "running" },
+      },
+      undefined,
+    );
+    expect(target).toMatchObject({
+      kind: "development",
+      channelLabel: "Port 5174",
+      envTitle: "Max",
+      appChannel: "app-port-5174",
+      attemptId: "workspace",
+    });
+  });
   const app = { label: "App", port: 3000, state: "ready" };
   test.each([
     [
@@ -486,6 +591,11 @@ describe("preview-status, previewRuntimeURL, and source-review", () => {
       [{ attemptID: "a2" }, false, "/api/runtime-access?path=%2Fruntime%2Fa2%2Fapp%2F"],
       [{ attemptID: "a2" }, true, "/api/runtime-access?embed=1&path=%2Fruntime%2Fa2%2Fapp%2F"],
       [
+        { attemptID: "a2", appChannel: "app-port-5174" },
+        false,
+        "/api/runtime-access?path=%2Fruntime%2Fa2%2Fpreview%2Fapp-port-5174%2F",
+      ],
+      [
         { attemptID: "a2", appChannel: "web" },
         false,
         "/api/runtime-access?path=%2Fruntime%2Fa2%2Fpreview%2Fweb%2F",
@@ -514,6 +624,84 @@ describe("preview-status, previewRuntimeURL, and source-review", () => {
 });
 
 describe("Native Solid 2 IDE languages, search, processes, ANSI logs, and themes", () => {
+  test.each(["unavailable", "legacy", "shared-html"] as const)(
+    "LSP routing %s",
+    async (scenario) => {
+      let sockets = 0;
+      const original = globalThis.WebSocket;
+      class Socket {
+        static OPEN = 1;
+        readyState = 0;
+        constructor() {
+          sockets++;
+        }
+        close() {}
+      }
+      globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+      const providers: MonacoNS.languages.HoverProvider[] = [];
+      const manager = createIDELspManager({
+        availableLanguages:
+          scenario === "unavailable"
+            ? []
+            : scenario === "legacy"
+              ? undefined
+              : ["html", "vue", "astro"],
+        monaco: {
+          Uri: { parse: () => ({}) },
+          editor: {
+            registerEditorOpener: () => ({ dispose() {} }),
+            getModel: () => null,
+            getModels: () => [],
+          },
+          languages: new Proxy(
+            {},
+            {
+              get: (_target, name) => (_id: string, provider: MonacoNS.languages.HoverProvider) => {
+                if (name === "registerHoverProvider") providers.push(provider);
+                return { dispose() {} };
+              },
+            },
+          ),
+        } as unknown as typeof MonacoNS,
+        client: {
+          workspaceID: "workspace",
+          languageSocketURL: (id: string) => `ws://${id}`,
+        } as Parameters<typeof createIDELspManager>[0]["client"],
+        getContent: () => "",
+        onDiagnosticsChange: () => {},
+        onStatusChange: () => {},
+        onOpenLocation: () => {},
+      });
+      try {
+        for (const lang of ["html", "vue", "astro"])
+          manager.openDocument(`a.${lang}`, "html", lang, lang);
+        if (scenario === "unavailable") {
+          expect(sockets).toBe(0);
+          expect(providers).toHaveLength(0);
+        } else {
+          expect(sockets).toBe(3);
+          const model = {
+            uri: {
+              scheme: "kabiro-workspace",
+              authority: "workspace",
+              toString: () => toWorkspaceURI("workspace", "a.html"),
+            },
+          } as MonacoNS.editor.ITextModel;
+          for (const provider of providers.slice(1))
+            expect(
+              await provider.provideHover(
+                model,
+                { lineNumber: 1, column: 1 } as MonacoNS.Position,
+                { isCancellationRequested: false } as MonacoNS.CancellationToken,
+              ),
+            ).toBeNull();
+        }
+      } finally {
+        manager.dispose();
+        globalThis.WebSocket = original;
+      }
+    },
+  );
   test.each([
     ["own save, clean", "saved", { version: "saved" }, false, "unchanged", "saved"],
     ["own save, subsequent typing", "saved", { version: "saved" }, true, "unchanged", "saved"],
@@ -675,13 +863,13 @@ describe("Native Solid 2 IDE languages, search, processes, ANSI logs, and themes
 
   test.each([
     ["src/app.ts", "typescript", "typescript"],
-    ["apps/web/Page.astro", "html", undefined],
-    ["components/Card.vue", "html", undefined],
-    ["ui/Button.svelte", "html", undefined],
+    ["apps/web/Page.astro", "html", "astro"],
+    ["components/Card.vue", "html", "vue"],
+    ["ui/Button.svelte", "html", "svelte"],
     ["cmd/main.go", "go", "go"],
     ["src/lib.rs", "rust", "rust"],
     ["scripts/train.py", "python", "python"],
-    ["infra/main.tf", "hcl", undefined],
+    ["infra/main.tf", "hcl", "terraform"],
     ["Dockerfile.forms-api", "dockerfile", undefined],
     [".env.local", "ini", undefined],
     ["Cargo.toml", "ini", undefined],
@@ -784,3 +972,5 @@ describe("Native Solid 2 IDE languages, search, processes, ANSI logs, and themes
     expect(store.has(THEME_STORAGE_KEY)).toBe(false);
   });
 });
+
+import { appPreviewTarget } from "../../app/desktop/kabiro-agent-state";

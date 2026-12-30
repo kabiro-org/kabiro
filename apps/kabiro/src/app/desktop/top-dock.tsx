@@ -222,22 +222,6 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
               )}
             </For>
           </div>
-          <Show when={Boolean(s.board.selectedProject())}>
-            <div class="border-t border-line-subtle pt-1.5">
-              <button
-                type="button"
-                class={ACCOUNT_ITEM_CLASS}
-                data-popover-option
-                onClick={() => {
-                  s.windowState.closeMenus();
-                  void s.nav.openTrash();
-                }}
-              >
-                <Icon name="trash" />
-                <span class="flex-1">{t("common.trash")}</span>
-              </button>
-            </div>
-          </Show>
         </PopoverContent>
       </Popover>
     </div>
@@ -278,7 +262,7 @@ function DockProfileMenu(p: {
           data-tip-side={p.side}
         >
           <span
-            class="dock-avatar-circle inline-grid size-[26px] place-items-center overflow-hidden rounded-full bg-accent-strong font-mono text-[10px] font-semibold leading-none text-river-deep max-[640px]:size-6"
+            class="dock-avatar-circle inline-grid size-[26px] place-items-center overflow-hidden rounded-full bg-accent-strong text-river-deep [&_svg]:size-3.5 max-[640px]:size-6"
             aria-hidden="true"
           >
             {!avatarFailed() && rawAvatarSrc() ? (
@@ -290,7 +274,7 @@ function DockProfileMenu(p: {
                 onError={() => setAvatarFailed(true)}
               />
             ) : (
-              userInitials(currentUser().name)
+              <Icon name="user" />
             )}
           </span>
         </PopoverTrigger>
@@ -685,7 +669,7 @@ export function TopDock(p: {
       <div
         class={
           h()
-            ? "top-dock-pill flex w-full min-w-0 flex-row items-center justify-between gap-1.5"
+            ? "top-dock-sidebar-inner flex w-full min-w-0 flex-row items-center justify-between gap-1.5"
             : "contents"
         }
       >

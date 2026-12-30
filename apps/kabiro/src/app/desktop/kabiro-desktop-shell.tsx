@@ -39,35 +39,57 @@ const ProjectSetupPanel = definePanel(
 const IDE_SHORTCUTS: readonly [TranslationKey, readonly string[]][] = [
   ["desktop.shortcutIdeQuickOpen", ["mod+p"]],
   ["desktop.shortcutIdeCommandPalette", ["mod+shift+p"]],
-  ["desktop.shortcutIdeGoToSymbol", ["mod+shift+o"]],
-  ["desktop.shortcutIdeBackForward", ["ctrl+-", "ctrl+shift+-"]],
+  ["desktop.shortcutIdeSave", ["mod+s"]],
   ["desktop.shortcutIdeSearch", ["mod+shift+f"]],
+  ["desktop.shortcutIdeGoToSymbol", ["mod+shift+o"]],
   ["desktop.shortcutIdeToggleSidebar", ["mod+b"]],
-  ["desktop.shortcutIdeToggleTerminal", ["ctrl+`"]],
-  ["desktop.shortcutIdeToggleSplit", ["mod+\\"]],
 ];
 
 function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => void }) {
   const s = useDesktopShell();
-  const rows = (): readonly [string, readonly string[]][] => [
-    [t("desktop.shortcutQuickJump"), [formatShortcut("mod+k")]],
-    [t("desktop.shortcutToggleOrchestrator"), [formatShortcut("mod+j")]],
-    ...DESKTOP_SPACES.filter((sp) => sp.isVisible?.(s) !== false).map(
-      (sp): [string, readonly string[]] => [t(sp.shortcutLabel), ["G", sp.chordKey.toUpperCase()]],
-    ),
-    [t("desktop.shortcutOpenSettings"), [formatShortcut("mod+,")]],
-    [t("desktop.shortcutNewManualTicket"), ["N"]],
-    [t("desktop.shortcutMoveBoardCards"), ["J", "K"]],
-    [t("desktop.shortcutOpenFocusedCard"), ["Enter"]],
-    [t("desktop.shortcutToggleBuildPlan"), ["Shift", "Tab"]],
-    [t("desktop.shortcutResetSplit"), [t("desktop.keyDoubleClickDivider")]],
+  const sections = (): readonly [string, readonly [string, readonly string[]][]][] => [
+    [
+      t("desktop.shortcutsSectionGeneral"),
+      [
+        [t("desktop.shortcutQuickJump"), [formatShortcut("mod+k")]],
+        [t("desktop.shortcutToggleOrchestrator"), [formatShortcut("mod+j")]],
+        [t("desktop.shortcutOpenSettings"), [formatShortcut("mod+,")]],
+        [t("desktop.shortcutShowShortcuts"), ["?"]],
+      ],
+    ],
+    [
+      t("desktop.shortcutsSectionNavigation"),
+      [
+        ...DESKTOP_SPACES.filter((sp) => sp.isVisible?.(s) !== false).map(
+          (sp): [string, readonly string[]] => [
+            t(sp.shortcutLabel),
+            ["G", sp.chordKey.toUpperCase()],
+          ],
+        ),
+        [t("desktop.shortcutNewManualTicket"), ["N"]],
+        [t("desktop.shortcutMoveBoardCards"), ["J", "K"]],
+        [t("desktop.shortcutOpenFocusedCard"), ["Enter"]],
+        [t("desktop.shortcutResetSplit"), [t("desktop.keyDoubleClickDivider")]],
+      ],
+    ],
+    [
+      t("desktop.shortcutsSectionComposer"),
+      [
+        [t("desktop.shortcutToggleBuildPlan"), ["Shift", "Tab"]],
+        [t("desktop.shortcutVoiceSend"), [formatShortcut("mod+enter")]],
+      ],
+    ],
     ...(s.permissions.canDevelopProject()
-      ? IDE_SHORTCUTS.map(([k, keys]): [string, readonly string[]] => [
-          t(k),
-          keys.map((sc) => formatShortcut(sc)),
-        ])
+      ? [
+          [
+            t("desktop.shortcutsSectionIde"),
+            IDE_SHORTCUTS.map(([k, keys]): [string, readonly string[]] => [
+              t(k),
+              keys.map((sc) => formatShortcut(sc)),
+            ]),
+          ] as [string, readonly [string, readonly string[]][]],
+        ]
       : []),
-    [t("desktop.shortcutShowShortcuts"), ["?"]],
   ];
   return (
     <SettingsDialog
@@ -76,24 +98,35 @@ function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => vo
       subtitle={t("desktop.shortcutsSubtitle")}
       onClose={props.onClose}
     >
-      <ul class="shortcuts-list m-0 grid list-none divide-y divide-line-subtle border-y border-line-subtle p-0">
-        <For each={rows()} keyed={([label]) => label}>
-          {(entry) => (
-            <li class="shortcuts-row flex items-center justify-between gap-3 px-2 py-2 text-sm text-ink">
-              <span>{entry()[0]}</span>
-              <span class="shortcuts-keys inline-flex flex-none items-center gap-1">
-                <For each={entry()[1]}>
-                  {(key) => (
-                    <kbd class="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-xs border border-line-default bg-chrome px-1.5 font-mono text-[11px] font-semibold leading-none tracking-[var(--tracking-wide)] text-ink-soft">
-                      {key}
-                    </kbd>
+      <div class="shortcuts-list grid gap-4">
+        <For each={sections()} keyed={([title]) => title}>
+          {(section) => (
+            <section class="grid gap-1">
+              <h3 class="m-0 px-2 font-sans text-[var(--text-2xs)] font-semibold uppercase tracking-[var(--tracking-wide)] text-ink-faint">
+                {section()[0]}
+              </h3>
+              <ul class="m-0 grid list-none divide-y divide-line-subtle border-y border-line-subtle p-0">
+                <For each={section()[1]} keyed={([label]) => label}>
+                  {(entry) => (
+                    <li class="shortcuts-row flex items-center justify-between gap-3 px-2 py-2 text-sm text-ink">
+                      <span>{entry()[0]}</span>
+                      <span class="shortcuts-keys inline-flex flex-none items-center gap-1">
+                        <For each={entry()[1]}>
+                          {(key) => (
+                            <kbd class="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-xs border border-line-default bg-chrome px-1.5 font-mono text-[var(--text-2xs)] font-semibold leading-none tracking-[var(--tracking-wide)] text-ink-soft">
+                              {key}
+                            </kbd>
+                          )}
+                        </For>
+                      </span>
+                    </li>
                   )}
                 </For>
-              </span>
-            </li>
+              </ul>
+            </section>
           )}
         </For>
-      </ul>
+      </div>
     </SettingsDialog>
   );
 }

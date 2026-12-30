@@ -34,8 +34,8 @@ export const ContextChip = (p: {
       "inline-flex max-w-full items-center gap-1.5 rounded-pill border font-medium transition-colors duration-[var(--duration-fast)] ease-standard [&_svg]:shrink-0",
       p.floating
         ? p.passive
-          ? "h-7 border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] py-0.5 pl-2.5 pr-1.5 text-xs text-ink-muted shadow-float [backdrop-filter:var(--backdrop-popover)] animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)] hover:bg-chrome-hover hover:text-ink [&_svg]:size-3.5 [&_svg]:text-ink-muted"
-          : "h-7 border-line-accent/65 bg-chrome [background-image:var(--glass-sheen)] py-0.5 pl-2.5 pr-1.5 text-xs text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)] hover:bg-chrome-hover [&_svg]:size-3.5 [&_svg]:text-river-deep"
+          ? "min-h-7 pointer-coarse:min-h-9 border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] py-0.5 pl-2.5 pr-1.5 text-xs text-ink-muted shadow-float [backdrop-filter:var(--backdrop-popover)] animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)] hover:bg-chrome-hover hover:text-ink [&_svg]:size-3.5 [&_svg]:text-ink-muted"
+          : "min-h-7 pointer-coarse:min-h-9 border-line-accent/65 bg-chrome [background-image:var(--glass-sheen)] py-0.5 pl-2.5 pr-1.5 text-xs text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)] hover:bg-chrome-hover [&_svg]:size-3.5 [&_svg]:text-river-deep"
         : p.inline
           ? "border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] px-2 py-0.5 text-[11px] text-ink [&_svg]:size-3 [&_svg]:text-river-deep"
           : p.passive

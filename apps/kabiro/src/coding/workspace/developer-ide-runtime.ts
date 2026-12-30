@@ -12,7 +12,7 @@ import type { createRuntimeController, RuntimeHub, RuntimeSocketData } from "../
 import { createEnsureWorkspaceReady, type WorkspaceWakeRuntime } from "../runtime/demand";
 import { createPersonalGit } from "./personal-git";
 
-const LANGUAGE_ID_RE = "typescript|python|go|rust";
+const LANGUAGE_ID_RE = "[a-z][a-z0-9-]{0,31}";
 const GIT_ROUTE_RE =
   /^\/api\/workspaces\/([0-9a-f-]{36})\/git\/(status|show|commit-files|stage|unstage|discard|commit|stash-push|stash-pop|fetch|pull|push|branch-create|branch-switch)$/;
 const SEL_ROUTE_RE = /^\/api\/workspaces\/([0-9a-f-]{36})\/runtime(?:\/(ensure))?$/;
@@ -60,6 +60,9 @@ export function createDeveloperIDERuntime(
           failure: row.failure,
           writerState: activeCodingTurn ? ("agent" as const) : ("human" as const),
           canWrite: !activeCodingTurn,
+          availableLanguages: hub.availableLanguages(workspaceID),
+          languageServerExtensions: hub.languageServerExtensions(workspaceID),
+          adHocPorts: hub.adHocPorts(workspaceID),
         };
 
   async function resolveContext(workspaceID: string, userID: string, write = false) {

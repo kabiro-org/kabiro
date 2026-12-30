@@ -1,4 +1,5 @@
 import type { CodingReasoning, ModelProvider } from "#domain/models";
+import type { SystemContract } from "#domain/system-contract";
 
 const TOOLS = "/opt/kabiro-tools/opt/kabiro/opencode";
 const NATIVE_TOOL_SHELL = `unset BUN_OPTIONS BUN_INSPECT NODE_OPTIONS NODE_PATH LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH
@@ -48,9 +49,13 @@ export function openCodeModelConfiguration(input: {
 }
 
 interface RuntimeAgentConfiguration {
+  readonly companionRepos?: SystemContract["companionRepos"];
+  readonly companionRoot?: string;
+  readonly languageServers?: SystemContract["languageServers"];
   readonly modelBaseURL: string;
   readonly modelToken: string;
   readonly modelID: string;
+  readonly subagentModelID?: string;
   readonly modelIDs: readonly string[];
   readonly provider?: ModelProvider;
   readonly models?: readonly { id: string; provider: ModelProvider }[];
@@ -69,12 +74,25 @@ export function runtimeAgentProcess(agent: RuntimeAgentConfiguration) {
       `umask 077; git_dir=$(git rev-parse --absolute-git-dir) || exit; export OPENCODE_DB="$git_dir/kabiro-opencode.db"
 [ -f "$OPENCODE_DB" ] || cp ${TOOLS}/server/template.db "$OPENCODE_DB" 2>/dev/null || true
 ${NATIVE_TOOL_SHELL}
-export KABIRO_NATIVE_LIBC="$kabiro_libc" KABIRO_OPENCODE_CONFIG_DIR=${TOOLS}/server/config
+cfg_dir="/tmp/kabiro-opencode-config"; mkdir -p "$cfg_dir" || exit
+if [ -d ${TOOLS}/server/config ]; then cp -f ${TOOLS}/server/config/opencode.json ${TOOLS}/server/config/AGENTS.md "$cfg_dir/" && chmod 600 "$cfg_dir/opencode.json" && chmod 400 "$cfg_dir/AGENTS.md" || exit; fi
+export KABIRO_NATIVE_LIBC="$kabiro_libc" KABIRO_OPENCODE_CONFIG_DIR="$cfg_dir"
 aot="${TOOLS}/server/opencode-server-$kabiro_libc.aot"; [ -f "$aot" ] && exec "$kabiro_runtime" --aot-program-file "$aot"
 entry=${TOOLS}/server/dist/server.js; [ -f "$entry" ] || entry=${TOOLS}/server/server.mjs
 exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install "$entry"`,
     ],
     env: {
+      ...(agent.companionRepos?.length
+        ? {
+            KABIRO_COMPANION_REPOS: JSON.stringify(
+              agent.companionRepos.map(({ alias, projectSlug }) => ({
+                alias,
+                path: `${agent.companionRoot ?? "/workspace"}/repos/${alias}`,
+                projectSlug,
+              })),
+            ),
+          }
+        : {}),
       KABIRO_BUILD_BROWSER_URL: agent.browserURL,
       KABIRO_BUILD_BROWSER_TOKEN: agent.browserToken,
       OPENCODE_PASSWORD: agent.modelToken,
@@ -82,7 +100,16 @@ exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install "$entry"`,
       KABIRO_OPENCODE_TOKEN: agent.modelToken,
       KABIRO_OPENCODE_CONFIG: JSON.stringify({
         skills: ["/run/kabiro-skills/admitted"],
+        ...(agent.languageServers ? { lsp: agent.languageServers } : {}),
         model: `kabiro/${agent.modelID}`,
+        ...(agent.subagentModelID && agent.subagentModelID !== agent.modelID
+          ? {
+              agents: {
+                explore: { model: `kabiro/${agent.subagentModelID}` },
+                general: { model: `kabiro/${agent.subagentModelID}` },
+              },
+            }
+          : {}),
         providers: {
           kabiro: {
             package: modelConfig.package,

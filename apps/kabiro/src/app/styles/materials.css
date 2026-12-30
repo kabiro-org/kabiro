@@ -176,6 +176,7 @@
       .epic-stack,
       .kabiro-island-shell,
       .user-bubble-surface,
+      .assistant-bubble-surface,
       .spec-proposal-card,
       .conversation-question
     )[data-glass-hover="true"] {

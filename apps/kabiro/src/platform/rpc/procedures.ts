@@ -26,7 +26,13 @@ import {
   feedbackUpdateInput,
   verificationResumeInput,
 } from "#domain/review";
-import { skillChoiceInput, skillLibrarySaveInput, skillRoleInput } from "#domain/skills-and-mcp";
+import {
+  mcpChoiceInput,
+  mcpSaveInput,
+  skillChoiceInput,
+  skillLibrarySaveInput,
+  skillRoleInput,
+} from "#domain/skills-and-mcp";
 import { executionPolicyCommand, usageMonth } from "#domain/usage";
 import {
   conversationObserveInput,
@@ -138,6 +144,19 @@ export const kabiroProcedures = {
   ),
   saveSkill: p(v(skillLibrarySaveInput), (k, a, d) => k.skills.save(d, a)),
   saveSkillChoice: p(v(skillChoiceInput), (k, a, d) => k.skills.choose(d, a, d.projectId)),
+  getMCPLibrary: p(v(z.strictObject({ projectId: z.uuid().optional() }).optional()), (k, a, d) =>
+    k.mcp.list(a, d?.projectId),
+  ),
+  saveMCPDefinition: p(v(mcpSaveInput), (k, a, d) => k.mcp.save(a, d)),
+  deleteMCPDefinition: p(
+    v(z.strictObject({ libraryId: z.uuid(), projectId: z.uuid().optional() })),
+    (k, a, d) => k.mcp.remove(a, d.libraryId, d.projectId),
+  ),
+  chooseMCP: p(v(mcpChoiceInput), (k, a, d) => k.mcp.choose(a, d)),
+  testMCPConnection: p(
+    v(z.strictObject({ libraryId: z.uuid(), projectId: z.uuid().optional() })),
+    (k, a, d) => k.mcp.testConnection(a, d.libraryId, d.projectId),
+  ),
 
   // Delivery & Review
   getDelivery: byId((k, a, i) => k.delivery.view(a, i)),

@@ -7,9 +7,44 @@ import {
   validateAdoptionFiles,
   validateConfiguration,
 } from "./configuration";
+import { createProjectSetupController } from "./controller";
 import { nativeStarterImages, starterFiles } from "./starter";
 
 const wfPath = ".forgejo/workflows/kabiro-verification.yml";
+
+test.each([
+  { repos: [{ alias: "shared-lib", projectSlug: "shared-library" }], valid: true },
+  { repos: [{ alias: "lib", projectSlug: "shared", branch: " main " }], valid: true },
+  { repos: [{ alias: "../project", projectSlug: "shared" }], valid: false },
+  { repos: [{ alias: "Lib", projectSlug: "shared" }], valid: false },
+  { repos: [{ alias: "lib", projectSlug: "shared", readOnly: false }], valid: false },
+  {
+    repos: [
+      { alias: "lib", projectSlug: "shared" },
+      { alias: "lib", projectSlug: "other" },
+    ],
+    valid: false,
+  },
+  {
+    repos: [
+      { alias: "lib", projectSlug: "shared" },
+      { alias: "other", projectSlug: "shared" },
+    ],
+    valid: false,
+  },
+  {
+    repos: Array.from({ length: 8 }, (_, i) => ({ alias: `lib-${i}`, projectSlug: `shared-${i}` })),
+    valid: true,
+  },
+  {
+    repos: Array.from({ length: 9 }, (_, i) => ({ alias: `lib-${i}`, projectSlug: `shared-${i}` })),
+    valid: false,
+  },
+])("companion repository declarations: %j", ({ repos, valid }) => {
+  const parse = () => parseSystemContract(JSON.stringify({ version: 1, companionRepos: repos }));
+  if (!valid) expect(parse).toThrow();
+  else expect(parse().companionRepos?.every((repo) => repo.readOnly)).toBe(true);
+});
 const [dA, dB] = ["a".repeat(64), "b".repeat(64)];
 
 const sysJson = (envVal?: string) =>
@@ -59,6 +94,93 @@ const validFiles = () => [
 ];
 
 describe("deterministic setup configuration and starter templates", () => {
+  test.each(["product-contributor", "developer"] as const)(
+    "repository scan requires Developer access: %s",
+    async (role) => {
+      let sourceReads = 0;
+      const authority = {
+        projectId: "project",
+        role,
+        disabledAt: null,
+        administratorSince: null,
+        manageProject: true,
+      };
+      const query = {
+        from: () => query,
+        leftJoin: () => query,
+        where: () => query,
+        // biome-ignore lint/suspicious/noThenProperty: Drizzle authorization query fixture.
+        then: (resolve: (rows: unknown[]) => unknown) => Promise.resolve([authority]).then(resolve),
+        limit: async () => [{ url: "https://forge.test/owner/repo" }],
+      };
+      const controller = createProjectSetupController({
+        database: { db: { select: () => query } } as never,
+        forge: {
+          getDefaultBranch: async () => {
+            sourceReads++;
+            return { headSha: "a".repeat(40) };
+          },
+          listFiles: async () => [{ path: "main.go" }],
+        } as never,
+        forgeOwner: "owner",
+        forgeOrigin: "https://forge.test",
+        importOrigins: [],
+      });
+      if (role === "product-contributor") {
+        await expect(controller.listRepoPaths("user", "project")).rejects.toThrow(
+          "Developer access required",
+        );
+        expect(sourceReads).toBe(0);
+      } else {
+        expect(await controller.listRepoPaths("user", "project")).toEqual(["main.go"]);
+        expect(sourceReads).toBe(1);
+      }
+    },
+  );
+  test.each([
+    ["src/main.tsx", "typescript", "bundled"],
+    ["pyproject.toml", "python", "bundled"],
+    ["go.mod", "go", "work-image"],
+    ["Cargo.toml", "rust", "work-image"],
+    ["main.java", "java", "work-image"],
+    ["app.csproj", "csharp", "work-image"],
+    ["src/main.cpp", "cpp", "work-image"],
+    ["build.gradle.kts", "kotlin", "work-image"],
+    ["main.tf", "terraform", "work-image"],
+    ["config.yaml", "yaml", "bundled"],
+    ["app.jsonc", "json", "bundled"],
+    ["index.html", "html", "bundled"],
+    ["style.scss", "css", "bundled"],
+    ["build.sh", "shell", "bundled"],
+    ["App.vue", "vue", "bundled"],
+    ["App.svelte", "svelte", "bundled"],
+    ["astro.config.mjs", "astro", "bundled"],
+    ["composer.json", "php", "work-image"],
+    ["Gemfile", "ruby", "work-image"],
+    ["schema.sql", "sql", "work-image"],
+  ] as const)("detects %s and recommends %s", (path, language, source) => {
+    const report = scanRepositoryAdoption([path, path]);
+    expect(report.detectedLanguages).toContain(language);
+    expect(report.recommendedLanguageServers).toContainEqual(
+      expect.objectContaining({ language, source }),
+    );
+    expect(report.recommendations.join(" ")).toContain(
+      source === "bundled" ? "bundled" : "Pre-bake",
+    );
+  });
+  test.each([
+    [{ custom: { command: ["custom-ls", "--stdio"], extensions: [".custom"] } }, true],
+    [{ python: { disabled: true } }, true],
+    [{ Custom: { command: ["server"] } }, false],
+    [{ custom: { command: [] } }, false],
+    [{ custom: { command: ["server"], extensions: ["bad"] } }, false],
+    [{ custom: { disabled: true, command: ["server"] } }, false],
+  ])("validates language server overrides %j", (languageServers, valid) => {
+    const result = validateAdoptionFiles([
+      { path: SYSTEM_CONTRACT_PATH, content: JSON.stringify({ version: 1, languageServers }) },
+    ]);
+    expect(result.valid).toBe(valid);
+  });
   test("validates factory files, system runtime bounds, adoption batch, and repo scan", async () => {
     expect(() => validateConfiguration(validFiles())).not.toThrow();
     expect(() =>

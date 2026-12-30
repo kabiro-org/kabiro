@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runtimeProjectEntryToken } from "#domain/runtime";
 import { defaultExecutionPolicy } from "#domain/usage";
+import type { WorkspaceSpec } from "#db/schema";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import {
   authorizeRuntimeSourceIn,
@@ -109,6 +110,70 @@ function withRepoSubstrate<T>(
     );
   });
 }
+
+test.each([false, true])(
+  "Verification saves default-branch-approved companions and rejects PR-only declarations (injected=%s)",
+  (injected) =>
+    withRepoSubstrate(
+      {
+        kind: "ticket",
+        files: {
+          README: "boot\n",
+          ".kabiro/system.json": JSON.stringify({
+            ...JSON.parse(webSystemJson),
+            companionRepos: [{ alias: "lib", projectSlug: "library" }],
+          }),
+        },
+      },
+      async ({ f, dir, ca, revision }) => {
+        const repo = join(dir, "repository");
+        await Bun.$`git -C ${repo} checkout -b companion-pr`.quiet();
+        if (injected)
+          await writeFile(
+            join(repo, ".kabiro/system.json"),
+            JSON.stringify({
+              ...JSON.parse(webSystemJson),
+              companionRepos: [{ alias: "secret", projectSlug: "pr-injected-private-project" }],
+            }),
+          );
+        else await writeFile(join(repo, "README"), "PR change\n");
+        await Bun.$`git -C ${repo} add .`.quiet();
+        await Bun.$`git -C ${repo} -c user.name=Owned -c user.email=owned@example.invalid commit -m companion-pr`.quiet();
+        const prRevision = (await Bun.$`git -C ${repo} rev-parse HEAD`.text()).trim();
+        expect(prRevision).not.toBe(revision);
+        const sql = f.database.client;
+        await sql`UPDATE kabiro.ticket SET head_sha=${prRevision} WHERE id=${f.changeID}`;
+        const id = await seedVerification(sql, f.changeID, prRevision, f.userID, {
+          completed: false,
+          runnerUuid: uid(),
+          runnerToken: "owned-runner-token",
+          runnerJobHandle: "owned-job",
+        });
+        const store = createMockSubstrateStore(f.config.runtime);
+        const runtime = makeSubstrateRuntime(f, substrateInstallConfig(f, ca), store.call);
+        if (injected) {
+          await expect(runtime.startVerification(id, f.userID)).rejects.toThrow(
+            "not approved on the primary Project default branch",
+          );
+          const rows = await sql`SELECT id FROM kabiro.workspace WHERE id=${id}`;
+          expect(rows).toHaveLength(0);
+        } else {
+          const started = await runtime.startVerification(id, f.userID);
+          expect(started?.state).toBe("ready");
+          const [saved] = await sql<
+            { spec: WorkspaceSpec; owner_user_id: string }[]
+          >`SELECT spec, owner_user_id FROM kabiro.workspace WHERE id=${id}`;
+          expect(saved?.spec.systemContract?.["companionRepos"]).toEqual([
+            { alias: "lib", projectSlug: "library", readOnly: true },
+          ]);
+          expect(saved?.spec.approvedCompanionProjectSlugs).toEqual(["library"]);
+          expect(saved?.owner_user_id).toBe(f.userID);
+          await runtime.stop(id);
+        }
+      },
+    ),
+  60_000,
+);
 
 test(
   "Workspace bootstrap carries registry CA, recovers lost Create replies, publishes App origins, and enforces Source RBAC + Suspend/Resume",

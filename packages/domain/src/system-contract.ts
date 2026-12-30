@@ -339,6 +339,13 @@ const systemAppSchema = z.strictObject({
   autoStart: z.boolean().optional(),
 });
 
+const companionRepoSchema = z.strictObject({
+  alias: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/),
+  projectSlug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
+  branch: z.string().trim().min(1).max(120).optional(),
+  readOnly: z.literal(true).default(true),
+});
+
 export const systemContract = z
   .strictObject({
     version: z.literal(1),
@@ -347,13 +354,58 @@ export const systemContract = z
     apps: z.array(systemAppSchema).max(8).default([]),
     architecture: systemArchitectureSchema.optional(),
     release: releaseContract.optional(),
+    companionRepos: z.array(companionRepoSchema).max(8).optional(),
+    languageServers: z
+      .record(
+        z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+        z.union([
+          z.strictObject({ disabled: z.literal(true) }),
+          z.strictObject({
+            command: commandArgv,
+            extensions: z
+              .array(z.string().regex(/^\.[a-z0-9]{1,12}$/))
+              .min(1)
+              .max(16)
+              .optional(),
+            disabled: z.literal(false).optional(),
+          }),
+        ]),
+      )
+      .refine(
+        (r) => Object.keys(r).length <= 16,
+        "At most 16 language server overrides are allowed",
+      )
+      .optional(),
   })
   .superRefine((value, ctx) => {
     const fail = (message: string, path: (string | number)[]) =>
       ctx.addIssue({ code: "custom", message, path });
-    if (!value.runtime && !value.apps.length && !value.architecture && !value.release)
-      fail("Declare at least one section (runtime, apps, architecture, or release)", []);
+    if (
+      !value.runtime &&
+      !value.apps.length &&
+      !value.architecture &&
+      !value.release &&
+      !value.languageServers &&
+      !value.companionRepos?.length
+    )
+      fail(
+        "Declare at least one section (runtime, apps, architecture, release, languageServers, or companionRepos)",
+        [],
+      );
     const [ids, ports] = [new Set<string>(), new Set<number>()];
+    const [aliases, slugs] = [new Set<string>(), new Set<string>()];
+    value.companionRepos?.forEach((repo, i) => {
+      if (aliases.has(repo.alias))
+        fail(`Companion alias ${repo.alias} is duplicated`, ["companionRepos", i, "alias"]);
+      if (slugs.has(repo.projectSlug))
+        fail(`Companion project ${repo.projectSlug} is duplicated`, [
+          "companionRepos",
+          i,
+          "projectSlug",
+        ]);
+      aliases.add(repo.alias);
+      slugs.add(repo.projectSlug);
+    });
     value.apps.forEach((app, i) => {
       if (ids.has(app.id)) fail(`App id ${app.id} is duplicated`, ["apps", i, "id"]);
       if (ports.has(app.port)) fail(`App port ${app.port} is duplicated`, ["apps", i, "port"]);

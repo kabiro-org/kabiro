@@ -35,12 +35,25 @@ function TrashRouteView() {
           (trashQuery.data()?.tickets as Ticket[] | undefined)?.slice(0, s.planning.trashLimit()) ??
           []
         }
+        completedCount={s.board.historyTickets().length}
         loading={trashQuery.loading()}
         error={trashQuery.error() || undefined}
         onRetry={() => void trashQuery.reload()}
         pending={s.pending()}
         onOpen={s.nav.selectTicket}
         onRestore={(id) => void s.commands.ticket.ticketTrashCommand(id, "restore")}
+        onOpenCompleted={() => {
+          s.setStore((st) => {
+            st.boardArchiveTab = "completed";
+          });
+          s.nav.openBoard();
+        }}
+        onReturnToBoard={() => {
+          s.setStore((st) => {
+            st.boardArchiveTab = "closed";
+          });
+          s.nav.openBoard();
+        }}
         hasMore={(trashQuery.data()?.tickets.length ?? 0) > s.planning.trashLimit()}
         onShowMore={() => s.planning.setTrashLimit((l) => l + 50)}
       />

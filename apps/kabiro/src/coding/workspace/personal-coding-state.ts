@@ -172,6 +172,12 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
   );
 
   const view = viewQuery.data;
+  const modelSelectionKey = () =>
+    `${wsID() ?? "none"}:${selectedSessionID() ?? view()?.sessionId ?? "default"}`;
+  const [modelSelections, setModelSelections] = createSignal<Record<string, string>>({});
+  const modelId = () => modelSelections()[modelSelectionKey()] ?? view()?.modelId ?? undefined;
+  const setModelId = (id: string) =>
+    setModelSelections((current) => ({ ...current, [modelSelectionKey()]: id }));
   const error = () => cmd.error() || viewQuery.error();
   const sessionOpts = () => {
     const id = selectedSessionID() ?? view()?.sessionId;
@@ -284,6 +290,9 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
     setMode,
     reasoning: () => reasoning() ?? view()?.codingReasoning ?? "medium",
     setReasoning,
+    modelId,
+    setModelId,
+    availableModels: () => view()?.availableModels ?? [],
     draft,
     setDraft,
     busyAction,
@@ -311,6 +320,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
             input: {
               text: item.text,
               mode: item.mode,
+              ...(modelId() ? { modelId: modelId() } : {}),
               ...sessionOpts(),
               ...(item.reasoning ? { reasoning: item.reasoning } : {}),
               ...(item.files?.length ? { files: item.files } : {}),

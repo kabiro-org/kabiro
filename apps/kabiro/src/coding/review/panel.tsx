@@ -1,5 +1,13 @@
 import type { JSX } from "@solidjs/web";
-import { type Accessor, createContext, createMemo, createSignal, For, Show } from "solid-js";
+import {
+  type Accessor,
+  createContext,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -71,19 +79,31 @@ export function ReviewPanel(props: {
   const [chosenTab, setChosenTab] = createSignal<"recording" | "preview" | undefined>();
   const [selectedScenario, setSelectedScenario] = createSignal("");
   const [resolvedOpen, setResolvedOpen] = createSignal(false);
+  const [staleExpanded, setStaleExpanded] = createSignal(false);
   let seekRecording: ((seconds: number, scroll?: boolean) => void) | undefined;
+  let pendingSeekRaf = 0;
   let surface: HTMLElement | undefined;
   let stageShell: HTMLDivElement | undefined;
+
+  const cancelPendingSeek = () => {
+    if (pendingSeekRaf) {
+      cancelAnimationFrame(pendingSeekRaf);
+      pendingSeekRaf = 0;
+    }
+  };
+  onCleanup(cancelPendingSeek);
 
   const openItems = createMemo(() => review.feedback().filter((i) => i.state !== "resolved"));
   const resolvedItems = createMemo(() => review.feedback().filter((i) => i.state === "resolved"));
   createChangeEffect(
     () => `${props.userID}:${props.changeID}`,
     () => {
+      cancelPendingSeek();
       setBody("");
       previewDraft.clear();
       setChosenTab(undefined);
       setSelectedScenario("");
+      setStaleExpanded(false);
       setResolvedOpen(
         Boolean(props.feedbackID && resolvedItems().some((i) => i.id === props.feedbackID)),
       );
@@ -93,9 +113,19 @@ export function ReviewPanel(props: {
   const presentation = createMemo(() =>
     resolveReviewStagePresentation({
       recording: review.view()?.recording,
+      recordingCurrent: review.view()?.recordingCurrent,
       scenarios: review.view()?.scenarios ?? [],
       hasLivePreview: Boolean(props.livePreview),
     }),
+  );
+  createChangeEffect(
+    () => presentation() === "stale-video",
+    (stale) => {
+      if (!stale) {
+        cancelPendingSeek();
+        setStaleExpanded(false);
+      }
+    },
   );
   const stageMode = () =>
     chosenTab() ?? defaultReviewStageTab(presentation(), Boolean(props.livePreview));
@@ -104,12 +134,32 @@ export function ReviewPanel(props: {
       ? props.livePreview
       : undefined;
 
+  const seekInRecording = (seconds: number, scroll?: boolean) => {
+    cancelPendingSeek();
+    setChosenTab("recording");
+    if (presentation() === "stale-video" && !staleExpanded()) {
+      const expectedScope = `${props.userID}:${props.changeID}`;
+      const expectedRecID = review.view()?.recording?.id;
+      setStaleExpanded(true);
+      pendingSeekRaf = requestAnimationFrame(() => {
+        pendingSeekRaf = 0;
+        if (
+          `${props.userID}:${props.changeID}` !== expectedScope ||
+          review.view()?.recording?.id !== expectedRecID ||
+          !staleExpanded()
+        )
+          return;
+        seekRecording?.(seconds, scroll);
+      });
+      return;
+    }
+    seekRecording?.(seconds, scroll);
+  };
+
   async function focusFeedback(item: ReviewFeedback) {
     const a = item.annotation;
-    if (a?.source === "recording" && a.recordingId === review.view()?.recording?.id) {
-      setChosenTab("recording");
-      seekRecording?.(a.timestampMs / 1000);
-    }
+    if (a?.source === "recording" && a.recordingId === review.view()?.recording?.id)
+      seekInRecording(a.timestampMs / 1000);
     if (item.state === "resolved") {
       setResolvedOpen(true);
       await new Promise<void>((r) => requestAnimationFrame(() => r()));
@@ -118,6 +168,69 @@ export function ReviewPanel(props: {
     entry?.scrollIntoView({ block: "nearest" });
     entry?.focus({ preventScroll: true });
   }
+
+  const recordingStageEl = (cur: Accessor<VisualReview>, isPreview: Accessor<boolean>) => (
+    <RecordingStage
+      changeID={props.changeID}
+      view={cur()}
+      readOnly={review.readOnly()}
+      busy={review.action.busy()}
+      active={props.active !== false && props.stageVisible !== false && !isPreview()}
+      onRegisterSeek={(fn) => {
+        seekRecording = fn;
+      }}
+      stageShell={() => stageShell}
+      onSubmitFeedback={(text, capture) => review.createFeedback({ body: text, capture })}
+      onFocusFeedback={(item) => void focusFeedback(item)}
+      onError={review.action.setError}
+    />
+  );
+
+  const recordingBody = (cur: Accessor<VisualReview>, isPreview: Accessor<boolean>) => {
+    const mode = presentation();
+    if (mode === "video") return recordingStageEl(cur, isPreview);
+    if (mode === "live-progress")
+      return (
+        <div class="flex flex-col gap-2.5 rounded-sm border border-line-subtle bg-subpane p-3.5">
+          <span class="text-xs font-medium text-ink">
+            {cur().scenarios.find((s) => s.status === null)?.title ??
+              t("workspace.recordingEmptyCapturing")}
+          </span>
+          <RecordingScenarioSummary
+            view={cur()}
+            selectedScenario={selectedScenario()}
+            onSelectScenario={(s) => setSelectedScenario(s.id)}
+          />
+        </div>
+      );
+    if (mode === "stale-video")
+      return (
+        <div class="flex flex-col gap-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-subtle bg-subpane px-3 py-2 text-xs text-ink-muted">
+            <span>
+              {t("workspace.recordingStaleNotice", {
+                sha: cur().recording?.commitSha.slice(0, 7) ?? "",
+              })}
+            </span>
+            <Button
+              variant="ghost"
+              size="xs"
+              class="h-6 min-h-0 px-2 text-xs text-ink"
+              aria-expanded={staleExpanded() ? "true" : "false"}
+              onClick={() => setStaleExpanded((v) => !v)}
+            >
+              {t(
+                staleExpanded()
+                  ? "workspace.recordingHidePrevious"
+                  : "workspace.recordingShowPrevious",
+              )}
+            </Button>
+          </div>
+          <Show when={staleExpanded()}>{recordingStageEl(cur, isPreview)}</Show>
+        </div>
+      );
+    return null;
+  };
 
   const feedbackRow = (item: Accessor<ReviewFeedback>, cur: Accessor<VisualReview>) => (
     <FeedbackItem
@@ -131,10 +244,8 @@ export function ReviewPanel(props: {
       canSeek={isFeedbackSeekable(item(), cur())}
       onSeek={() => {
         const a = item().annotation;
-        if (a?.source === "recording" && a.recordingId === review.view()?.recording?.id) {
-          setChosenTab("recording");
-          seekRecording?.(a.timestampMs / 1000, true);
-        }
+        if (a?.source === "recording" && a.recordingId === review.view()?.recording?.id)
+          seekInRecording(a.timestampMs / 1000, true);
       }}
       onAction={(act, reply) => review.updateFeedback(item(), act, reply)}
     />
@@ -178,13 +289,15 @@ export function ReviewPanel(props: {
             presentation() !== "preview" &&
             Boolean(props.livePreview || props.onOpenPreview);
           const notice = () => resolveRecordingNotice(cur().recording);
+          const collapsedNotice = () =>
+            notice() ?? (cur().scenarios.length > 0 ? t("workspace.recordingCodeOnly") : undefined);
           return (
             <div class="flex flex-col gap-4">
               {presentation() === "collapsed" && !props.livePreview ? (
                 <div class="flex min-w-0 flex-col gap-2">
-                  {notice() && (
+                  {collapsedNotice() && (
                     <p class="m-0 rounded-sm border border-line-subtle bg-subpane px-3 py-2 text-xs text-ink-muted">
-                      {notice()}
+                      {collapsedNotice()}
                     </p>
                   )}
                   <RecordingScenarioSummary
@@ -223,46 +336,21 @@ export function ReviewPanel(props: {
                     </div>
                   )}
                   <div hidden={isPreview() && Boolean(props.livePreview)}>
-                    {presentation() === "live-progress" && (
-                      <div class="flex flex-col gap-2.5 rounded-sm border border-line-subtle bg-subpane p-3.5">
-                        <span class="text-xs font-medium text-ink">
-                          {cur().scenarios.find((s) => s.status === null)?.title ??
-                            t("workspace.recordingEmptyCapturing")}
-                        </span>
-                        <RecordingScenarioSummary
-                          view={cur()}
-                          selectedScenario={selectedScenario()}
-                          onSelectScenario={(s) => setSelectedScenario(s.id)}
-                        />
-                      </div>
-                    )}
-                    {presentation() === "video" && (
-                      <RecordingStage
-                        changeID={props.changeID}
-                        view={cur()}
-                        readOnly={review.readOnly()}
-                        busy={review.action.busy()}
-                        active={
-                          props.active !== false && props.stageVisible !== false && !isPreview()
-                        }
-                        onRegisterSeek={(fn) => {
-                          seekRecording = fn;
-                        }}
-                        stageShell={() => stageShell}
-                        onSubmitFeedback={(text, capture) =>
-                          review.createFeedback({ body: text, capture })
-                        }
-                        onFocusFeedback={(item) => void focusFeedback(item)}
-                        onError={review.action.setError}
-                      />
-                    )}
+                    {recordingBody(cur, isPreview)}
                   </div>
                   <Show when={visibleLivePreview()}>
                     {(renderPreview) => (
-                      <div class="relative h-[min(64vh,36rem)] min-h-[22rem] w-full overflow-hidden rounded-sm border border-line-subtle bg-subpane [&>.runtime-workspace-tab]:h-full [&>.runtime-workspace]:h-full">
-                        <PreviewFeedbackDraftContext value={previewDraft}>
-                          {renderPreview()()}
-                        </PreviewFeedbackDraftContext>
+                      <div class="flex flex-col gap-2">
+                        {notice() && (
+                          <p class="m-0 rounded-sm border border-line-subtle bg-subpane px-3 py-1.5 text-xs text-ink-muted">
+                            {notice()}
+                          </p>
+                        )}
+                        <div class="relative h-[min(64vh,36rem)] min-h-[22rem] w-full overflow-hidden rounded-sm border border-line-subtle bg-subpane [&>.runtime-workspace-tab]:h-full [&>.runtime-workspace]:h-full">
+                          <PreviewFeedbackDraftContext value={previewDraft}>
+                            {renderPreview()()}
+                          </PreviewFeedbackDraftContext>
+                        </div>
                       </div>
                     )}
                   </Show>

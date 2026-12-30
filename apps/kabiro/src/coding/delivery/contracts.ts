@@ -51,6 +51,11 @@ export type TicketDeliverySummary = {
   failure?: string | undefined;
   runtimeState?: string | undefined;
   verificationState?: string | undefined;
+  reviewState?: string | undefined;
+  reviewDelivery?: "ordinary" | "human-required" | "unverified" | undefined;
+  openReviewThreads?: number | undefined;
+  hasRecording?: boolean | undefined;
+  recordingId?: string | undefined;
   buildTurnState?: "running" | undefined;
   buildTurnPurpose?: "review" | "implementation" | undefined;
 };

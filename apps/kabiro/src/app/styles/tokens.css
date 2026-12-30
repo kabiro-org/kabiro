@@ -86,9 +86,10 @@
   --material-input: light-dark(rgb(255 255 252 / 54%), rgb(255 255 255 / 7%));
   --material-tooltip: light-dark(rgb(var(--surface-rgb) / 84%), rgb(var(--surface-rgb) / 86%));
   --material-message-user: light-dark(
-    color-mix(in srgb, var(--color-river-deep) 14%, var(--material-chrome)),
-    color-mix(in srgb, var(--color-river-deep) 18%, var(--material-chrome))
+    color-mix(in srgb, var(--color-river-deep) 24%, var(--material-chrome)),
+    color-mix(in srgb, var(--color-river-deep) 34%, var(--material-chrome))
   );
+  --material-message-assistant: light-dark(rgb(var(--surface-rgb) / 84%), rgb(255 255 255 / 8%));
   --material-code: light-dark(rgb(29 33 29 / 6%), rgb(255 255 255 / 8%));
   --material-accent: light-dark(
     color-mix(in srgb, var(--color-river-deep) 12%, transparent),
@@ -145,7 +146,9 @@
     0 10px 26px rgb(20 26 22 / 10%), 0 2px 5px rgb(20 26 22 / 6%),
     inset 0 1.5px 0 var(--glass-specular-top), inset 0 -1px 0 var(--glass-specular-inner),
     inset 0 0 0 0.75px var(--glass-border);
-  --shadow-float: 0 10px 32px rgb(20 28 22 / 10%), 0 2px 6px rgb(20 28 22 / 5%), var(--glass-edge);
+  --shadow-float:
+    0 14px 40px rgb(20 28 22 / 12%), 0 2px 8px rgb(20 28 22 / 6%), 0 0 0 0.5px var(--line-subtle),
+    var(--glass-edge);
   --shadow-window: 0 16px 52px rgb(20 28 22 / 12%), 0 2px 8px rgb(20 28 22 / 6%), var(--glass-edge);
   --shadow-focus: 0 0 0 3px var(--color-river-soft);
   --shadow-selection-ring: var(--shadow-focus);
@@ -333,7 +336,9 @@
   --shadow-card-hover:
     0 14px 36px rgb(0 0 0 / 42%), 0 2px 6px rgb(0 0 0 / 28%), inset 0 1px 0 rgb(255 255 255 / 28%),
     inset 0 0 0 0.5px var(--glass-border);
-  --shadow-float: 0 22px 58px rgb(0 0 0 / 50%), 0 4px 10px rgb(0 0 0 / 32%), var(--glass-edge);
+  --shadow-float:
+    0 24px 62px rgb(0 0 0 / 54%), 0 4px 12px rgb(0 0 0 / 34%), 0 0 0 0.5px rgb(255 255 255 / 12%),
+    var(--glass-edge);
   --shadow-window: 0 28px 90px rgb(0 0 0 / 54%), 0 6px 16px rgb(0 0 0 / 32%), var(--glass-edge);
   --desktop-art-filter: saturate(1.12) brightness(0.58) contrast(1.06);
 }

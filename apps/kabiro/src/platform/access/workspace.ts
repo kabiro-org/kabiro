@@ -26,6 +26,7 @@ export type AuthorizedWorkspaceRow = WorkspaceAuthority & {
   attemptID: string | null;
   attemptReadable: boolean;
   attemptBinding: unknown;
+  workspaceActorUID: string | null;
 };
 
 const ticketChangeActiveSql = expression<boolean>`${ticket.branchName} IS NOT NULL AND ${ticket.mergeSha} IS NULL AND ${ticket.deliveredAt} IS NULL AND ${ticket.deliveryApproval} IS NULL AND ${ticket.trashedAt} IS NULL`;
@@ -93,6 +94,7 @@ export async function resolveAuthorizedWorkspaceIn(
     attemptID: row.workspaceID,
     attemptReadable: liveActor,
     attemptBinding: row.spec ?? null,
+    workspaceActorUID: row.actorUid,
   };
 }
 

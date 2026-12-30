@@ -43,9 +43,25 @@ var (
 	tsSpec        = languageSpec{"typescript-language-server/lib/cli.mjs", [][]string{{"typescript-language-server", "--stdio"}}}
 	languageSpecs = map[string]languageSpec{
 		"typescript": tsSpec, "javascript": tsSpec, "tsx": tsSpec, "jsx": tsSpec,
-		"python": {"pyright/langserver.index.js", [][]string{{"pyright-langserver", "--stdio"}, {"ruff", "server"}}},
-		"go":     {candidates: [][]string{{"gopls"}}},
-		"rust":   {candidates: [][]string{{"rust-analyzer"}}},
+		"python":    {"pyright/langserver.index.js", [][]string{{"pyright-langserver", "--stdio"}, {"ruff", "server"}}},
+		"go":        {candidates: [][]string{{"gopls"}}},
+		"rust":      {candidates: [][]string{{"rust-analyzer"}}},
+		"json":      {"vscode-langservers-extracted/bin/vscode-json-language-server", [][]string{{"vscode-json-language-server", "--stdio"}}},
+		"html":      {"vscode-langservers-extracted/bin/vscode-html-language-server", [][]string{{"vscode-html-language-server", "--stdio"}}},
+		"css":       {"vscode-langservers-extracted/bin/vscode-css-language-server", [][]string{{"vscode-css-language-server", "--stdio"}}},
+		"yaml":      {"yaml-language-server/bin/yaml-language-server", [][]string{{"yaml-language-server", "--stdio"}}},
+		"shell":     {"bash-language-server/out/cli.js", [][]string{{"bash-language-server", "start"}}},
+		"vue":       {"@vue/language-server/bin/vue-language-server.js", [][]string{{"vue-language-server", "--stdio"}}},
+		"svelte":    {"svelte-language-server/bin/server.js", [][]string{{"svelteserver", "--stdio"}}},
+		"astro":     {"@astrojs/language-server/bin/nodeServer.js", [][]string{{"astro-ls", "--stdio"}}},
+		"java":      {candidates: [][]string{{"jdtls"}}},
+		"csharp":    {candidates: [][]string{{"csharp-ls"}, {"OmniSharp", "--languageserver"}}},
+		"cpp":       {candidates: [][]string{{"clangd"}}},
+		"kotlin":    {candidates: [][]string{{"kotlin-language-server"}}},
+		"terraform": {candidates: [][]string{{"terraform-ls", "serve"}}},
+		"php":       {candidates: [][]string{{"intelephense", "--stdio"}, {"phpactor", "language-server"}}},
+		"ruby":      {candidates: [][]string{{"ruby-lsp"}, {"solargraph", "stdio"}}},
+		"sql":       {candidates: [][]string{{"sqls"}}},
 	}
 	uriFieldKeys = map[string]bool{"uri": true, "targetUri": true, "rootUri": true, "scopeUri": true, "oldUri": true, "newUri": true}
 )
@@ -64,6 +80,14 @@ func isExec(p string) bool {
 
 func nativeLanguageCommand(ctx context.Context, a protocol.Assignment, toolsRoot, bunRoot, lang string) (*exec.Cmd, error) {
 	spec, ok := languageSpecs[lang]
+	if override, configured := a.LanguageServers[lang]; configured {
+		if override.Disabled {
+			return nil, errors.New("language server is disabled")
+		}
+		if len(override.Command) > 0 {
+			spec, ok = languageSpec{candidates: [][]string{override.Command}}, true
+		}
+	}
 	if !ok {
 		return nil, errors.New("unsupported language")
 	}
@@ -78,7 +102,11 @@ func nativeLanguageCommand(ctx context.Context, a protocol.Assignment, toolsRoot
 		if script := filepath.Join(toolsRoot, "node_modules", spec.packagedScript); func() bool { i, e := os.Stat(script); return e == nil && i.Mode().IsRegular() }() {
 			for _, libc := range nativeLibcOrder() {
 				if bun := filepath.Join(bunRoot, libc, "bun"); isExec(bun) {
-					return mkCmd(bun, "--config=/dev/null", "--no-env-file", "--no-install", script, "--stdio"), nil
+					arg := "--stdio"
+					if lang == "shell" {
+						arg = "start"
+					}
+					return mkCmd(bun, "--config=/dev/null", "--no-env-file", "--no-install", script, arg), nil
 				}
 			}
 		}
@@ -94,8 +122,11 @@ func nativeLanguageCommand(ctx context.Context, a protocol.Assignment, toolsRoot
 		}
 	}
 	for _, cand := range spec.candidates {
+		if len(cand) > 0 && filepath.IsAbs(cand[0]) && isExec(cand[0]) {
+			return mkCmd(cand[0], cand[1:]...), nil
+		}
 		for _, dir := range dirs {
-			if dir != "" && len(cand) > 0 && isExec(filepath.Join(dir, cand[0])) {
+			if filepath.IsAbs(dir) && len(cand) > 0 && !strings.ContainsAny(cand[0], `/\\`) && isExec(filepath.Join(dir, cand[0])) {
 				return mkCmd(filepath.Join(dir, cand[0]), cand[1:]...), nil
 			}
 		}
@@ -224,8 +255,26 @@ func NewManager(ctx context.Context, a protocol.Assignment) *Manager {
 	return &Manager{ctx: ctx, assignment: a, sessions: map[*languageSession]*websocket.Conn{}}
 }
 
+func (m *Manager) AvailableLanguages() []string {
+	langs := map[string]bool{}
+	for lang := range languageSpecs {
+		langs[lang] = true
+	}
+	for lang := range m.assignment.LanguageServers {
+		langs[lang] = true
+	}
+	available := []string{}
+	for lang := range langs {
+		if _, err := nativeLanguageCommand(m.ctx, m.assignment, NativeToolsRoot, NativeBunRoot, lang); err == nil {
+			available = append(available, lang)
+		}
+	}
+	slices.Sort(available)
+	return available
+}
+
 func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, workspaceID string) {
-	if _, supported := languageSpecs[lang]; !m.assignment.Interactive || !supported || !protocol.IdentityPattern.MatchString(workspaceID) {
+	if !m.assignment.Interactive || !protocol.ChannelPattern.MatchString(lang) || !protocol.IdentityPattern.MatchString(workspaceID) {
 		http.Error(w, "Language tools are unavailable for this Workspace.", http.StatusForbidden)
 		return
 	}
@@ -295,6 +344,12 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 			params["workspaceFolders"] = []any{map[string]any{"uri": rootURI, "name": "Workspace"}}
 			if lang == "typescript" || lang == "javascript" || lang == "tsx" || lang == "jsx" {
 				params["initializationOptions"] = map[string]any{"disableAutomaticTypingAcquisition": true, "tsserver": map[string]any{"useSyntaxServer": "auto"}}
+			}
+			if lang == "astro" || lang == "vue" {
+				params["initializationOptions"] = map[string]any{"typescript": map[string]any{"tsdk": filepath.Join(NativeToolsRoot, "node_modules", "typescript", "lib")}}
+				if lang == "vue" {
+					params["initializationOptions"].(map[string]any)["vue"] = map[string]any{"hybridMode": false}
+				}
 			}
 		}
 		mapped, err := mapLanguageURIs(value, func(raw string) (string, error) { return workspaceToFileURI(sess.workspaceID, sess.root, raw) }, false)

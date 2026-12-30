@@ -1,87 +1,78 @@
 import { json, readBoundedRequestBody } from "../../platform/server/http";
 
-export type VoiceTranscriptionConfig = {
-  readonly url: string;
-  readonly model: string;
-  readonly apiKey?: string;
-  readonly mode: "cluster" | "external";
-};
-
 export const MAX_VOICE_BYTES = 10 * 1024 * 1024;
-const LANGUAGE_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
-const AUDIO_MIME_RE =
-  /^(?:audio\/(?:webm|mp4|m4a|x-m4a|ogg|wav|x-wav|wave|mpeg|mp3|flac|aac)|video\/webm)$/;
-const AUDIO_EXT_RE = /\.(?:webm|m4a|mp4|ogg|wav|mp3|flac|aac)$/i;
+export const MAX_VOICE_SECONDS = 180;
+
+const TARGET_SAMPLE_RATE = 16_000;
+const BYTES_PER_SECOND = TARGET_SAMPLE_RATE * 2;
+const WAV_MIME_RE = /^audio\/(?:wav|x-wav|wave)$/;
 
 type Fetcher = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 const voiceErr = (code: string, error: string, status: number, headers?: Record<string, string>) =>
   json({ code, error }, status, headers);
 
-async function parseUpload(request: Request) {
+function validateWavPcm16k(bytes: Uint8Array): "ok" | "invalid" | "too-large" {
+  if (bytes.byteLength <= 44) return "invalid";
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (off: number) =>
+    String.fromCharCode(
+      bytes[off] ?? 0,
+      bytes[off + 1] ?? 0,
+      bytes[off + 2] ?? 0,
+      bytes[off + 3] ?? 0,
+    );
+  if (tag(0) !== "RIFF" || tag(8) !== "WAVE" || tag(12) !== "fmt " || tag(36) !== "data")
+    return "invalid";
+  if (
+    view.getUint32(16, true) !== 16 ||
+    view.getUint16(20, true) !== 1 ||
+    view.getUint16(22, true) !== 1 ||
+    view.getUint32(24, true) !== TARGET_SAMPLE_RATE ||
+    view.getUint16(34, true) !== 16
+  )
+    return "invalid";
+  const dataBytes = view.getUint32(40, true);
+  if (dataBytes === 0 || dataBytes % 2 !== 0 || 44 + dataBytes > bytes.byteLength) return "invalid";
+  if (dataBytes / BYTES_PER_SECOND > MAX_VOICE_SECONDS) return "too-large";
+  return "ok";
+}
+
+async function readWavUpload(request: Request): Promise<Uint8Array<ArrayBuffer> | Response> {
+  const mime = (request.headers.get("content-type")?.split(";")[0] ?? "").trim().toLowerCase();
+  if (mime && !WAV_MIME_RE.test(mime))
+    return voiceErr("voice.invalid_audio", "Unsupported audio format.", 415);
   const bounded = await readBoundedRequestBody(request, {
-    maxBytes: MAX_VOICE_BYTES + 64 * 1024,
+    maxBytes: MAX_VOICE_BYTES,
     signal: request.signal,
   });
   if (!bounded.ok)
     return bounded.reason === "too-large"
       ? voiceErr("voice.clip_too_large", "Audio clip exceeds the 10 MiB limit.", 413)
       : voiceErr("voice.invalid_audio", "Invalid audio upload.", 400);
-  let form: FormData;
-  try {
-    const ct = request.headers.get("content-type");
-    form = await new Response(bounded.bytes, {
-      headers: ct ? { "content-type": ct } : {},
-    }).formData();
-  } catch {
-    return voiceErr("voice.invalid_audio", "Invalid audio upload.", 400);
-  }
-  const file = form.get("file");
-  if (!(file instanceof Blob) || file.size < 1)
-    return voiceErr(
-      "voice.invalid_audio",
-      file instanceof Blob ? "Audio clip is empty." : "Audio file is required.",
-      400,
-    );
-  if (file.size > MAX_VOICE_BYTES)
-    return voiceErr("voice.clip_too_large", "Audio clip exceeds the 10 MiB limit.", 413);
-  const rawType = (file.type.split(";")[0] ?? "").trim().toLowerCase();
-  const filename = file instanceof File && file.name ? file.name : "dictation.webm";
-  const ok =
-    rawType && rawType !== "application/octet-stream"
-      ? AUDIO_MIME_RE.test(rawType)
-      : AUDIO_EXT_RE.test(filename);
-  return ok
-    ? { form, file, filename }
-    : voiceErr("voice.invalid_audio", "Unsupported audio format.", 415);
+  if (bounded.bytes.byteLength === 0)
+    return voiceErr("voice.invalid_audio", "Audio clip is empty.", 400);
+  const check = validateWavPcm16k(bounded.bytes);
+  if (check === "too-large")
+    return voiceErr("voice.clip_too_large", "Audio clip exceeds the 3 minute limit.", 413);
+  if (check !== "ok") return voiceErr("voice.invalid_audio", "Unsupported audio format.", 415);
+  return bounded.bytes;
 }
 
-async function forwardAudio(
+async function forwardWav(
   fetcher: Fetcher,
-  cfg: VoiceTranscriptionConfig,
-  parsed: { form: FormData; file: Blob; filename: string },
+  url: string,
+  wav: Uint8Array<ArrayBuffer>,
   signal: AbortSignal,
   timeoutMS: number,
-) {
-  const outgoing = new FormData();
-  outgoing.append("file", parsed.file, parsed.filename);
-  outgoing.append("model", cfg.model);
-  outgoing.append("response_format", "json");
-  const rawLang =
-    typeof parsed.form.get("language") === "string"
-      ? String(parsed.form.get("language")).trim()
-      : "";
-  if (LANGUAGE_RE.test(rawLang)) outgoing.append("language", rawLang.split("-")[0] as string);
-  const prompt =
-    typeof parsed.form.get("prompt") === "string"
-      ? String(parsed.form.get("prompt")).trim().slice(0, 500)
-      : "";
-  if (prompt) outgoing.append("prompt", prompt);
+): Promise<Response> {
+  const form = new FormData();
+  form.append("file", new Blob([wav], { type: "audio/wav" }), "dictation.wav");
+  form.append("response_format", "json");
   try {
-    const res = await fetcher(cfg.url, {
+    const res = await fetcher(url, {
       method: "POST",
-      headers: cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {},
-      body: outgoing,
+      body: form,
       signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMS)]),
     });
     if (!res.ok)
@@ -108,7 +99,7 @@ async function forwardAudio(
 }
 
 export function createVoiceRoutes(options: {
-  readonly config: VoiceTranscriptionConfig | undefined;
+  readonly url: string | undefined;
   readonly fetcher?: Fetcher;
   readonly maxConcurrent?: number;
   readonly timeoutMS?: number;
@@ -122,22 +113,18 @@ export function createVoiceRoutes(options: {
     const { pathname } = new URL(request.url);
     if (pathname === "/api/voice/status" && request.method === "GET")
       return json({
-        available: Boolean(options.config),
-        mode: options.config?.mode ?? "none",
+        available: Boolean(options.url),
         maxBytes: MAX_VOICE_BYTES,
-        maxSeconds: 180,
+        maxSeconds: MAX_VOICE_SECONDS,
       });
     if (pathname !== "/api/voice/transcribe") return undefined;
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-    const cfg = options.config;
-    if (!cfg)
+    if (!options.url)
       return voiceErr(
         "voice.not_configured",
         "Cluster voice transcription is not enabled on this installation. Configure voice in Helm or use browser dictation.",
         503,
       );
-    const parsed = await parseUpload(request);
-    if (parsed instanceof Response) return parsed;
     if (active >= maxConcurrent)
       return voiceErr(
         "voice.queue_full",
@@ -147,7 +134,9 @@ export function createVoiceRoutes(options: {
       );
     active++;
     try {
-      return await forwardAudio(fetcher, cfg, parsed, request.signal, timeoutMS);
+      const wav = await readWavUpload(request);
+      if (wav instanceof Response) return wav;
+      return await forwardWav(fetcher, options.url, wav, request.signal, timeoutMS);
     } finally {
       active--;
     }

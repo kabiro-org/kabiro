@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { codingReasoningInput, planningReasoningInput } from "./models";
+import { codingReasoningInput, modelConnectionReference, planningReasoningInput } from "./models";
 import { reviewRegion } from "./review";
 import {
   buildToolCatalogue,
@@ -25,12 +25,16 @@ export const changeAgentRepairInput = z.strictObject({ text: trimmed(20_000) });
 
 // The current human-admitted Coding request, not an OpenCode execution lifecycle.
 export const codingAdmissionInput = z.object({
+  mode: z.enum(["plan", "build"]).optional(),
   id: z.uuid(),
   commandId: z.string(),
   kind: z.enum(["build", "repair", "review"]),
   userId: z.uuid(),
   modelId: z.string(),
-  modelConnection: z.object({ connectionID: z.uuid() }).optional(),
+  modelConnection: modelConnectionReference.optional(),
+  subagentModelId: nonEmpty(200).optional(),
+  subagentModelConnection: modelConnectionReference.optional(),
+  subagentReasoning: planningReasoningInput.optional(),
   codingReasoning: planningReasoningInput.optional(),
   skillRevisionIds: z.array(z.string()),
 });

@@ -119,6 +119,20 @@
     scale: 0.985;
   }
 }
+@keyframes voice-bar-in {
+  from {
+    opacity: 0;
+    scale: 0.985;
+  }
+}
+@keyframes board-land-sheen {
+  0% {
+    background-color: color-mix(in srgb, var(--color-success) 16%, transparent);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
 
 .text-shimmer {
   display: inline-block;
