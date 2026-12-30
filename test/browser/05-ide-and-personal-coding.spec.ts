@@ -376,22 +376,27 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
     .route("**/api/runtime-access?**", (route) =>
       route.fulfill({ contentType: "text/html", body: "<h1>Ad-hoc Port Preview</h1>" }),
     );
-  const popupWait = page.waitForEvent("popup");
   await page.getByRole("menuitem", { name: "Port 5174", exact: true }).click();
+  const splitPreview = page.getByRole("region", { name: "Preview", exact: true });
+  await expect(splitPreview).toBeVisible();
+  await expect(splitPreview.locator("iframe")).toHaveAttribute("src", /app-port-5174/);
+  const popupWait = page.waitForEvent("popup");
+  await splitPreview.getByRole("link", { name: "Open Preview in new tab", exact: true }).click();
   const popup = await popupWait;
   await expect(popup.getByRole("heading", { name: "Ad-hoc Port Preview" })).toBeVisible();
   expect(popup.url()).toContain("app-port-5174");
   await popup.close();
+  await splitPreview.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(splitPreview).toHaveCount(0);
   discoveredPorts = [5174];
   await notifyScope(session, projectID, "lifecycle", projectID);
   const directPreview = page.getByRole("button", { name: "Live preview", exact: true });
   await expect(directPreview).not.toHaveAttribute("aria-haspopup", "menu");
-  const directPopupWait = page.waitForEvent("popup");
   await directPreview.click();
-  const directPopup = await directPopupWait;
-  await expect(directPopup.getByRole("heading", { name: "Ad-hoc Port Preview" })).toBeVisible();
-  expect(directPopup.url()).toContain("app-port-5174");
-  await directPopup.close();
+  await expect(splitPreview).toBeVisible();
+  await expect(splitPreview.locator("iframe")).toHaveAttribute("src", /app-port-5174/);
+  await splitPreview.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(splitPreview).toHaveCount(0);
   await stopPreviewFixture();
 });
 

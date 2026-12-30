@@ -25,15 +25,24 @@ import {
   type IDEChromeState,
   IDEIconBtn,
 } from "../ide/ide-chrome";
-import { previewRuntimeURL } from "../runtime/runtime-workspace-state";
+import {
+  closedPreviewPort,
+  formatPreviewElementPrompt,
+  type PreviewPaneTarget,
+  previewRuntimeURL,
+} from "../runtime/runtime-workspace-state";
 import { CodingThreadView } from "./coding-thread-view";
 import { DeveloperIDEWorkspace, type IDECompanionBridge } from "./developer-ide-workspace";
 import type { ActivityNavigationRequest } from "./ide-messages";
 import { createPersonalCodingController } from "./personal-coding-state";
 
 const LocalIDEDialog = definePanel(async () => (await import("./local-ide-dialog")).LocalIDEDialog);
+const RuntimePreviewPane = definePanel(
+  async () => (await import("../runtime/runtime-workspace-preview")).RuntimePreviewPane,
+);
 
 type ThreadTarget = { readonly kind: "coding" } | StandaloneConversationTarget;
+type StandalonePreviewTarget = PreviewPaneTarget & { readonly label: string };
 
 const openExternal = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
 const openTicketUrl = (pid: string, tid: string) =>
@@ -41,6 +50,7 @@ const openTicketUrl = (pid: string, tid: string) =>
 
 export function StandaloneIDEShell(props: {
   projectID: string;
+  userID?: string | undefined;
   project?: ProjectSummary | undefined;
   initialWorkspaceID?: string | undefined;
   initialFile?: string | undefined;
@@ -51,6 +61,13 @@ export function StandaloneIDEShell(props: {
   const [prepFailure, setPrepFailure] = createSignal<string | undefined>();
   const [chrome, setChrome] = createSignal<IDEChromeState | undefined>();
   const [nav, setNav] = createSignal<ActivityNavigationRequest | undefined>();
+  const [focusLogs, setFocusLogs] = createSignal<
+    { id: string; process?: string | undefined } | undefined
+  >();
+  const [previewTarget, setPreviewTarget] = createSignal<StandalonePreviewTarget | undefined>();
+  const [previewDraftRequest, setPreviewDraftRequest] = createSignal<
+    { readonly seq: number; readonly text: string } | undefined
+  >();
   const [localIDEOpen, setLocalIDEOpen] = createSignal(false);
   const [companionOpen, setCompanionOpen] = createSignal(true);
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
@@ -58,6 +75,7 @@ export function StandaloneIDEShell(props: {
   const [target, setTarget] = createSignal<ThreadTarget>({ kind: "coding" });
   const [convTitle, setConvTitle] = createSignal<string | undefined>();
   let appliedInitialKey: string | undefined;
+  let nextPreviewDraftSeq = 0;
 
   const inbox = createInboxClient();
   const needsYou = () => (inbox.view()?.items ?? []).filter((i) => i.needsAction);
@@ -70,6 +88,23 @@ export function StandaloneIDEShell(props: {
     }),
     fetch: (projectId, signal) => rpc.listConversations(projectId, signal),
     fallbackError: "",
+  });
+  const lifecycleQuery = createAsyncRead({
+    scope: () => (previewTarget() && props.projectID ? props.projectID : undefined),
+    readSource: (projectId) => ({
+      projectId,
+      scope: "lifecycle" as const,
+      resourceId: projectId,
+    }),
+    fetch: (projectId, signal) => rpc.getProjectLifecycle(projectId, signal),
+    fallbackError: "",
+  });
+  const previewExternalURL = createMemo(() => {
+    const tgt = previewTarget();
+    const lc = lifecycleQuery.data();
+    return tgt && lc && closedPreviewPort(tgt, lc.previews ?? [], true) === undefined
+      ? previewRuntimeURL(tgt)
+      : undefined;
   });
 
   const ensureWorkspace = () => {
@@ -117,6 +152,9 @@ export function StandaloneIDEShell(props: {
     () => `${props.projectID}:${props.initialWorkspaceID ?? ""}:${props.allowed ? "1" : "0"}`,
     () => {
       setWorkspaceID(props.initialWorkspaceID);
+      setPreviewTarget(undefined);
+      setPreviewDraftRequest(undefined);
+      setFocusLogs(undefined);
       if (props.allowed) ensureWorkspace();
     },
   );
@@ -291,8 +329,11 @@ export function StandaloneIDEShell(props: {
               projectID={props.projectID}
               activeFile={bridge()?.activeFile()}
               workspaceFiles={bridge()?.workspaceFiles()}
-              draftRequest={bridge()?.draftRequest()}
-              onConsumeDraftRequest={(seq) => bridge()?.consumeDraftRequest(seq)}
+              draftRequest={previewDraftRequest() ?? bridge()?.draftRequest()}
+              onConsumeDraftRequest={(seq) => {
+                if (previewDraftRequest()?.seq === seq) setPreviewDraftRequest(undefined);
+                else bridge()?.consumeDraftRequest(seq);
+              }}
               onOpenFile={
                 bridge() ? (path, line, opts) => bridge()?.openFile(path, line, opts) : undefined
               }
@@ -364,16 +405,26 @@ export function StandaloneIDEShell(props: {
             active={true}
             navigation={nav()}
             onNavigationOutcome={(id) => nav()?.id === id && setNav(undefined)}
+            focusServiceLogs={focusLogs()}
+            onFocusServiceLogsHandled={(id) =>
+              setFocusLogs((cur) => (cur?.id === id ? undefined : cur))
+            }
             onChromeState={setChrome}
             onOpenLocalIDE={() => setLocalIDEOpen(true)}
             onDevelopmentPreview={(m) => {
-              const u = previewRuntimeURL({ attemptID: m.attemptID, appChannel: m.process });
-              if (u) openExternal(u);
+              const appChannel = m.process || "app";
+              setPreviewTarget({
+                id: `${m.attemptID}:${appChannel}`,
+                label: m.label || t("workspace.ideLivePreview"),
+                attemptID: m.attemptID,
+                appChannel,
+              });
             }}
             onRegisterBridge={(next, expected) =>
               setBridge((cur) => (next === undefined && expected && cur !== expected ? cur : next))
             }
             onFocusCompanion={() => {
+              setPreviewDraftRequest(undefined);
               const tid = workspaceTicketID();
               setTarget(tid ? { kind: "ticket", ticketID: tid } : { kind: "coding" });
               setCompanionOpen(true);
@@ -381,6 +432,96 @@ export function StandaloneIDEShell(props: {
           />
         </div>
       </section>
+
+      <Show when={previewTarget()}>
+        {(pv) => (
+          <section
+            aria-label={t("common.preview")}
+            class="workspace-window workspace-window-preview flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:min-w-[340px]"
+          >
+            <WindowChromeBar
+              start={
+                <>
+                  <IconBox name="preview" class="size-4 text-ink-muted [&_svg]:size-[15px]" />
+                  <strong class="truncate text-sm font-semibold text-ink">
+                    {t("common.preview")}
+                  </strong>
+                  <Show when={pv().label}>
+                    {(label) => (
+                      <>
+                        <span
+                          class="flex-none select-none text-xs text-ink-faint/60"
+                          aria-hidden="true"
+                        >
+                          /
+                        </span>
+                        <span class="truncate text-sm text-ink-muted">{label()}</span>
+                      </>
+                    )}
+                  </Show>
+                </>
+              }
+              actions={
+                <Show when={previewExternalURL()}>
+                  {(url) => (
+                    <a
+                      class="workspace-action"
+                      data-icon-only="true"
+                      aria-label={t("desktop.openPreviewNewTab")}
+                      data-tip={t("desktop.openPreviewNewTab")}
+                      data-tip-speed="quick"
+                      href={url()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <Icon name="external" />
+                    </a>
+                  )}
+                </Show>
+              }
+              windowControls={
+                <WindowControlCluster
+                  hasActions={Boolean(previewExternalURL())}
+                  onClose={() => setPreviewTarget(undefined)}
+                  closeLabel={t("common.close")}
+                />
+              }
+            />
+            <div class="workspace-view-body runtime-pane-body flex min-h-0 min-w-0 flex-1 flex-col [&>.runtime-workspace-tab]:flex [&>.runtime-workspace-tab]:min-h-0 [&>.runtime-workspace-tab]:min-w-0 [&>.runtime-workspace-tab]:flex-1 [&>.runtime-workspace-tab[hidden]]:hidden">
+              <Loading fallback={null}>
+                <RuntimePreviewPane
+                  projectID={props.projectID}
+                  preview={pv()}
+                  active={true}
+                  prewarm={false}
+                  attempts={lifecycleQuery.data()?.attempts ?? []}
+                  previews={lifecycleQuery.data()?.previews ?? []}
+                  previewsLoaded={Boolean(lifecycleQuery.data())}
+                  pending={lifecycleQuery.loading() && !lifecycleQuery.data()}
+                  userID={props.userID ?? ""}
+                  canDevelop={props.allowed}
+                  onViewLogsInIDE={(process) => setFocusLogs({ id: crypto.randomUUID(), process })}
+                  onPickElementForAgent={
+                    props.allowed && !workspaceTicketID()
+                      ? (picked) => {
+                          const stale = bridge()?.draftRequest();
+                          if (stale) bridge()?.consumeDraftRequest(stale.seq);
+                          setTarget({ kind: "coding" });
+                          setCompanionOpen(true);
+                          setPreviewDraftRequest({
+                            seq: ++nextPreviewDraftSeq,
+                            text: formatPreviewElementPrompt(picked),
+                          });
+                        }
+                      : undefined
+                  }
+                  onOpenTicket={(tid) => openTicketUrl(props.projectID, tid)}
+                />
+              </Loading>
+            </div>
+          </section>
+        )}
+      </Show>
 
       <Show when={localIDEOpen()}>
         <Loading fallback={null}>
