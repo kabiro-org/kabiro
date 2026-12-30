@@ -76,7 +76,7 @@ const DOCK_ITEM_CLASS = (compact: boolean) =>
     compact ? "size-7" : "size-8"
   } min-h-0 flex-none place-items-center rounded-pill p-0 text-ink-muted hover:not-disabled:not-data-[active=true]:text-ink focus-visible:outline-offset-0 disabled:opacity-38 data-[active=true]:bg-segment-active data-[active=true]:text-ink data-[active=true]:shadow-segment-active [&_svg]:size-[15px] [&_svg]:flex-none`;
 const DOCK_RAIL_GLASS_CIRCLE =
-  "relative border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)] transition-[background-color,border-color,color,scale,box-shadow] duration-150 ease-standard hover:not-disabled:bg-chrome-hover active:not-disabled:scale-[var(--glass-press-scale)]";
+  "glass-chrome relative transition-[background-color,border-color,color,scale,box-shadow] duration-150 ease-standard hover:not-disabled:bg-chrome-hover active:not-disabled:scale-[var(--glass-press-scale)]";
 const SECTION_LABEL_CLASS = "p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase";
 const KBD_CLASS =
   "dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted";
@@ -684,7 +684,7 @@ export function TopDock(p: {
             class={
               h()
                 ? "top-dock-nav-track flex flex-row items-center gap-0.5 overflow-x-auto rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-                : "top-dock-pill relative flex max-h-full w-[44px] flex-col items-center gap-0.5 overflow-y-auto rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-popover)] [scrollbar-width:none] max-[640px]:h-9 max-[640px]:w-auto max-[640px]:flex-row max-[640px]:overflow-x-auto max-[640px]:overflow-y-hidden [&::-webkit-scrollbar]:hidden"
+                : "top-dock-pill glass-chrome relative flex max-h-full w-[44px] flex-col items-center gap-0.5 overflow-y-auto rounded-pill p-1 [scrollbar-width:none] max-[640px]:h-9 max-[640px]:w-auto max-[640px]:flex-row max-[640px]:overflow-x-auto max-[640px]:overflow-y-hidden [&::-webkit-scrollbar]:hidden"
             }
           >
             <For

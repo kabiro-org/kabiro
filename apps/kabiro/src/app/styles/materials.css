@@ -19,14 +19,19 @@
   @apply opacity-100 motion-reduce:duration-[1ms];
 }
 
+/* Single-source-of-truth material primitives:
+ * Chrome Glass (`glass-chrome`, `glass-sheet`) vs Calm Tonal Content (`glass-window`, `glass-card`) */
 @utility glass-chrome {
-  @apply border border-glass-border bg-chrome [background-image:var(--glass-sheen)] shadow-control [backdrop-filter:var(--backdrop-chrome)];
+  @apply border border-[var(--glass-outline)] bg-chrome [background-image:var(--glass-sheen)] [box-shadow:var(--shadow-control),var(--glass-rim)] [backdrop-filter:var(--backdrop-chrome)];
+}
+@utility glass-sheet {
+  @apply border border-[var(--glass-outline)] bg-popover [background-image:var(--glass-sheen)] [box-shadow:var(--shadow-float),var(--glass-rim)] [backdrop-filter:var(--backdrop-popover)];
 }
 @utility glass-document-popover {
-  @apply border border-glass-border bg-document-popover [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)];
+  @apply glass-sheet;
 }
 @utility glass-popover {
-  @apply glass-document-popover rounded-[var(--popover-radius)] bg-popover p-[var(--popover-padding)] text-ink;
+  @apply glass-sheet rounded-[var(--popover-radius)] p-[var(--popover-padding)] text-ink;
   &:not([data-slot]) {
     animation: glass-materialize var(--duration-fast) var(--ease-enter);
   }
@@ -35,13 +40,13 @@
   @apply glass-popover rounded-menu p-[var(--menu-padding)];
 }
 @utility glass-dialog {
-  @apply glass-document-popover rounded-[var(--popover-radius)] border-glass-border-strong bg-popover text-ink shadow-window;
+  @apply glass-sheet rounded-[var(--popover-radius)] text-ink [box-shadow:var(--shadow-window),var(--glass-rim)];
 }
 @utility glass-window {
-  @apply rounded-window border border-glass-border bg-window text-ink shadow-window [backdrop-filter:var(--backdrop-window)];
+  @apply rounded-window border border-line-subtle bg-window text-ink shadow-window [backdrop-filter:var(--backdrop-window)];
 }
 @utility glass-card {
-  @apply rounded-md border border-glass-border bg-[var(--material-board-card)] [background-image:var(--glass-sheen)] text-ink shadow-card;
+  @apply rounded-md border border-line-subtle bg-[var(--material-board-card)] text-ink shadow-card;
 }
 @utility glass-lift {
   transform: perspective(520px) translate3d(0, 0, 0) rotateX(0deg) rotateY(0deg);
@@ -141,44 +146,78 @@
       }
     }
   }
+  @keyframes ai-aura-breathe {
+    0%,
+    100% {
+      border-color: color-mix(in srgb, var(--color-river-deep) 40%, var(--glass-outline));
+      box-shadow:
+        var(--shadow-float),
+        var(--glass-rim),
+        0 0 20px -4px color-mix(in srgb, var(--color-river-deep) 28%, transparent);
+    }
+    50% {
+      border-color: color-mix(in srgb, var(--color-moss) 46%, var(--glass-outline));
+      box-shadow:
+        var(--shadow-float),
+        var(--glass-rim),
+        0 0 24px -4px color-mix(in srgb, var(--color-river) 32%, transparent);
+    }
+  }
+
+  /* M3 Expressive tactile shape-morphing on pill buttons */
+  :is(.primary-button, .quiet-button, .danger-button) {
+    transition:
+      transform 220ms var(--ease-spatial),
+      scale 200ms var(--ease-spatial),
+      border-radius 180ms var(--ease-spatial),
+      background-color var(--duration-fast) var(--ease-effect),
+      border-color var(--duration-fast) var(--ease-effect),
+      color var(--duration-fast) var(--ease-effect),
+      box-shadow var(--duration-fast) var(--ease-effect),
+      opacity var(--duration-fast) var(--ease-effect);
+    &:active:not(:disabled, [aria-disabled="true"]) {
+      border-radius: var(--radius-sm);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      &:active:not(:disabled, [aria-disabled="true"]) {
+        border-radius: var(--radius-pill);
+      }
+    }
+  }
+
   .kabiro-island-shell {
     transition:
       width 220ms var(--ease-sheet),
-      transform 240ms var(--ease-glass-spring),
-      scale 220ms var(--ease-glass-spring),
-      border-radius 260ms var(--ease-sheet),
-      border-color var(--duration-fast) var(--ease-standard),
-      box-shadow 200ms ease-out,
-      background-color var(--duration-fast) var(--ease-standard);
+      transform 240ms var(--ease-spatial),
+      scale 220ms var(--ease-spatial),
+      border-radius 260ms var(--ease-spatial),
+      border-color var(--duration-fast) var(--ease-effect),
+      box-shadow 200ms var(--ease-effect),
+      background-color var(--duration-fast) var(--ease-effect);
     @media (hover: hover) and (pointer: fine) {
       &[data-island-mode="idle"]:not(:focus-within):is(:hover, [data-glass-hover="true"]) {
         transform: perspective(900px)
           translate3d(var(--glass-mx, 0px), calc(var(--glass-my, 0px) - 2px), 0)
           rotateX(var(--glass-rx, 0deg)) rotateY(var(--glass-ry, 0deg));
         scale: 1.008;
-        box-shadow: var(--shadow-float), var(--glass-edge);
+        box-shadow: var(--shadow-float);
         transition:
           width 220ms var(--ease-sheet),
           transform 95ms ease-out,
-          scale 220ms var(--ease-glass-spring),
-          border-radius 260ms var(--ease-sheet),
-          border-color var(--duration-fast) var(--ease-standard),
-          box-shadow 180ms ease-out,
-          background-color var(--duration-fast) var(--ease-standard);
+          scale 220ms var(--ease-spatial),
+          border-radius 260ms var(--ease-spatial),
+          border-color var(--duration-fast) var(--ease-effect),
+          box-shadow 180ms var(--ease-effect),
+          background-color var(--duration-fast) var(--ease-effect);
       }
     }
   }
   @media (hover: hover) and (pointer: fine) {
+    /* Specular hover sheen reserved exclusively for floating Liquid Glass chrome */
     :is(
       [data-glass-interactive="sheen"],
       .top-dock-pill,
-      .ticket-card,
-      .epic-stack,
-      .kabiro-island-shell,
-      .user-bubble-surface,
-      .assistant-bubble-surface,
-      .spec-proposal-card,
-      .conversation-question
+      .kabiro-island-shell
     )[data-glass-hover="true"] {
       background-image:
         radial-gradient(
@@ -207,6 +246,16 @@
       transform: none;
       scale: 1;
       transition-duration: var(--duration-reduced);
+    }
+  }
+}
+
+@layer utilities {
+  [data-ai-working="true"] {
+    animation: ai-aura-breathe 3.2s ease-in-out infinite;
+    @media (prefers-reduced-motion: reduce) {
+      animation: none;
+      border-color: var(--line-accent);
     }
   }
 }

@@ -25,7 +25,6 @@ import {
   ASSISTANT_BUBBLE_SURFACE,
   BUBBLE_CARD_SURFACE,
   BUBBLE_CHOICE_CARD_CLASS,
-  BUBBLE_FLOATING_COPY_CLASS,
   BubbleChoiceList,
   BubbleTimestamp,
   ChatMessageBubble,
@@ -670,8 +669,8 @@ export function ConversationEntryCard(props: CardProps) {
                   CARD_BASE,
                   `conversation-question gap-2 mt-2.5 py-3 ${BUBBLE_CARD_SURFACE}`,
                   props.answered
-                    ? "is-answered w-full border-glass-border-strong [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
-                    : "w-full border-line-accent",
+                    ? "is-answered w-full border-line-subtle/75 [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
+                    : "w-full border-line-accent/60",
                 ]}
                 id={`conversation-entry-${props.entry.id}`}
                 tabindex="-1"
@@ -763,14 +762,6 @@ export function ConversationEntryCard(props: CardProps) {
                   </Match>
                   <Match when={props.canAnswer && q().type === "free-text"}>{null}</Match>
                 </Switch>
-                <div class={`${BUBBLE_FLOATING_COPY_CLASS} right-2`}>
-                  <MessageCopy
-                    text={[String(props.entry.payload["message"] ?? ""), props.entry.body]
-                      .filter(Boolean)
-                      .join("\n\n")}
-                    scope={props.entry.id}
-                  />
-                </div>
               </article>
               <Show when={props.answered && props.answerSummary}>
                 <ChatMessageBubble

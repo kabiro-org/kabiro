@@ -8,6 +8,7 @@ import {
 } from "#domain/interface";
 import { epicFamilyIds, type PrerequisiteView } from "#domain/ticket";
 import { formatPlural, formatRelativeTime, type TranslationKey, t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Dialog, DialogBackdrop, DialogContent } from "../../app/ui/dialog";
 import { Icon } from "../../app/ui/icon";
 import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
@@ -965,22 +966,42 @@ export function TicketBoardContents(props: TicketBoardProps) {
                         when={
                           !props.tickets.length && !props.epics.length && !props.ticketsIncomplete
                         }
+                        fallback={
+                          <Show when={props.onCreateTicket}>
+                            <button
+                              type="button"
+                              class="lane-add-ticket glass-chrome inline-flex h-7 min-h-0 w-fit cursor-pointer items-center gap-1.5 rounded-pill px-2.5 text-left text-xs font-medium text-ink transition-colors hover:bg-chrome-hover [&_svg]:size-3"
+                              data-tip-kbd="N"
+                              disabled={props.pending}
+                              onClick={() => props.onCreateTicket?.()}
+                            >
+                              <Icon name="plus" />
+                              <span>{t("common.newTicket")}</span>
+                            </button>
+                          </Show>
+                        }
                       >
-                        <p class="lane-empty m-0 px-1 py-2 text-sm text-ink-muted" role="status">
-                          {t("tickets.boardEmpty")}
-                        </p>
-                      </Show>
-                      <Show when={props.onCreateTicket}>
-                        <button
-                          type="button"
-                          class="lane-add-ticket inline-flex h-7 min-h-0 w-fit cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-left text-xs font-medium text-ink-muted/80 transition-colors hover:bg-[color-mix(in_srgb,var(--material-chrome)_45%,transparent)] hover:text-ink [&_svg]:size-3"
-                          data-tip-kbd="N"
-                          disabled={props.pending}
-                          onClick={() => props.onCreateTicket?.()}
-                        >
-                          <Icon name="plus" />
-                          <span>{t("common.newTicket")}</span>
-                        </button>
+                        <div class="glass-card flex flex-col items-start gap-2.5 p-3.5">
+                          <p
+                            class="lane-empty m-0 text-xs leading-[1.5] text-ink-muted"
+                            role="status"
+                          >
+                            {t("tickets.boardEmpty")}
+                          </p>
+                          <Show when={props.onCreateTicket}>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              class="lane-add-ticket"
+                              data-tip-kbd="N"
+                              disabled={props.pending}
+                              onClick={() => props.onCreateTicket?.()}
+                            >
+                              <Icon name="plus" />
+                              <span>{t("common.newTicket")}</span>
+                            </Button>
+                          </Show>
+                        </div>
                       </Show>
                     </Show>
                   </div>
@@ -1076,10 +1097,10 @@ export function TicketBoardContents(props: TicketBoardProps) {
                 </Show>
                 <Show when={props.onOpenArchive}>
                   {(openArchive) => (
-                    <div class="flex items-center justify-between gap-2 px-1">
+                    <div class="glass-chrome inline-flex w-fit items-center gap-0.5 rounded-pill p-0.5">
                       <button
                         type="button"
-                        class="board-archive-trigger inline-flex h-7 min-h-0 cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-1.5 text-xs font-medium text-ink-muted/80 transition-colors hover:bg-[color-mix(in_srgb,var(--material-chrome)_45%,transparent)] hover:text-ink [&_svg]:size-3"
+                        class="board-archive-trigger inline-flex h-6 min-h-0 cursor-pointer items-center gap-1 rounded-pill border-0 bg-transparent px-2 text-xs font-medium text-ink-soft transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3"
                         onClick={() => openArchive()("completed")}
                       >
                         <span>
@@ -1091,9 +1112,10 @@ export function TicketBoardContents(props: TicketBoardProps) {
                         </span>
                         <Icon name="chevron-right" />
                       </button>
+                      <span class="h-3 w-px bg-line-subtle" aria-hidden="true" />
                       <button
                         type="button"
-                        class="inline-flex h-7 min-h-0 cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-1.5 text-xs font-medium text-ink-muted/80 transition-colors hover:bg-[color-mix(in_srgb,var(--material-chrome)_45%,transparent)] hover:text-ink [&_svg]:size-3"
+                        class="inline-flex h-6 min-h-0 cursor-pointer items-center gap-1 rounded-pill border-0 bg-transparent px-2 text-xs font-medium text-ink-soft transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3"
                         onClick={() => openArchive()("trash")}
                       >
                         <Icon name="trash" />

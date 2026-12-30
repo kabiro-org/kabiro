@@ -74,6 +74,7 @@ function openCitation(
 export function AssistantThread(p: {
   multiSelection?: Record<string, string[]> | undefined;
   onMultiSelectionChange?: ((entryID: string, ids: string[]) => void) | undefined;
+  focusEntryID?: string | undefined;
 }) {
   const s = useDesktopShell();
   const isBuild = () => s.presentation.conversationMode() === "build";
@@ -194,7 +195,13 @@ export function AssistantThread(p: {
         class="scroll-auto"
       >
         <ConversationTranscript
-          entries={s.conversationState.current()?.entries ?? []}
+          entries={
+            p.focusEntryID
+              ? (s.conversationState.current()?.entries ?? []).filter(
+                  (e) => e.id === p.focusEntryID,
+                )
+              : (s.conversationState.current()?.entries ?? [])
+          }
           messages={
             isBuild()
               ? [...s.agentState.agent().messages, ...(s.agentState.agent().admittedMessages ?? [])]

@@ -158,10 +158,24 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
     (s.store.session.kind !== "draft" &&
       (peekedScope() === s.conversationScopeKey() || s.sessions().some((x) => !x.settledAt)));
 
+  const [showPeekHistory, setShowPeekHistory] = createSignal(false);
+  createChangeEffect(
+    () => [mode(), s.conversationScopeKey(), activeReply()?.entryID] as const,
+    () => {
+      setShowPeekHistory(false);
+    },
+  );
+  const priorEntryCount = () =>
+    Math.max(0, (s.conversationState.current()?.entries.length ?? 0) - 1);
+  const focusedQuestionID = () =>
+    mode() === "peek" && activeReply() && !showPeekHistory() && priorEntryCount() > 0
+      ? activeReply()?.entryID
+      : undefined;
+
   return (
     <Show when={visible()}>
       <div
-        class="kabiro-island-host pointer-events-none fixed right-3 bottom-3 left-[calc(var(--top-dock-height)+var(--desktop-gutter)*2+8px)] z-[var(--layer-topbar)] flex flex-col items-center justify-end gap-1.5 px-2 max-[640px]:inset-x-0 max-[640px]:bottom-2.5 max-[640px]:px-2"
+        class="kabiro-island-host pointer-events-none fixed right-3 bottom-7 left-[calc(var(--top-dock-height)+var(--desktop-gutter)*2+8px)] z-[var(--layer-topbar)] flex flex-col items-center justify-end gap-1.5 px-2 max-[640px]:inset-x-0 max-[640px]:bottom-2.5 max-[640px]:px-2"
         data-island-mode={mode()}
         ref={(el) => {
           islandHostEl = el;
@@ -194,15 +208,16 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
         <section
           aria-label={t("desktop.kabiroAssistant")}
           class={[
-            "kabiro-island-shell pointer-events-auto flex flex-col overflow-hidden border border-glass-border-strong [background-image:var(--glass-sheen)] text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] animate-[island-bloom-in_var(--duration-normal)_var(--ease-spring)] transition-[transform,border-color,box-shadow] duration-[var(--duration-fast)] ease-standard focus-within:border-line-accent focus-within:shadow-[var(--shadow-float),var(--shadow-selection-ring)]",
+            "kabiro-island-shell pointer-events-auto flex flex-col overflow-hidden rounded-window text-ink animate-[island-bloom-in_var(--duration-normal)_var(--ease-spring)] focus-within:border-line-accent/70",
             mode() === "idle"
-              ? "w-[min(540px,100%)] rounded-xl bg-chrome focus-within:bg-chrome-hover"
-              : "w-[min(640px,100%)] rounded-window bg-document-popover",
+              ? "glass-chrome w-[min(540px,100%)] focus-within:bg-chrome-hover"
+              : "glass-sheet w-[min(640px,100%)]",
             dropHover()
               ? "scale-[1.018] border-line-accent bg-chrome-hover shadow-[var(--shadow-float),var(--shadow-selection-ring)]"
               : "",
           ]}
           data-island-mode={mode()}
+          data-ai-working={s.assistantPending() ? "true" : undefined}
           data-drop-hover={dropHover() ? "true" : undefined}
           onDragOver={(e) => {
             if (!hasBoardCardDrag(e)) return;
@@ -267,6 +282,18 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
                         <Icon name="chevron" />
                       </button>
                       <div class="flex flex-none items-center gap-0.5">
+                        <Show when={activeReply() && priorEntryCount() > 0}>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            class="h-6 min-h-6 rounded-pill px-2 text-[11px] font-medium text-ink-muted hover:text-ink"
+                            onClick={() => setShowPeekHistory((v) => !v)}
+                          >
+                            {showPeekHistory()
+                              ? t("desktop.islandFocusQuestion")
+                              : t("desktop.islandHistory")}
+                          </Button>
+                        </Show>
                         <Button
                           variant="icon"
                           size="xs"
@@ -291,10 +318,18 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
                         </Button>
                       </div>
                     </header>
-                    <div class="flex min-h-0 flex-1 flex-col [&_.agent-messages]:[mask-image:linear-gradient(to_bottom,transparent,black_18px)]">
+                    <div
+                      class={[
+                        "flex min-h-0 flex-1 flex-col",
+                        focusedQuestionID()
+                          ? "[&_.agent-message]:w-full [&_.agent-message]:max-w-full"
+                          : "[&_.agent-messages]:[mask-image:linear-gradient(to_bottom,transparent,black_18px)]",
+                      ]}
+                    >
                       <AssistantThread
                         multiSelection={surface.multiSelection()}
                         onMultiSelectionChange={surface.setMultiFor}
+                        focusEntryID={focusedQuestionID()}
                       />
                     </div>
                   </Errored>
