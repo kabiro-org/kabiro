@@ -193,6 +193,7 @@ CREATE TABLE "kabiro"."model_connection" (
 	"version" bigint DEFAULT 1 NOT NULL,
 	"provider" text NOT NULL,
 	"endpoint" text NOT NULL,
+	"label" text,
 	"secret_key" text NOT NULL CONSTRAINT "model_connection_secret_key_key" UNIQUE,
 	"discovered_models" jsonb DEFAULT '[]' NOT NULL,
 	"updated_by" uuid,
@@ -287,6 +288,7 @@ CREATE TABLE "kabiro"."project_release" (
 	"run_url" text,
 	"release_url" text,
 	"artifacts" jsonb DEFAULT '[]' NOT NULL,
+	"provenance_bundle" jsonb,
 	"runner_id" bigint,
 	"runner_uuid" text,
 	"runner_token" text,
@@ -349,6 +351,8 @@ CREATE TABLE "kabiro"."ticket" (
 	"trashed_at" timestamp with time zone,
 	"responsible_user_id" uuid,
 	"requirement_approved_at" timestamp with time zone,
+	"requirement_approved_by" uuid,
+	"requirement_digest" text,
 	"follower_overrides" jsonb DEFAULT '{}' NOT NULL,
 	"branch_name" text,
 	"base_sha" text,
@@ -359,10 +363,12 @@ CREATE TABLE "kabiro"."ticket" (
 	"coding_transcript" jsonb,
 	"coding_admission" jsonb,
 	"human_control" jsonb,
+	"last_execution_receipt" jsonb,
 	"delivery_approval" jsonb,
 	"carried_approval" jsonb,
 	"delivery_queued_at" timestamp with time zone,
 	"human_review_required" boolean DEFAULT false NOT NULL,
+	"delivery_receipt" jsonb,
 	"coding_stopped_at" timestamp with time zone,
 	"delivery_error" text,
 	"delivered_at" timestamp with time zone
@@ -394,6 +400,7 @@ CREATE TABLE "kabiro"."usage_operation" (
 	"id" text PRIMARY KEY,
 	"project_id" uuid,
 	"ticket_id" uuid,
+	"run_id" text,
 	"user_id" uuid,
 	"purpose" text NOT NULL,
 	"provider" text NOT NULL,
@@ -402,6 +409,7 @@ CREATE TABLE "kabiro"."usage_operation" (
 	"output_tokens" bigint DEFAULT 0 NOT NULL,
 	"cache_read_tokens" bigint DEFAULT 0 NOT NULL,
 	"duration_ms" integer DEFAULT 0 NOT NULL,
+	"cost_micro_usd" bigint,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -438,6 +446,7 @@ CREATE TABLE "kabiro"."verification" (
 	"blast_radius" text,
 	"repair_prompted_at" timestamp with time zone,
 	"review_repair_prompted_at" timestamp with time zone,
+	"had_retry" boolean DEFAULT false NOT NULL,
 	CONSTRAINT "verification_ticket_commit_sha_key" UNIQUE("ticket_id","commit_sha")
 );
 
@@ -512,6 +521,8 @@ CREATE INDEX "usage_operation_scope_time_idx" ON "kabiro"."usage_operation" ("pr
 CREATE INDEX "usage_operation_ticket_idx" ON "kabiro"."usage_operation" ("ticket_id");
 CREATE INDEX "usage_operation_user_time_idx" ON "kabiro"."usage_operation" ("user_id","created_at");
 CREATE INDEX "usage_operation_created_at_idx" ON "kabiro"."usage_operation" ("created_at");
+CREATE INDEX "usage_operation_run_idx" ON "kabiro"."usage_operation" ("run_id") WHERE "run_id" IS NOT NULL;
+CREATE INDEX "usage_operation_project_ticket_idx" ON "kabiro"."usage_operation" ("project_id","ticket_id") WHERE "ticket_id" IS NOT NULL;
 CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" ("user_id","created_at");
 CREATE INDEX "verification_active_runner_idx" ON "kabiro"."verification" ("ticket_id") WHERE "runner_id" IS NOT NULL;
 CREATE UNIQUE INDEX "workspace_one_personal_uidx" ON "kabiro"."workspace" ("project_id","owner_user_id") WHERE "kind" = 'personal'::text;
@@ -567,6 +578,7 @@ ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_project_id_project_id_fkey"
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_epic_id_epic_id_fkey" FOREIGN KEY ("epic_id") REFERENCES "kabiro"."epic"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_responsible_user_id_user_id_fkey" FOREIGN KEY ("responsible_user_id") REFERENCES "auth"."user"("id");
+ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_requirement_approved_by_user_id_fkey" FOREIGN KEY ("requirement_approved_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."ticket" ADD CONSTRAINT "ticket_source_ticket_id_fkey" FOREIGN KEY ("source_ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE SET NULL;
 ALTER TABLE "kabiro"."ticket_conversation" ADD CONSTRAINT "ticket_conversation_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."ticket_conversation" ADD CONSTRAINT "ticket_conversation_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE CASCADE;

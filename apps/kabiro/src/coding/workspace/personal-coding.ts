@@ -35,6 +35,7 @@ import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { admitTokenUsageIn, prepareOpenCodeUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
+import { sha256Hex } from "../delivery/provenance";
 import { createLiveTTLCache, withRuntimeSingleflight } from "../../shared/singleflight";
 import { readWorkspaceCompute } from "../runtime/actor-lifecycle";
 import type { RuntimeHub } from "../runtime/api";
@@ -340,6 +341,20 @@ export async function shipWorkspaceToReview(
         currentContent: canonicalSpec,
         state: "ready",
         requirementApprovedAt: now,
+        requirementApprovedBy: userID,
+        requirementDigest: sha256Hex(canonicalSpec),
+        lastExecutionReceipt: {
+          runId: ticketId,
+          kind: "personal",
+          commitSha,
+          userId: userID,
+          modelId: null,
+          provider: null,
+          connectionId: null,
+          connectionLabel: null,
+          skillRevisionIds: [],
+          completedAt: now.toISOString(),
+        },
         branchName: branch,
         baseSha: record.baseSha,
         headSha: commitSha,

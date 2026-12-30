@@ -16,7 +16,11 @@ import { apiUpload } from "../../shared/api-client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { endSentence } from "../local-draft";
-import { appendAttachmentMarkdown, removeAttachmentMarkdown } from "./composer";
+import {
+  appendAttachmentMarkdown,
+  parseContentAttachments,
+  removeAttachmentMarkdown,
+} from "./composer";
 import {
   ACCEPTED_ATTACHMENTS,
   ACCEPTED_IMAGES,
@@ -115,10 +119,14 @@ export function AttachmentPicker(props: {
     if (!disposed && identity() === key) setDraft((cur) => ({ ...cur, ...patch }));
   };
   const blocked = () => Boolean(props.disabled || draft().busy);
-  const uploaded = () =>
-    props.compact
-      ? []
-      : draft().files.filter((f) => attachmentIDs(props.content ?? "").includes(f.id));
+  const uploaded = () => {
+    if (props.compact) return [];
+    const content = props.content ?? "";
+    const byId = new Map(draft().files.map((f) => [f.id, f]));
+    const parsed = parseContentAttachments(content);
+    if (!parsed.length) return draft().files.filter((f) => attachmentIDs(content).includes(f.id));
+    return parsed.map((f) => byId.get(f.id) ?? f);
+  };
   const [dragging, setDragging] = createSignal(false);
   const isMsg = () => ["send", "personal", "feedback"].includes(props.privacy ?? "save");
 
@@ -301,7 +309,7 @@ export function AttachmentPicker(props: {
                     <span class="grid min-w-0 gap-0.5">
                       <span class="truncate font-medium">{file().name}</span>
                       <small class="truncate text-ink-muted">
-                        {formatFileSize(file().bytes)} ·{" "}
+                        {file().bytes > 0 ? `${formatFileSize(file().bytes)} · ` : ""}
                         {img()
                           ? t("common.attachmentTypeImage")
                           : file().name.split(".").at(-1)?.toUpperCase()}

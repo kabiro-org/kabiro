@@ -6,6 +6,7 @@ import { Button } from "../../app/ui/button";
 import { MentionContext } from "../../app/ui/client";
 import { Icon } from "../../app/ui/icon";
 import { Textarea } from "../../app/ui/input";
+import { useAttachmentPending } from "../../app/ui/workspace-actions";
 import { attachmentText, replaceAttachmentText } from "../../planning/attachments/composer";
 import { TextareaAttachments } from "../../planning/attachments/ui";
 import { markdownHTML } from "../../planning/editor/markdown";
@@ -110,8 +111,9 @@ export function useReviewFeedback(options: {
       }),
     updateFeedback: (
       item: Pick<ReviewFeedback, "id">,
-      act: "reply" | "resolve" | "reopen",
-      reply?: string,
+      act: "reply" | "resolve" | "reopen" | "edit" | "delete",
+      body?: string,
+      messageId?: string,
     ) =>
       runMutation("update", () =>
         rpc
@@ -120,7 +122,8 @@ export function useReviewFeedback(options: {
             input: {
               feedbackId: item.id,
               action: act,
-              ...(reply ? { body: reply } : {}),
+              ...(body ? { body } : {}),
+              ...(messageId ? { messageId } : {}),
             },
           })
           .then(() => {}),
@@ -141,7 +144,7 @@ export function useReviewFeedback(options: {
 }
 
 const TEXT_ACT =
-  "inline-flex items-center gap-1 p-0 border-0 bg-transparent text-ink-faint cursor-pointer hover:text-ink";
+  "inline-flex min-h-0 items-center gap-1 p-0 border-0 bg-transparent text-[11px] leading-none text-ink-faint cursor-pointer hover:text-ink";
 const authorInitial = (name: string) => name.trim().slice(0, 1).toLocaleUpperCase() || "?";
 const Markdown = (p: { body: string }) => {
   const html = createMemo(() => markdownHTML(p.body));
@@ -172,13 +175,15 @@ export function ReviewComposer(props: {
   let input: HTMLTextAreaElement | undefined;
   let unbindMentions: (() => void) | undefined;
   const bindMentions = useContext(MentionContext);
+  const uploading = useAttachmentPending();
+  const busy = () => props.busy || uploading();
   onCleanup(() => unbindMentions?.());
 
   const withAtt = () => Boolean(props.attachmentScopeKey);
   createChangeEffect(
-    () => [props.active, props.busy] as const,
-    ([active, busy]) => {
-      if (input?.isConnected && active && !busy) input.focus({ preventScroll: true });
+    () => [props.active, busy()] as const,
+    ([active, isBusy]) => {
+      if (input?.isConnected && active && !isBusy) input.focus({ preventScroll: true });
     },
   );
 
@@ -209,9 +214,15 @@ export function ReviewComposer(props: {
     <form
       class={`review-composer flex flex-col gap-2 px-3 py-2.5 ${props.popover ? "glass-popover rounded-menu" : "rounded-md border border-line-default bg-input focus-within:border-line-accent"}`}
       aria-label={t("workspace.reviewComposerAria")}
-      onSubmit={(e) => props.onSubmit(e)}
+      onSubmit={(e) => {
+        if (busy()) {
+          e.preventDefault();
+          return;
+        }
+        props.onSubmit(e);
+      }}
       onKeyDown={(e) => {
-        if (props.busy) return;
+        if (busy()) return;
         if (e.key === "Escape" && props.onClose) {
           e.preventDefault();
           e.stopPropagation();
@@ -256,6 +267,18 @@ export function ReviewComposer(props: {
           )}
         </Show>
         <div class="[grid-area:send] flex items-center justify-end gap-1.5">
+          <Show when={!props.popover && props.onClose}>
+            <Button
+              type="button"
+              variant="quiet"
+              size="xs"
+              class="h-7 min-h-7 px-2.5 text-xs whitespace-nowrap"
+              disabled={props.busy}
+              onClick={() => props.onClose?.()}
+            >
+              {t("common.cancel")}
+            </Button>
+          </Show>
           <Button
             type="submit"
             variant="primary"
@@ -263,15 +286,11 @@ export function ReviewComposer(props: {
             class="h-7 min-h-7 px-3 text-xs whitespace-nowrap"
             aria-label={
               props.submitLabel ??
-              t(
-                props.busy
-                  ? "workspace.reviewComposerSavingAria"
-                  : "workspace.reviewComposerPostAria",
-              )
+              t(busy() ? "workspace.reviewComposerSavingAria" : "workspace.reviewComposerPostAria")
             }
-            disabled={props.busy || !props.body.trim()}
+            disabled={busy() || !props.body.trim()}
           >
-            {props.busy ? "…" : (props.submitLabel ?? t("workspace.reviewComposerPost"))}
+            {busy() ? "…" : (props.submitLabel ?? t("workspace.reviewComposerPost"))}
           </Button>
         </div>
       </div>
@@ -294,6 +313,8 @@ export function ReviewComposer(props: {
 export function FeedbackItem(props: {
   item: ReviewFeedback;
   mediaURL(id: string): string;
+  currentUserID?: string | undefined;
+  canModerate: boolean;
   canResolve: boolean;
   readOnly: boolean;
   reply: string;
@@ -301,21 +322,45 @@ export function FeedbackItem(props: {
   canJump: boolean;
   onJump(): void;
   busy: boolean;
-  onAction(action: "reply" | "resolve" | "reopen", body?: string): Promise<boolean>;
+  onAction(
+    action: "reply" | "resolve" | "reopen" | "edit" | "delete",
+    body?: string,
+    messageId?: string,
+  ): Promise<boolean>;
 }) {
   const [replying, setReplying] = createSignal(Boolean(props.reply));
   const [frameOpen, setFrameOpen] = createSignal(false);
+  const [editingId, setEditingId] = createSignal<string | null>(null);
+  const [editBody, setEditBody] = createSignal("");
   const ann = () => props.item.annotation;
   const rootMessage = () => props.item.messages[0];
   const replyMessages = () => props.item.messages.slice(1);
+  const canModify = (authorId?: string) =>
+    !props.readOnly &&
+    (props.canModerate || Boolean(props.currentUserID && authorId === props.currentUserID));
+  const startEdit = (id: string, body: string) => {
+    setEditingId(id);
+    setEditBody(body);
+  };
+  const cancelEdit = () => {
+    setEditingId(null);
+    setEditBody("");
+  };
+  const submitEdit = async (e: SubmitEvent, messageId: string) => {
+    e.preventDefault();
+    const next = editBody().trim();
+    if (!next || props.busy) return;
+    if (await props.onAction("edit", next, messageId)) cancelEdit();
+  };
+
   return (
     <article
       id={`review-feedback-${props.item.id}`}
-      class="review-feedback border-b border-line-subtle/60 py-3 first:pt-1 last:border-b-0"
+      class="review-feedback group/thread border-b border-line-subtle/60 py-3 first:pt-1 last:border-b-0"
       tabindex="-1"
       aria-label={t("workspace.feedbackAriaThreadBy", { author: props.item.author })}
     >
-      <header class="flex flex-wrap items-center gap-2">
+      <header class="flex min-h-5 flex-wrap items-center gap-2">
         <span
           class="grid size-5 flex-none place-items-center rounded-pill bg-accent text-[10px] font-semibold text-ink"
           aria-hidden="true"
@@ -339,7 +384,7 @@ export function FeedbackItem(props: {
                   <Show when={props.canJump && a().source === "evidence"}>
                     <button
                       type="button"
-                      class="inline-flex min-h-5 cursor-pointer items-center rounded-xs border-0 bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-1.5 font-mono text-[10.5px] text-ink-muted hover:text-ink"
+                      class="inline-flex min-h-0 cursor-pointer items-center rounded-xs border-0 bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-ink-muted hover:text-ink"
                       onClick={() => props.onJump()}
                     >
                       {(a() as Extract<ReviewAnnotation, { source: "evidence" }>).scenarioId}
@@ -360,7 +405,7 @@ export function FeedbackItem(props: {
                         onClick={() => setFrameOpen((v) => !v)}
                       >
                         <img
-                          class="h-4.5 w-6 rounded-[3px] bg-subpane object-cover"
+                          class="h-4 w-5.5 rounded-[3px] bg-subpane object-cover"
                           src={props.mediaURL(mediaID())}
                           alt=""
                           loading="lazy"
@@ -380,7 +425,7 @@ export function FeedbackItem(props: {
               {(codeAnn) => {
                 const c = () => codeAnn() as Extract<ReviewAnnotation, { source: "code" }>;
                 return (
-                  <span class="rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-1.5 py-0.5 font-mono text-[10.5px] text-ink-muted">
+                  <span class="rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-ink-muted">
                     {c().path}
                     {c().line ? `:L${c().line}` : ""}
                   </span>
@@ -397,6 +442,34 @@ export function FeedbackItem(props: {
           )}
           {!props.readOnly && (
             <>
+              <Show
+                when={rootMessage() && canModify(rootMessage()?.authorId ?? props.item.authorId)}
+              >
+                <span class="inline-flex items-center gap-2.5 opacity-0 transition-opacity group-hover/thread:opacity-100 group-focus-within/thread:opacity-100">
+                  <button
+                    type="button"
+                    class={TEXT_ACT}
+                    disabled={props.busy}
+                    onClick={() => {
+                      const root = rootMessage();
+                      if (root) startEdit(root.id, root.body);
+                    }}
+                  >
+                    {t("common.edit")}
+                  </button>
+                  <button
+                    type="button"
+                    class={`${TEXT_ACT} hover:text-danger`}
+                    disabled={props.busy}
+                    onClick={() => {
+                      const root = rootMessage();
+                      void props.onAction("delete", undefined, root?.id);
+                    }}
+                  >
+                    {t("workspace.feedbackDelete")}
+                  </button>
+                </span>
+              </Show>
               <button
                 type="button"
                 class={TEXT_ACT}
@@ -427,7 +500,26 @@ export function FeedbackItem(props: {
         </div>
       </header>
 
-      <div class="mt-1 grid gap-2 ps-7">
+      <div class="relative grid gap-2 pt-1 pb-2 ps-7">
+        <Show when={replyMessages().length > 0}>
+          <svg
+            class="pointer-events-none absolute top-0 bottom-0 start-0 h-full w-[26px] text-line-default"
+            viewBox="0 0 26 10"
+            preserveAspectRatio="none"
+            fill="none"
+            aria-hidden="true"
+          >
+            <line
+              x1="10"
+              y1="0"
+              x2="10"
+              y2="10"
+              stroke="currentColor"
+              stroke-width="1.25"
+              vector-effect="non-scaling-stroke"
+            />
+          </svg>
+        </Show>
         <Show
           when={
             frameOpen() && ann()?.source === "evidence"
@@ -474,39 +566,137 @@ export function FeedbackItem(props: {
         </Show>
         <Show when={rootMessage()}>
           {(root) => (
-            <div class="text-sm leading-relaxed text-ink">
-              <Markdown body={root().body} />
-            </div>
+            <Show
+              when={editingId() === root().id}
+              fallback={
+                <div class="text-sm leading-relaxed text-ink">
+                  <Markdown body={root().body} />
+                </div>
+              }
+            >
+              <ReviewComposer
+                attachmentScopeKey={`feedback:${props.item.id}:edit:${root().id}`}
+                body={editBody()}
+                busy={props.busy}
+                active
+                inputLabel={t("workspace.feedbackEditAria")}
+                submitLabel={t("workspace.feedbackSave")}
+                onBody={setEditBody}
+                onClose={cancelEdit}
+                onSubmit={(e) => void submitEdit(e, root().id)}
+              />
+            </Show>
           )}
         </Show>
       </div>
 
       <Show when={replyMessages().length > 0}>
-        <div class="ms-2.5 mt-2.5 grid gap-2.5 border-s border-line-subtle ps-4">
+        <div class="flex flex-col">
           <For each={replyMessages()} keyed={(m) => m.id}>
-            {(m) => (
-              <div class="grid gap-0.5">
-                <div class="flex items-center gap-1.5 text-xs">
-                  <span
-                    class="grid size-4 flex-none place-items-center rounded-pill bg-subpane text-[9px] font-semibold text-ink-muted"
+            {(m, i) => {
+              const isLast = () => i() === replyMessages().length - 1;
+              return (
+                <div class="group/reply relative flex items-start">
+                  <Show when={!isLast()}>
+                    <svg
+                      class="pointer-events-none absolute top-[22px] bottom-0 start-0 h-[calc(100%-22px)] w-[26px] text-line-default"
+                      viewBox="0 0 26 10"
+                      preserveAspectRatio="none"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <line
+                        x1="10"
+                        y1="0"
+                        x2="10"
+                        y2="10"
+                        stroke="currentColor"
+                        stroke-width="1.25"
+                        vector-effect="non-scaling-stroke"
+                      />
+                    </svg>
+                  </Show>
+                  <svg
+                    class="h-[22px] w-[26px] flex-none text-line-default"
+                    width="26"
+                    height="22"
+                    viewBox="0 0 26 22"
+                    fill="none"
                     aria-hidden="true"
                   >
-                    {authorInitial(m().author)}
-                  </span>
-                  <strong class="font-medium text-ink">{m().author}</strong>
-                  <time
-                    class="text-[11px] tabular-nums text-ink-faint"
-                    datetime={m().createdAt}
-                    title={formatDateTime(m().createdAt)}
-                  >
-                    {formatRelativeTime(m().createdAt)}
-                  </time>
+                    <path
+                      d="M 10 0 V 6 Q 10 14 18 14 H 25"
+                      stroke="currentColor"
+                      stroke-width="1.25"
+                      stroke-linecap="round"
+                    />
+                    <Show when={!isLast()}>
+                      <line
+                        x1="10"
+                        y1="6"
+                        x2="10"
+                        y2="22"
+                        stroke="currentColor"
+                        stroke-width="1.25"
+                      />
+                    </Show>
+                  </svg>
+                  <div class={`min-w-0 flex-1 ps-1 pt-1 ${isLast() ? "pb-0" : "pb-2"}`}>
+                    <div class="flex h-5 items-center gap-1.5 text-xs">
+                      <span
+                        class="grid size-4 flex-none place-items-center rounded-pill bg-subpane text-[9px] font-semibold text-ink-muted"
+                        aria-hidden="true"
+                      >
+                        {authorInitial(m().author)}
+                      </span>
+                      <strong class="font-medium text-ink">{m().author}</strong>
+                      <time
+                        class="text-[11px] tabular-nums text-ink-faint"
+                        datetime={m().createdAt}
+                        title={formatDateTime(m().createdAt)}
+                      >
+                        {formatRelativeTime(m().createdAt)}
+                      </time>
+                      <Show when={canModify(m().authorId)}>
+                        <div class="ms-auto flex items-center gap-2 opacity-0 transition-opacity group-hover/reply:opacity-100 group-focus-within/reply:opacity-100">
+                          <button
+                            type="button"
+                            class={TEXT_ACT}
+                            disabled={props.busy}
+                            onClick={() => startEdit(m().id, m().body)}
+                          >
+                            {t("common.edit")}
+                          </button>
+                          <button
+                            type="button"
+                            class={`${TEXT_ACT} hover:text-danger`}
+                            disabled={props.busy}
+                            onClick={() => void props.onAction("delete", undefined, m().id)}
+                          >
+                            {t("workspace.feedbackDelete")}
+                          </button>
+                        </div>
+                      </Show>
+                    </div>
+                    <div class="mt-0.5 ps-5.5 text-sm leading-relaxed text-ink">
+                      <Show when={editingId() === m().id} fallback={<Markdown body={m().body} />}>
+                        <ReviewComposer
+                          attachmentScopeKey={`feedback:${props.item.id}:edit:${m().id}`}
+                          body={editBody()}
+                          busy={props.busy}
+                          active
+                          inputLabel={t("workspace.feedbackEditAria")}
+                          submitLabel={t("workspace.feedbackSave")}
+                          onBody={setEditBody}
+                          onClose={cancelEdit}
+                          onSubmit={(e) => void submitEdit(e, m().id)}
+                        />
+                      </Show>
+                    </div>
+                  </div>
                 </div>
-                <div class="ps-5.5 text-sm leading-relaxed text-ink">
-                  <Markdown body={m().body} />
-                </div>
-              </div>
-            )}
+              );
+            }}
           </For>
         </div>
       </Show>

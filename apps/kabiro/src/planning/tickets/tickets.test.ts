@@ -178,6 +178,12 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
     state.isActiveTurnState("running"),
     state.canEditTicketSpecification(baseTicket()),
     state.canEditTicketSpecification(baseTicket({ requirementApprovedAt: Date.UTC(2026, 0, 1) })),
+    state.canEditTicketSpecification(baseTicket(), { inReview: true }),
+    state.canEditTicketSpecification(baseTicket(), { changeState: "queued" }),
+    state.canEditTicketSpecification(baseTicket(), { changeState: "delivering" }),
+    state.canEditTicketSpecification(baseTicket({ state: "done" })),
+    state.canEditTicketSpecification(baseTicket({ state: "cancelled" })),
+    state.canEditTicketSpecification(baseTicket({ trashedAt: Date.UTC(2026, 0, 1) })),
     state.isSparseInterviewMode({
       hasRequirement: false,
       hasChange: false,
@@ -190,7 +196,24 @@ test("ticket model, actions, status, recovery, markdown, stages, and drafts", ()
       interviewActive: true,
       body: "- Item",
     }),
-  ]).toEqual(["dirty", "saving", "conflict", true, false, true, true, false, true, false]);
+  ]).toEqual([
+    "dirty",
+    "saving",
+    "conflict",
+    true,
+    false,
+    true,
+    true,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+  ]);
 
   const drafts = new Map();
   createRoot((dispose) => {

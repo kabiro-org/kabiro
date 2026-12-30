@@ -222,12 +222,12 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
   expect(envWrites).toHaveLength(1);
   expect(envWrites[0]?.variables.map((item) => item.name).sort()).toEqual(["STRIPE_KEY"]);
 
-  // 2. Usage settings: Project Compute Tier selector & sandbox limits
-  await chooseSettingsPage(page, "Usage & limits", "AI & Agents");
-  const usageSection = page.getByRole("region", { name: "Usage & limits" });
-  await expect(usageSection).toBeVisible();
+  // 2. Limits & policies settings: Project Compute Tier selector, sandbox limits & delivery policy
+  await chooseSettingsPage(page, "Limits & policies", "AI & Agents");
+  const limitsSection = page.getByRole("region", { name: "Limits & policies" });
+  await expect(limitsSection).toBeVisible();
 
-  const tierGroup = usageSection.getByRole("group", { name: "Workspace size" });
+  const tierGroup = limitsSection.getByRole("group", { name: "Workspace size" });
   await expect(tierGroup.getByRole("button", { name: /Lean/ })).toBeVisible();
   await expect(tierGroup.getByRole("button", { name: /Standard/ })).toBeVisible();
   await expect(tierGroup.getByRole("button", { name: /Performance/ })).toBeVisible();
@@ -236,18 +236,36 @@ test("Environments, Usage compute tiers, and Releases settings use inline contro
     "aria-pressed",
     "true",
   );
-  await usageSection.getByRole("button", { name: "5", exact: true }).click();
+  await limitsSection.getByRole("combobox", { name: "Concurrent workspaces" }).click();
+  await page.getByRole("option", { name: "5", exact: true }).click();
+  await limitsSection
+    .getByRole("group", { name: "Delivery policy" })
+    .getByRole("button", { name: /Four-eyes/ })
+    .click();
   await expect(page.locator('[role="dialog"]')).toHaveCount(0);
 
-  await usageSection.getByRole("button", { name: "Save changes", exact: true }).first().click();
-  await expect(usageSection.getByText("Saved. Existing work is retained.")).toBeVisible();
+  await limitsSection.getByRole("button", { name: "Save changes", exact: true }).first().click();
+  await expect(limitsSection.getByText("Saved. Existing work is retained.")).toBeVisible();
   const [savedProject] = await session.database.client<
-    Array<{ execution_policy: { policy: { computeTier: string; sandboxes: number } } | null }>
+    Array<{
+      execution_policy: {
+        policy: { computeTier: string; sandboxes: number; deliveryPolicy: string };
+      } | null;
+    }>
   >`SELECT execution_policy FROM kabiro.project WHERE id = ${projectID}`;
   expect(savedProject?.execution_policy?.policy).toMatchObject({
     computeTier: "large",
     sandboxes: 5,
+    deliveryPolicy: "four-eyes",
   });
+
+  // 2b. Usage page stays separated from Limits & policies and shows calm CTO metrics
+  await chooseSettingsPage(page, "Usage", "AI & Agents");
+  const usageSection = page.getByRole("region", { name: "Usage" });
+  await expect(usageSection).toBeVisible();
+  await expect(usageSection.getByText("Est. spend", { exact: true })).toBeVisible();
+  await expect(usageSection.getByText("Cost / delivered ticket", { exact: true })).toBeVisible();
+  await expect(usageSection.getByText("First-pass rate", { exact: true })).toBeVisible();
 
   // 3. Releases settings inside System Studio: inline publish form & inline confirmation
   await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });

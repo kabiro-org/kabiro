@@ -16,6 +16,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { CodingAdmission, HumanControlLease } from "#domain/agent-execution";
+import type { DeliveryRecord, ExecutionProvenance } from "#domain/provenance";
 import type { CarriedApprovalRecord } from "#domain/review";
 import type { EpicRunState, TicketState } from "#domain/ticket";
 import { authUser } from "./auth";
@@ -75,6 +76,8 @@ export const ticket = kabiroSchema.table(
     trashedAt: timestamp("trashed_at", { withTimezone: true }),
     responsibleUserId: uuid("responsible_user_id").references(() => authUser.id),
     requirementApprovedAt: timestamp("requirement_approved_at", { withTimezone: true }),
+    requirementApprovedBy: uuid("requirement_approved_by").references(() => authUser.id),
+    requirementDigest: text("requirement_digest"),
     followerOverrides: jsonb("follower_overrides")
       .$type<Record<string, boolean>>()
       .default({})
@@ -88,6 +91,7 @@ export const ticket = kabiroSchema.table(
     codingTranscript: jsonb("coding_transcript").$type<Record<string, unknown> | null>(),
     codingAdmission: jsonb("coding_admission").$type<CodingAdmission | null>(),
     humanControl: jsonb("human_control").$type<HumanControlLease | null>(),
+    lastExecutionReceipt: jsonb("last_execution_receipt").$type<ExecutionProvenance | null>(),
     deliveryApproval: jsonb("delivery_approval").$type<{
       commitSha: string;
       baseSha: string;
@@ -99,6 +103,7 @@ export const ticket = kabiroSchema.table(
     carriedApproval: jsonb("carried_approval").$type<CarriedApprovalRecord | null>(),
     deliveryQueuedAt: timestamp("delivery_queued_at", { withTimezone: true }),
     humanReviewRequired: boolean("human_review_required").default(false).notNull(),
+    deliveryReceipt: jsonb("delivery_receipt").$type<DeliveryRecord | null>(),
     codingStoppedAt: timestamp("coding_stopped_at", { withTimezone: true }),
     deliveryError: text("delivery_error"),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),

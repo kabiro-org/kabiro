@@ -184,6 +184,7 @@ export const kabiroProcedures = {
   getChangeDiff: byId((k, a, i) => k.delivery.diff(a, i)),
   approveDelivery: byId((k, a, i) => k.delivery.approveView(a, i)),
   dequeueDelivery: byId((k, a, i) => k.delivery.dequeueView(a, i)),
+  exportTicketProvenance: byId((k, a, i) => k.delivery.exportProvenance(a, i)),
   retryCandidateReview: byIdIn(candidateReviewRetryInput, (k, a, i, x) =>
     k.delivery.retryStepView(a, i, { kind: "review", previousReviewID: x.reviewId }),
   ),
@@ -259,6 +260,7 @@ export const kabiroProcedures = {
   getProjectReleases: byId((k, a, i) => k.releases.view(a, i)),
   publishProjectRelease: byIdIn(publishRelease, (k, a, i, x) => k.releases.publish(a, i, x)),
   endProjectPublication: byTwo((k, a, pid, i) => k.releases.end(a, pid, i)),
+  exportReleaseProvenance: byTwo((k, a, pid, i) => k.releases.exportProvenance(a, pid, i)),
   getProjectSystemTopology: p(
     v(
       z.strictObject({
@@ -385,6 +387,9 @@ export const kabiroProcedures = {
   getUsage: p(
     v(z.strictObject({ projectId: z.uuid().nullable(), month: usageMonth.nullable().optional() })),
     (k, a, d) => k.usage.get(a, d.projectId, d.month ?? undefined),
+  ),
+  getPolicies: p(v(z.strictObject({ projectId: z.uuid().nullable() })), (k, a, d) =>
+    k.usage.getPolicy(a, d.projectId),
   ),
   saveUsage: p(
     v(z.strictObject({ projectId: z.uuid().nullable(), input: executionPolicyCommand })),

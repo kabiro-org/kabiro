@@ -1,5 +1,6 @@
 import { createRoot, createSignal, runWithOwner, untrack } from "solid-js";
 import { type DesktopBackgroundKey, isDesktopBackgroundKey } from "#domain/interface";
+import { subscribeStorageKey } from "../../shared/browser-storage";
 
 export function readCachedDesktopBackground(projectID?: string): DesktopBackgroundKey | undefined {
   try {
@@ -98,8 +99,16 @@ export function attachSystemThemeListener(): () => void {
   };
   const onChange = (e: MediaQueryListEvent) => sync(e.matches);
   query.addEventListener("change", onChange);
+  const stopStorage = subscribeStorageKey(THEME_STORAGE_KEY, () => {
+    const pref = readStoredThemePreference();
+    s.preference[1](pref);
+    applyThemeToDocument(resolveThemePreference(pref, untrack(s.systemDark[0])), pref);
+  });
   sync(query.matches);
-  return () => query.removeEventListener("change", onChange);
+  return () => {
+    query.removeEventListener("change", onChange);
+    stopStorage();
+  };
 }
 
 export const themePreference = (): ThemePreference => getThemeSignals().preference[0]();

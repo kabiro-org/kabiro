@@ -446,6 +446,15 @@ export function KnowledgeWorkspace(props: { projectID: string; pageID?: string |
                     }
                   />
                 </div>
+                <Show when={!isEditable()}>
+                  <span
+                    class="knowledge-readonly-badge inline-flex h-6 flex-none items-center gap-1 self-center rounded-pill border border-line-subtle bg-subpane px-2.5 text-[11px] font-medium text-ink-muted whitespace-nowrap [&_svg]:size-3"
+                    role="status"
+                  >
+                    <Icon name="lock" />
+                    <span>{t("knowledge.readOnlyBadge")}</span>
+                  </span>
+                </Show>
                 <Show when={!openDocument() && validationHint()}>
                   <span
                     class="knowledge-validation-hint mt-1 block text-sm leading-[1.35] text-ink-muted"

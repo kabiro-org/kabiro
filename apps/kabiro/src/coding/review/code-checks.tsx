@@ -214,7 +214,7 @@ function SafetyProofBody(props: { proof: ReviewSafetyProof; canDevelop?: boolean
       <Show when={props.canDevelop !== false}>
         <div class="border-t border-line-subtle pt-2">
           <Collapsible>
-            <CollapsibleTrigger class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-faint hover:text-ink-muted">
+            <CollapsibleTrigger class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium leading-none text-ink-faint hover:text-ink-muted">
               {t("workspace.safetyTechnicalDetails")}
             </CollapsibleTrigger>
             <CollapsiblePanel class="mt-1.5 grid gap-1 font-mono text-[11px] text-ink-muted">
@@ -258,25 +258,16 @@ function ChecksBody(props: {
       <Show
         when={props.tab !== "criteria"}
         fallback={
-          <div class="grid gap-2.5">
+          <div class="grid gap-2">
             <ul class={LIST}>
               <For each={props.criteria} keyed={(i) => i.index}>
                 {(item) => (
-                  <li class="grid grid-cols-[18px_minmax(0,1fr)] items-start gap-2 py-2 text-xs first:pt-0">
+                  <li class="grid grid-cols-[16px_minmax(0,1fr)] items-start gap-1.5 py-1.5 text-xs first:pt-0 last:pb-0">
                     <StatusGlyph status={item().status} />
-                    <div class="grid min-w-0 gap-1">
-                      <span class="text-ink">{item().text}</span>
+                    <div class="grid min-w-0 gap-0.5">
+                      <span class="leading-snug text-ink">{item().text}</span>
                       {item().evidence && (
-                        <Collapsible>
-                          <CollapsibleTrigger class="cursor-pointer text-[11px] font-medium text-ink-faint hover:text-ink-muted">
-                            {t("workspace.guideEvidence")}
-                          </CollapsibleTrigger>
-                          <CollapsiblePanel>
-                            <p class="m-0 mt-1 rounded-md bg-subpane px-2.5 py-1.5 text-[11.5px] text-ink-muted">
-                              {item().evidence}
-                            </p>
-                          </CollapsiblePanel>
-                        </Collapsible>
+                        <p class="m-0 text-[11px] leading-snug text-ink-muted">{item().evidence}</p>
                       )}
                     </div>
                   </li>
@@ -284,10 +275,10 @@ function ChecksBody(props: {
               </For>
             </ul>
             <Show when={props.onOpenSpec}>
-              <div class="flex justify-end border-t border-line-subtle pt-2">
+              <div class="flex items-center justify-end border-t border-line-subtle pt-2">
                 <button
                   type="button"
-                  class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
+                  class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium leading-none text-ink-muted hover:text-ink"
                   onClick={() => props.onOpenSpec?.()}
                 >
                   {t("tickets.chapterProduct")} →
@@ -297,15 +288,15 @@ function ChecksBody(props: {
           </div>
         }
       >
-        <div class="grid gap-2.5">
+        <div class="grid gap-2">
           {(props.delivery?.verificationJobs?.length ?? 0) > 0 && (
             <ul class={LIST}>
               <For each={props.delivery?.verificationJobs ?? []} keyed={(j) => j.id}>
                 {(job) => (
-                  <li class="py-2 first:pt-0">
+                  <li class="py-1.5 first:pt-0 last:pb-0">
                     <Collapsible defaultOpen={job().status === "failure"}>
                       <CollapsibleTrigger
-                        class="flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs"
+                        class="flex min-h-0 w-full cursor-pointer items-center gap-2 border-0 bg-transparent py-0.5 text-left text-xs"
                         disabled={!job().steps.length && !job().failureOutput}
                       >
                         <StatusGlyph status={job().status} />
@@ -319,7 +310,7 @@ function ChecksBody(props: {
                         )}
                       </CollapsibleTrigger>
                       {(job().steps.length > 0 || job().failureOutput) && (
-                        <CollapsiblePanel class="mt-2 grid gap-2 ps-5">
+                        <CollapsiblePanel class="mt-1.5 grid gap-1.5 ps-5">
                           <ol class="m-0 grid list-none gap-1 p-0">
                             <For each={job().steps} keyed={(s) => `${s.number}:${s.name}`}>
                               {(s) => (
@@ -343,9 +334,11 @@ function ChecksBody(props: {
               </For>
             </ul>
           )}
-          {props.delivery?.verificationSummary && (
-            <p class="m-0 text-xs text-ink-muted">{props.delivery.verificationSummary}</p>
-          )}
+          {props.delivery?.verificationSummary &&
+            (!(props.delivery.verificationJobs?.length ?? 0) ||
+              props.delivery.verificationState === "failed") && (
+              <p class="m-0 text-xs text-ink-muted">{props.delivery.verificationSummary}</p>
+            )}
           {props.showFindings && (props.delivery?.reviewFindings?.length ?? 0) > 0 && (
             <ul class={LIST}>
               <For
@@ -385,9 +378,9 @@ function ChecksBody(props: {
           )}
           <Show when={props.canDevelop !== false && forgejoSsoURL(props.delivery?.actionRunUrl)}>
             {(href) => (
-              <div class="flex justify-end border-t border-line-subtle pt-2">
+              <div class="flex items-center justify-end border-t border-line-subtle pt-2">
                 <a
-                  class="text-xs font-medium text-ink-muted no-underline hover:text-ink"
+                  class="text-[11px] font-medium leading-none text-ink-muted no-underline hover:text-ink"
                   href={href()}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -568,14 +561,13 @@ function InlineChecksPopoverStrip(props: {
             <PopoverContent
               side="bottom"
               align="start"
-              class="w-[min(30rem,calc(100vw-24px))] rounded-menu p-3.5 text-ink"
+              class="w-[min(21rem,calc(100vw-24px))] rounded-menu p-3 text-ink"
             >
               <ChecksBody
                 tab="ci"
                 delivery={props.delivery}
                 criteria={props.criteria}
                 canDevelop={props.canDevelop}
-                showFindings
               />
             </PopoverContent>
           </Popover>
@@ -596,7 +588,7 @@ function InlineChecksPopoverStrip(props: {
               <PopoverContent
                 side="bottom"
                 align="start"
-                class="w-[min(30rem,calc(100vw-24px))] rounded-menu p-3.5 text-ink"
+                class="w-[min(23rem,calc(100vw-24px))] rounded-menu p-3 text-ink"
               >
                 <ChecksBody
                   tab="criteria"
@@ -633,7 +625,7 @@ function InlineChecksPopoverStrip(props: {
                   <PopoverContent
                     side="bottom"
                     align="start"
-                    class="w-[min(30rem,calc(100vw-24px))] rounded-menu p-3.5 text-ink"
+                    class="w-[min(26rem,calc(100vw-24px))] rounded-menu p-3.5 text-ink"
                   >
                     <ChecksBody
                       tab="safety"

@@ -29,7 +29,7 @@ import {
   readConversation,
   readConversationEntries,
 } from "../conversations/api";
-import { installationPlanningConnection } from "../models/api";
+import { assertConnectionAllowedIn, installationPlanningConnection } from "../models/api";
 import { generateProjectResponse } from "./adapter";
 import { readResearch, searchResearch } from "./research-service";
 import { createKabiroTools } from "./tools";
@@ -305,10 +305,16 @@ async function prepareTurnExecutionContext(
 ) {
   const { database, models, skills } = deps;
   const { command, authority } = owner;
-  const resolveConn = () =>
-    authority.modelConnection
+  const resolveConn = async () => {
+    await assertConnectionAllowedIn(
+      database.db,
+      command.projectId,
+      authority.modelConnection?.connectionID ?? null,
+    );
+    return authority.modelConnection
       ? models.resolveConnection(authority.modelConnection.connectionID)
-      : Promise.resolve(undefined);
+      : undefined;
+  };
   const isAnswer = command.kind === "project-answer";
   const [rawHistory, canDevelop, prefetched] = await Promise.all([
     readConversationEntries(database, command.conversationId),
@@ -445,12 +451,27 @@ export async function executeProjectTurn(
       usageSink: recordedModelUsage(deps.database, {
         id: `turn:${owner.id}`,
         projectID: command.projectId,
+        ticketID: command.ticketId,
+        runID: owner.id,
         userID: command.createdBy,
         purpose: "requirements",
         provider: prepared.connection.provider ?? "openai",
         model: authority.modelId,
       }),
-      admitStep: () => admitTokenUsageIn(deps.database.db, command.projectId),
+      admitStep: async () => {
+        await Promise.all([
+          assertConnectionAllowedIn(
+            deps.database.db,
+            command.projectId,
+            authority.modelConnection?.connectionID ?? null,
+          ),
+          admitTokenUsageIn(deps.database.db, command.projectId, {
+            runID: owner.id,
+            provider: prepared.connection.provider ?? "openai",
+            model: authority.modelId,
+          }),
+        ]);
+      },
       skills: prepared.loadedSkills,
     });
   } catch (cause) {

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
+import { installationSetting, project as projectTable, ticket as ticketTable } from "#db/schema";
 import { createForgejoClient } from "#forge/forge";
 import {
   assessBlastRadius,
@@ -7,8 +8,10 @@ import {
   mergeBlastRadius,
   readReportedBlastRadius,
 } from "#domain/review";
+import { CommandError } from "../../shared/command-error";
 import type { VerificationJobView } from "./contracts";
 import { createDeliveryController } from "./controller";
+import { enqueueApprovedTicket } from "./promotion";
 import type { DeliveryState } from "./state";
 import {
   checkReadyForDelivery,
@@ -511,3 +514,80 @@ test("checkReadyForDelivery allows stale base when queueing into the Merge Queue
     }),
   ).toBe(true);
 });
+
+test.each([
+  ["four-eyes", "user-a", "user-a", "a".repeat(40), true],
+  ["four-eyes", "user-a", "user-b", "a".repeat(40), false],
+  ["four-eyes", "user-a", "user-b", "c".repeat(40), true],
+  ["human-approval", "user-a", "user-a", "a".repeat(40), false],
+  ["standard", "user-a", "user-a", "a".repeat(40), false],
+] as const)(
+  "delivery policy %s initiator=%s approver=%s receiptSha=%s blocks=%s",
+  async (deliveryPolicy, initiatorId, approverId, receiptSha, shouldBlock) => {
+    const mockTx = {
+      select: (cols: Record<string, unknown>) => ({
+        from: (table: unknown) => ({
+          where: () => {
+            const rows =
+              table === installationSetting
+                ? [{ payload: { policy: { deliveryPolicy }, timezone: "UTC" } }]
+                : table === projectTable
+                  ? [{ executionPolicy: null }]
+                  : table === ticketTable && "lastExecutionReceipt" in cols
+                    ? [
+                        {
+                          createdBy: initiatorId,
+                          lastExecutionReceipt: {
+                            runId: "run-1",
+                            kind: "build",
+                            commitSha: receiptSha,
+                            userId: initiatorId,
+                            modelId: "gpt-5.4",
+                            provider: "openai",
+                            connectionId: null,
+                            connectionLabel: null,
+                            skillRevisionIds: [],
+                            completedAt: "2026-12-30T00:00:00.000Z",
+                          },
+                        },
+                      ]
+                    : [];
+            return Object.assign(Promise.resolve(rows), { limit: async () => rows });
+          },
+        }),
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            returning: async () => [],
+          }),
+        }),
+      }),
+    };
+    const db = {
+      transaction: async <T>(fn: (tx: typeof mockTx) => Promise<T>) => fn(mockTx),
+    };
+    const state = {
+      id: "ticket-1",
+      projectID: "project-1",
+      commitSHA: "a".repeat(40),
+      baseSHA: "b".repeat(40),
+      defaultBranch: "main",
+      repositoryURL: "https://forge.invalid/owned/project.git",
+    } as unknown as DeliveryState;
+    let caught: unknown;
+    try {
+      await enqueueApprovedTicket(db as never, state, approverId);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CommandError);
+    if (shouldBlock) {
+      expect((caught as CommandError).code).toBe("forbidden");
+      expect((caught as CommandError).message).toContain("Four-eyes");
+    } else {
+      // Proceeded past four-eyes check into patchTicket (which returns [] in this minimal mock)
+      expect((caught as CommandError).code).toBe("conflict");
+    }
+  },
+);

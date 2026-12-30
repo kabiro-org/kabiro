@@ -220,6 +220,18 @@ export function createWorkspaceSubmission(
             headSha: commitSHA,
             codingStoppedAt: null,
             humanControl: null,
+            lastExecutionReceipt: {
+              runId: params.requestID,
+              kind: "personal",
+              commitSha: commitSHA,
+              userId: userID,
+              modelId: null,
+              provider: null,
+              connectionId: null,
+              connectionLabel: null,
+              skillRevisionIds: [],
+              completedAt: new Date().toISOString(),
+            },
             deliveryError: null,
             updatedAt: query`now()`,
           })

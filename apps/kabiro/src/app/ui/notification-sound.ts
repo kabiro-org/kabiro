@@ -1,13 +1,16 @@
 import { createRoot, createSignal, runWithOwner } from "solid-js";
+import {
+  claimCrossTabCooldown,
+  readStorageText,
+  subscribeStorageKey,
+  writeStorageText,
+} from "../../shared/browser-storage";
 
 const SOUND_STORAGE_KEY = "kabiro:notification-sound";
+const SOUND_COOLDOWN_KEY = "kabiro:notification-sound-at";
 const readStoredSoundEnabled = (): boolean => {
-  try {
-    const raw = globalThis.localStorage?.getItem(SOUND_STORAGE_KEY);
-    return raw !== "false" && raw !== "0";
-  } catch {
-    return true;
-  }
+  const raw = readStorageText(SOUND_STORAGE_KEY);
+  return raw !== "false" && raw !== "0";
 };
 
 let soundSignal: ReturnType<typeof createSignal<boolean>> | undefined;
@@ -21,9 +24,7 @@ const getSoundSignal = () => {
   const sig = soundSignal;
   if (!storageBound && typeof window !== "undefined") {
     storageBound = true;
-    window.addEventListener("storage", (e) => {
-      if (e.key === SOUND_STORAGE_KEY) sig[1](readStoredSoundEnabled());
-    });
+    subscribeStorageKey(SOUND_STORAGE_KEY, () => sig[1](readStoredSoundEnabled()));
   }
   return sig;
 };
@@ -31,9 +32,7 @@ const getSoundSignal = () => {
 export const notificationSoundEnabled = (): boolean => getSoundSignal()[0]();
 export function setNotificationSoundEnabled(enabled: boolean): void {
   getSoundSignal()[1](enabled);
-  try {
-    globalThis.localStorage?.setItem(SOUND_STORAGE_KEY, String(enabled));
-  } catch {}
+  writeStorageText(SOUND_STORAGE_KEY, String(enabled));
 }
 
 if (typeof window !== "undefined") {
@@ -55,7 +54,12 @@ if (typeof window !== "undefined") {
 
 export function playNotificationSound(kind: "message" | "attention" = "message"): void {
   const now = Date.now();
-  if (!notificationSoundEnabled() || now - lastPlayedAt < 600 || audioCtx?.state !== "running")
+  if (
+    !notificationSoundEnabled() ||
+    now - lastPlayedAt < 600 ||
+    audioCtx?.state !== "running" ||
+    !claimCrossTabCooldown(SOUND_COOLDOWN_KEY, 600, now)
+  )
     return;
   lastPlayedAt = now;
   try {

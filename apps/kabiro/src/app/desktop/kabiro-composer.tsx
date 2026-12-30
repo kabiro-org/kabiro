@@ -108,6 +108,7 @@ export function KabiroComposer(p: {
     readonly onSendNow?: Opt<(id: string) => void>;
   }>;
   contextItems?: Opt<readonly ContextChipEntry[]>;
+  restoreContext?: Opt<{ readonly item: ContextItem; readonly onRestore: () => void }>;
   onRemoveContext?: Opt<(key: string) => void>;
   onPinContext?: Opt<(item: ContextItem) => void>;
   mentionItems?: Opt<readonly ContextItem[]>;
@@ -669,6 +670,20 @@ export function KabiroComposer(p: {
               />
             </Show>
             <div class="[grid-area:send] flex flex-none items-center gap-1 justify-self-end">
+              <Show when={p.restoreContext}>
+                {(restore) => (
+                  <button
+                    type="button"
+                    class="composer-restore-context inline-flex h-6 min-h-0 cursor-pointer items-center gap-1 rounded-pill border border-dashed border-line-default/80 bg-transparent px-1.5 text-[11px] font-medium text-ink-faint transition-colors hover:border-line-accent hover:bg-chrome-hover hover:text-ink [&_svg]:size-3"
+                    aria-label={t("desktop.restoreContextTip", { label: restore().item.label })}
+                    data-tip={t("desktop.restoreContextTip", { label: restore().item.label })}
+                    onClick={() => restore().onRestore()}
+                  >
+                    <Icon name="plus" />
+                    <Icon name={contextItemIcon(restore().item.kind)} />
+                  </button>
+                )}
+              </Show>
               <Show when={voice.supported()}>
                 <button
                   type="button"

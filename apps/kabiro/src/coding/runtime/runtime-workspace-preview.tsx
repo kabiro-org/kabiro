@@ -575,7 +575,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                     )}
                     onClick={togglePicking}
                   >
-                    <Icon name="arrow-up-right" />
+                    <Icon name="crosshair" />
                     {t("workspace.runtimePickElement")}
                   </button>
                 </Show>

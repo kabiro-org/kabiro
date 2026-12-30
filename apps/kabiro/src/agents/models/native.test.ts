@@ -297,6 +297,79 @@ test.each([
     }
   },
 );
+
+test.each([
+  [null, 200],
+  [["01994a7d-0000-7000-8000-000000000010"], 200],
+  [["01994a7d-0000-7000-8000-000000000099"], 403],
+  [[], 403],
+] as const)(
+  "relay enforces project connection allowlist %j -> %s",
+  async (allowedConnectionIds, expectedStatus) => {
+    const id = "01994a7d-0000-7000-8000-000000000010";
+    const admission = {
+      id,
+      commandId: id,
+      userId: id,
+      kind: "build",
+      modelId: "primary",
+      modelConnection: { connectionID: id },
+      skillRevisionIds: [],
+    };
+    const db = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: async () => {
+            if (table === workspace) return [{ id, kind: "ticket", ticketId: id, projectId: id }];
+            if (table === ticket) return [{ id, sessionID: "root", admission }];
+            if (table === modelPreference && allowedConnectionIds !== null)
+              return [{ settings: { allowedConnectionIds } }];
+            return [];
+          },
+        }),
+      }),
+    };
+    let upstreamHits = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => {
+        upstreamHits++;
+        return Response.json({ ok: true });
+      },
+    });
+    try {
+      const relay = createModelRelay(
+        { db } as never,
+        "secret",
+        undefined,
+        {
+          resolveConnection: async () => ({
+            provider: "openai",
+            baseURL: server.url.origin,
+            apiKey: "key",
+          }),
+        } as never,
+        { root: async () => "root" },
+      );
+      const response = await relay(
+        new Request("http://kabiro.test/relay", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${runtimeModelToken("secret", id, 1)}`,
+            "x-opencode-session-id": "root",
+          },
+          body: JSON.stringify({ model: "primary" }),
+        }),
+        id,
+        "responses",
+      );
+      expect(response.status).toBe(expectedStatus);
+      expect(upstreamHits).toBe(expectedStatus === 200 ? 1 : 0);
+    } finally {
+      server.stop(true);
+    }
+  },
+);
 import * as nm from "./native";
 
 test.each(["system", "project", "personal"] as const)(

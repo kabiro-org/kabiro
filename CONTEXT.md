@@ -105,3 +105,17 @@ _Avoid_: Auto-Sprint, Swarm, Batch Job
 **Scope Overlap**:
 An observed intersection of changed files or blast radius between parallel, unmerged Changes within the same project.
 _Avoid_: File Lock, Conflict Alert, Collision
+
+### Provenance & Policies
+
+**Delivery Record**:
+The immutable provenance snapshot frozen when a Ticket is delivered, recording requirement approval, execution model and skills, independent verification, and delivery sign-off.
+_Avoid_: Audit Log, Change Receipt, Compliance Ticket
+
+**Provenance Bundle**:
+The exportable, immutable JSON evidence package for a Release combining release metadata, artifact digests, and every Delivery Record included in that Release.
+_Avoid_: Compliance Export, Audit Dump, SBOM
+
+**Delivery Policy**:
+The installation-level approval rule (tightenable per Project) governing whether verified low-risk Changes may auto-queue (`Standard`), require human sign-off (`Human approval`), or enforce separation of duties (`Four-eyes`).
+_Avoid_: Governance Mode, Autonomy Level, Approval Matrix

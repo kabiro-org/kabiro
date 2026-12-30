@@ -4,7 +4,6 @@ import { createMemo, For, Show } from "solid-js";
 import { type TranslationKey, t } from "../i18n/client";
 import type { SettingsRouteCategory, SettingsRouteScope } from "../navigation/params";
 import { definePanel, PaneBoundary } from "../ui/feedback";
-import { Icon } from "../ui/icon";
 import { SettingsCardSkeleton } from "../ui/settings-controls";
 import { createWorkspaceNavigation, WorkspaceNavigationToggle } from "../ui/workspace-navigation";
 import { useDesktopShell } from "./desktop-space-state";
@@ -26,7 +25,10 @@ const PANELS = {
   security: definePanel(
     async () => (await import("../../platform/access/security-settings")).SecuritySettings,
   ),
-  limits: definePanel(async () => (await import("../../platform/usage/settings")).UsageSettings),
+  usage: definePanel(async () => (await import("../../platform/usage/settings")).UsageSettings),
+  limits: definePanel(
+    async () => (await import("../../platform/usage/settings")).LimitsPoliciesSettings,
+  ),
   environment: definePanel(
     async () => (await import("../../coding/environments/settings")).EnvironmentSettings,
   ),
@@ -99,22 +101,23 @@ export function SettingsWorkspace(p: {
   const navSelection = selection;
   const isLibrary = () => category() === "skills" || category() === "mcp";
 
-  const label = (value: Category, scope: Scope = selection().scope) =>
-    t(
-      value === "security"
-        ? scope === "system"
+  const labelKey = (value: Category, scope: Scope): TranslationKey => {
+    switch (value) {
+      case "security":
+        return scope === "system"
           ? "settingsCore.navCompanySignIn"
-          : "settingsCore.navProfileSecurity"
-        : value === "people"
-          ? scope === "system"
-            ? "settingsCore.navAccounts"
-            : "settingsCore.navMembers"
-          : value === "limits"
-            ? canManage()
-              ? "settingsCore.navUsageLimits"
-              : "settingsCore.navMyUsage"
-            : (STATIC_LABELS[value] ?? "common.settings"),
-    );
+          : "settingsCore.navProfileSecurity";
+      case "people":
+        return scope === "system" ? "settingsCore.navAccounts" : "settingsCore.navMembers";
+      case "usage":
+        return canManage() ? "settingsCore.navUsage" : "settingsCore.navMyUsage";
+      case "limits":
+        return "settingsCore.navLimitsPolicies";
+      default:
+        return STATIC_LABELS[value] ?? "common.settings";
+    }
+  };
+  const label = (value: Category, scope: Scope = selection().scope) => t(labelKey(value, scope));
 
   const navTitle = () => (
     <h2
@@ -181,14 +184,26 @@ export function SettingsWorkspace(p: {
             onProfileSaved={s.setUserProfile}
           />
         );
-      case "limits":
+      case "usage":
         return (
           <Show when={project() || sysMgr()}>
-            <PANELS.limits
+            <PANELS.usage
               active
               project={project()}
               systemManager={sysMgr()}
               canDevelop={dev()}
+              scope={selection().scope}
+              onScopeChange={(scope) => selectCategory(scope, "usage")}
+            />
+          </Show>
+        );
+      case "limits":
+        return (
+          <Show when={(project() || sysMgr()) && canManage()}>
+            <PANELS.limits
+              active
+              project={project()}
+              systemManager={sysMgr()}
               scope={selection().scope}
               onScopeChange={(scope) => selectCategory(scope, "limits")}
             />
@@ -239,7 +254,8 @@ export function SettingsWorkspace(p: {
           ...(canSeeModels() ? ["models"] : []),
           "skills",
           "mcp",
-          ...(proj || sysMgr() ? ["limits"] : []),
+          ...(proj || sysMgr() ? ["usage"] : []),
+          ...((proj || sysMgr()) && canManage() ? ["limits"] : []),
         ] as Category[],
       },
       {
@@ -263,7 +279,7 @@ export function SettingsWorkspace(p: {
 
   const scopeCaption = () => {
     const cur = selection();
-    return ["skills", "mcp", "models", "limits"].includes(cur.category)
+    return ["skills", "mcp", "models", "usage", "limits"].includes(cur.category)
       ? ""
       : cur.scope === "system"
         ? t("settingsCore.navGroupAdministration")
@@ -322,11 +338,6 @@ export function SettingsWorkspace(p: {
                             navigation.close(true);
                           }}
                         >
-                          <Show when={value() === "mcp"}>
-                            <span class="mr-1.5 inline-block">
-                              <Icon name="link" />
-                            </span>
-                          </Show>
                           {label(value(), group().scope)}
                         </button>
                       );

@@ -1,5 +1,6 @@
 import { createContext, createSignal, onCleanup, untrack } from "solid-js";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
+import { clearAllDrafts } from "../../shared/browser-storage";
 import { type TranslationKey, t } from "../i18n/client";
 
 export type MentionBinder = (
@@ -174,6 +175,7 @@ export async function signOutSession(options?: { reloadOnError?: boolean }): Pro
   if (typeof window === "undefined") return;
   try {
     await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
+    clearAllDrafts();
     window.location.reload();
   } catch (cause) {
     if (options?.reloadOnError) window.location.reload();

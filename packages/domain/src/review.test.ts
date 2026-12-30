@@ -173,3 +173,45 @@ test.each([
   });
   expect(res.eligible).toBe(expected);
 });
+
+test.each([
+  [
+    "edit message with body and messageId",
+    {
+      feedbackId: "11111111-1111-4111-8111-111111111111",
+      action: "edit",
+      messageId: "msg-1",
+      body: "Updated comment",
+    },
+    true,
+  ],
+  [
+    "delete reply by messageId",
+    {
+      feedbackId: "11111111-1111-4111-8111-111111111111",
+      action: "delete",
+      messageId: "msg-2",
+    },
+    true,
+  ],
+  [
+    "delete root thread without messageId",
+    {
+      feedbackId: "11111111-1111-4111-8111-111111111111",
+      action: "delete",
+    },
+    true,
+  ],
+  [
+    "rejects empty edit body",
+    {
+      feedbackId: "11111111-1111-4111-8111-111111111111",
+      action: "edit",
+      messageId: "msg-1",
+      body: "   ",
+    },
+    false,
+  ],
+])("feedbackUpdateInput: %s", (_label, input, valid) => {
+  expect(R.feedbackUpdateInput.safeParse(input).success).toBe(valid);
+});

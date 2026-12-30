@@ -18,6 +18,7 @@ import {
   SplitButton,
 } from "../../app/ui/menu";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
+import { notify } from "../../app/ui/toast";
 import { useAttachmentPending } from "../../app/ui/workspace-actions";
 import {
   WINDOW_HEADER_TAB_CLASS,
@@ -30,6 +31,8 @@ import { CodeReviewPanel } from "../../coding/review/code-review";
 import { useReviewFeedback } from "../../coding/review/feedback-item";
 import { type ReviewActions, ReviewPanel } from "../../coding/review/panel";
 import { buildCriteriaMatrix } from "../../coding/review/panel-state";
+import { rpc } from "../../platform/rpc/client";
+import { plainErrorMessage } from "../../shared/command-error";
 import { DocumentSaveAlert } from "../document-save-alert";
 import { DocumentEditor } from "../editor/markdown-editor";
 import { TicketAttentionControls } from "../inbox/ticket-people";
@@ -283,13 +286,53 @@ function TicketDocument(props: { current: TicketDetail }) {
     () => null,
   );
 
-  const canEdit = () => canEditTicketSpecification(tk());
+  const editOpts = () => ({
+    changeState: change()?.state,
+    inReview: s.board.lane(tk()) === "review",
+  });
+  const canEdit = () => canEditTicketSpecification(tk(), editOpts());
+  const [specUpdatedForBuild, setSpecUpdatedForBuild] = scopedSignal(
+    () => tk().id,
+    () => false,
+  );
+  const [sendingSpecToAgent, setSendingSpecToAgent] = createSignal(false);
   const draft = createTicketDraft({
     ticket: tk,
+    editOpts,
     requirement: () => props.current.requirement,
     drafts: s.ticketDrafts,
-    onSaveDocument: ticketCmd.saveTicketDocument,
+    onSaveDocument: async (input, ticketID) => {
+      const saved = await ticketCmd.saveTicketDocument(input, ticketID);
+      if (saved && change() && canEdit() && canDevelop()) setSpecUpdatedForBuild(true);
+      return saved;
+    },
   });
+  const sendUpdatedSpecToAgent = async () => {
+    const ch = change();
+    if (!ch || sendingSpecToAgent()) return;
+    const f = draft.fields();
+    const specBody = f.body.trim() || f.description.trim();
+    const text = [
+      "Updated Ticket specification — please align the implementation with these latest requirements:",
+      f.title.trim() ? `# ${f.title.trim()}` : "",
+      specBody,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    setSendingSpecToAgent(true);
+    try {
+      await rpc.sendCodingPrompt({
+        id: ch.id,
+        input: { commandId: crypto.randomUUID(), text },
+      });
+      setSpecUpdatedForBuild(false);
+      notify.info(t("tickets.specSentToAgent"));
+    } catch (err) {
+      notify.error(plainErrorMessage(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setSendingSpecToAgent(false);
+    }
+  };
 
   const phase = createMemo(() =>
     deriveTicketPhase({
@@ -763,6 +806,15 @@ function TicketDocument(props: { current: TicketDetail }) {
                 visibleDisabledReason={headerActions().visibleDisabledReason}
                 banner={planningStatus().banner}
                 recovery={recovery()}
+                specSyncNotice={
+                  specUpdatedForBuild() && change() && canEdit() && canDevelop()
+                    ? {
+                        sending: sendingSpecToAgent(),
+                        onSend: () => void sendUpdatedSpecToAgent(),
+                        onDismiss: () => setSpecUpdatedForBuild(false),
+                      }
+                    : undefined
+                }
                 reviewActions={reviewActions()}
                 openReviewThreads={openReviewThreads()}
                 runReceipt={s.delivery()?.runReceipt}

@@ -12,6 +12,7 @@ export const usageOperation = kabiroSchema.table(
     id: text("id").primaryKey().notNull(),
     projectId: uuid("project_id").references(() => project.id, { onDelete: "cascade" }),
     ticketId: uuid("ticket_id").references(() => ticket.id, { onDelete: "set null" }),
+    runId: text("run_id"),
     userId: uuid("user_id").references(() => authUser.id),
     purpose: text("purpose").$type<UsagePurpose>().notNull(),
     provider: text("provider").notNull(),
@@ -20,6 +21,7 @@ export const usageOperation = kabiroSchema.table(
     outputTokens: bigint("output_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
     cacheReadTokens: bigint("cache_read_tokens", { mode: "bigint" }).default(sql`0`).notNull(),
     durationMs: integer("duration_ms").default(0).notNull(),
+    costMicroUsd: bigint("cost_micro_usd", { mode: "bigint" }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [
@@ -27,5 +29,9 @@ export const usageOperation = kabiroSchema.table(
     index("usage_operation_ticket_idx").on(t.ticketId),
     index("usage_operation_user_time_idx").on(t.userId, t.createdAt),
     index("usage_operation_created_at_idx").on(t.createdAt),
+    index("usage_operation_run_idx").on(t.runId).where(sql`${t.runId} IS NOT NULL`),
+    index("usage_operation_project_ticket_idx")
+      .on(t.projectId, t.ticketId)
+      .where(sql`${t.ticketId} IS NOT NULL`),
   ],
 );

@@ -90,6 +90,71 @@ export async function reviewChangeIn(
   };
 }
 
+type FeedbackMessageRecord = (typeof RF.$inferSelect)["messages"][number];
+
+async function editFeedbackMessageIn(
+  tx: DbExecutor,
+  params: {
+    projectID: string;
+    feedbackId: string;
+    fbAuthorID: string;
+    userID: string;
+    msgs: readonly FeedbackMessageRecord[];
+    messageId?: string | undefined;
+    body?: string | undefined;
+  },
+) {
+  if (!params.body) throw new CommandError("conflict", "Comment cannot be empty");
+  const idx = params.messageId ? params.msgs.findIndex((m) => m.id === params.messageId) : 0;
+  const target = params.msgs[idx];
+  if (idx < 0 || !target) throw new CommandError("not-found", "Comment not found");
+  if ((target.authorId || params.fbAuthorID) !== params.userID)
+    await projectDevelopmentAuthorityIn(tx, params.userID, params.projectID);
+  await assertMessageAttachmentsIn(tx, params.projectID, params.userID, params.body);
+  await tx
+    .update(RF)
+    .set({
+      messages: query`COALESCE((SELECT jsonb_agg(CASE WHEN elem->>'id' = ${target.id} THEN jsonb_set(elem, '{body}', to_jsonb(${params.body}::text)) ELSE elem END) FROM jsonb_array_elements(${RF.messages}) AS elem), '[]'::jsonb)`,
+    })
+    .where(eq(RF.id, params.feedbackId));
+  await bindAttachmentReferencesIn(tx, {
+    projectId: params.projectID,
+    actorId: params.userID,
+    content: params.body,
+    shared: true,
+  });
+}
+
+async function deleteFeedbackMessageIn(
+  tx: DbExecutor,
+  params: {
+    projectID: string;
+    feedbackId: string;
+    fbAuthorID: string;
+    userID: string;
+    msgs: readonly FeedbackMessageRecord[];
+    messageId?: string | undefined;
+  },
+) {
+  const idx = params.messageId ? params.msgs.findIndex((m) => m.id === params.messageId) : 0;
+  const target = params.msgs[idx];
+  if (idx < 0 || !target) throw new CommandError("not-found", "Comment not found");
+  if (idx === 0) {
+    if (params.fbAuthorID !== params.userID)
+      await projectDevelopmentAuthorityIn(tx, params.userID, params.projectID);
+    await tx.delete(RF).where(eq(RF.id, params.feedbackId));
+    return;
+  }
+  if ((target.authorId || params.fbAuthorID) !== params.userID)
+    await projectDevelopmentAuthorityIn(tx, params.userID, params.projectID);
+  await tx
+    .update(RF)
+    .set({
+      messages: query`COALESCE((SELECT jsonb_agg(elem) FROM jsonb_array_elements(${RF.messages}) AS elem WHERE elem->>'id' <> ${target.id}), '[]'::jsonb)`,
+    })
+    .where(eq(RF.id, params.feedbackId));
+}
+
 async function appendMsg(
   tx: DbExecutor,
   ticketID: string,
@@ -315,14 +380,45 @@ export function createVisualReviewController(database: Database) {
       return db.transaction(async (tx) => {
         const cur = await reviewChangeIn(tx, ticketID, userID, true);
         const [fb] = await tx
-          .select({ authorID: RF.authorId })
+          .select({ authorID: RF.authorId, messages: RF.messages })
           .from(RF)
           .where(and(eq(RF.id, input.feedbackId), eq(RF.ticketId, ticketID)));
         if (!fb) throw new CommandError("not-found", "Feedback not found");
+        const msgs: readonly FeedbackMessageRecord[] = Array.isArray(fb.messages)
+          ? fb.messages
+          : [];
         if (input.action === "reply") {
           if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
           await assertMessageAttachmentsIn(tx, cur.projectID, userID, input.body);
+          await tx.update(T).set({ carriedApproval: null }).where(eq(T.id, ticketID));
           await appendMsg(tx, ticketID, cur.projectID, input.feedbackId, userID, input.body);
+          return { feedbackId: input.feedbackId };
+        }
+        if (input.action === "edit") {
+          await editFeedbackMessageIn(tx, {
+            projectID: cur.projectID,
+            feedbackId: input.feedbackId,
+            fbAuthorID: fb.authorID,
+            userID,
+            msgs,
+            messageId: input.messageId,
+            body: input.body,
+          });
+          await tx.update(T).set({ carriedApproval: null }).where(eq(T.id, ticketID));
+          await notifyChangeById(tx, ticketID);
+          return { feedbackId: input.feedbackId };
+        }
+        if (input.action === "delete") {
+          await deleteFeedbackMessageIn(tx, {
+            projectID: cur.projectID,
+            feedbackId: input.feedbackId,
+            fbAuthorID: fb.authorID,
+            userID,
+            msgs,
+            messageId: input.messageId,
+          });
+          await tx.update(T).set({ carriedApproval: null }).where(eq(T.id, ticketID));
+          await notifyChangeById(tx, ticketID);
           return { feedbackId: input.feedbackId };
         }
         if (fb.authorID !== userID) await projectDevelopmentAuthorityIn(tx, userID, cur.projectID);

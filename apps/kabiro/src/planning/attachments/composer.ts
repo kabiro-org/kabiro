@@ -1,7 +1,8 @@
-import { attachmentIDs } from "#domain/conversation";
+import { type AttachmentSummary, attachmentIDs } from "#domain/conversation";
 import { readableMentions, replaceOutsideCode, serializeMentions } from "./mention-text";
 
 const ATTACHMENT_LINK_RE = /(?:\n\n)?!?\[[^\]\n]*\]\(\/api\/attachments\/[a-f0-9-]{36}\)/gi;
+const ATTACHMENT_PARTS_RE = /^(!?)\[([^\]\n]*)\]\(\/api\/attachments\/([a-f0-9-]{36})\)$/i;
 const joinParts = (text: string, files: readonly string[]) =>
   [text, ...files].filter(Boolean).join("\n\n");
 
@@ -15,6 +16,29 @@ function splitAttachmentContent(content: string) {
     }),
   );
   return { text, files };
+}
+
+export type AttachmentChip = Pick<AttachmentSummary, "id" | "name" | "mediaType" | "bytes">;
+
+export function parseContentAttachments(content: string): AttachmentChip[] {
+  const seen = new Set<string>();
+  const out: AttachmentChip[] = [];
+  for (const raw of splitAttachmentContent(content).files) {
+    const match = ATTACHMENT_PARTS_RE.exec(raw.trim());
+    if (!match) continue;
+    const [, bang, label, id] = match;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const isImage = bang === "!";
+    const name = label?.trim() || (isImage ? "image" : "attachment");
+    out.push({
+      id,
+      name,
+      mediaType: isImage ? "image/png" : "application/octet-stream",
+      bytes: 0,
+    });
+  }
+  return out;
 }
 
 export const attachmentText = (content: string, input?: HTMLTextAreaElement) =>

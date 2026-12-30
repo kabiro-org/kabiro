@@ -17,6 +17,44 @@ import {
   queuedDeliveryWhere,
 } from "./state";
 
+const carryExecutionReceipt = (
+  receipt: typeof T.$inferSelect.lastExecutionReceipt,
+  headSHA: string,
+  integratedSHA: string,
+) =>
+  receipt && receipt.commitSha === headSHA
+    ? {
+        ...receipt,
+        commitSha: integratedSHA,
+        sourceCommitSha: receipt.sourceCommitSha ?? receipt.commitSha,
+      }
+    : undefined;
+
+const integratedTicketPatch = (
+  row: {
+    deliveryApproval: typeof T.$inferSelect.deliveryApproval;
+    lastExecutionReceipt: typeof T.$inferSelect.lastExecutionReceipt;
+  },
+  headSHA: string,
+  integratedSHA: string,
+  base: string,
+  allowQueued: boolean,
+) => {
+  const updatedApproval =
+    allowQueued && row.deliveryApproval
+      ? { ...row.deliveryApproval, commitSha: integratedSHA, baseSha: base, needsReverify: true }
+      : undefined;
+  const carriedReceipt = carryExecutionReceipt(row.lastExecutionReceipt, headSHA, integratedSHA);
+  return {
+    headSha: integratedSHA,
+    baseSha: base,
+    ...(updatedApproval ? { deliveryApproval: updatedApproval } : {}),
+    ...(carriedReceipt ? { lastExecutionReceipt: carriedReceipt } : {}),
+    deliveryError: null,
+    version: expression`${T.version} + 1` as unknown as number,
+  };
+};
+
 const CONFLICT_REASON = "integration has conflicts";
 const QUEUE_CONFLICT_REASON =
   "Merge conflict while advancing in Merge Queue. Automatic repair started; review required before re-queueing.";
@@ -156,6 +194,7 @@ export function createChangeIntegration(
           headSHA: T.headSha,
           failure: T.deliveryError,
           deliveryApproval: T.deliveryApproval,
+          lastExecutionReceipt: T.lastExecutionReceipt,
           repository: project.repositoryUrl,
         })
         .from(T)
@@ -195,22 +234,12 @@ export function createChangeIntegration(
             unconfirmedPushError: "Integrated remote commit was not confirmed.",
           },
         );
-        const updatedApproval =
-          allowQueued && row.deliveryApproval
-            ? {
-                ...row.deliveryApproval,
-                commitSha: integratedSHA,
-                baseSha: base,
-                needsReverify: true,
-              }
-            : undefined;
-        const ok = await patchTarget(ticketID, headSHA, allowQueued, {
-          headSha: integratedSHA,
-          baseSha: base,
-          ...(updatedApproval ? { deliveryApproval: updatedApproval } : {}),
-          deliveryError: null,
-          version: expression`${T.version} + 1` as unknown as number,
-        });
+        const ok = await patchTarget(
+          ticketID,
+          headSHA,
+          allowQueued,
+          integratedTicketPatch(row, headSHA, integratedSHA, base, allowQueued),
+        );
         return ok ? { outcome: "integrated", headSha: integratedSHA } : { outcome: "busy" };
       } catch (cause) {
         return recordFailure(cause, {

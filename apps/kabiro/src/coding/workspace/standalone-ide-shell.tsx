@@ -7,6 +7,7 @@ import {
 } from "../../app/desktop/companion-shared";
 import { CompanionCollapsedPill, ThreadSwitcher } from "../../app/desktop/thread-switcher";
 import { t } from "../../app/i18n/client";
+import { standalonePreviewURL } from "../../app/navigation/params";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { definePanel } from "../../app/ui/feedback";
 import { Icon, IconBox } from "../../app/ui/icon";
@@ -17,6 +18,7 @@ import { WindowChromeBar, WindowControlCluster } from "../../app/ui/workspace-ch
 import { createInboxClient } from "../../planning/inbox/client";
 import type { ProjectSummary } from "../../planning/projects/contracts";
 import { rpc } from "../../platform/rpc/client";
+import { createWorkspaceTabChannel } from "../../shared/browser-storage";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
@@ -29,7 +31,6 @@ import {
   closedPreviewPort,
   formatPreviewElementPrompt,
   type PreviewPaneTarget,
-  previewRuntimeURL,
 } from "../runtime/runtime-workspace-state";
 import { CodingThreadView } from "./coding-thread-view";
 import { DeveloperIDEWorkspace, type IDECompanionBridge } from "./developer-ide-workspace";
@@ -103,9 +104,38 @@ export function StandaloneIDEShell(props: {
     const tgt = previewTarget();
     const lc = lifecycleQuery.data();
     return tgt && lc && closedPreviewPort(tgt, lc.previews ?? [], true) === undefined
-      ? previewRuntimeURL(tgt)
+      ? standalonePreviewURL(props.projectID, tgt)
       : undefined;
   });
+
+  createChangeEffect(
+    () => (props.allowed ? workspaceID() : undefined),
+    (wsID) => {
+      if (!wsID) return;
+      const ch = createWorkspaceTabChannel(wsID);
+      const stop = ch.listen("standalone-ide", (msg) => {
+        if (msg.projectId !== props.projectID) return false;
+        if (msg.kind === "preview-element-picked") {
+          if (workspaceTicketID()) return false;
+          const stale = bridge()?.draftRequest();
+          if (stale) bridge()?.consumeDraftRequest(stale.seq);
+          setTarget({ kind: "coding" });
+          setCompanionOpen(true);
+          setPreviewDraftRequest({ seq: ++nextPreviewDraftSeq, text: msg.prompt });
+          return true;
+        }
+        if (msg.kind === "open-service-logs") {
+          setFocusLogs({ id: crypto.randomUUID(), process: msg.process });
+          return true;
+        }
+        return false;
+      });
+      return () => {
+        stop();
+        ch.close();
+      };
+    },
+  );
 
   const ensureWorkspace = () => {
     if (!props.allowed || !props.projectID) return;
@@ -473,6 +503,7 @@ export function StandaloneIDEShell(props: {
                       href={url()}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={() => setPreviewTarget(undefined)}
                     >
                       <Icon name="external" />
                     </a>

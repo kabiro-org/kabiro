@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createStore, untrack } from "solid-js";
+import { createMemo, createSignal, createStore, onCleanup, untrack } from "solid-js";
 import type { ContextItem } from "#domain/conversation";
 import {
   type AgentMessage,
@@ -6,7 +6,7 @@ import {
   settledMessageCursor,
 } from "../../agents/agent/contracts";
 import { createAsyncRead } from "../../app/realtime/reads";
-import { readSessionText, writeSessionText } from "../../planning/local-draft";
+import { readSessionText, subscribeDraftText, writeSessionText } from "../../planning/local-draft";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -120,6 +120,12 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
     setDraftRaw(next);
     writeSessionText(untrack(draftStorageKey), next);
   };
+  onCleanup(
+    subscribeDraftText((scope, value) => {
+      const currentKey = untrack(draftStorageKey);
+      if (scope === null || scope === currentKey) setDraftRaw(value ?? "");
+    }),
+  );
   const cmd = createSettingsAction({ scope: scopeKey, fallbackError: "" });
   const busyAction = (): BusyAction =>
     BUSY_ACTIONS.find((k) => cmd.pending(`${scopeKey()}:${k}`)) ?? "idle";

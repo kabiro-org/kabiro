@@ -21,6 +21,7 @@ export type ReadInvalidationScope =
   | "planning"
   | "projects"
   | "usage"
+  | "policy"
   | "environments";
 
 export type InvalidationEvent =

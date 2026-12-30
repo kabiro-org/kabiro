@@ -1,4 +1,13 @@
 import { createMemo, createSignal, untrack } from "solid-js";
+import {
+  readDraftText,
+  readStorageJSON,
+  removeDraftText,
+  removeStorageKey,
+  subscribeDraftText,
+  writeDraftText,
+  writeStorageJSON,
+} from "../shared/browser-storage";
 
 export function scopedSignal<T>(scope: () => unknown, initial: () => T) {
   const key = createMemo(scope);
@@ -13,39 +22,13 @@ export const endSentence = (text: string): string => {
   return /[.!?]$/.test(t) ? t : `${t}.`;
 };
 
-const tryStorage = <T>(run: () => T, fallback: T): T => {
-  try {
-    return run();
-  } catch {
-    return fallback;
-  }
-};
-
-export const readLocalDraft = <T>(
-  key: string,
-  parse: (raw: unknown) => T | undefined,
-  storage?: Pick<Storage, "getItem">,
-): T | undefined =>
-  tryStorage(() => {
-    const raw = (storage ?? localStorage).getItem(key);
-    return raw ? parse(JSON.parse(raw)) : undefined;
-  }, undefined);
-
-export const writeLocalDraft = (key: string, value: unknown, onError?: () => void): void => {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    onError?.();
-  }
-};
-export const removeLocalDraft = (key: string): void =>
-  tryStorage(() => localStorage.removeItem(key), undefined);
-export const readSessionText = (key: string): string | null =>
-  tryStorage(() => sessionStorage.getItem(key), null);
-export const writeSessionText = (key: string, value: string): void =>
-  tryStorage(() => sessionStorage.setItem(key, value), undefined);
-export const removeSessionText = (key: string): void =>
-  tryStorage(() => sessionStorage.removeItem(key), undefined);
+export const readLocalDraft = readStorageJSON;
+export const writeLocalDraft = writeStorageJSON;
+export const removeLocalDraft = removeStorageKey;
+export const readSessionText = readDraftText;
+export const writeSessionText = writeDraftText;
+export const removeSessionText = removeDraftText;
+export { subscribeDraftText };
 
 const EDITABLE_RE =
   "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']";

@@ -4,13 +4,16 @@ import { upsertInboxItemsIn } from "#db/inbox";
 import { notifyChangeById, notifyUserInboxInvalidation } from "#db/invalidation";
 import { ticket as T, verification as V, workspace } from "#db/schema";
 import { verificationRepairInstructions } from "#domain/agent-execution";
+import type { DeliveryPolicy } from "#domain/usage";
 import type { ForgeRepository } from "#forge/contracts";
 import { isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
+import { policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
+import { buildDeliveryRecordIn } from "./provenance";
 import {
   type AgentController,
   activeDeliveryWhere,
@@ -73,6 +76,31 @@ export async function enqueueApprovedTicket(
   if (!commitSHA || !baseSHA)
     throw new CommandError("conflict", "Current commit is not eligible for delivery");
   const ok = await db.transaction(async (tx) => {
+    const [policy, [authorRow]] = await Promise.all([
+      policyIn(tx, state.projectID),
+      tx
+        .select({
+          createdBy: T.createdBy,
+          lastExecutionReceipt: T.lastExecutionReceipt,
+        })
+        .from(T)
+        .where(eq(T.id, state.id))
+        .limit(1),
+    ]);
+    if (options?.autoQueued && policy.effective.deliveryPolicy !== "standard") return false;
+    if (policy.effective.deliveryPolicy === "four-eyes") {
+      const receipt = authorRow?.lastExecutionReceipt;
+      if (!receipt || receipt.commitSha !== commitSHA)
+        throw new CommandError(
+          "forbidden",
+          "Four-eyes delivery policy requires recorded candidate authorship for the current commit.",
+        );
+      if (receipt.userId === userID)
+        throw new CommandError(
+          "forbidden",
+          "Four-eyes delivery policy requires a different team member to approve this Change.",
+        );
+    }
     const patched = await patchTicket(
       tx,
       and(
@@ -221,6 +249,7 @@ async function completeApprovedDelivery(
     baseHeadSha: string;
   },
   userID: string,
+  enforcedPolicy?: DeliveryPolicy,
 ) {
   const db = deps.database.db;
   const commitSHA = state.commitSHA;
@@ -263,7 +292,7 @@ async function completeApprovedDelivery(
     throw new CommandError("conflict", msg);
   }
 
-  await finishDeliveredTicket(deps, state, mergedHeadSha, userID);
+  await finishDeliveredTicket(deps, state, mergedHeadSha, userID, enforcedPolicy);
 }
 
 async function finishDeliveredTicket(
@@ -271,16 +300,27 @@ async function finishDeliveredTicket(
   state: DeliveryState,
   mergedHeadSha: string,
   userID: string,
+  enforcedPolicy?: DeliveryPolicy,
 ) {
   const db = deps.database.db;
   const repository = forgeRepositoryFromURL(state.repositoryURL);
   const finalized = await db.transaction(async (tx) => {
+    const deliveredAt = new Date();
+    const deliveryReceipt = await buildDeliveryRecordIn(tx, {
+      ticketId: state.id,
+      source: "frozen",
+      commitSha: state.commitSHA ?? mergedHeadSha,
+      mergeSha: mergedHeadSha,
+      deliveredAt,
+      policy: enforcedPolicy,
+    });
     const patch = {
       mergeSha: mergedHeadSha,
       deliveryQueuedAt: null,
       humanReviewRequired: false,
       deliveryError: null,
-      deliveredAt: query`now()`,
+      deliveredAt,
+      deliveryReceipt,
       state: "done" as const,
       version: query`${T.version} + 1`,
       updatedAt: query`now()`,
@@ -469,6 +509,42 @@ export async function advanceQueueHead(
     return { result: "evicted", headTicketID: headID };
   }
 
+  // Guard: re-validate queued approval against current Delivery Policy before integrating or merging.
+  const [currentPolicy, [receiptRow]] = await Promise.all([
+    policyIn(db, state.projectID),
+    db
+      .select({ lastExecutionReceipt: T.lastExecutionReceipt })
+      .from(T)
+      .where(eq(T.id, state.id))
+      .limit(1),
+  ]);
+  const enforcedPolicy = currentPolicy.effective.deliveryPolicy;
+  if (approval.autoQueued && enforcedPolicy !== "standard") {
+    await evictQueuedTicket(
+      db,
+      state,
+      "Delivery policy was tightened and now requires explicit human approval.",
+      { requireHumanReview: true },
+    );
+    return { result: "evicted", headTicketID: headID };
+  }
+  if (enforcedPolicy === "four-eyes") {
+    const receipt = receiptRow?.lastExecutionReceipt;
+    if (
+      !receipt ||
+      receipt.commitSha !== state.commitSHA ||
+      receipt.userId === approval.approvedBy
+    ) {
+      await evictQueuedTicket(
+        db,
+        state,
+        "Four-eyes delivery policy requires approval from a different team member.",
+        { requireHumanReview: true },
+      );
+      return { result: "evicted", headTicketID: headID };
+    }
+  }
+
   // Case 2: Main moved ahead — automatically integrate onto current main (conflict-free preserves approval).
   if (base.headSha !== state.baseSHA) {
     const result = await integrateStaleQueueHead(deps, state, repository, base.headSha, helpers);
@@ -488,6 +564,7 @@ export async function advanceQueueHead(
       state,
       { repository, pullRequest: pull.pullRequest, baseHeadSha: base.headSha },
       approval.approvedBy,
+      enforcedPolicy,
     );
     return { result: "merged", headTicketID: headID };
   }
@@ -508,6 +585,7 @@ export async function advanceQueueHead(
       state,
       { repository, pullRequest: pull.pullRequest, baseHeadSha: base.headSha },
       approval.approvedBy,
+      enforcedPolicy,
     );
     return { result: "merged", headTicketID: headID };
   }
@@ -565,6 +643,7 @@ export async function retryDeliveryStep(
           cancelledAt: null,
           executionError: null,
           completedAt: null,
+          hadRetry: true,
           updatedAt: query`now()`,
           runnerId: null,
           runnerUuid: null,
@@ -597,6 +676,7 @@ export async function retryDeliveryStep(
           reviewState: "pending",
           reviewResult: null,
           reviewScenarios: [],
+          hadRetry: true,
           updatedAt: query`now()`,
         })
         .where(and(eq(V.ticketId, ticketID), eq(V.reviewId, step.previousReviewID)))

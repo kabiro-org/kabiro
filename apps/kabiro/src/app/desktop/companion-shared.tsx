@@ -52,6 +52,7 @@ import {
   type ComposerQueueEntry,
   companionDraftScope,
   normalizeContextEntries,
+  resolvePassiveContextItem,
   selectRunningBuilds,
 } from "./companion-context";
 import {
@@ -313,17 +314,43 @@ export function useCompanionSurface(options: {
     contextEntries(ticketID: string | undefined): ContextChipEntry[] {
       if (!ticketID || surface !== "island") return buildComposerContextEntries(s, !ticketID);
       const title = ticketTitleFor(s, ticketID)?.trim();
+      const ticketKey = `ticket:${ticketID}`;
       return normalizeContextEntries([
-        {
-          item: {
-            kind: "ticket",
-            id: ticketID,
-            label: title || t("desktop.ticket"),
-          },
-          passive: true,
-        },
+        ...(!s.studio.isPassiveDismissed(ticketKey)
+          ? [
+              {
+                item: {
+                  kind: "ticket" as const,
+                  id: ticketID,
+                  label: title || t("desktop.ticket"),
+                },
+                passive: true,
+              },
+            ]
+          : []),
         ...s.studio.pinnedContextItems().map((item) => ({ item, passive: false })),
       ]);
+    },
+    dismissedPassiveContext(ticketID: string | undefined) {
+      const candidate =
+        ticketID && surface === "island"
+          ? {
+              kind: "ticket" as const,
+              id: ticketID,
+              label: ticketTitleFor(s, ticketID)?.trim() || t("desktop.ticket"),
+            }
+          : !ticketID
+            ? resolvePassiveContextItem(s)
+            : undefined;
+      if (!candidate) return undefined;
+      const key = `${candidate.kind}:${candidate.id}`;
+      if (!s.studio.isPassiveDismissed(key)) return undefined;
+      if (s.studio.pinnedContextItems().some((item) => `${item.kind}:${item.id}` === key))
+        return undefined;
+      return {
+        item: candidate,
+        onRestore: () => s.studio.restorePassiveContext(key),
+      };
     },
     placeholder(opts: {
       isBuild?: boolean | undefined;

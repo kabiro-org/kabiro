@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import * as P from "./pricing";
 import * as U from "./usage";
 
 const defPol = (o: Partial<U.ExecutionPolicy> = {}) => ({ ...U.defaultExecutionPolicy(), ...o });
@@ -87,40 +88,67 @@ test("execution policy precedence, egress hostname filtering, and timezone valid
 
 test.each([
   [
-    "known anthropic model with cache",
-    [
-      {
-        model: "claude-sonnet-4-5-20250929",
-        inputTokens: 100_000,
-        outputTokens: 10_000,
-        cacheReadTokens: 80_000,
-      },
-    ],
+    "known anthropic sonnet with cache",
+    "anthropic",
+    "claude-sonnet-4-5-20250929",
+    { input: 100_000, output: 10_000, cacheRead: 80_000 },
     undefined,
-    0.234,
+    undefined,
+    234_000n,
   ],
   [
-    "override takes precedence",
-    [
-      {
-        model: "custom-local-llm",
-        inputTokens: 1_000_000,
-        outputTokens: 500_000,
-        cacheReadTokens: 0,
-      },
-    ],
+    "claude-opus-4-6 uses 5/25 rate",
+    "anthropic",
+    "claude-opus-4-6",
+    { input: 1_000_000, output: 100_000, cacheRead: 0 },
+    undefined,
+    undefined,
+    7_500_000n,
+  ],
+  [
+    "claude-opus-4-1 uses 15/75 rate",
+    "anthropic",
+    "claude-opus-4-1",
+    { input: 1_000_000, output: 100_000, cacheRead: 0 },
+    undefined,
+    undefined,
+    22_500_000n,
+  ],
+  [
+    "override takes precedence for air-gapped custom model",
+    "custom",
+    "custom-local-llm",
+    { input: 1_000_000, output: 500_000, cacheRead: 0 },
     { "custom-local-llm": { input: 1, output: 2 } },
-    2,
+    undefined,
+    2_000_000n,
+  ],
+  [
+    "live provider-qualified catalog overrides bundled snapshot",
+    "openai",
+    "gpt-5.4",
+    { input: 1_000_000, output: 0, cacheRead: 0 },
+    undefined,
+    { "openai/gpt-5.4": { input: 1.5, output: 10 } },
+    1_500_000n,
   ],
   [
     "unknown model returns null (never $0.00)",
-    [{ model: "my-airgapped-vllm", inputTokens: 50_000, outputTokens: 10_000, cacheReadTokens: 0 }],
+    "custom",
+    "my-airgapped-vllm",
+    { input: 50_000, output: 10_000, cacheRead: 0 },
+    undefined,
     undefined,
     null,
   ],
-] as const)("estimateUsageCostUsd: %s", (_label, rows, overrides, expected) => {
-  expect(U.estimateUsageCostUsd(rows, U.BUNDLED_MODEL_PRICES, overrides)).toBe(expected);
-});
+] as const)(
+  "estimateCostMicroUsd unified pricing: %s",
+  (_label, provider, model, counters, overrides, liveCatalog, expected) => {
+    expect(P.estimateCostMicroUsd(provider, model, counters, overrides, liveCatalog)).toBe(
+      expected,
+    );
+  },
+);
 
 test.each([
   [
@@ -163,4 +191,71 @@ test.each([
   ],
 ] as const)("formatRunReceipt: %s", (_label, receipt, expected) => {
   expect(U.formatRunReceipt(receipt)).toBe(expected);
+});
+
+test.each([
+  ["standard", "standard", "standard", true],
+  ["standard", "human-approval", "human-approval", true],
+  ["standard", "four-eyes", "four-eyes", true],
+  ["human-approval", "standard", "human-approval", false],
+  ["human-approval", "four-eyes", "four-eyes", true],
+  ["four-eyes", "human-approval", "four-eyes", false],
+] as const)("delivery policy precedence %s / %s", (kabiroPol, projectPol, effective, tighter) => {
+  const a = defPol({ deliveryPolicy: kabiroPol });
+  const b = defPol({ deliveryPolicy: projectPol });
+  expect(U.effectiveExecutionPolicy(a, b).deliveryPolicy).toBe(effective);
+  expect(U.tighterExecutionPolicy(a, b)).toBe(tighter);
+});
+
+test.each([
+  [100, null, 100, true],
+  [100, 50, 50, true],
+  [100, 150, 100, false],
+  [null, 25, 25, true],
+] as const)("USD budget cap precedence %s / %s", (globalUsd, projectUsd, effectiveUsd, tighter) => {
+  const a = defPol({ monthlyUsd: globalUsd, perRunUsd: globalUsd });
+  const b = defPol({ monthlyUsd: projectUsd, perRunUsd: projectUsd });
+  expect(U.effectiveExecutionPolicy(a, b).monthlyUsd).toBe(effectiveUsd);
+  expect(U.effectiveExecutionPolicy(a, b).perRunUsd).toBe(effectiveUsd);
+  expect(U.tighterExecutionPolicy(a, b)).toBe(tighter);
+});
+
+test.each([
+  [
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    { input: 1_000_000, output: 100_000, cacheRead: 500_000 },
+    3_150_000n,
+  ],
+  [
+    "openai",
+    "openai/gpt-5.4-mini",
+    { input: 2_000_000, output: 500_000, cacheRead: 1_000_000 },
+    1_300_000n,
+  ],
+  ["openai", "gpt-5.999-unreleased", { input: 1_000_000, output: 100_000, cacheRead: 0 }, null],
+  ["anthropic", "openai/gpt-5.4-mini", { input: 1_000_000, output: 100_000, cacheRead: 0 }, null],
+  ["custom", "custom-local-vllm-model", { input: 500_000, output: 100_000, cacheRead: 0 }, null],
+] as const)("pricing estimate for %s / %s", (provider, model, counters, expectedMicroUsd) => {
+  expect(P.estimateCostMicroUsd(provider, model, counters)).toBe(expectedMicroUsd);
+});
+
+test.each([
+  [0.001, false],
+  [0, false],
+  [-5, false],
+  [0.01, true],
+  [25.5, true],
+] as const)("usd budget cap validation %s -> %s", (cap, valid) => {
+  expect(U.executionPolicyCommand.safeParse({ policy: { monthlyUsd: cap } }).success).toBe(valid);
+  expect(U.executionPolicyCommand.safeParse({ policy: { perRunUsd: cap } }).success).toBe(valid);
+});
+
+test.each([
+  [0n, "$0.00"],
+  [5_000n, "<$0.01"],
+  [420_000n, "$0.42"],
+  [12_500_000n, "$12.50"],
+] as const)("formatUsdFromMicroUsd %s", (microUsd, formatted) => {
+  expect(P.formatUsdFromMicroUsd(microUsd)).toBe(formatted);
 });

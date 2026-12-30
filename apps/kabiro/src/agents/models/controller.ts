@@ -10,6 +10,7 @@ import {
   type ModelConnectionReference,
   type ModelConnectionView,
   type ModelConnectionWrite,
+  type ModelProvider,
   type ModelRole,
   type ModelRoleConnectionView,
   type ModelSettingsView,
@@ -19,6 +20,7 @@ import {
   modelRoleConnectionInput,
   modelRoles,
   type PersonalModelSettings,
+  type ProjectAllowedConnectionOption,
   type ProjectModelSettings,
   personalModelInput,
   projectModelInput,
@@ -53,6 +55,7 @@ const emptyOverrides = {
   planningModelId: null,
   buildModelId: null,
   subagentModelId: null,
+  allowedConnectionIds: null as string[] | null,
 };
 const personalKey = (projectID: string, userID: string) => `${projectID}:${userID}`;
 const roleIdOf = (
@@ -135,6 +138,30 @@ const readConnection = async (db: DbExecutor, id: string) =>
       .limit(1)
   )[0];
 
+const readAllowedConnectionIdsIn = async (
+  db: DbExecutor,
+  projectID: string,
+): Promise<string[] | null> => {
+  const [row] = await db
+    .select({ settings: modelPreference.settings })
+    .from(modelPreference)
+    .where(and(eq(modelPreference.scopeType, "project"), eq(modelPreference.scopeKey, projectID)));
+  const raw = row?.settings["allowedConnectionIds"];
+  if (!Array.isArray(raw)) return null;
+  return raw.filter((v): v is string => typeof v === "string");
+};
+
+export async function assertConnectionAllowedIn(
+  db: DbExecutor,
+  projectID: string,
+  connectionID: string | null,
+): Promise<void> {
+  const allowed = await readAllowedConnectionIdsIn(db, projectID);
+  if (allowed === null) return;
+  if (!connectionID || !allowed.includes(connectionID))
+    throw new CommandError("forbidden", "This model connection is not allowed for this project.");
+}
+
 async function upsertScopedPreferenceIn(
   tx: DbExecutor,
   p: {
@@ -147,6 +174,7 @@ async function upsertScopedPreferenceIn(
       planningModelId: string | null;
       buildModelId: string | null;
       subagentModelId?: string | null;
+      allowedConnectionIds?: string[] | null;
     };
   },
 ) {
@@ -207,6 +235,7 @@ async function upsertConnectionIn(
         version: p.nextVersion,
         provider: p.input.provider,
         endpoint: p.endpoint,
+        label: p.input.label ?? null,
         secretKey: p.secretKey,
         discoveredModels: [...p.discovered],
         updatedBy: p.userID,
@@ -218,6 +247,7 @@ async function upsertConnectionIn(
       .set({
         version: p.nextVersion,
         endpoint: p.endpoint,
+        ...(p.input.label !== undefined ? { label: p.input.label } : {}),
         secretKey: p.secretKey,
         ...(p.discovered.length > 0 || active.endpoint !== p.endpoint
           ? { discoveredModels: [...p.discovered] }
@@ -269,11 +299,20 @@ export function createModelsController(
         )
     )[0];
 
-  async function readSystem(db: DbExecutor = database.db) {
+  type ModelSnapshot = {
+    preferences: Awaited<ReturnType<typeof readRolePrefs>>;
+    rows: Array<typeof modelConnection.$inferSelect>;
+  };
+
+  async function loadModelSnapshot(db: DbExecutor): Promise<ModelSnapshot> {
     const [preferences, rows] = await Promise.all([
       readRolePrefs(db),
       db.select(connectionColumns).from(modelConnection).orderBy(asc(modelConnection.id)),
     ]);
+    return { preferences, rows };
+  }
+
+  function buildSystemFromSnapshot({ preferences, rows }: ModelSnapshot) {
     const connections = preferences.flatMap((p) => {
       const row = rows.find((r) => r.id === p.connectionID);
       return row ? [{ ...row, ...p, role: p.scopeKey }] : [];
@@ -329,31 +368,87 @@ export function createModelsController(
       },
     };
   }
+
+  async function readSystem(db: DbExecutor = database.db) {
+    return buildSystemFromSnapshot(await loadModelSnapshot(db));
+  }
   const get = async (db: DbExecutor = database.db) => (await readSystem(db)).settings;
+
+  const connectionModelsFor = (
+    row: { id: string; provider: ModelProvider; discoveredModels: readonly string[] },
+    roles: ReadonlyArray<{ connectionID: string | null; settings: Record<string, unknown> }>,
+  ) => {
+    const catalogue = providerCatalogue();
+    return [
+      ...new Set([
+        ...roles
+          .filter((r) => r.connectionID === row.id && typeof r.settings["modelId"] === "string")
+          .map((r) => r.settings["modelId"] as string),
+        ...row.discoveredModels,
+        ...(catalogue.find((e) => e.provider === row.provider)?.models ?? []),
+      ]),
+    ];
+  };
 
   async function inherited(
     db: DbExecutor,
     projectID: string,
     userID: string,
     personalSelection = true,
-    systemView?: ModelSettingsView,
+    preloaded?: { snapshot: ModelSnapshot; settings: ModelSettingsView },
   ): Promise<InheritedModelSettingsView> {
-    const [canManageProject, system, projectRow, personalRow] = await Promise.all([
+    const [canManageProject, projectRow, personalRow, snapshot] = await Promise.all([
       projectAuthorityIn(db, userID, projectID),
-      systemView ?? get(db),
       readScope(db, "project", projectID),
       personalSelection ? readScope(db, "personal", personalKey(projectID, userID)) : undefined,
+      preloaded ? Promise.resolve(preloaded.snapshot) : loadModelSnapshot(db),
     ]);
-    const decode = (r: { version: number; settings: Record<string, unknown> } | undefined) =>
+    const system = preloaded?.settings ?? buildSystemFromSnapshot(snapshot).settings;
+    const decodeAllowed = (settings: Record<string, unknown> | undefined) => {
+      const raw = settings?.["allowedConnectionIds"];
+      if (!Array.isArray(raw)) return null;
+      return raw.filter((v): v is string => typeof v === "string");
+    };
+    const decode = (
+      r: { version: number; settings: Record<string, unknown> } | undefined,
+      includeAllowed = false,
+    ) =>
       r
         ? {
             version: r.version,
             planningModelId: (r.settings["planningModelId"] as string | null | undefined) ?? null,
             buildModelId: (r.settings["buildModelId"] as string | null | undefined) ?? null,
             subagentModelId: (r.settings["subagentModelId"] as string | null | undefined) ?? null,
+            ...(includeAllowed ? { allowedConnectionIds: decodeAllowed(r.settings) } : {}),
           }
-        : emptyOverrides;
-    const [project, personal] = [decode(projectRow), decode(personalRow)];
+        : includeAllowed
+          ? emptyOverrides
+          : {
+              version: 0,
+              planningModelId: null,
+              buildModelId: null,
+              subagentModelId: null,
+            };
+    const project = decode(projectRow, true) as ProjectModelSettings;
+    const personal = decode(personalRow, false) as PersonalModelSettings;
+    const connections: ProjectAllowedConnectionOption[] = snapshot.rows.map((row) => ({
+      connectionID: row.id,
+      provider: row.provider,
+      label: row.label ?? null,
+      endpoint: row.endpoint,
+      models: connectionModelsFor(row, snapshot.preferences),
+    }));
+    const allowedIds = project.allowedConnectionIds ?? null;
+    const allowedModels =
+      allowedIds === null
+        ? system.models
+        : [
+            ...new Set(
+              connections
+                .filter((c) => allowedIds.includes(c.connectionID))
+                .flatMap((c) => c.models),
+            ),
+          ];
     const resolve = (role: ModelRole, includePersonal = true): EffectiveModel => {
       const personalId = includePersonal ? roleIdOf(personal, role) : null;
       const projectId = roleIdOf(project, role);
@@ -368,7 +463,7 @@ export function createModelsController(
             : roleIdOf(system, role)
               ? "system"
               : (fallback?.source ?? "system"),
-        available: Boolean(modelId) && system.models.includes(modelId),
+        available: Boolean(modelId) && allowedModels.includes(modelId),
       };
     };
     return {
@@ -385,9 +480,62 @@ export function createModelsController(
         build: resolve("build", false),
         subagent: resolve("subagent", false),
       },
+      connections,
       canManageProject,
     };
   }
+
+  const decodeAllowedIds = (settings: Record<string, unknown> | undefined) => {
+    const raw = settings?.["allowedConnectionIds"];
+    return Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : null;
+  };
+
+  const approvedModelsForAllowed = (
+    systemModels: readonly string[],
+    connRows: ReadonlyArray<typeof modelConnection.$inferSelect>,
+    rolePrefs: ReadonlyArray<{ connectionID: string | null; settings: Record<string, unknown> }>,
+    allowedIds: readonly string[] | null,
+  ) =>
+    allowedIds === null
+      ? [...systemModels]
+      : [
+          ...new Set(
+            connRows
+              .filter((c) => allowedIds.includes(c.id))
+              .flatMap((c) => connectionModelsFor(c, rolePrefs)),
+          ),
+        ];
+
+  const validateAllowedIds = (
+    allowedIds: readonly string[] | null,
+    connRows: ReadonlyArray<typeof modelConnection.$inferSelect>,
+  ) => {
+    if (allowedIds === null) return;
+    const validIds = new Set(connRows.map((c) => c.id));
+    if (allowedIds.some((id) => !validIds.has(id)))
+      throw new CommandError("conflict", "Choose only configured model connections");
+  };
+
+  const validateScopedRoleSelections = (
+    input: {
+      planningModelId: string | null;
+      buildModelId: string | null;
+      subagentModelId?: string | null | undefined;
+    },
+    approved: readonly string[],
+    restricted: boolean,
+  ) => {
+    for (const role of modelRoles) {
+      const id = roleIdOf(input, role);
+      if (id !== null && !approved.includes(id))
+        throw new CommandError(
+          "conflict",
+          restricted
+            ? "Choose a model from a connection allowed for this project"
+            : "Choose a model from the approved catalogue",
+        );
+    }
+  };
 
   const saveScoped = (
     scopeType: "project" | "personal",
@@ -398,16 +546,28 @@ export function createModelsController(
       planningModelId: string | null;
       buildModelId: string | null;
       subagentModelId?: string | null | undefined;
+      allowedConnectionIds?: string[] | null | undefined;
     },
   ) =>
     database.db.transaction(async (tx) => {
       if (scopeType === "project") await projectAuthorityIn(tx, userID, projectID, true);
-      const approved = (await get(tx)).models;
-      for (const role of modelRoles) {
-        const id = roleIdOf(input, role);
-        if (id !== null && !approved.includes(id))
-          throw new CommandError("conflict", "Choose a model from the approved catalogue");
-      }
+      const [snapshot, existingProject] = await Promise.all([
+        loadModelSnapshot(tx),
+        readScope(tx, "project", projectID),
+      ]);
+      const { settings: system } = buildSystemFromSnapshot(snapshot);
+      const nextAllowed =
+        scopeType === "project" && input.allowedConnectionIds !== undefined
+          ? input.allowedConnectionIds
+          : decodeAllowedIds(existingProject?.settings);
+      if (scopeType === "project") validateAllowedIds(nextAllowed, snapshot.rows);
+      const approved = approvedModelsForAllowed(
+        system.models,
+        snapshot.rows,
+        snapshot.preferences,
+        nextAllowed,
+      );
+      validateScopedRoleSelections(input, approved, nextAllowed !== null);
       await upsertScopedPreferenceIn(tx, {
         scopeType,
         scopeKey: scopeType === "project" ? projectID : personalKey(projectID, userID),
@@ -418,14 +578,18 @@ export function createModelsController(
           planningModelId: input.planningModelId,
           buildModelId: input.buildModelId,
           subagentModelId: input.subagentModelId ?? null,
+          ...(scopeType === "project" && nextAllowed !== null
+            ? { allowedConnectionIds: nextAllowed }
+            : {}),
         },
       });
-      return inherited(tx, projectID, userID);
+      return inherited(tx, projectID, userID, true, { snapshot, settings: system });
     });
 
   const toView = (
     connectionID: string,
     row: Pick<typeof modelConnection.$inferSelect, "version" | "provider" | "endpoint"> & {
+      label?: string | null | undefined;
       discoveredModels?: readonly string[];
     },
   ): ModelConnectionView => ({
@@ -433,6 +597,7 @@ export function createModelsController(
     version: row.version,
     provider: row.provider,
     endpoint: row.endpoint,
+    label: row.label ?? null,
     configured: true,
     ...(row.discoveredModels?.length ? { discoveredModels: [...row.discoveredModels] } : {}),
   });
@@ -448,45 +613,81 @@ export function createModelsController(
     return { provider: stored.provider, baseURL: row.endpoint, apiKey: stored.apiKey };
   }
 
-  async function resolveConnectionForModel(
-    tx: DbExecutor,
+  function selectConnectionFromSnapshot(
+    snapshot: ModelSnapshot,
     modelId: string,
     fallbackConnection?: ModelConnectionReference,
-  ): Promise<ModelConnectionReference | undefined> {
-    const [rows, roles] = await Promise.all([
-      tx.select(connectionColumns).from(modelConnection).orderBy(asc(modelConnection.id)),
-      readRolePrefs(tx),
-    ]);
+    allowedConnectionIds?: readonly string[] | null,
+  ): ModelConnectionReference | undefined {
+    const rows =
+      allowedConnectionIds != null
+        ? snapshot.rows.filter((row) => allowedConnectionIds.includes(row.id))
+        : snapshot.rows;
     const catalogue = providerCatalogue();
     const owns = (row: (typeof rows)[number]) =>
-      roles.some((role) => role.connectionID === row.id && role.settings["modelId"] === modelId) ||
+      snapshot.preferences.some(
+        (role) => role.connectionID === row.id && role.settings["modelId"] === modelId,
+      ) ||
       row.discoveredModels.includes(modelId) ||
       (catalogue.find((entry) => entry.provider === row.provider)?.models.includes(modelId) ??
         false);
     const fallback = rows.find((row) => row.id === fallbackConnection?.connectionID);
     const match = (fallback && owns(fallback) ? fallback : undefined) ?? rows.find(owns);
     if (match) return { connectionID: match.id };
+    if (allowedConnectionIds != null) return undefined;
     if (environment.models.includes(modelId) && fallback?.provider !== readModelEnv().provider)
       return undefined;
     return fallbackConnection;
   }
 
-  async function subagentAdmissionIn(
+  async function resolveConnectionForModel(
     tx: DbExecutor,
+    modelId: string,
+    fallbackConnection?: ModelConnectionReference,
+    allowedConnectionIds?: readonly string[] | null,
+  ): Promise<ModelConnectionReference | undefined> {
+    return selectConnectionFromSnapshot(
+      await loadModelSnapshot(tx),
+      modelId,
+      fallbackConnection,
+      allowedConnectionIds,
+    );
+  }
+
+  function subagentAdmissionFromSnapshot(
+    snapshot: ModelSnapshot,
     modelId: string,
     roles: readonly ModelRoleConnectionView[],
     fallback?: ModelConnectionReference,
+    allowedConnectionIds?: readonly string[] | null,
   ) {
     const active = roles.find((role) => role.role === "subagent")?.active;
     return {
       subagentModelId: modelId,
-      subagentModelConnection: await resolveConnectionForModel(
-        tx,
+      subagentModelConnection: selectConnectionFromSnapshot(
+        snapshot,
         modelId,
         active ? { connectionID: active.connectionID } : fallback,
+        allowedConnectionIds,
       ),
     };
   }
+
+  const assertEffectiveAvailable = (
+    role: ModelRole,
+    effectiveRoles: InheritedModelSettingsView["effective"] | undefined,
+  ) => {
+    const effective = effectiveRoles?.[role];
+    if (
+      (effective && !effective.available) ||
+      (role === "build" && effectiveRoles?.subagent?.available === false)
+    )
+      throw new CommandError(
+        "unavailable",
+        "The effective model is no longer approved. Ask a manager to update model settings.",
+      );
+    return effective;
+  };
 
   return {
     get,
@@ -504,48 +705,51 @@ export function createModelsController(
       tx: DbExecutor,
       context?: { projectID: string; userID: string; personal?: boolean },
     ) {
-      const { settings, data } = await readSystem(tx);
+      const snapshot = await loadModelSnapshot(tx);
+      const { settings, data } = buildSystemFromSnapshot(snapshot);
       const view = context
-        ? await inherited(
-            tx,
-            context.projectID,
-            context.userID,
-            context.personal !== false,
+        ? await inherited(tx, context.projectID, context.userID, context.personal !== false, {
+            snapshot,
             settings,
-          )
+          })
         : undefined;
       const effectiveRoles = view
         ? context?.personal === false
           ? view.projectEffective
           : view.effective
         : undefined;
-      const effective = effectiveRoles?.[role];
-      if (
-        (effective && !effective.available) ||
-        (role === "build" && effectiveRoles?.subagent?.available === false)
-      )
-        throw new CommandError(
-          "unavailable",
-          "The effective model is no longer approved. Ask a manager to update model settings.",
-        );
+      const allowedConnectionIds = view?.project.allowedConnectionIds ?? null;
+      const effective = assertEffectiveAvailable(role, effectiveRoles);
       const active =
         data.roles.find((r) => r.role === role)?.active ??
         (role === "subagent" ? data.roles.find((r) => r.role === "build")?.active : null);
       const modelId = effective?.modelId ?? roleIdOf(settings, role) ?? settings.buildModelId;
-      const connection = await resolveConnectionForModel(
-        tx,
+      const connection = selectConnectionFromSnapshot(
+        snapshot,
         modelId,
         active ? { connectionID: active.connectionID } : undefined,
+        allowedConnectionIds,
       );
+      if (allowedConnectionIds !== null && !connection)
+        throw new CommandError(
+          "forbidden",
+          "No allowed model connection is available for this project.",
+        );
       const subagent =
         role === "build"
-          ? await subagentAdmissionIn(
-              tx,
+          ? subagentAdmissionFromSnapshot(
+              snapshot,
               effectiveRoles?.subagent?.modelId ?? settings.subagentModelId ?? modelId,
               data.roles,
               connection,
+              allowedConnectionIds,
             )
           : { subagentModelId: undefined, subagentModelConnection: undefined };
+      if (role === "build" && allowedConnectionIds !== null && !subagent.subagentModelConnection)
+        throw new CommandError(
+          "forbidden",
+          "No allowed model connection is available for this project's subagent model.",
+        );
       return {
         modelId,
         modelConnection: connection,
@@ -653,6 +857,7 @@ export function createModelsController(
         version: nextVersion,
         provider: input.provider,
         endpoint,
+        label: input.label ?? null,
         discoveredModels: discovered,
       });
     },

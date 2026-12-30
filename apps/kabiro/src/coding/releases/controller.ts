@@ -1,10 +1,14 @@
 import {
   and,
+  asc,
   desc,
   eq,
   getTableColumns,
+  gt,
+  inArray,
   isNotNull,
   isNull,
+  lte,
   ne,
   or,
   sql as query,
@@ -22,6 +26,7 @@ import {
   releasePackageOwner,
   versionSuggestions,
 } from "#domain/project";
+import type { DeliveryRecord, ProvenanceBundle } from "#domain/provenance";
 import { runtimePublicationToken } from "#domain/runtime";
 import { parseSystemContract, SYSTEM_CONTRACT_PATH } from "#domain/system-contract";
 import type { ForgeRepository } from "#forge/contracts";
@@ -35,6 +40,7 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
+import { reconstructDeliveryRecordsBatchIn } from "../delivery/provenance";
 import {
   createActionsReconciler,
   reconcileEphemeralJob,
@@ -66,7 +72,10 @@ export const createReleaseSecrets = (options?: OpenBaoOptions): ReleaseSecrets =
   createTypedOpenBaoStore<ReleaseCredential>(undefined, options);
 export const publicationWorkflow = ".forgejo/workflows/kabiro-release.yml";
 
-type ReleaseRow = Omit<typeof R.$inferSelect, "contract" | "artifacts"> & {
+const { provenanceBundle: _provenanceBundleCol, ...releaseColumnsWithoutBundle } =
+  getTableColumns(R);
+
+type ReleaseRow = Omit<typeof R.$inferSelect, "contract" | "artifacts" | "provenanceBundle"> & {
   contract: z.output<typeof releaseContract> | null;
   artifacts: ReleaseArtifact[];
   actorName: string | null;
@@ -92,7 +101,7 @@ const notify = (db: DbExecutor, projectId: string, system = true) =>
       : { projectId, scope: "releases" },
   );
 
-function releaseBody(row: ReleaseRow) {
+function releaseBody(row: ReleaseRow, deliveryCount?: number) {
   const owner = releasePackageOwner(row.projectId);
   const receipt = row.artifacts.length
     ? row.artifacts.map((a) =>
@@ -108,7 +117,9 @@ function releaseBody(row: ReleaseRow) {
         ]
       : [];
   const list = receipt.length ? `\n\nArtifacts:\n${receipt.join("\n")}` : "";
-  return `${row.notes}\n\nSource: \`${row.commitSha}\`${list}\n\n<!-- kabiro-release:${row.id} -->`;
+  const provenanceLine =
+    deliveryCount !== undefined ? `\nProvenance: ${deliveryCount} delivered change(s)` : "";
+  return `${row.notes}\n\nSource: \`${row.commitSha}\`${provenanceLine}${list}\n\n<!-- kabiro-release:${row.id} -->`;
 }
 
 export function createReleaseController(options: ReleaseControllerOptions) {
@@ -123,12 +134,201 @@ export function createReleaseController(options: ReleaseControllerOptions) {
 
   const project = async (projectID: string) => {
     const [row] = await db
-      .select({ repositoryURL: P.repositoryUrl, branch: P.defaultBranch })
+      .select({
+        slug: P.slug,
+        name: P.name,
+        repositoryURL: P.repositoryUrl,
+        branch: P.defaultBranch,
+      })
       .from(P)
       .where(eq(P.id, projectID));
     if (!row) throw new CommandError("not-found", "Project not found");
     return { ...row, repository: repoOf(row.repositoryURL) };
   };
+
+  async function fallbackReleaseRangeFilter(
+    projectId: string,
+    releaseCreatedAt: Date,
+    prev:
+      | { version: string; commitSha: string; createdAt: Date; publishedAt: Date | null }
+      | undefined,
+    endAnchor: { id: string; deliveredAt: Date | null } | undefined,
+  ) {
+    const startAnchor = prev
+      ? (
+          await db
+            .select({ id: T.id, deliveredAt: T.deliveredAt })
+            .from(T)
+            .where(
+              and(
+                eq(T.projectId, projectId),
+                eq(T.mergeSha, prev.commitSha),
+                isNotNull(T.deliveredAt),
+              ),
+            )
+            .limit(1)
+        )[0]
+      : undefined;
+    const lowerBound = startAnchor?.deliveredAt
+      ? or(
+          gt(T.deliveredAt, startAnchor.deliveredAt),
+          and(eq(T.deliveredAt, startAnchor.deliveredAt), query`${T.id} > ${startAnchor.id}`),
+        )
+      : prev
+        ? gt(T.deliveredAt, prev.publishedAt ?? prev.createdAt)
+        : undefined;
+    const upperBound = endAnchor?.deliveredAt
+      ? or(
+          query`${T.deliveredAt} < ${endAnchor.deliveredAt}`,
+          and(eq(T.deliveredAt, endAnchor.deliveredAt), query`${T.id} <= ${endAnchor.id}`),
+        )
+      : lte(T.deliveredAt, releaseCreatedAt);
+    return and(
+      eq(T.projectId, projectId),
+      isNotNull(T.deliveredAt),
+      isNotNull(T.mergeSha),
+      lowerBound,
+      upperBound,
+    );
+  }
+
+  async function loadReleaseDeliveredRows(
+    projectId: string,
+    repositoryUrl: string,
+    releaseCreatedAt: Date,
+    commitSha: string,
+    prev:
+      | { version: string; commitSha: string; createdAt: Date; publishedAt: Date | null }
+      | undefined,
+    endAnchor: { id: string; deliveredAt: Date | null } | undefined,
+  ) {
+    if (prev && prev.commitSha === commitSha) return [];
+    const rangeShas =
+      prev && "commitRange" in forge && typeof forge.commitRange === "function"
+        ? await forge
+            .commitRange(forgeRepositoryFromURL(repositoryUrl), prev.commitSha, commitSha)
+            .catch(() => null)
+        : null;
+    if (rangeShas !== null && rangeShas.length === 0) return [];
+    const rangeFilter =
+      rangeShas !== null
+        ? and(eq(T.projectId, projectId), isNotNull(T.deliveredAt), inArray(T.mergeSha, rangeShas))
+        : await fallbackReleaseRangeFilter(projectId, releaseCreatedAt, prev, endAnchor);
+    return db
+      .select({
+        id: T.id,
+        projectId: T.projectId,
+        title: T.title,
+        currentContent: T.currentContent,
+        requirementApprovedAt: T.requirementApprovedAt,
+        requirementApprovedBy: T.requirementApprovedBy,
+        requirementDigest: T.requirementDigest,
+        lastExecutionReceipt: T.lastExecutionReceipt,
+        deliveryApproval: T.deliveryApproval,
+        baseSha: T.baseSha,
+        prNumber: T.prNumber,
+        headSha: T.headSha,
+        mergeSha: T.mergeSha,
+        deliveredAt: T.deliveredAt,
+        deliveryReceipt: T.deliveryReceipt,
+      })
+      .from(T)
+      .where(rangeFilter)
+      .orderBy(asc(T.deliveredAt), asc(T.id));
+  }
+
+  async function buildProvenanceBundle(
+    row: Pick<
+      ReleaseRow,
+      | "id"
+      | "projectId"
+      | "version"
+      | "commitSha"
+      | "createdBy"
+      | "createdAt"
+      | "runUrl"
+      | "artifacts"
+    >,
+    publishedAt: Date,
+    releaseUrl: string | null,
+  ): Promise<ProvenanceBundle> {
+    const [proj, [endAnchor], [prev]] = await Promise.all([
+      project(row.projectId),
+      db
+        .select({ id: T.id, deliveredAt: T.deliveredAt })
+        .from(T)
+        .where(
+          and(
+            eq(T.projectId, row.projectId),
+            eq(T.mergeSha, row.commitSha),
+            isNotNull(T.deliveredAt),
+          ),
+        )
+        .limit(1),
+      db
+        .select({
+          version: R.version,
+          commitSha: R.commitSha,
+          createdAt: R.createdAt,
+          publishedAt: R.publishedAt,
+        })
+        .from(R)
+        .where(
+          and(
+            eq(R.projectId, row.projectId),
+            eq(R.state, "published"),
+            ne(R.id, row.id),
+            lte(R.createdAt, row.createdAt),
+          ),
+        )
+        .orderBy(desc(R.createdAt), desc(R.id))
+        .limit(1),
+    ]);
+    const deliveredRows = await loadReleaseDeliveredRows(
+      row.projectId,
+      proj.repositoryURL,
+      row.createdAt,
+      row.commitSha,
+      prev,
+      endAnchor,
+    );
+
+    const missingRows = deliveredRows.flatMap((tk) =>
+      !tk.deliveryReceipt && tk.deliveredAt && tk.mergeSha
+        ? [{ ...tk, deliveredAt: tk.deliveredAt, mergeSha: tk.mergeSha }]
+        : [],
+    );
+    const reconstructed = await reconstructDeliveryRecordsBatchIn(db, missingRows);
+    const deliveries: DeliveryRecord[] = [];
+    for (const tk of deliveredRows) {
+      const rec = tk.deliveryReceipt ?? reconstructed.get(tk.id);
+      if (rec) deliveries.push(rec);
+    }
+    return {
+      schemaVersion: "kabiro.provenance-bundle/v1",
+      predicateType: "https://kabiro.dev/provenance/v1",
+      generatedAt: publishedAt.toISOString(),
+      project: {
+        id: row.projectId,
+        slug: proj.slug,
+        name: proj.name,
+        repositoryUrl: proj.repositoryURL,
+      },
+      release: {
+        id: row.id,
+        version: row.version,
+        commitSha: row.commitSha,
+        previousVersion: prev?.version ?? null,
+        previousCommitSha: prev?.commitSha ?? null,
+        publishedBy: row.createdBy,
+        publishedAt: publishedAt.toISOString(),
+        releaseUrl,
+        runUrl: row.runUrl ?? null,
+        artifacts: z.array(releaseArtifact).parse(row.artifacts),
+      },
+      deliveries,
+    };
+  }
   const authorize = async (exec: DbExecutor, userID: string, projectID: string) => {
     const caps = await projectAccessIn(exec, userID, projectID);
     if (!caps.develop) throw new CommandError("forbidden", "Developer access required");
@@ -143,7 +343,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   const record = (id: string) =>
     db
       .select({
-        ...getTableColumns(R),
+        ...releaseColumnsWithoutBundle,
         actorName: W.actorName,
         actorState: query<string | null>`NULL`,
       })
@@ -355,15 +555,27 @@ export function createReleaseController(options: ReleaseControllerOptions) {
             const out = await reconcileContract(repository, row);
             if (out !== "ready") return { followUp: out };
           }
+          const publishedAt = new Date();
+          const draftBundle = await buildProvenanceBundle(row, publishedAt, null);
           const releaseUrl = await publication.ensureRelease(
             repository,
             row.version,
             row.commitSha,
-            releaseBody(row),
+            releaseBody(row, draftBundle.deliveries.length),
           );
+          const provenanceBundle: ProvenanceBundle = {
+            ...draftBundle,
+            release: { ...draftBundle.release, releaseUrl },
+          };
           await patch(
             row,
-            { state: "published", releaseUrl, publishedAt: new Date(), failure: null },
+            {
+              state: "published",
+              releaseUrl,
+              publishedAt,
+              provenanceBundle,
+              failure: null,
+            },
             "running",
           );
           row.state = "published";
@@ -383,7 +595,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         project(projectID),
         candidate(projectID),
         db
-          .select(getTableColumns(R))
+          .select(releaseColumnsWithoutBundle)
           .from(R)
           .where(eq(R.projectId, projectID))
           .orderBy(desc(R.createdAt))
@@ -493,6 +705,41 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           "Publication ended by a human. Previously published content has not been rolled back.",
         );
       }),
+    async exportProvenance(userID: string, projectID: string, id: string) {
+      await projectAccessIn(db, userID, projectID);
+      const [row] = await db
+        .select({
+          id: R.id,
+          projectId: R.projectId,
+          version: R.version,
+          commitSha: R.commitSha,
+          state: R.state,
+          createdBy: R.createdBy,
+          createdAt: R.createdAt,
+          publishedAt: R.publishedAt,
+          runUrl: R.runUrl,
+          releaseUrl: R.releaseUrl,
+          artifacts: R.artifacts,
+          provenanceBundle: R.provenanceBundle,
+        })
+        .from(R)
+        .where(and(eq(R.id, id), eq(R.projectId, projectID)))
+        .limit(1);
+      if (!row) throw new CommandError("not-found", "Release not found");
+      if (row.state !== "published" || !row.publishedAt)
+        throw new CommandError("conflict", "Provenance is available for published releases only");
+      const bundle =
+        row.provenanceBundle ??
+        (await buildProvenanceBundle(
+          { ...row, artifacts: z.array(releaseArtifact).parse(row.artifacts) },
+          row.publishedAt,
+          row.releaseUrl ?? null,
+        ));
+      return {
+        filename: `release-provenance-${row.version}.json`,
+        bundle,
+      };
+    },
     async credentials(request: Request, attemptID: string) {
       const supplied = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? null;
       if (

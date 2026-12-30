@@ -54,6 +54,7 @@ import {
   createPrimaryDesktopQueries,
   type DesktopReads,
 } from "./reads";
+import type { DockSplitPayload } from "./top-dock";
 
 const inboxSourceSelector = (i: InboxItem) =>
   i.target === "coding" && i.targetId
@@ -204,6 +205,7 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
   const initialSession = untrack(() => props.session);
   const userID = initialSession.user.id;
   const [store, setStore] = createDesktopWorkspaceStore();
+  const [dockSplitDrag, setDockSplitDrag] = createSignal<DockSplitPayload | undefined>(undefined);
   const [homeProjectID, setHomeProjectIDSignal] = createSignal<string | undefined>(
     untrack(() => router.projectID() ?? props.initialProjects?.projects[0]?.id),
   );
@@ -581,6 +583,13 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
       clearPinnedContextItems: () => setPinnedContextItems([]),
       dismissPassiveContext: (key: string) =>
         setDismissedPassiveKeys((prev) => new Set([...prev, key])),
+      restorePassiveContext: (key: string) =>
+        setDismissedPassiveKeys((prev) => {
+          if (!prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        }),
       resetDismissedPassive: () => setDismissedPassiveKeys(new Set<string>()),
       isPassiveDismissed: (key: string) => dismissedPassiveKeys().has(key),
       studioWorkspaceID: studioWsQuery.data,
@@ -588,6 +597,8 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     },
     ideBridge,
     setIdeBridge,
+    dockSplitDrag,
+    setDockSplitDrag,
     codingDraftRequest,
     requestCodingDraft: (text: string, contextItem?: ContextItem) =>
       setCodingDraftRequest({

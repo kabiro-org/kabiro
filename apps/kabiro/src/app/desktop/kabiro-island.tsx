@@ -148,7 +148,10 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
   return (
     <Show when={visible()}>
       <div
-        class="kabiro-island-host pointer-events-none fixed right-3 bottom-7 left-[calc(var(--top-dock-height)+var(--desktop-gutter)*2+8px)] z-[var(--layer-topbar)] flex flex-col items-center justify-end gap-1.5 px-2 max-[640px]:inset-x-0 max-[640px]:bottom-2.5 max-[640px]:px-2"
+        class={[
+          "kabiro-island-host pointer-events-none fixed right-3 bottom-7 left-[calc(var(--top-dock-height)+var(--desktop-gutter)*2+8px)] z-[var(--layer-topbar)] flex flex-col items-center justify-end gap-1.5 px-2 transition-[opacity,scale] duration-[var(--duration-fast)] ease-standard max-[640px]:inset-x-0 max-[640px]:bottom-2.5 max-[640px]:px-2",
+          s.dockSplitDrag() ? "scale-[0.98] opacity-15" : "",
+        ]}
         data-island-mode={mode()}
         ref={(el) => {
           islandHostEl = el;
@@ -302,6 +305,7 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
             disabled={s.assistantContextLoading() || !s.selectedProjectID()}
             busy={s.assistantPending()}
             contextItems={islandContextEntries()}
+            restoreContext={surface.dismissedPassiveContext(activeIslandTicketID())}
             peopleMentions={Boolean(activeIslandTicketID())}
             attachments={{
               scopeKey: companionDraftScope(s),

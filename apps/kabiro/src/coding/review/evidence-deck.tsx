@@ -120,6 +120,27 @@ export function EvidenceScenarioFilmstrip(props: {
   );
 }
 
+type NormalizedBox = { left: number; top: number; width: number; height: number };
+const FULL_BOX: NormalizedBox = { left: 0, top: 0, width: 1, height: 1 };
+
+function containedImageBox(
+  frameW: number,
+  frameH: number,
+  naturalW: number,
+  naturalH: number,
+): NormalizedBox {
+  if (frameW <= 0 || frameH <= 0 || naturalW <= 0 || naturalH <= 0) return FULL_BOX;
+  const frameRatio = frameW / frameH;
+  const imageRatio = naturalW / naturalH;
+  if (Math.abs(frameRatio - imageRatio) < 0.005) return FULL_BOX;
+  if (imageRatio > frameRatio) {
+    const height = frameRatio / imageRatio;
+    return { left: 0, top: (1 - height) / 2, width: 1, height };
+  }
+  const width = imageRatio / frameRatio;
+  return { left: (1 - width) / 2, top: 0, width, height: 1 };
+}
+
 function FloatingPinSurface(props: {
   position: { x: number; y: number };
   onDismiss: () => void;
@@ -190,11 +211,15 @@ export function EvidenceDeckStage(props: {
       : (sc.afterMediaId ?? sc.beforeMediaId ?? null);
   });
 
+  const [imageSize, setImageSize] = createSignal<{ w: number; h: number }>({ w: 0, h: 0 });
+  const imageBox = createMemo(() => containedImageBox(16, 9, imageSize().w, imageSize().h));
+
   createChangeEffect(
     () => `${props.changeID}:${activeScenario()?.id ?? ""}:${effectivePhase()}`,
     () => {
       setPin({ kind: "idle" });
       setPinBody("");
+      setImageSize({ w: 0, h: 0 });
     },
     { defer: true },
   );
@@ -375,6 +400,12 @@ export function EvidenceDeckStage(props: {
                       decoding="async"
                       class="block h-full w-full object-contain"
                       draggable={false}
+                      onLoad={(e) =>
+                        setImageSize({
+                          w: e.currentTarget.naturalWidth,
+                          h: e.currentTarget.naturalHeight,
+                        })
+                      }
                     />
                     <Show when={props.view.scenarios.length > 1 && pin().kind === "idle"}>
                       <button
@@ -394,69 +425,81 @@ export function EvidenceDeckStage(props: {
                         ›
                       </button>
                     </Show>
-                    <For each={visiblePins()} keyed={(e) => e.item.id}>
-                      {(e) => (
-                        <button
-                          type="button"
-                          class="absolute z-[2] grid size-7 -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-[50%_50%_50%_3px] border-2 border-ink-inverse bg-river-deep text-xs font-medium text-ink-inverse"
-                          aria-label={t("workspace.recordingOpenFeedbackAria", {
-                            index: e().index + 1,
-                          })}
-                          style={{ left: `${e().x * 100}%`, top: `${e().y * 100}%` }}
-                          onClick={() => props.onFocusFeedback(e().item)}
-                        >
-                          {e().index + 1}
-                        </button>
-                      )}
-                    </For>
-                    <Show
-                      when={
-                        pin().kind === "pinning"
-                          ? (pin() as Extract<PinState, { kind: "pinning" }>)
-                          : undefined
-                      }
+                    <div
+                      class="pointer-events-none absolute"
+                      style={{
+                        left: `${imageBox().left * 100}%`,
+                        top: `${imageBox().top * 100}%`,
+                        width: `${imageBox().width * 100}%`,
+                        height: `${imageBox().height * 100}%`,
+                      }}
                     >
-                      {(st) => (
-                        <button
-                          type="button"
-                          class="absolute inset-0 z-[2] w-full cursor-crosshair border-0 bg-transparent"
-                          aria-label={t("workspace.evidenceChoosePointAria")}
-                          onClick={(e) => {
-                            const r = e.currentTarget.getBoundingClientRect();
-                            const norm = (c: number, start: number, sz: number) =>
-                              e.detail === 0 ? 0.5 : Math.max(0, Math.min(0.999, (c - start) / sz));
-                            const [x, y] = [
-                              norm(e.clientX, r.x, r.width),
-                              norm(e.clientY, r.y, r.height),
-                            ];
-                            setPin({
-                              kind: "composing",
-                              capture: {
-                                id: crypto.randomUUID(),
-                                context: {
-                                  source: "evidence",
-                                  scenarioId: st().scenario.id,
-                                  mediaId: st().mediaId,
-                                  phase: st().phase,
+                      <For each={visiblePins()} keyed={(e) => e.item.id}>
+                        {(e) => (
+                          <button
+                            type="button"
+                            class="pointer-events-auto absolute z-[2] grid size-7 -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-[50%_50%_50%_3px] border-2 border-ink-inverse bg-river-deep text-xs font-medium text-ink-inverse"
+                            aria-label={t("workspace.recordingOpenFeedbackAria", {
+                              index: e().index + 1,
+                            })}
+                            style={{ left: `${e().x * 100}%`, top: `${e().y * 100}%` }}
+                            onClick={() => props.onFocusFeedback(e().item)}
+                          >
+                            {e().index + 1}
+                          </button>
+                        )}
+                      </For>
+                      <Show
+                        when={
+                          pin().kind === "pinning"
+                            ? (pin() as Extract<PinState, { kind: "pinning" }>)
+                            : undefined
+                        }
+                      >
+                        {(st) => (
+                          <button
+                            type="button"
+                            class="pointer-events-auto absolute inset-0 z-[2] w-full cursor-crosshair border-0 bg-transparent"
+                            aria-label={t("workspace.evidenceChoosePointAria")}
+                            onClick={(e) => {
+                              const r = e.currentTarget.getBoundingClientRect();
+                              const norm = (c: number, start: number, sz: number) =>
+                                e.detail === 0
+                                  ? 0.5
+                                  : Math.max(0, Math.min(0.999, (c - start) / sz));
+                              const [x, y] = [
+                                norm(e.clientX, r.x, r.width),
+                                norm(e.clientY, r.y, r.height),
+                              ];
+                              setPin({
+                                kind: "composing",
+                                capture: {
+                                  id: crypto.randomUUID(),
+                                  context: {
+                                    source: "evidence",
+                                    scenarioId: st().scenario.id,
+                                    mediaId: st().mediaId,
+                                    phase: st().phase,
+                                  },
+                                  page: st().scenario.page ?? st().scenario.title,
+                                  region: { x, y, width: 0.001, height: 0.001 },
                                 },
-                                page: st().scenario.page ?? st().scenario.title,
-                                region: { x, y, width: 0.001, height: 0.001 },
-                              },
-                              position: calculatePopoverPosition(
-                                props.stageShell?.()?.getBoundingClientRect(),
-                                r,
-                                x,
-                                y,
-                              ),
-                            });
-                          }}
-                        >
-                          <span class="absolute start-3 top-3 rounded-sm border border-line-subtle bg-popover px-3 py-1.5 text-xs font-medium text-ink shadow-float">
-                            {t("workspace.evidenceClickToPin")}
-                          </span>
-                        </button>
-                      )}
-                    </Show>
+                                position: calculatePopoverPosition(
+                                  props.stageShell?.()?.getBoundingClientRect(),
+                                  r,
+                                  x,
+                                  y,
+                                ),
+                              });
+                            }}
+                          >
+                            <span class="absolute start-3 top-3 rounded-sm border border-line-subtle bg-popover px-3 py-1.5 text-xs font-medium text-ink shadow-float">
+                              {t("workspace.evidenceClickToPin")}
+                            </span>
+                          </button>
+                        )}
+                      </Show>
+                    </div>
                   </div>
                 )}
               </Show>
