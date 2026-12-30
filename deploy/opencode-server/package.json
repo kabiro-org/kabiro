@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@opencode/server": "2.5.1",
-    "effect": "4.1.0"
+    "@opencode/server": "2.6.7",
+    "effect": "4.2.2"
   },
   "overrides": {
     "gitlab-ai-provider": {
