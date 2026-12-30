@@ -400,12 +400,9 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
   await expect(page.locator(".ticket-run-receipt")).toContainText("~$0.23 · 3m 12s");
   await expect(page.getByRole("button", { name: /Safety L4/ })).toBeVisible();
 
-  // 2. Evidence Deck: clean Outcome Screenshot + Show before toggle + Gallery arrows + hidden general composer.
+  // 2. Evidence Deck: clean Outcome Screenshot + Show before toggle + Gallery arrows + 1-line outcome for passed.
   const reviewPanel = page.getByRole("region", { name: "Visual review" });
   await expect(reviewPanel).toBeVisible();
-  await expect(
-    reviewPanel.getByText("Returns original receipt without charging twice."),
-  ).toBeVisible();
   await expect(reviewPanel.getByText("Receipt #42 returned on replay.")).toBeVisible();
   await expect(reviewPanel.getByRole("button", { name: "Show before", exact: true })).toBeVisible();
   await expect(
@@ -419,19 +416,20 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
   await expect(reviewPanel.getByRole("button", { name: "Show after", exact: true })).toBeVisible();
   await reviewPanel.getByRole("button", { name: "Show after", exact: true }).click();
 
-  // Expand Safety Proof inline and verify risks & cleared items.
+  // Open Safety Proof popover without shifting the screenshot vertically.
   await page.getByRole("button", { name: /Safety L4/ }).click();
   await expect(page.getByText("Unbounded header length")).toBeVisible();
   await expect(page.getByText("Checked auth middleware on POST /checkout")).toBeVisible();
+  await page.keyboard.press("Escape");
 
   // Step via Gallery Next arrow to scenario 2 (single outcome screenshot — no Show before button).
   await reviewPanel.getByRole("button", { name: "Next scenario", exact: true }).click();
-  await expect(reviewPanel.getByText("Shows 400 validation error.")).toBeVisible();
+  await expect(reviewPanel.getByText("Validation banner shown.")).toBeVisible();
   await expect(reviewPanel.getByRole("button", { name: "Show before", exact: true })).toHaveCount(
     0,
   );
 
-  // Pin a comment directly on the evidence screenshot.
+  // Pin a comment directly on the evidence screenshot (homogenized 2-row Kabiro composer).
   await reviewPanel.getByRole("button", { name: /^Comment/ }).click();
   const markOverlay = reviewPanel.getByRole("button", {
     name: "Choose a point on the evidence screenshot",
@@ -440,10 +438,28 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
   await markOverlay.click({ position: { x: 240, y: 120 } });
   const floatingComposer = reviewPanel.locator(".review-composer-placement.is-floating");
   await expect(floatingComposer).toBeVisible();
-  await floatingComposer.getByRole("textbox").fill("Pinned on evidence screenshot.");
+  await floatingComposer
+    .getByRole("textbox")
+    .fill("Make the 400 banner text shorter so it fits cleanly on one line.");
   await floatingComposer.getByRole("button", { name: "Post comment", exact: true }).click();
   await expect(floatingComposer).toHaveCount(0);
-  await expect(reviewPanel.getByText("Pinned on evidence screenshot.")).toBeVisible();
+  await expect(
+    reviewPanel.getByText("Make the 400 banner text shorter so it fits cleanly on one line."),
+  ).toBeVisible();
+
+  // Add 2 replies to verify continuous Git-Tree SVG thread bubbles.
+  await reviewPanel.getByRole("button", { name: "Reply", exact: true }).click();
+  await reviewPanel
+    .locator(".review-feedback textarea")
+    .fill("Good catch — let's keep it to one line with just the missing header name.");
+  await reviewPanel.locator(".review-feedback button[type='submit']").click();
+  await expect(reviewPanel.getByText("Good catch — let's keep it to one line")).toBeVisible();
+  await reviewPanel.getByRole("button", { name: "Reply", exact: true }).click();
+  await reviewPanel
+    .locator(".review-feedback textarea")
+    .fill("Agreed, also omit the raw HTTP status code from the user banner.");
+  await reviewPanel.locator(".review-feedback button[type='submit']").click();
+  await expect(reviewPanel.getByText("Agreed, also omit the raw HTTP status code")).toBeVisible();
 
   // Split-Button appears in WindowChromeBar with Fix & auto-deliver option.
   const moreBtn = page.getByRole("button", { name: "More change request options" });

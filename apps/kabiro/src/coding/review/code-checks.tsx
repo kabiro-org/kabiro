@@ -4,6 +4,7 @@ import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
+import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { Toggle, ToggleGroup } from "../../app/ui/tabs";
 import { forgejoSsoURL } from "../../shared/source-review";
 import type { ChangeCodeDiff, DeliveryView } from "../delivery/contracts";
@@ -191,6 +192,7 @@ function ChecksBody(props: {
   criteria: readonly ReviewCriterionItem[];
   showFindings?: boolean;
   canDevelop?: boolean | undefined;
+  onOpenSpec?: (() => void) | undefined;
 }) {
   return (
     <Show
@@ -204,30 +206,43 @@ function ChecksBody(props: {
       <Show
         when={props.tab !== "criteria"}
         fallback={
-          <ul class={LIST}>
-            <For each={props.criteria} keyed={(i) => i.index}>
-              {(item) => (
-                <li class="grid grid-cols-[18px_minmax(0,1fr)] items-start gap-2 py-2.5 text-xs first:pt-0">
-                  <StatusGlyph status={item().status} />
-                  <div class="grid min-w-0 gap-1">
-                    <span>{item().text}</span>
-                    {item().evidence && (
-                      <Collapsible>
-                        <CollapsibleTrigger class="cursor-pointer text-[11px] font-medium text-ink-faint hover:text-ink-muted">
-                          {t("workspace.guideEvidence")}
-                        </CollapsibleTrigger>
-                        <CollapsiblePanel>
-                          <p class="m-0 mt-1 rounded-md bg-subpane px-2.5 py-1.5 text-[11.5px] text-ink-muted">
-                            {item().evidence}
-                          </p>
-                        </CollapsiblePanel>
-                      </Collapsible>
-                    )}
-                  </div>
-                </li>
-              )}
-            </For>
-          </ul>
+          <div class="grid gap-2.5">
+            <ul class={LIST}>
+              <For each={props.criteria} keyed={(i) => i.index}>
+                {(item) => (
+                  <li class="grid grid-cols-[18px_minmax(0,1fr)] items-start gap-2 py-2 text-xs first:pt-0">
+                    <StatusGlyph status={item().status} />
+                    <div class="grid min-w-0 gap-1">
+                      <span class="text-ink">{item().text}</span>
+                      {item().evidence && (
+                        <Collapsible>
+                          <CollapsibleTrigger class="cursor-pointer text-[11px] font-medium text-ink-faint hover:text-ink-muted">
+                            {t("workspace.guideEvidence")}
+                          </CollapsibleTrigger>
+                          <CollapsiblePanel>
+                            <p class="m-0 mt-1 rounded-md bg-subpane px-2.5 py-1.5 text-[11.5px] text-ink-muted">
+                              {item().evidence}
+                            </p>
+                          </CollapsiblePanel>
+                        </Collapsible>
+                      )}
+                    </div>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <Show when={props.onOpenSpec}>
+              <div class="flex justify-end border-t border-line-subtle pt-2">
+                <button
+                  type="button"
+                  class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
+                  onClick={() => props.onOpenSpec?.()}
+                >
+                  {t("tickets.chapterProduct")} →
+                </button>
+              </div>
+            </Show>
+          </div>
         }
       >
         <div class="grid gap-3">
@@ -462,6 +477,144 @@ export function CodeChecksStrip(props: {
   );
 }
 
+function InlineChecksPopoverStrip(props: {
+  delivery: DeliveryView;
+  criteria: readonly ReviewCriterionItem[];
+  canDevelop?: boolean | undefined;
+  onOpenSpec?: (() => void) | undefined;
+}) {
+  const badge = createMemo(() => ciBadge(props.delivery));
+  const [openTab, setOpenTab] = createSignal<CodeChecksDrawerTab | null>(null);
+  const hasCiDetail = () =>
+    Boolean(
+      props.delivery.verificationJobs?.length ||
+        props.delivery.verificationSummary ||
+        props.delivery.reviewSummary ||
+        props.delivery.reviewFindings?.length,
+    );
+  const prNumber = () => props.delivery.pullRequestNumber;
+  return (
+    <section class="mb-2 border-b border-line-subtle" aria-label={t("workspace.codeChecksAria")}>
+      <div class="flex min-h-8 flex-wrap items-center justify-between gap-2 pb-1.5 text-xs">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <Popover
+            open={openTab() === "ci"}
+            onOpenChange={(v) => setOpenTab(v ? "ci" : openTab() === "ci" ? null : openTab())}
+          >
+            <PopoverTrigger
+              class={`${BTN} ${badge().tone === "failed" ? "text-danger" : "text-ink-muted hover:text-ink"}`}
+              disabled={!hasCiDetail()}
+            >
+              <Show when={badge().tone !== "passed"}>
+                <span class={`size-1.5 rounded-full ${DOT[badge().tone]}`} aria-hidden="true" />
+              </Show>
+              {badge().label}
+            </PopoverTrigger>
+            <PopoverContent
+              side="bottom"
+              align="start"
+              class="w-[min(34rem,calc(100vw-24px))] overflow-y-auto p-3.5 shadow-float"
+            >
+              <ChecksBody
+                tab="ci"
+                delivery={props.delivery}
+                criteria={props.criteria}
+                canDevelop={props.canDevelop}
+                showFindings
+              />
+            </PopoverContent>
+          </Popover>
+
+          <Show when={props.criteria.length > 0}>
+            <Popover
+              open={openTab() === "criteria"}
+              onOpenChange={(v) =>
+                setOpenTab(v ? "criteria" : openTab() === "criteria" ? null : openTab())
+              }
+            >
+              <PopoverTrigger class={`${BTN} text-ink-muted hover:text-ink`}>
+                {t("workspace.guideCriteriaVerified", {
+                  passed: props.criteria.filter((c) => c.status === "passed").length,
+                  total: props.criteria.length,
+                })}
+              </PopoverTrigger>
+              <PopoverContent
+                side="bottom"
+                align="start"
+                class="w-[min(34rem,calc(100vw-24px))] overflow-y-auto p-3.5 shadow-float"
+              >
+                <ChecksBody
+                  tab="criteria"
+                  delivery={props.delivery}
+                  criteria={props.criteria}
+                  canDevelop={props.canDevelop}
+                  onOpenSpec={() => {
+                    setOpenTab(null);
+                    props.onOpenSpec?.();
+                  }}
+                />
+              </PopoverContent>
+            </Popover>
+          </Show>
+
+          <Show when={props.delivery.reviewSafetyProof}>
+            {(proof) => {
+              const unproven = () => isSafetyProofUnproven(proof());
+              return (
+                <Popover
+                  open={openTab() === "safety"}
+                  onOpenChange={(v) =>
+                    setOpenTab(v ? "safety" : openTab() === "safety" ? null : openTab())
+                  }
+                >
+                  <PopoverTrigger
+                    class={`${BTN} max-w-[26rem] ${unproven() ? "text-warning" : "text-ink-muted hover:text-ink"}`}
+                  >
+                    <Show when={unproven()}>
+                      <span class="size-1.5 flex-none rounded-full bg-warning" aria-hidden="true" />
+                    </Show>
+                    <span class="flex-none font-mono text-[11px]">
+                      {unproven()
+                        ? t("workspace.safetyProofLevelUnproven", { level: proof().level })
+                        : t("workspace.safetyProofLevelBadge", { level: proof().level })}
+                    </span>
+                    <span class="min-w-0 truncate">{proof().fact}</span>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    side="bottom"
+                    align="start"
+                    class="w-[min(42rem,calc(100vw-24px))] overflow-y-auto p-4 shadow-float"
+                  >
+                    <ChecksBody
+                      tab="safety"
+                      delivery={props.delivery}
+                      criteria={props.criteria}
+                      canDevelop={props.canDevelop}
+                    />
+                  </PopoverContent>
+                </Popover>
+              );
+            }}
+          </Show>
+        </div>
+
+        {props.canDevelop !== false && (
+          <div class="flex items-center gap-1.5">
+            <ExtLink
+              href={forgejoSsoURL(props.delivery.pullRequestUrl)}
+              label={
+                prNumber()
+                  ? t("workspace.guidePullRequestNumber", { number: prNumber() })
+                  : t("workspace.guidePullRequest")
+              }
+            />
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export function CodeChecksPanel(props: {
   variant: "inline" | "drawer";
   tab?: CodeChecksDrawerTab | undefined;
@@ -469,49 +622,21 @@ export function CodeChecksPanel(props: {
   criteria: readonly ReviewCriterionItem[];
   canDevelop?: boolean | undefined;
   onSelectTab?: ((tab: CodeChecksDrawerTab) => void) | undefined;
+  onOpenSpec?: (() => void) | undefined;
   onClose?: (() => void) | undefined;
 }) {
-  const [manual, setManual] = createSignal<CodeChecksDrawerTab | null | undefined>(undefined);
-  const inlineTab = () => {
-    if (manual() !== undefined) return manual();
-    const d = props.delivery;
-    return d &&
-      ((d.reviewFindings ?? []).some((f) => f.severity === "blocking") ||
-        props.criteria.some((c) => c.status === "failed") ||
-        d.verificationState === "failed" ||
-        d.reviewState === "failed" ||
-        d.reviewState === "changes-requested")
-      ? "ci"
-      : null;
-  };
   return (
     <Show
       when={props.variant === "drawer"}
       fallback={
         <Show when={props.delivery}>
           {(delivery) => (
-            <div class="mb-2.5 grid gap-2.5">
-              <CodeChecksStrip
-                delivery={delivery()}
-                criteria={props.criteria}
-                canDevelop={props.canDevelop}
-                activeDrawer={inlineTab()}
-                onToggleDrawer={(tab) => setManual(inlineTab() === tab ? null : tab)}
-              />
-              <Show when={inlineTab()}>
-                {(tab) => (
-                  <div class="border-b border-line-subtle pb-3 text-xs">
-                    <ChecksBody
-                      tab={tab()}
-                      delivery={delivery()}
-                      criteria={props.criteria}
-                      canDevelop={props.canDevelop}
-                      showFindings
-                    />
-                  </div>
-                )}
-              </Show>
-            </div>
+            <InlineChecksPopoverStrip
+              delivery={delivery()}
+              criteria={props.criteria}
+              canDevelop={props.canDevelop}
+              onOpenSpec={props.onOpenSpec}
+            />
           )}
         </Show>
       }

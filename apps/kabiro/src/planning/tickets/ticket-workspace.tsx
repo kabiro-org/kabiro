@@ -823,6 +823,7 @@ function TicketDocument(props: { current: TicketDetail }) {
                       delivery={s.delivery()}
                       criteria={reviewCriteria()}
                       canDevelop={canDevelop()}
+                      onOpenSpec={() => setSelectedTab("spec")}
                     />
                     <ReviewPanel
                       review={review}

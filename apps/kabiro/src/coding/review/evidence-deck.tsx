@@ -441,27 +441,35 @@ export function EvidenceDeckStage(props: {
                 onSelectScenario={(s) => props.onSelectScenario(s.id)}
               />
 
-              <div class="grid gap-4 pt-1 text-xs sm:grid-cols-2">
-                <div class="grid gap-0.5">
-                  <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
-                    {t("workspace.evidenceExpected")}
-                  </span>
-                  <p class="m-0 leading-relaxed text-ink">{sc().expected || "—"}</p>
+              <Show
+                when={sc().status === "failed" || sc().status === "unverified"}
+                fallback={
+                  <Show when={sc().observed || sc().expected}>
+                    <p class="m-0 pt-0.5 text-xs leading-relaxed text-ink-muted">
+                      {sc().observed || sc().expected}
+                    </p>
+                  </Show>
+                }
+              >
+                <div class="grid gap-4 pt-1 text-xs sm:grid-cols-2">
+                  <div class="grid gap-0.5">
+                    <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
+                      {t("workspace.evidenceExpected")}
+                    </span>
+                    <p class="m-0 leading-relaxed text-ink">{sc().expected || "—"}</p>
+                  </div>
+                  <div class="grid gap-0.5">
+                    <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
+                      {t("workspace.evidenceObserved")}
+                    </span>
+                    <p
+                      class={`m-0 leading-relaxed ${sc().status === "failed" ? "text-danger" : "text-ink-muted"}`}
+                    >
+                      {sc().observed || t("workspace.recordingCheckFlowManually")}
+                    </p>
+                  </div>
                 </div>
-                <div class="grid gap-0.5">
-                  <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
-                    {t("workspace.evidenceObserved")}
-                  </span>
-                  <p
-                    class={`m-0 leading-relaxed ${sc().status === "failed" ? "text-danger" : "text-ink-muted"}`}
-                  >
-                    {sc().observed ||
-                      (sc().status === "unverified"
-                        ? t("workspace.recordingCheckFlowManually")
-                        : "—")}
-                  </p>
-                </div>
-              </div>
+              </Show>
             </div>
           );
         }}
@@ -476,7 +484,7 @@ export function EvidenceDeckStage(props: {
       >
         {(st) => (
           <div
-            class="review-composer-placement is-floating absolute z-30 w-80 max-w-[calc(100%-var(--space-6))] max-[780px]:static max-[780px]:w-full"
+            class="review-composer-placement is-floating absolute z-30 w-[23rem] max-w-[calc(100%-var(--space-6))] max-[780px]:static max-[780px]:w-full"
             style={{ left: `${st().position.x}px`, top: `${st().position.y}px` }}
           >
             <ReviewComposer
