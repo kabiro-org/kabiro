@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, lt, sql as query } from "drizzle-orm";
+import { and, asc, eq, gte, isNotNull, lt, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
@@ -140,7 +140,11 @@ export async function activeSandboxesIn(
   const rows = await sql
     .selectDistinct({ atespace: workspace.atespace })
     .from(workspace)
-    .where(projectID ? eq(workspace.projectId, projectID) : undefined);
+    .where(
+      projectID
+        ? and(eq(workspace.projectId, projectID), isNotNull(workspace.actorUid))
+        : isNotNull(workspace.actorUid),
+    );
   if (!rows.length) return 0;
   const installation = configuredSubstrateInstallation();
   const native =

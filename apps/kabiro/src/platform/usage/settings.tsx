@@ -9,7 +9,6 @@ import { formatNumber, type TranslationKey, t } from "../../app/i18n/client";
 import type { SettingsRouteScope } from "../../app/navigation/params";
 import { createAsyncRead, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
-import { Checkbox } from "../../app/ui/checkbox";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
@@ -136,15 +135,22 @@ function PersonalSandboxPolicyCard(props: { active: boolean }) {
       >
         {(cfg) => (
           <form class="grid gap-3" onSubmit={(ev) => void save(ev)}>
-            <label class="control-check text-sm text-ink">
-              <Checkbox
-                checked={cfg().enabled}
-                disabled={saveAction.busy()}
-                onCheckedChange={(checked) => patch({ ...cfg(), enabled: checked === true })}
-              />
-              {t("settingsCore.sandboxPolicyEnableLabel")}
-            </label>
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div class="control-field">
+                <span class="text-xs font-medium text-ink-muted">
+                  {t("settingsCore.sandboxPolicyEnableLabel")}
+                </span>
+                <ChoiceSelect
+                  aria-label={t("settingsCore.sandboxPolicyEnableLabel")}
+                  value={cfg().enabled ? "enabled" : "disabled"}
+                  disabled={saveAction.busy()}
+                  options={[
+                    { value: "enabled", label: t("common.enabled") },
+                    { value: "disabled", label: t("common.disabled") },
+                  ]}
+                  onChange={(v) => patch({ ...cfg(), enabled: v === "enabled" })}
+                />
+              </div>
               <div class="control-field">
                 <span class="text-xs font-medium text-ink-muted">
                   {t("settingsCore.sandboxPolicyTierLabel")}
