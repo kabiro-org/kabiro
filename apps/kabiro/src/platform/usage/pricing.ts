@@ -102,44 +102,51 @@ export async function loadTicketRunReceipt(
   db: DbExecutor,
   ticketID: string,
 ): Promise<RunReceipt | null> {
-  const [rows, overrides] = await Promise.all([
-    db
-      .select({
-        provider: usageOperation.provider,
-        model: usageOperation.model,
-        inputTokens: query<string>`coalesce(sum(${usageOperation.inputTokens}), 0)::text`,
-        outputTokens: query<string>`coalesce(sum(${usageOperation.outputTokens}), 0)::text`,
-        cacheReadTokens: query<string>`coalesce(sum(${usageOperation.cacheReadTokens}), 0)::text`,
-        durationMs: query<number>`coalesce(sum(${usageOperation.durationMs}), 0)::int`,
-      })
-      .from(usageOperation)
-      .where(eq(usageOperation.ticketId, ticketID))
-      .groupBy(usageOperation.provider, usageOperation.model),
-    loadPriceOverridesIn(db),
-  ]);
+  const rows = await db
+    .select({
+      provider: usageOperation.provider,
+      model: usageOperation.model,
+      inputTokens: query<string>`coalesce(sum(${usageOperation.inputTokens}), 0)::text`,
+      outputTokens: query<string>`coalesce(sum(${usageOperation.outputTokens}), 0)::text`,
+      cacheReadTokens: query<string>`coalesce(sum(${usageOperation.cacheReadTokens}), 0)::text`,
+      durationMs: query<number>`coalesce(sum(${usageOperation.durationMs}), 0)::int`,
+      frozenCostMicroUsd: query<string>`coalesce(sum(coalesce(${usageOperation.costMicroUsd}, 0)), 0)::text`,
+      missingCostCount: query<number>`count(*) filter (where ${usageOperation.costMicroUsd} is null)::int`,
+      missingInputTokens: query<string>`coalesce(sum(case when ${usageOperation.costMicroUsd} is null then ${usageOperation.inputTokens} else 0 end), 0)::text`,
+      missingOutputTokens: query<string>`coalesce(sum(case when ${usageOperation.costMicroUsd} is null then ${usageOperation.outputTokens} else 0 end), 0)::text`,
+      missingCacheReadTokens: query<string>`coalesce(sum(case when ${usageOperation.costMicroUsd} is null then ${usageOperation.cacheReadTokens} else 0 end), 0)::text`,
+    })
+    .from(usageOperation)
+    .where(eq(usageOperation.ticketId, ticketID))
+    .groupBy(usageOperation.provider, usageOperation.model);
   if (!rows.length) return null;
+  const hasMissing = rows.some((r) => Number(r.missingCostCount) > 0);
+  const overrides = hasMissing ? await loadPriceOverridesIn(db) : undefined;
+  const liveCatalog = hasMissing ? liveModelPriceCatalog() : undefined;
   let [inputTokens, outputTokens, cacheReadTokens, durationMs] = [0, 0, 0, 0];
   let totalMicroUsd = 0n;
   let allPriced = true;
-  const liveCatalog = liveModelPriceCatalog();
   for (const r of rows) {
-    const input = Number(r.inputTokens) || 0;
-    const output = Number(r.outputTokens) || 0;
-    const cacheRead = Number(r.cacheReadTokens) || 0;
-    const duration = Number(r.durationMs) || 0;
-    inputTokens += input;
-    outputTokens += output;
-    cacheReadTokens += cacheRead;
-    durationMs += duration;
-    const rowCost = estimateCostMicroUsd(
-      r.provider,
-      r.model,
-      { input, output, cacheRead },
-      overrides,
-      liveCatalog,
-    );
-    if (rowCost === null) allPriced = false;
-    else totalMicroUsd += rowCost;
+    inputTokens += Number(r.inputTokens) || 0;
+    outputTokens += Number(r.outputTokens) || 0;
+    cacheReadTokens += Number(r.cacheReadTokens) || 0;
+    durationMs += Number(r.durationMs) || 0;
+    totalMicroUsd += BigInt(r.frozenCostMicroUsd || "0");
+    if (Number(r.missingCostCount) > 0) {
+      const legacyCost = estimateCostMicroUsd(
+        r.provider,
+        r.model,
+        {
+          input: Number(r.missingInputTokens) || 0,
+          output: Number(r.missingOutputTokens) || 0,
+          cacheRead: Number(r.missingCacheReadTokens) || 0,
+        },
+        overrides,
+        liveCatalog,
+      );
+      if (legacyCost === null) allPriced = false;
+      else totalMicroUsd += legacyCost;
+    }
   }
   if (inputTokens === 0 && outputTokens === 0 && durationMs === 0) return null;
   const costUsd = allPriced

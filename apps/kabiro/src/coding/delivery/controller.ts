@@ -92,6 +92,7 @@ const loadTicketRow = (db: DbExecutor, ticketID: string) =>
     .select({
       projectID: T.projectId,
       state: T.state,
+      version: T.version,
       currentContent: T.currentContent,
       requirementApprovedAt: T.requirementApprovedAt,
       branchName: T.branchName,
@@ -162,6 +163,7 @@ async function admitTicketImplementationIn(
       .where(
         and(
           eq(T.id, ticketID),
+          eq(T.version, locked.version),
           isNotNull(T.currentContent),
           locked.requirementApprovedAt ? undefined : isNull(T.requirementApprovedAt),
         ),
@@ -171,13 +173,22 @@ async function admitTicketImplementationIn(
       throw new CommandError("conflict", "Finish the current specification before implementing.");
     await notifyTicketAndChange(tx, locked.projectID, ticketID);
   } else {
-    if (!locked.requirementApprovedAt)
-      await tx
+    if (!locked.requirementApprovedAt) {
+      const [approved] = await tx
         .update(T)
-        .set(approve)
+        .set({ ...approve, version: query`${T.version} + 1` })
         .where(
-          and(eq(T.id, ticketID), isNull(T.requirementApprovedAt), isNotNull(T.currentContent)),
-        );
+          and(
+            eq(T.id, ticketID),
+            eq(T.version, locked.version),
+            isNull(T.requirementApprovedAt),
+            isNotNull(T.currentContent),
+          ),
+        )
+        .returning({ id: T.id });
+      if (!approved)
+        throw new CommandError("conflict", "Specification changed while commissioning; retry.");
+    }
     await notifyInvalidation(
       tx,
       ticketInvalidationEvents({

@@ -73,12 +73,24 @@ type DeliveryVerificationInput = {
   actionRunId: number | null;
   reviewId: string | null;
   reviewState: "pending" | "running" | "passed" | "changes-requested" | "incomplete" | null;
+  reviewResult: unknown;
   completedAt: Date | null;
 };
+
+function extractSafetyProofLevel(reviewResult: unknown): number | null {
+  if (!reviewResult || typeof reviewResult !== "object") return null;
+  const proof = (reviewResult as Record<string, unknown>)["safetyProof"];
+  if (!proof || typeof proof !== "object") return null;
+  const level = (proof as Record<string, unknown>)["level"];
+  return typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 5
+    ? level
+    : null;
+}
 
 function assembleDeliveryRecord(
   row: DeliveryTicketInput,
   ver: DeliveryVerificationInput | undefined,
+  reviewedVer: DeliveryVerificationInput | undefined,
   input: {
     source: "frozen" | "reconstructed";
     commitSha: string;
@@ -94,6 +106,7 @@ function assembleDeliveryRecord(
       row.lastExecutionReceipt.commitSha === input.commitSha)
       ? row.lastExecutionReceipt
       : null;
+  const reviewSource = ver?.reviewId ? ver : reviewedVer;
   return {
     schemaVersion: "kabiro.delivery-record/v1",
     source: input.source,
@@ -113,8 +126,9 @@ function assembleDeliveryRecord(
           id: ver.id,
           commitSha: ver.commitSha,
           actionRunId: ver.actionRunId ?? null,
-          reviewId: ver.reviewId ?? null,
-          reviewState: ver.reviewState ?? null,
+          reviewId: reviewSource?.reviewId ?? null,
+          reviewState: reviewSource?.reviewState ?? null,
+          safetyProofLevel: extractSafetyProofLevel(reviewSource?.reviewResult),
           completedAt: ver.completedAt?.toISOString() ?? null,
         }
       : null,
@@ -160,7 +174,12 @@ export async function buildDeliveryRecordIn(
     .where(eq(T.id, input.ticketId))
     .limit(1);
   if (!row) return null;
-  const [[ver], pol] = await Promise.all([
+  const sourceCommitSha = row.lastExecutionReceipt?.sourceCommitSha ?? null;
+  const candidateShas =
+    sourceCommitSha && sourceCommitSha !== input.commitSha
+      ? [input.commitSha, sourceCommitSha]
+      : [input.commitSha];
+  const [verRows, pol] = await Promise.all([
     tx
       .select({
         id: V.id,
@@ -169,17 +188,23 @@ export async function buildDeliveryRecordIn(
         actionRunId: V.actionRunId,
         reviewId: V.reviewId,
         reviewState: V.reviewState,
+        reviewResult: V.reviewResult,
         completedAt: V.completedAt,
       })
       .from(V)
-      .where(and(eq(V.ticketId, row.id), eq(V.commitSha, input.commitSha)))
-      .orderBy(desc(V.createdAt))
-      .limit(1),
+      .where(and(eq(V.ticketId, row.id), inArray(V.commitSha, candidateShas)))
+      .orderBy(desc(V.createdAt)),
     input.source === "frozen" && !input.policy
       ? policyIn(tx, row.projectId)
       : Promise.resolve(null),
   ]);
-  return assembleDeliveryRecord(row, ver, {
+  const ver = verRows.find((v) => v.commitSha === input.commitSha);
+  const reviewedVer =
+    (ver?.reviewId ? ver : undefined) ??
+    (sourceCommitSha
+      ? verRows.find((v) => v.commitSha === sourceCommitSha && v.reviewId)
+      : undefined);
+  return assembleDeliveryRecord(row, ver, reviewedVer, {
     source: input.source,
     commitSha: input.commitSha,
     mergeSha: input.mergeSha,
@@ -212,6 +237,7 @@ export async function reconstructDeliveryRecordsBatchIn(
       actionRunId: V.actionRunId,
       reviewId: V.reviewId,
       reviewState: V.reviewState,
+      reviewResult: V.reviewResult,
       completedAt: V.completedAt,
     })
     .from(V)
@@ -224,9 +250,14 @@ export async function reconstructDeliveryRecordsBatchIn(
   }
   for (const row of rows) {
     const commitSha = row.headSha ?? row.mergeSha;
+    const ver = verByKey.get(`${row.id}:${commitSha}`);
+    const sourceSha = row.lastExecutionReceipt?.sourceCommitSha;
+    const reviewedVer =
+      (ver?.reviewId ? ver : undefined) ??
+      (sourceSha ? verByKey.get(`${row.id}:${sourceSha}`) : undefined);
     out.set(
       row.id,
-      assembleDeliveryRecord(row, verByKey.get(`${row.id}:${commitSha}`), {
+      assembleDeliveryRecord(row, ver, reviewedVer, {
         source: "reconstructed",
         commitSha,
         mergeSha: row.mergeSha,

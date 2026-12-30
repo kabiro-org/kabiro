@@ -403,6 +403,12 @@ export function createForgejoClient(options: ForgeClientOptions) {
       );
       return compared.merge_base_commit?.sha === commit;
     },
+    async commitRange(repo: ForgeRepository, baseSha: string, headSha: string) {
+      const compared = await transport.json<{ commits?: Array<{ sha: string }> | null }>(
+        repositoryPath(repo, `/compare/${segment(baseSha)}...${segment(headSha)}`),
+      );
+      return (compared.commits ?? []).map((c) => c.sha).filter(Boolean);
+    },
     async ensureBranch(repo: ForgeRepository, branch: string, startSha: string) {
       try {
         const created = toBranch(

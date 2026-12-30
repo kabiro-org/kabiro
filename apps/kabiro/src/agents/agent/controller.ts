@@ -1068,6 +1068,18 @@ export function createAgentController(
       .update(ticket)
       .set({
         headSha: nextSHA,
+        lastExecutionReceipt: {
+          runId: `handover:${nextSHA.slice(0, 12)}`,
+          kind: "personal",
+          commitSha: nextSHA,
+          userId: userID,
+          modelId: null,
+          provider: null,
+          connectionId: null,
+          connectionLabel: null,
+          skillRevisionIds: [],
+          completedAt: new Date().toISOString(),
+        },
         codingStoppedAt: null,
         deliveryError: null,
         updatedAt: query`now()`,
@@ -1294,7 +1306,23 @@ export function createAgentController(
     );
     const updated = await database.db
       .update(ticket)
-      .set({ headSha: commitSHA, deliveryError: null, updatedAt: query`now()` })
+      .set({
+        headSha: commitSHA,
+        lastExecutionReceipt: {
+          runId: `rewind:${commitSHA.slice(0, 12)}`,
+          kind: "personal",
+          commitSha: commitSHA,
+          userId: userID,
+          modelId: null,
+          provider: null,
+          connectionId: null,
+          connectionLabel: null,
+          skillRevisionIds: [],
+          completedAt: new Date().toISOString(),
+        },
+        deliveryError: null,
+        updatedAt: query`now()`,
+      })
       .where(
         and(
           eq(ticket.id, changeID),

@@ -5,6 +5,7 @@ import {
   eq,
   getTableColumns,
   gt,
+  inArray,
   isNotNull,
   isNull,
   lte,
@@ -145,6 +146,97 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     return { ...row, repository: repoOf(row.repositoryURL) };
   };
 
+  async function fallbackReleaseRangeFilter(
+    projectId: string,
+    releaseCreatedAt: Date,
+    prev:
+      | { version: string; commitSha: string; createdAt: Date; publishedAt: Date | null }
+      | undefined,
+    endAnchor: { id: string; deliveredAt: Date | null } | undefined,
+  ) {
+    const startAnchor = prev
+      ? (
+          await db
+            .select({ id: T.id, deliveredAt: T.deliveredAt })
+            .from(T)
+            .where(
+              and(
+                eq(T.projectId, projectId),
+                eq(T.mergeSha, prev.commitSha),
+                isNotNull(T.deliveredAt),
+              ),
+            )
+            .limit(1)
+        )[0]
+      : undefined;
+    const lowerBound = startAnchor?.deliveredAt
+      ? or(
+          gt(T.deliveredAt, startAnchor.deliveredAt),
+          and(eq(T.deliveredAt, startAnchor.deliveredAt), query`${T.id} > ${startAnchor.id}`),
+        )
+      : prev
+        ? gt(T.deliveredAt, prev.publishedAt ?? prev.createdAt)
+        : undefined;
+    const upperBound = endAnchor?.deliveredAt
+      ? or(
+          query`${T.deliveredAt} < ${endAnchor.deliveredAt}`,
+          and(eq(T.deliveredAt, endAnchor.deliveredAt), query`${T.id} <= ${endAnchor.id}`),
+        )
+      : lte(T.deliveredAt, releaseCreatedAt);
+    return and(
+      eq(T.projectId, projectId),
+      isNotNull(T.deliveredAt),
+      isNotNull(T.mergeSha),
+      lowerBound,
+      upperBound,
+    );
+  }
+
+  async function loadReleaseDeliveredRows(
+    projectId: string,
+    repositoryUrl: string,
+    releaseCreatedAt: Date,
+    commitSha: string,
+    prev:
+      | { version: string; commitSha: string; createdAt: Date; publishedAt: Date | null }
+      | undefined,
+    endAnchor: { id: string; deliveredAt: Date | null } | undefined,
+  ) {
+    if (prev && prev.commitSha === commitSha) return [];
+    const rangeShas =
+      prev && "commitRange" in forge && typeof forge.commitRange === "function"
+        ? await forge
+            .commitRange(forgeRepositoryFromURL(repositoryUrl), prev.commitSha, commitSha)
+            .catch(() => null)
+        : null;
+    if (rangeShas !== null && rangeShas.length === 0) return [];
+    const rangeFilter =
+      rangeShas !== null
+        ? and(eq(T.projectId, projectId), isNotNull(T.deliveredAt), inArray(T.mergeSha, rangeShas))
+        : await fallbackReleaseRangeFilter(projectId, releaseCreatedAt, prev, endAnchor);
+    return db
+      .select({
+        id: T.id,
+        projectId: T.projectId,
+        title: T.title,
+        currentContent: T.currentContent,
+        requirementApprovedAt: T.requirementApprovedAt,
+        requirementApprovedBy: T.requirementApprovedBy,
+        requirementDigest: T.requirementDigest,
+        lastExecutionReceipt: T.lastExecutionReceipt,
+        deliveryApproval: T.deliveryApproval,
+        baseSha: T.baseSha,
+        prNumber: T.prNumber,
+        headSha: T.headSha,
+        mergeSha: T.mergeSha,
+        deliveredAt: T.deliveredAt,
+        deliveryReceipt: T.deliveryReceipt,
+      })
+      .from(T)
+      .where(rangeFilter)
+      .orderBy(asc(T.deliveredAt), asc(T.id));
+  }
+
   async function buildProvenanceBundle(
     row: Pick<
       ReleaseRow,
@@ -177,6 +269,8 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         .select({
           version: R.version,
           commitSha: R.commitSha,
+          createdAt: R.createdAt,
+          publishedAt: R.publishedAt,
         })
         .from(R)
         .where(
@@ -190,70 +284,14 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         .orderBy(desc(R.createdAt), desc(R.id))
         .limit(1),
     ]);
-    const startAnchor = prev
-      ? (
-          await db
-            .select({ id: T.id, deliveredAt: T.deliveredAt })
-            .from(T)
-            .where(
-              and(
-                eq(T.projectId, row.projectId),
-                eq(T.mergeSha, prev.commitSha),
-                isNotNull(T.deliveredAt),
-              ),
-            )
-            .limit(1)
-        )[0]
-      : undefined;
-    const endCutoff = endAnchor?.deliveredAt ?? row.createdAt;
-    const deliveredRows =
-      prev && prev.commitSha === row.commitSha
-        ? []
-        : await db
-            .select({
-              id: T.id,
-              projectId: T.projectId,
-              title: T.title,
-              currentContent: T.currentContent,
-              requirementApprovedAt: T.requirementApprovedAt,
-              requirementApprovedBy: T.requirementApprovedBy,
-              requirementDigest: T.requirementDigest,
-              lastExecutionReceipt: T.lastExecutionReceipt,
-              deliveryApproval: T.deliveryApproval,
-              baseSha: T.baseSha,
-              prNumber: T.prNumber,
-              headSha: T.headSha,
-              mergeSha: T.mergeSha,
-              deliveredAt: T.deliveredAt,
-              deliveryReceipt: T.deliveryReceipt,
-            })
-            .from(T)
-            .where(
-              and(
-                eq(T.projectId, row.projectId),
-                isNotNull(T.deliveredAt),
-                isNotNull(T.mergeSha),
-                startAnchor?.deliveredAt
-                  ? or(
-                      gt(T.deliveredAt, startAnchor.deliveredAt),
-                      and(
-                        eq(T.deliveredAt, startAnchor.deliveredAt),
-                        query`${T.id} > ${startAnchor.id}`,
-                      ),
-                    )
-                  : undefined,
-                endAnchor?.deliveredAt
-                  ? or(
-                      query`${T.deliveredAt} < ${endAnchor.deliveredAt}`,
-                      and(
-                        eq(T.deliveredAt, endAnchor.deliveredAt),
-                        query`${T.id} <= ${endAnchor.id}`,
-                      ),
-                    )
-                  : lte(T.deliveredAt, endCutoff),
-              ),
-            )
-            .orderBy(asc(T.deliveredAt), asc(T.id));
+    const deliveredRows = await loadReleaseDeliveredRows(
+      row.projectId,
+      proj.repositoryURL,
+      row.createdAt,
+      row.commitSha,
+      prev,
+      endAnchor,
+    );
 
     const missingRows = deliveredRows.flatMap((tk) =>
       !tk.deliveryReceipt && tk.deliveredAt && tk.mergeSha

@@ -5,6 +5,7 @@ export type ExecutionProvenance = {
   runId: string;
   kind: "build" | "repair" | "personal";
   commitSha: string | null;
+  sourceCommitSha?: string | null | undefined;
   userId: string;
   modelId: string | null;
   provider: string | null;
@@ -32,6 +33,7 @@ export type DeliveryRecord = {
     actionRunId: number | null;
     reviewId: string | null;
     reviewState: "pending" | "running" | "passed" | "changes-requested" | "incomplete" | null;
+    safetyProofLevel: number | null;
     completedAt: string | null;
   } | null;
   delivery: {

@@ -328,10 +328,13 @@ async function readDeliveredMetricsIn(
   const perTicketVer = db
     .select({
       ticketId: verificationTable.ticketId,
-      attempts: query<number>`count(*)::int`.as("attempts"),
-      repairs:
-        query<number>`count(*) filter (where ${verificationTable.repairPromptedAt} is not null or ${verificationTable.reviewRepairPromptedAt} is not null or ${verificationTable.hadRetry} = true)::int`.as(
-          "repairs",
+      completed:
+        query<number>`count(*) filter (where ${verificationTable.completedAt} is not null and ${verificationTable.executionError} is null and ${verificationTable.cancelledAt} is null)::int`.as(
+          "completed",
+        ),
+      failures:
+        query<number>`count(*) filter (where ${verificationTable.executionError} is not null or ${verificationTable.reviewState} = 'changes-requested' or ${verificationTable.repairPromptedAt} is not null or ${verificationTable.reviewRepairPromptedAt} is not null or ${verificationTable.hadRetry} = true)::int`.as(
+          "failures",
         ),
     })
     .from(verificationTable)
@@ -358,7 +361,7 @@ async function readDeliveredMetricsIn(
     db
       .select({
         eligible: query<number>`count(*)::int`,
-        firstPass: query<number>`count(*) filter (where ${perTicketVer.attempts} = 1 and ${perTicketVer.repairs} = 0)::int`,
+        firstPass: query<number>`count(*) filter (where ${perTicketVer.completed} > 0 and ${perTicketVer.failures} = 0)::int`,
       })
       .from(perTicketVer),
   ]);
@@ -541,9 +544,15 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
             "forbidden",
             "Project settings may only tighten Kabiro restrictions",
           );
+        const mergedPolicy =
+          !projectID &&
+          input.policy.modelPriceOverrides === undefined &&
+          cur.kabiro.modelPriceOverrides
+            ? { ...input.policy, modelPriceOverrides: cur.kabiro.modelPriceOverrides }
+            : input.policy;
         const record: ProjectExecutionPolicyRecord = {
           version: cur.version + 1,
-          policy: input.policy,
+          policy: mergedPolicy,
           updatedBy: actorID,
           updatedAt: new Date().toISOString(),
         };
