@@ -88,40 +88,67 @@ test("execution policy precedence, egress hostname filtering, and timezone valid
 
 test.each([
   [
-    "known anthropic model with cache",
-    [
-      {
-        model: "claude-sonnet-4-5-20250929",
-        inputTokens: 100_000,
-        outputTokens: 10_000,
-        cacheReadTokens: 80_000,
-      },
-    ],
+    "known anthropic sonnet with cache",
+    "anthropic",
+    "claude-sonnet-4-5-20250929",
+    { input: 100_000, output: 10_000, cacheRead: 80_000 },
     undefined,
-    0.234,
+    undefined,
+    234_000n,
   ],
   [
-    "override takes precedence",
-    [
-      {
-        model: "custom-local-llm",
-        inputTokens: 1_000_000,
-        outputTokens: 500_000,
-        cacheReadTokens: 0,
-      },
-    ],
+    "claude-opus-4-6 uses 5/25 rate",
+    "anthropic",
+    "claude-opus-4-6",
+    { input: 1_000_000, output: 100_000, cacheRead: 0 },
+    undefined,
+    undefined,
+    7_500_000n,
+  ],
+  [
+    "claude-opus-4-1 uses 15/75 rate",
+    "anthropic",
+    "claude-opus-4-1",
+    { input: 1_000_000, output: 100_000, cacheRead: 0 },
+    undefined,
+    undefined,
+    22_500_000n,
+  ],
+  [
+    "override takes precedence for air-gapped custom model",
+    "custom",
+    "custom-local-llm",
+    { input: 1_000_000, output: 500_000, cacheRead: 0 },
     { "custom-local-llm": { input: 1, output: 2 } },
-    2,
+    undefined,
+    2_000_000n,
+  ],
+  [
+    "live provider-qualified catalog overrides bundled snapshot",
+    "openai",
+    "gpt-5.4",
+    { input: 1_000_000, output: 0, cacheRead: 0 },
+    undefined,
+    { "openai/gpt-5.4": { input: 1.5, output: 10 } },
+    1_500_000n,
   ],
   [
     "unknown model returns null (never $0.00)",
-    [{ model: "my-airgapped-vllm", inputTokens: 50_000, outputTokens: 10_000, cacheReadTokens: 0 }],
+    "custom",
+    "my-airgapped-vllm",
+    { input: 50_000, output: 10_000, cacheRead: 0 },
+    undefined,
     undefined,
     null,
   ],
-] as const)("estimateUsageCostUsd: %s", (_label, rows, overrides, expected) => {
-  expect(U.estimateUsageCostUsd(rows, U.BUNDLED_MODEL_PRICES, overrides)).toBe(expected);
-});
+] as const)(
+  "estimateCostMicroUsd unified pricing: %s",
+  (_label, provider, model, counters, overrides, liveCatalog, expected) => {
+    expect(P.estimateCostMicroUsd(provider, model, counters, overrides, liveCatalog)).toBe(
+      expected,
+    );
+  },
+);
 
 test.each([
   [

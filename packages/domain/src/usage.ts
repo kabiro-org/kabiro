@@ -15,17 +15,6 @@ export const unknownCounters = (): UsageCounters => ({
   cacheRead: null,
 });
 
-export type ModelPrice = {
-  /** USD per 1,000,000 input tokens (non-cached). */
-  readonly input: number;
-  /** USD per 1,000,000 output tokens. */
-  readonly output: number;
-  /** USD per 1,000,000 cached input read tokens. */
-  readonly cacheRead?: number | undefined;
-};
-
-export type ModelPriceMap = Readonly<Record<string, ModelPrice>>;
-
 const modelPriceSchema = z.strictObject({
   input: z.number().min(0).max(10_000),
   output: z.number().min(0).max(10_000),
@@ -34,66 +23,6 @@ const modelPriceSchema = z.strictObject({
 
 const modelPriceOverridesSchema = z.record(nonEmpty(200), modelPriceSchema);
 
-/**
- * Bundled fallback reference pricing (USD per 1M tokens), aligned with models.dev.
- * Live refresh overrides these at runtime when outbound access is permitted; Admin
- * overrides take highest precedence. Unknown/local models return null (never $0.00).
- */
-export const BUNDLED_MODEL_PRICES: ModelPriceMap = {
-  // Anthropic
-  "claude-opus-4-6": { input: 5, output: 25, cacheRead: 0.5 },
-  "claude-opus-4-5": { input: 5, output: 25, cacheRead: 0.5 },
-  "claude-opus-4-1": { input: 15, output: 75, cacheRead: 1.5 },
-  "claude-sonnet-4-6": { input: 3, output: 15, cacheRead: 0.3 },
-  "claude-sonnet-4-5": { input: 3, output: 15, cacheRead: 0.3 },
-  "claude-sonnet-4-0": { input: 3, output: 15, cacheRead: 0.3 },
-  "claude-haiku-4-5": { input: 1, output: 5, cacheRead: 0.1 },
-  "claude-3-5-haiku": { input: 0.8, output: 4, cacheRead: 0.08 },
-  // OpenAI
-  "gpt-5.4": { input: 2.5, output: 15, cacheRead: 0.25 },
-  "gpt-5.3-codex": { input: 1.75, output: 14, cacheRead: 0.175 },
-  "gpt-5.2": { input: 1.75, output: 14, cacheRead: 0.175 },
-  "gpt-5.1": { input: 1.25, output: 10, cacheRead: 0.125 },
-  "gpt-5": { input: 1.25, output: 10, cacheRead: 0.125 },
-  "gpt-5-mini": { input: 0.25, output: 2, cacheRead: 0.025 },
-  "gpt-4.1": { input: 2, output: 8, cacheRead: 0.5 },
-  "gpt-4.1-mini": { input: 0.4, output: 1.6, cacheRead: 0.1 },
-  "gpt-4o": { input: 2.5, output: 10, cacheRead: 1.25 },
-  "gpt-4o-mini": { input: 0.15, output: 0.6, cacheRead: 0.075 },
-  o3: { input: 2, output: 8, cacheRead: 0.5 },
-  "o4-mini": { input: 1.1, output: 4.4, cacheRead: 0.275 },
-  // Google
-  "gemini-2.5-pro": { input: 1.25, output: 10, cacheRead: 0.125 },
-  "gemini-2.5-flash": { input: 0.3, output: 2.5, cacheRead: 0.03 },
-  "gemini-2.5-flash-lite": { input: 0.1, output: 0.4, cacheRead: 0.01 },
-  // DeepSeek
-  "deepseek-chat": { input: 0.27, output: 1.1, cacheRead: 0.07 },
-  "deepseek-reasoner": { input: 0.55, output: 2.19, cacheRead: 0.14 },
-  "deepseek-v4-pro": { input: 0.55, output: 2.19, cacheRead: 0.14 },
-};
-
-const DATED_SUFFIX_RE = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
-
-function lookupModelPrice(
-  model: string,
-  catalog: ModelPriceMap = BUNDLED_MODEL_PRICES,
-  overrides?: ModelPriceMap,
-): ModelPrice | null {
-  const key = model.trim().toLowerCase();
-  if (!key) return null;
-  const bare = key.includes("/") ? (key.split("/").at(-1) ?? key) : key;
-  const undated = bare.replace(DATED_SUFFIX_RE, "");
-  const candidates = [key, bare, undated];
-  for (const map of [overrides, catalog]) {
-    if (!map) continue;
-    for (const c of candidates) {
-      const hit = map[c];
-      if (hit) return hit;
-    }
-  }
-  return null;
-}
-
 export type RunReceipt = {
   costUsd: number | null;
   durationMs: number;
@@ -101,32 +30,6 @@ export type RunReceipt = {
   outputTokens: number;
   cacheReadTokens: number;
 };
-
-export function estimateUsageCostUsd(
-  rows: readonly {
-    model: string;
-    inputTokens: number;
-    outputTokens: number;
-    cacheReadTokens: number;
-  }[],
-  catalog: ModelPriceMap = BUNDLED_MODEL_PRICES,
-  overrides?: ModelPriceMap,
-): number | null {
-  if (!rows.length) return null;
-  let total = 0;
-  let pricedAny = false;
-  for (const row of rows) {
-    const price = lookupModelPrice(row.model, catalog, overrides);
-    if (!price) return null;
-    const cached = Math.min(row.cacheReadTokens, row.inputTokens);
-    const nonCached = Math.max(0, row.inputTokens - cached);
-    const cacheRate = price.cacheRead ?? price.input;
-    total +=
-      (nonCached * price.input + cached * cacheRate + row.outputTokens * price.output) / 1_000_000;
-    pricedAny = true;
-  }
-  return pricedAny ? Math.round(total * 10_000) / 10_000 : null;
-}
 
 function formatRunDuration(durationMs: number): string {
   const totalSec = Math.max(0, Math.round(durationMs / 1000));

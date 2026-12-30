@@ -638,7 +638,7 @@ async function loadDeliveryStates(
           )
         : null,
       loadPull(r),
-      evidence ? loadTicketRunReceipt(db, r.id, r.projectID).catch(() => null) : null,
+      evidence ? loadTicketRunReceipt(db, r.id).catch(() => null) : null,
     ]);
     const activeRun = activeRuns.byChange(r.id) ?? null;
     const latestReview =

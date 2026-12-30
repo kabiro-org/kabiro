@@ -2,8 +2,9 @@ import { eq, sql as expression, lt } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { modelConnection, usageOperation } from "#db/schema";
-import { estimateCostMicroUsd } from "#domain/pricing";
+import { estimateCostMicroUsd, type ModelPriceMap } from "#domain/pricing";
 import { type UsageCounters, type UsagePurpose, unknownCounters } from "#domain/usage";
+import { liveModelPriceCatalog, loadPriceOverridesIn } from "./pricing";
 
 type UsageOperation = {
   id: string;
@@ -48,8 +49,11 @@ async function upsertUsage(
   op: UsageOperation,
   totals?: Partial<UsageTotals>,
   notify = false,
+  overrides?: ModelPriceMap,
 ) {
-  const costMicroUsd = totals ? estimateCostMicroUsd(op.provider, op.model, totals) : null;
+  const costMicroUsd = totals
+    ? estimateCostMicroUsd(op.provider, op.model, totals, overrides, liveModelPriceCatalog())
+    : null;
   const [row] = await db
     .insert(usageOperation)
     .values({
@@ -152,8 +156,12 @@ function modelCounters(usage: unknown, provider: string): UsageCounters {
 export function recordedModelUsage({ db }: Database, input: UsageOperation): ModelUsageSink {
   const seen = new Set<string>();
   let totals: UsageTotals = { input: 0, output: 0, cacheRead: 0 };
+  let overrides: ModelPriceMap | undefined;
   return {
-    begin: () => upsertUsage(db, input),
+    async begin() {
+      overrides = await loadPriceOverridesIn(db);
+      await upsertUsage(db, input, undefined, false, overrides);
+    },
     async record({ source, eventID, counters: c }) {
       if (source === "unobserved" || seen.has(eventID)) return;
       const next: UsageTotals = {
@@ -161,11 +169,11 @@ export function recordedModelUsage({ db }: Database, input: UsageOperation): Mod
         output: totals.output + (c.output ?? 0),
         cacheRead: totals.cacheRead + (c.cacheRead ?? 0),
       };
-      await upsertUsage(db, input, next);
+      await upsertUsage(db, input, next, false, overrides);
       seen.add(eventID);
       totals = next;
     },
-    settle: () => upsertUsage(db, input, totals, true),
+    settle: () => upsertUsage(db, input, totals, true, overrides),
   };
 }
 
@@ -290,7 +298,14 @@ export async function recordRelayUsage(
 ) {
   if (typeof operationID !== "string") {
     const op = operationID;
-    const costMicroUsd = estimateCostMicroUsd(op.provider, op.model, counters);
+    const overrides = await loadPriceOverridesIn(db);
+    const costMicroUsd = estimateCostMicroUsd(
+      op.provider,
+      op.model,
+      counters,
+      overrides,
+      liveModelPriceCatalog(),
+    );
     await db.insert(usageOperation).values({
       id: op.id,
       projectId: op.projectID,

@@ -1,154 +1,109 @@
 import type { UsageCounters } from "./usage";
 
-export type ModelPricingRate = {
-  /** USD per 1,000,000 non-cached input tokens */
-  readonly inputPerMillion: number;
-  /** USD per 1,000,000 output tokens */
-  readonly outputPerMillion: number;
-  /** USD per 1,000,000 cached input tokens */
-  readonly cacheReadPerMillion?: number;
+export type ModelPrice = {
+  /** USD per 1,000,000 non-cached input tokens. */
+  readonly input: number;
+  /** USD per 1,000,000 output tokens. */
+  readonly output: number;
+  /** USD per 1,000,000 cached input read tokens. */
+  readonly cacheRead?: number | undefined;
 };
 
-type ProviderPricingTable = ReadonlyArray<readonly [RegExp, ModelPricingRate]>;
+export type ModelPriceMap = Readonly<Record<string, ModelPrice>>;
+
+type ProviderPricingTable = ReadonlyArray<readonly [RegExp, ModelPrice]>;
+
+const DATED_SUFFIX_RE = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 
 /**
  * Bundled build-time snapshot of exact, provider-qualified USD/1M token rates
- * (models.dev compatible) for offline/air-gapped sovereign installations.
+ * (aligned with models.dev) for offline/air-gapped sovereign installations.
+ * Live refresh and Admin overrides layer on top at runtime.
  * Unknown providers or unknown model versions return null (never $0.00).
  */
 const BUNDLED_PROVIDER_PRICING: Readonly<Record<string, ProviderPricingTable>> = {
   openai: [
+    [/^gpt-5\.4-mini(?:-\d{4}-\d{2}-\d{2})?$/, { input: 0.4, output: 1.6, cacheRead: 0.1 }],
+    [/^gpt-5\.4-nano(?:-\d{4}-\d{2}-\d{2})?$/, { input: 0.1, output: 0.4, cacheRead: 0.025 }],
+    [/^gpt-5\.4(?:-\d{4}-\d{2}-\d{2})?$/, { input: 2.5, output: 15, cacheRead: 0.25 }],
     [
-      /^gpt-5\.4-mini(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 0.4, outputPerMillion: 1.6, cacheReadPerMillion: 0.1 },
+      /^gpt-5\.(?:3-codex|2)(?:-\d{4}-\d{2}-\d{2})?$/,
+      { input: 1.75, output: 14, cacheRead: 0.175 },
     ],
-    [
-      /^gpt-5\.4-nano(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 0.1, outputPerMillion: 0.4, cacheReadPerMillion: 0.025 },
-    ],
-    [
-      /^gpt-5\.4(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 2.5, outputPerMillion: 15.0, cacheReadPerMillion: 0.25 },
-    ],
-    [
-      /^gpt-5-mini(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 0.25, outputPerMillion: 2.0, cacheReadPerMillion: 0.025 },
-    ],
-    [
-      /^gpt-5-nano(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 0.05, outputPerMillion: 0.4, cacheReadPerMillion: 0.005 },
-    ],
-    [
-      /^gpt-5(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 1.25, outputPerMillion: 10.0, cacheReadPerMillion: 0.125 },
-    ],
-    [
-      /^gpt-4\.1-mini(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 0.4, outputPerMillion: 1.6, cacheReadPerMillion: 0.1 },
-    ],
-    [
-      /^gpt-4\.1-nano(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 0.1, outputPerMillion: 0.4, cacheReadPerMillion: 0.025 },
-    ],
-    [
-      /^gpt-4\.1(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 2.0, outputPerMillion: 8.0, cacheReadPerMillion: 0.5 },
-    ],
-    [
-      /^gpt-4o-mini(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.075 },
-    ],
-    [
-      /^gpt-4o(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 2.5, outputPerMillion: 10.0, cacheReadPerMillion: 1.25 },
-    ],
-    [
-      /^o3-mini(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 1.1, outputPerMillion: 4.4, cacheReadPerMillion: 0.55 },
-    ],
-    [
-      /^o3(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 2.0, outputPerMillion: 8.0, cacheReadPerMillion: 0.5 },
-    ],
-    [
-      /^o4-mini(?:-\d{4}-\d{2}-\d{2})?$/,
-      { inputPerMillion: 1.1, outputPerMillion: 4.4, cacheReadPerMillion: 0.275 },
-    ],
+    [/^gpt-5\.1(?:-\d{4}-\d{2}-\d{2})?$/, { input: 1.25, output: 10, cacheRead: 0.125 }],
+    [/^gpt-5-mini(?:-\d{4}-\d{2}-\d{2})?$/, { input: 0.25, output: 2, cacheRead: 0.025 }],
+    [/^gpt-5-nano(?:-\d{4}-\d{2}-\d{2})?$/, { input: 0.05, output: 0.4, cacheRead: 0.005 }],
+    [/^gpt-5(?:-\d{4}-\d{2}-\d{2})?$/, { input: 1.25, output: 10, cacheRead: 0.125 }],
+    [/^gpt-4\.1-mini(?:-\d{4}-\d{2}-\d{2})?$/, { input: 0.4, output: 1.6, cacheRead: 0.1 }],
+    [/^gpt-4\.1-nano(?:-\d{4}-\d{2}-\d{2})?$/, { input: 0.1, output: 0.4, cacheRead: 0.025 }],
+    [/^gpt-4\.1(?:-\d{4}-\d{2}-\d{2})?$/, { input: 2, output: 8, cacheRead: 0.5 }],
+    [/^gpt-4o-mini(?:-\d{4}-\d{2}-\d{2})?$/, { input: 0.15, output: 0.6, cacheRead: 0.075 }],
+    [/^gpt-4o(?:-\d{4}-\d{2}-\d{2})?$/, { input: 2.5, output: 10, cacheRead: 1.25 }],
+    [/^o3-mini(?:-\d{4}-\d{2}-\d{2})?$/, { input: 1.1, output: 4.4, cacheRead: 0.55 }],
+    [/^o3(?:-\d{4}-\d{2}-\d{2})?$/, { input: 2, output: 8, cacheRead: 0.5 }],
+    [/^o4-mini(?:-\d{4}-\d{2}-\d{2})?$/, { input: 1.1, output: 4.4, cacheRead: 0.275 }],
   ],
   anthropic: [
-    [
-      /^claude-opus-4(?:-[0-6])?(?:-\d{8})?$/,
-      { inputPerMillion: 15.0, outputPerMillion: 75.0, cacheReadPerMillion: 1.5 },
-    ],
-    [
-      /^claude-sonnet-4(?:-[0-6])?(?:-\d{8})?$/,
-      { inputPerMillion: 3.0, outputPerMillion: 15.0, cacheReadPerMillion: 0.3 },
-    ],
-    [
-      /^claude-haiku-4(?:-[0-5])?(?:-\d{8})?$/,
-      { inputPerMillion: 0.8, outputPerMillion: 4.0, cacheReadPerMillion: 0.08 },
-    ],
-    [
-      /^claude-3-7-sonnet(?:-\d{8}|-latest)?$/,
-      { inputPerMillion: 3.0, outputPerMillion: 15.0, cacheReadPerMillion: 0.3 },
-    ],
-    [
-      /^claude-3-5-sonnet(?:-\d{8}|-latest)?$/,
-      { inputPerMillion: 3.0, outputPerMillion: 15.0, cacheReadPerMillion: 0.3 },
-    ],
-    [
-      /^claude-3-5-haiku(?:-\d{8}|-latest)?$/,
-      { inputPerMillion: 0.8, outputPerMillion: 4.0, cacheReadPerMillion: 0.08 },
-    ],
+    [/^claude-opus-4-[56](?:-\d{8})?$/, { input: 5, output: 25, cacheRead: 0.5 }],
+    [/^claude-opus-4(?:-[01])?(?:-\d{8})?$/, { input: 15, output: 75, cacheRead: 1.5 }],
+    [/^claude-sonnet-4(?:-[0-6])?(?:-\d{8})?$/, { input: 3, output: 15, cacheRead: 0.3 }],
+    [/^claude-haiku-4-5(?:-\d{8})?$/, { input: 1, output: 5, cacheRead: 0.1 }],
+    [/^claude-haiku-4(?:-[0-4])?(?:-\d{8})?$/, { input: 0.8, output: 4, cacheRead: 0.08 }],
+    [/^claude-3-7-sonnet(?:-\d{8}|-latest)?$/, { input: 3, output: 15, cacheRead: 0.3 }],
+    [/^claude-3-5-sonnet(?:-\d{8}|-latest)?$/, { input: 3, output: 15, cacheRead: 0.3 }],
+    [/^claude-3-5-haiku(?:-\d{8}|-latest)?$/, { input: 0.8, output: 4, cacheRead: 0.08 }],
   ],
   google: [
     [
       /^gemini-2\.5-pro(?:-(?:preview|exp)(?:-[\w.-]+)?)?$/,
-      { inputPerMillion: 1.25, outputPerMillion: 10.0, cacheReadPerMillion: 0.31 },
+      { input: 1.25, output: 10, cacheRead: 0.125 },
     ],
     [
       /^gemini-2\.5-flash-lite(?:-(?:preview|exp)(?:-[\w.-]+)?)?$/,
-      { inputPerMillion: 0.1, outputPerMillion: 0.4, cacheReadPerMillion: 0.025 },
+      { input: 0.1, output: 0.4, cacheRead: 0.01 },
     ],
     [
       /^gemini-2\.5-flash(?:-(?:preview|exp)(?:-[\w.-]+)?)?$/,
-      { inputPerMillion: 0.3, outputPerMillion: 2.5, cacheReadPerMillion: 0.075 },
+      { input: 0.3, output: 2.5, cacheRead: 0.03 },
     ],
-    [
-      /^gemini-2\.0-flash(?:-(?:lite|\d{3}))?$/,
-      { inputPerMillion: 0.1, outputPerMillion: 0.4, cacheReadPerMillion: 0.025 },
-    ],
+    [/^gemini-2\.0-flash(?:-(?:lite|\d{3}))?$/, { input: 0.1, output: 0.4, cacheRead: 0.025 }],
   ],
   deepseek: [
-    [
-      /^deepseek-reasoner$/,
-      { inputPerMillion: 0.55, outputPerMillion: 2.19, cacheReadPerMillion: 0.14 },
-    ],
-    [
-      /^deepseek-chat$/,
-      { inputPerMillion: 0.27, outputPerMillion: 1.1, cacheReadPerMillion: 0.07 },
-    ],
+    [/^deepseek-(?:reasoner|v4-pro)$/, { input: 0.55, output: 2.19, cacheRead: 0.14 }],
+    [/^deepseek-chat$/, { input: 0.27, output: 1.1, cacheRead: 0.07 }],
   ],
 };
 
 export function resolveModelPricing(
   provider: string,
   model: string,
-  overrides?: Readonly<Record<string, ModelPricingRate>>,
-): ModelPricingRate | null {
+  overrides?: ModelPriceMap,
+  liveCatalog?: ModelPriceMap,
+): ModelPrice | null {
   const normProvider = provider.trim().toLowerCase();
   const rawModel = model.trim().toLowerCase();
-  const qualifiedKey = `${normProvider}/${rawModel}`;
-  if (overrides) {
-    const direct = overrides[qualifiedKey] ?? overrides[rawModel];
-    if (direct) return direct;
-  }
+  if (!normProvider || !rawModel) return null;
   const slash = rawModel.indexOf("/");
-  if (slash >= 0) {
-    const prefix = rawModel.slice(0, slash);
-    if (prefix !== normProvider) return null;
-  }
   const bareModel = slash >= 0 ? rawModel.slice(slash + 1) : rawModel;
+  const undated = bareModel.replace(DATED_SUFFIX_RE, "");
+
+  if (overrides) {
+    for (const key of [`${normProvider}/${bareModel}`, rawModel, bareModel, undated]) {
+      const hit = overrides[key];
+      if (hit) return hit;
+    }
+  }
+
+  // Reject cross-provider model strings (e.g. provider="anthropic", model="openai/gpt-5.4-mini")
+  if (slash >= 0 && rawModel.slice(0, slash) !== normProvider) return null;
+
+  if (liveCatalog) {
+    for (const key of [`${normProvider}/${bareModel}`, `${normProvider}/${undated}`]) {
+      const hit = liveCatalog[key];
+      if (hit) return hit;
+    }
+  }
+
   const table = BUNDLED_PROVIDER_PRICING[normProvider];
   if (!table) return null;
   for (const [pattern, rate] of table) {
@@ -161,17 +116,17 @@ export function estimateCostMicroUsd(
   provider: string,
   model: string,
   counters: Partial<UsageCounters>,
-  overrides?: Readonly<Record<string, ModelPricingRate>>,
+  overrides?: ModelPriceMap,
+  liveCatalog?: ModelPriceMap,
 ): bigint | null {
-  const rate = resolveModelPricing(provider, model, overrides);
+  const rate = resolveModelPricing(provider, model, overrides, liveCatalog);
   if (!rate) return null;
   const input = Math.max(0, Math.trunc(counters.input ?? 0));
   const output = Math.max(0, Math.trunc(counters.output ?? 0));
   const cacheRead = Math.min(input, Math.max(0, Math.trunc(counters.cacheRead ?? 0)));
   const nonCachedInput = Math.max(0, input - cacheRead);
-  const cacheRate = rate.cacheReadPerMillion ?? rate.inputPerMillion;
-  const microUsd =
-    nonCachedInput * rate.inputPerMillion + cacheRead * cacheRate + output * rate.outputPerMillion;
+  const cacheRate = rate.cacheRead ?? rate.input;
+  const microUsd = nonCachedInput * rate.input + cacheRead * cacheRate + output * rate.output;
   if (!Number.isFinite(microUsd) || microUsd < 0) return null;
   return BigInt(Math.round(microUsd));
 }

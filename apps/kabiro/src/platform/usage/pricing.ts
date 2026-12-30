@@ -1,21 +1,16 @@
 import { eq, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
-import { usageOperation } from "#db/schema";
-import {
-  BUNDLED_MODEL_PRICES,
-  estimateUsageCostUsd,
-  type ModelPrice,
-  type ModelPriceMap,
-  type RunReceipt,
-} from "#domain/usage";
-import { policyIn } from "./policy";
+import { installationSetting, usageOperation } from "#db/schema";
+import { estimateCostMicroUsd, type ModelPrice, type ModelPriceMap } from "#domain/pricing";
+import { parseStoredExecutionPolicy, type RunReceipt } from "#domain/usage";
 
 const MODELS_DEV_URL = "https://models.dev/api.json";
 const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 const FETCH_TIMEOUT_MS = 4_000;
 const SUPPORTED_PROVIDERS = new Set(["openai", "anthropic", "google", "deepseek"]);
+const EXECUTION_POLICY_KEY = "execution_policy";
 
-let cachedCatalog: ModelPriceMap = BUNDLED_MODEL_PRICES;
+let cachedCatalog: ModelPriceMap = {};
 let cachedEtag: string | null = null;
 let lastRefreshedAt = 0;
 let inflight: Promise<ModelPriceMap> | null = null;
@@ -40,7 +35,8 @@ function parseModelsDevCatalog(raw: unknown): Record<string, ModelPrice> {
   const out: Record<string, ModelPrice> = {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
   for (const [providerId, provider] of Object.entries(raw as Record<string, unknown>)) {
-    if (!SUPPORTED_PROVIDERS.has(providerId.toLowerCase())) continue;
+    const normProvider = providerId.toLowerCase();
+    if (!SUPPORTED_PROVIDERS.has(normProvider)) continue;
     const models =
       provider && typeof provider === "object"
         ? (provider as Record<string, unknown>)["models"]
@@ -48,13 +44,13 @@ function parseModelsDevCatalog(raw: unknown): Record<string, ModelPrice> {
     if (!models || typeof models !== "object" || Array.isArray(models)) continue;
     for (const [id, meta] of Object.entries(models as Record<string, unknown>)) {
       const parsed = parseModelEntry(meta);
-      if (parsed) out[id.trim().toLowerCase()] = parsed;
+      if (parsed) out[`${normProvider}/${id.trim().toLowerCase()}`] = parsed;
     }
   }
   return out;
 }
 
-function liveModelPriceCatalog(allowFetch = true): ModelPriceMap {
+export function liveModelPriceCatalog(allowFetch = true): ModelPriceMap {
   if (
     allowFetch &&
     process.env["NODE_ENV"] !== "test" &&
@@ -69,15 +65,14 @@ function liveModelPriceCatalog(allowFetch = true): ModelPriceMap {
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     })
       .then((res) => {
-        if (res.status === 304) return null;
-        if (!res.ok) return null;
+        if (res.status === 304 || !res.ok) return null;
         const etag = res.headers.get("etag");
         if (etag) cachedEtag = etag;
         return res.json();
       })
       .then((raw) => {
         const parsed = parseModelsDevCatalog(raw);
-        if (Object.keys(parsed).length > 0) cachedCatalog = { ...BUNDLED_MODEL_PRICES, ...parsed };
+        if (Object.keys(parsed).length > 0) cachedCatalog = parsed;
         return cachedCatalog;
       })
       .catch(() => cachedCatalog)
@@ -88,40 +83,67 @@ function liveModelPriceCatalog(allowFetch = true): ModelPriceMap {
   return cachedCatalog;
 }
 
+export async function loadPriceOverridesIn(db: DbExecutor): Promise<ModelPriceMap | undefined> {
+  if (typeof (db as { select?: unknown }).select !== "function") return undefined;
+  try {
+    const [row] = await db
+      .select({ payload: installationSetting.payload })
+      .from(installationSetting)
+      .where(eq(installationSetting.key, EXECUTION_POLICY_KEY));
+    const rawPolicy = (row?.payload as { policy?: unknown } | undefined)?.policy;
+    if (!rawPolicy) return undefined;
+    return parseStoredExecutionPolicy(rawPolicy).modelPriceOverrides;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function loadTicketRunReceipt(
   db: DbExecutor,
   ticketID: string,
-  projectID?: string | null,
 ): Promise<RunReceipt | null> {
-  const rows = await db
-    .select({
-      model: usageOperation.model,
-      inputTokens: query<string>`coalesce(sum(${usageOperation.inputTokens}), 0)::text`,
-      outputTokens: query<string>`coalesce(sum(${usageOperation.outputTokens}), 0)::text`,
-      cacheReadTokens: query<string>`coalesce(sum(${usageOperation.cacheReadTokens}), 0)::text`,
-      durationMs: query<number>`coalesce(sum(${usageOperation.durationMs}), 0)::int`,
-    })
-    .from(usageOperation)
-    .where(eq(usageOperation.ticketId, ticketID))
-    .groupBy(usageOperation.model);
+  const [rows, overrides] = await Promise.all([
+    db
+      .select({
+        provider: usageOperation.provider,
+        model: usageOperation.model,
+        inputTokens: query<string>`coalesce(sum(${usageOperation.inputTokens}), 0)::text`,
+        outputTokens: query<string>`coalesce(sum(${usageOperation.outputTokens}), 0)::text`,
+        cacheReadTokens: query<string>`coalesce(sum(${usageOperation.cacheReadTokens}), 0)::text`,
+        durationMs: query<number>`coalesce(sum(${usageOperation.durationMs}), 0)::int`,
+      })
+      .from(usageOperation)
+      .where(eq(usageOperation.ticketId, ticketID))
+      .groupBy(usageOperation.provider, usageOperation.model),
+    loadPriceOverridesIn(db),
+  ]);
   if (!rows.length) return null;
-  const parsed = rows.map((r) => ({
-    model: r.model,
-    inputTokens: Number(r.inputTokens) || 0,
-    outputTokens: Number(r.outputTokens) || 0,
-    cacheReadTokens: Number(r.cacheReadTokens) || 0,
-    durationMs: Number(r.durationMs) || 0,
-  }));
-  const inputTokens = parsed.reduce((s, r) => s + r.inputTokens, 0);
-  const outputTokens = parsed.reduce((s, r) => s + r.outputTokens, 0);
-  const cacheReadTokens = parsed.reduce((s, r) => s + r.cacheReadTokens, 0);
-  const durationMs = parsed.reduce((s, r) => s + r.durationMs, 0);
+  let [inputTokens, outputTokens, cacheReadTokens, durationMs] = [0, 0, 0, 0];
+  let totalMicroUsd = 0n;
+  let allPriced = true;
+  const liveCatalog = liveModelPriceCatalog();
+  for (const r of rows) {
+    const input = Number(r.inputTokens) || 0;
+    const output = Number(r.outputTokens) || 0;
+    const cacheRead = Number(r.cacheReadTokens) || 0;
+    const duration = Number(r.durationMs) || 0;
+    inputTokens += input;
+    outputTokens += output;
+    cacheReadTokens += cacheRead;
+    durationMs += duration;
+    const rowCost = estimateCostMicroUsd(
+      r.provider,
+      r.model,
+      { input, output, cacheRead },
+      overrides,
+      liveCatalog,
+    );
+    if (rowCost === null) allPriced = false;
+    else totalMicroUsd += rowCost;
+  }
   if (inputTokens === 0 && outputTokens === 0 && durationMs === 0) return null;
-  const policy = await policyIn(db, projectID ?? null).catch(() => null);
-  const costUsd = estimateUsageCostUsd(
-    parsed,
-    liveModelPriceCatalog(),
-    policy?.effective.modelPriceOverrides,
-  );
+  const costUsd = allPriced
+    ? Math.round((Number(totalMicroUsd) / 1_000_000) * 10_000) / 10_000
+    : null;
   return { costUsd, durationMs, inputTokens, outputTokens, cacheReadTokens };
 }

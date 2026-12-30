@@ -30,6 +30,7 @@ import {
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
+import { liveModelPriceCatalog } from "./pricing";
 
 const EXECUTION_POLICY_KEY = "execution_policy";
 type GlobalExecutionPolicyPayload = ProjectExecutionPolicyRecord & { timezone: string };
@@ -163,7 +164,12 @@ export async function admitTokenUsageIn(
     (hasUsdOnlyMonthly || hasUsdOnlyRun) &&
     options?.provider &&
     options?.model &&
-    resolveModelPricing(options.provider, options.model) === null
+    resolveModelPricing(
+      options.provider,
+      options.model,
+      policy.effective.modelPriceOverrides,
+      liveModelPriceCatalog(),
+    ) === null
   )
     throw new TokenQuotaError(
       "unpriced_usd_cap",

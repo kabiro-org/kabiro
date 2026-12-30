@@ -106,6 +106,14 @@ test.each([
     { provider: "openai", model: "custom-local-vllm" },
     false,
   ],
+  [
+    "unpriced_usd_cap",
+    { monthlyUsd: 10, modelPriceOverrides: { "custom-local-vllm": { input: 1, output: 2 } } },
+    { tokens: "10", costMicroUsd: "0" },
+    null,
+    { provider: "custom", model: "custom-local-vllm" },
+    false,
+  ],
 ] as const)(
   "budget cap enforcement %s blocked=%s",
   async (expectedCode, policyPatch, usageRow, runID, modelCtx, blocked) => {
