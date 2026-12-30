@@ -769,7 +769,7 @@ export function ConversationTranscript(p: {
                 {msg().state === "failed" && (
                   <button
                     type="button"
-                    class="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-river-deep hover:underline"
+                    class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-river-deep hover:underline"
                     onClick={() => {
                       const text = msg().text;
                       p.state.clearProvisionalUserMessage(p.state.scopeKey(), msg().commandId);

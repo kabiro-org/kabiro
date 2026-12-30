@@ -200,7 +200,9 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
             {t("settingsCore.navEnvironments")}
           </h2>
           {navigation() && (
-            <div class="workspace-action-leading hidden max-[760px]:flex">{navigation()}</div>
+            <div class="workspace-action-leading hidden @max-[760px]/workspace:flex">
+              {navigation()}
+            </div>
           )}
         </div>
         <div class="workspace-heading-meta mt-2 mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line-subtle pb-3">
@@ -377,7 +379,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
                           <Show when={current().canManage}>
                             <Menu>
                               <MenuTrigger
-                                class="quiet-button workspace-menu-trigger size-7 justify-self-end p-0 text-ink-muted hover:text-ink"
+                                class="inline-grid size-7 min-h-0 cursor-pointer place-items-center justify-self-end rounded-sm border border-transparent bg-transparent p-0 text-ink-muted transition-colors hover:bg-row-hover hover:text-ink pointer-coarse:size-[var(--touch-target)] [&_svg]:size-4"
                                 aria-label={t("common.actionsForNamed", { name: label() })}
                                 disabled={!editable()}
                               >
@@ -390,7 +392,6 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
                               >
                                 <MenuItem
                                   value="edit"
-                                  class="px-3 py-2"
                                   disabled={!editable()}
                                   onSelect={() => {
                                     setShowValue(false);
@@ -401,7 +402,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
                                 </MenuItem>
                                 <MenuItem
                                   value="remove"
-                                  class="px-3 py-2 text-danger"
+                                  data-danger="true"
                                   disabled={!editable()}
                                   onSelect={() => removeVar(entry().id)}
                                 >

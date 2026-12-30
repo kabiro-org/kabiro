@@ -22,7 +22,7 @@ export type DiffPayload = {
 
 export const DEFAULT_PREFS: IDEPrefs = {
   sidebarOpen: true,
-  sidebarWidth: 248,
+  sidebarWidth: 264,
   consoleHeight: 230,
   wordWrap: false,
   autoSave: true,

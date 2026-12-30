@@ -119,7 +119,7 @@ export function TrashWorkspace(props: {
             <div class="divide-y divide-line-subtle border-t border-line-subtle">
               <For each={props.tickets} keyed={(ticket) => ticket.id}>
                 {(ticket) => (
-                  <div class="trash-ticket-row flex items-center gap-3 py-3 transition-colors hover:bg-row-hover">
+                  <div class="trash-ticket-row flex items-center gap-3 px-2 py-3 transition-colors hover:bg-row-hover">
                     <button
                       type="button"
                       class="trash-ticket-title min-w-0 flex-1 bg-transparent text-left text-sm text-ink hover:bg-transparent hover:underline"

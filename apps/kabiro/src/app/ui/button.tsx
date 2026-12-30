@@ -5,7 +5,7 @@ import { mergePartClass } from "./client";
 
 type ButtonVariant = "primary" | "quiet" | "ghost" | "danger" | "icon" | "pill";
 
-type ButtonSize = "xs" | "sm" | "md";
+type ButtonSize = "2xs" | "xs" | "sm" | "md";
 
 const BASE_BUTTON =
   "inline-flex items-center justify-center gap-1.5 font-sans font-medium leading-[var(--leading-label)]";
@@ -20,12 +20,14 @@ const VARIANT_CLASSES: Readonly<Record<ButtonVariant, string>> = {
 };
 
 const SIZE_CLASSES: Readonly<Record<ButtonSize, string>> = {
+  "2xs": "min-h-5 px-1.5 py-0 text-2xs [&_svg]:size-3 pointer-coarse:min-h-[var(--touch-target)]",
   xs: "min-h-6 px-2 py-0.5 text-xs [&_svg]:size-3.5 pointer-coarse:min-h-[var(--touch-target)]",
   sm: "min-h-7 px-2.5 py-1 text-xs [&_svg]:size-3.5 pointer-coarse:min-h-[var(--touch-target)]",
   md: "min-h-[var(--control-height)] px-3 py-1.5 text-sm [&_svg]:size-4 pointer-coarse:min-h-[var(--touch-target)]",
 };
 
 const ICON_SIZE_CLASSES: Readonly<Record<ButtonSize, string>> = {
+  "2xs": "size-5 min-h-5 [&_svg]:size-3 pointer-coarse:size-9",
   xs: "size-6 min-h-6 [&_svg]:size-3.5 pointer-coarse:size-9",
   sm: "size-7 min-h-7 [&_svg]:size-3.5 pointer-coarse:size-10",
   md: "size-8 min-h-8 [&_svg]:size-4 pointer-coarse:size-[var(--touch-target)]",

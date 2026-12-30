@@ -139,7 +139,7 @@ export function MonitoringSettings(props: {
         class={
           props.embedded
             ? "min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-24 max-[760px]:px-4"
-            : "min-h-0 flex-1 px-[var(--settings-canvas-inline)] pt-2 pb-8 @max-[760px]/workspace:px-4"
+            : "min-h-0 flex-1 px-[var(--settings-canvas-inline)] pt-4 pb-8 @max-[760px]/workspace:px-4"
         }
       >
         <div class="mx-auto w-full max-w-[var(--settings-canvas-max,52rem)]">
@@ -356,7 +356,7 @@ export function MonitoringSettings(props: {
                             <Show when={current().canManage}>
                               <Menu>
                                 <MenuTrigger
-                                  class="quiet-button workspace-menu-trigger size-8 p-0"
+                                  class="inline-grid size-7 min-h-0 cursor-pointer place-items-center rounded-sm border border-transparent bg-transparent p-0 text-ink-muted transition-colors hover:bg-row-hover hover:text-ink pointer-coarse:size-[var(--touch-target)] [&_svg]:size-4"
                                   aria-label={aria()}
                                 >
                                   <Icon name="more" />
@@ -364,7 +364,6 @@ export function MonitoringSettings(props: {
                                 <MenuContent class="w-[200px]" align="end" aria-label={aria()}>
                                   <MenuItem
                                     value="edit"
-                                    class="px-3 py-2"
                                     disabled={action.busy()}
                                     onSelect={() => openEditor(hook())}
                                   >
@@ -373,7 +372,6 @@ export function MonitoringSettings(props: {
                                   <Show when={hook().enabled}>
                                     <MenuItem
                                       value="disable"
-                                      class="px-3 py-2"
                                       disabled={action.busy()}
                                       onSelect={() => act(hook(), "disable")}
                                     >
@@ -382,7 +380,6 @@ export function MonitoringSettings(props: {
                                   </Show>
                                   <MenuItem
                                     value="rotate"
-                                    class="px-3 py-2"
                                     disabled={action.busy()}
                                     onSelect={() => act(hook(), "rotate")}
                                   >
@@ -400,7 +397,7 @@ export function MonitoringSettings(props: {
 
                 <Show when={current().incidents.length > 0}>
                   <SettingsCard
-                    class="input-events mt-5"
+                    class="input-events"
                     title={t("settingsOps.monitoringRecentRequestsTitle")}
                     ariaLabel={t("settingsOps.monitoringRecentActivityAria")}
                   >
@@ -440,7 +437,6 @@ export function MonitoringSettings(props: {
                                   <Button
                                     variant="quiet"
                                     size="sm"
-                                    class="h-7.5 px-3 text-xs"
                                     onClick={() => props.onFixIncident?.(ev(), hookName())}
                                   >
                                     {t("desktop.systemFixInThread")}

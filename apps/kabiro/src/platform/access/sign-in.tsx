@@ -51,7 +51,7 @@ export function SignIn(props: {
       data-background={props.background}
     >
       <section class="signin-brand flex min-h-[70vh] flex-col justify-end pb-4 max-[760px]:min-h-0 max-[760px]:gap-3 max-[760px]:pt-2">
-        <p class="brand-mark absolute top-[clamp(28px,5vw,72px)] left-[clamp(28px,5vw,72px)] m-0 font-display text-xl font-normal italic max-[760px]:static">
+        <p class="brand-mark absolute top-[var(--auth-layout-padding)] left-[var(--auth-layout-padding)] m-0 font-display text-xl font-normal italic max-[760px]:static">
           {t("common.brandName")}
         </p>
         <h1 class="m-0 mb-6 max-w-[16ch] font-display text-[length:var(--text-display)] leading-[0.98] font-normal tracking-[var(--tracking-tight)] italic max-[760px]:text-[length:var(--text-title-mobile)]">
@@ -103,7 +103,6 @@ export function SignIn(props: {
             <Button
               variant="quiet"
               size="md"
-              class="mt-3"
               disabled={pending()}
               onClick={() => setEmergency(true)}
             >

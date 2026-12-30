@@ -171,7 +171,7 @@ export function CodeDiffFileBlock(props: {
                 {props.onOpenReview && (
                   <button
                     type="button"
-                    class="cursor-pointer border-0 bg-transparent p-0 text-[11px] text-ink-muted hover:text-ink"
+                    class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-[11px] text-ink-muted hover:text-ink"
                     onClick={() => props.onOpenReview?.()}
                   >
                     {t("workspace.codeCommentViewInReview")}
@@ -190,7 +190,7 @@ export function CodeDiffFileBlock(props: {
       <div class="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
-          class="group/file flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left"
+          class="group/file flex min-h-0 min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left"
           aria-expanded={props.open ? "true" : "false"}
           data-open={props.open ? "" : undefined}
           onClick={() => props.onToggleOpen?.(!props.open)}
@@ -256,7 +256,7 @@ export function CodeDiffFileBlock(props: {
                                 {!props.readOnly && ln() !== undefined && (
                                   <button
                                     type="button"
-                                    class="absolute inset-y-0 start-0.5 my-auto inline-grid size-4 cursor-pointer place-items-center rounded-pill border-0 bg-river-deep p-0 font-sans text-[11px] font-semibold text-ink-inverse opacity-0 group-hover/line:opacity-100 focus-visible:opacity-100"
+                                    class="absolute inset-y-0 start-0.5 my-auto inline-grid size-4 min-h-0 cursor-pointer place-items-center rounded-pill border-0 bg-river-deep p-0 font-sans text-[11px] font-semibold text-ink-inverse opacity-0 group-hover/line:opacity-100 focus-visible:opacity-100"
                                     aria-label={t("workspace.codeCommentLineAria", {
                                       line: ln() ?? 0,
                                     })}

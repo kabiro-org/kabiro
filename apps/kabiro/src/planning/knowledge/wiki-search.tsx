@@ -43,12 +43,12 @@ export function WikiSearch(props: {
     <Dialog open={true} onOpenChange={(next) => !next && props.onClose()}>
       <DialogBackdrop class="wiki-search-backdrop bg-panel" />
       <DialogContent
-        class="wiki-search-dialog glass-document-popover mx-auto mt-6 mb-auto flex max-h-[calc(100dvh-3rem)] w-[min(calc(100vw-1.5rem),36rem)] flex-col rounded-sm p-0 [&_svg]:size-5!"
+        class="wiki-search-dialog mx-auto mt-[var(--palette-top-offset)] mb-auto flex max-h-[min(480px,calc(100dvh-120px))] w-[min(calc(100vw-1.5rem),36rem)] flex-col overflow-hidden p-0"
         initialFocus='input[type="search"]'
       >
         <DialogTitle class="sr-only">{t("knowledge.wikiSearch")}</DialogTitle>
         <form
-          class="knowledge-search flex items-center gap-2 border-b border-line-subtle px-3 py-2"
+          class="knowledge-search flex items-center gap-2.5 border-b border-line-subtle px-3.5 py-2.5 [&_svg]:size-4 [&_svg]:flex-none [&_svg]:text-ink-muted"
           onSubmit={(e) => {
             e.preventDefault();
             clearTimeout(timer);
@@ -58,7 +58,7 @@ export function WikiSearch(props: {
           <Icon name="search" />
           <Input
             type="search"
-            class="h-8 min-w-0 flex-1 border-0 bg-transparent px-3 py-0 text-sm text-ink shadow-none"
+            class="h-6 min-h-0 min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-ink shadow-none outline-none placeholder:text-ink-faint pointer-coarse:min-h-[var(--touch-target)]"
             aria-label={t("knowledge.wikiSearch")}
             placeholder={t(
               props.canDevelop ? "knowledge.wikiSearchAndCodeDocs" : "knowledge.wikiSearch",
@@ -75,7 +75,7 @@ export function WikiSearch(props: {
             }}
           />
           <DialogClose
-            class="icon-button"
+            class="inline-grid size-[var(--window-control-size)] min-h-0 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-ink-muted transition-colors hover:bg-row-hover hover:text-ink pointer-coarse:size-[var(--touch-target)] [&_svg]:size-[var(--window-control-icon-size)]"
             aria-label={t("knowledge.wikiCloseSearch")}
             title={t("knowledge.wikiCloseSearch")}
           >

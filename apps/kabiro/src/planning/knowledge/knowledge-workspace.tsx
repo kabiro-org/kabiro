@@ -226,7 +226,7 @@ export function KnowledgeWorkspace(props: { projectID: string; pageID?: string |
       <WindowChromeBar
         start={
           <>
-            <span class="hidden max-[760px]:inline-flex">
+            <span class="hidden @max-[760px]/workspace:inline-flex">
               <WorkspaceNavigationToggle
                 navigation={navigation}
                 label={t("knowledge.wikiBrowsePages")}
@@ -277,7 +277,7 @@ export function KnowledgeWorkspace(props: { projectID: string; pageID?: string |
             <Show when={gitHref()}>
               {(href) => (
                 <a
-                  class="workspace-action inline-flex h-7 items-center rounded-pill px-2.5 text-xs font-medium text-ink-muted no-underline transition-colors hover:bg-row-hover hover:text-ink"
+                  class="workspace-action inline-flex h-7 min-h-7 items-center rounded-pill px-2.5 text-xs font-medium text-ink-muted no-underline transition-colors hover:bg-row-hover hover:text-ink"
                   href={href()}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -287,7 +287,7 @@ export function KnowledgeWorkspace(props: { projectID: string; pageID?: string |
               )}
             </Show>
             <Show when={openDocument() && canDevelop()}>
-              <Button variant="primary" size="xs" onClick={() => void space.openPersonalIDE()}>
+              <Button variant="primary" size="sm" onClick={() => void space.openPersonalIDE()}>
                 {t("knowledge.wikiOpenProjectIde")}
               </Button>
             </Show>
@@ -302,7 +302,7 @@ export function KnowledgeWorkspace(props: { projectID: string; pageID?: string |
                     <Icon name="more" />
                   </MenuTrigger>
                   <MenuContent
-                    class="knowledge-page-menu glass-document-popover min-w-48 rounded-menu p-[var(--menu-padding)]"
+                    class="knowledge-page-menu min-w-48"
                     align="end"
                     aria-label={t("knowledge.wikiPageOptions")}
                   >
@@ -423,7 +423,7 @@ export function KnowledgeWorkspace(props: { projectID: string; pageID?: string |
               </div>
             }
           >
-            <div ref={documentRoot} class="knowledge-document pt-4! pb-32!">
+            <div ref={documentRoot} class="knowledge-document pt-4!">
               <header class="knowledge-heading workspace-heading mb-3">
                 <div
                   class="knowledge-title-row workspace-heading-title flex min-w-0 flex-1 items-start gap-2 [&>svg]:mt-0.5 [&>svg]:size-6! [&>svg]:flex-none"

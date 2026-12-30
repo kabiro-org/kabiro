@@ -745,7 +745,7 @@ function SystemModelSettings(props: {
                 <Show when={props.active !== false ? draft() : null}>
                   {(form) => (
                     <form
-                      class="mt-3 grid gap-3 rounded-sm border border-line-subtle bg-subpane p-4"
+                      class="grid gap-3 rounded-sm border border-line-subtle bg-subpane p-4"
                       onSubmit={(e) => {
                         e.preventDefault();
                         const d = draft();

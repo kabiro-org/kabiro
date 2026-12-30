@@ -87,7 +87,7 @@ export const ChoiceSelect = (p: {
         {...(p["aria-label"] !== undefined ? { "aria-label": p["aria-label"] } : {})}
       >
         <Show when={showSearch()}>
-          <div class="sticky top-0 z-10 -mx-1 -mt-1 mb-1 border-b border-line-subtle bg-popover/95 px-2 py-1.5 backdrop-blur-md">
+          <div class="sticky top-0 z-10 -mx-1.5 -mt-1.5 mb-1 border-b border-line-subtle bg-popover/95 px-2 py-1.5 backdrop-blur-md">
             <div class="relative flex items-center">
               <IconBox
                 name="search"

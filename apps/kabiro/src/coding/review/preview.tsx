@@ -213,7 +213,7 @@ export function PreviewReview(props: {
       )}
       <Show when={props.active && composerOpen()}>
         <section
-          class="pointer-events-auto absolute w-80 max-w-[calc(100%-var(--space-6))] overflow-auto rounded-md bg-popover shadow-float max-[780px]:inset-x-3 max-[780px]:bottom-[4.5rem] max-[780px]:w-auto"
+          class="pointer-events-auto absolute w-80 max-w-[calc(100%-var(--space-6))] max-[780px]:inset-x-3 max-[780px]:bottom-[4.5rem] max-[780px]:w-auto"
           aria-label={t("workspace.previewFeedbackAria")}
           tabindex="-1"
           style={{ left: `${pos().x}px`, top: `${pos().y}px` }}

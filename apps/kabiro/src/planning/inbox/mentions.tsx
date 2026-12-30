@@ -175,18 +175,18 @@ export function MentionSupport(props: {
       <Show when={open()}>
         <Portal>
           <section
-            class="mention-picker glass-menu fixed z-[2000] max-h-[232px] overflow-auto text-ink"
+            class="mention-picker glass-menu fixed z-[var(--layer-modal)] max-h-[232px] overflow-auto text-ink"
             aria-label={t("common.projectMembers")}
             ref={popup}
             style={{ left: `${pos().left}px`, top: `${pos().top}px`, width: `${pos().width}px` }}
           >
             <Show when={peopleQuery.loading()}>
-              <p class="m-0 px-2 py-1.5 text-ink-muted text-[0.75rem]" role="status">
+              <p class="m-0 px-2 py-1.5 text-ink-muted text-xs" role="status">
                 {t("knowledge.inboxLoadingMembers")}
               </p>
             </Show>
             <Show when={peopleQuery.error()}>
-              <p class="m-0 px-2 py-1.5 text-ink-muted text-[0.75rem]" role="alert">
+              <p class="m-0 px-2 py-1.5 text-ink-muted text-xs" role="alert">
                 {peopleQuery.error()}
               </p>
             </Show>
@@ -196,14 +196,14 @@ export function MentionSupport(props: {
                   <button
                     type="button"
                     role="option"
-                    class="flex w-full flex-col items-start gap-1 border-0 rounded-menu-item p-2 bg-transparent shadow-none text-inherit text-start [font:inherit] text-[0.875rem] aria-selected:bg-accent hover:bg-chrome-hover"
+                    class="flex w-full flex-col items-start gap-0.5 border-0 rounded-menu-item px-2 py-1.5 bg-transparent shadow-none text-inherit text-start [font:inherit] text-md aria-selected:bg-accent hover:bg-chrome-hover"
                     aria-selected={selected() === index() ? "true" : "false"}
                     id={`${listID}-${index()}`}
                     onPointerDown={(e) => e.preventDefault()}
                     onClick={() => choose(person())}
                   >
                     <span>{person().name}</span>
-                    <small class="text-ink-muted text-[0.75rem]">
+                    <small class="text-ink-muted text-xs">
                       {t(
                         person().develop
                           ? "common.roleDeveloper"

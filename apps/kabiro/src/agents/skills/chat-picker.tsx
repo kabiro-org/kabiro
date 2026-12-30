@@ -173,7 +173,7 @@ export function ChatSkillPicker(props: {
                         <TriggerMenuItem
                           value={skill().key}
                           label={skill().name}
-                          class="flex-col items-start gap-0.5 min-h-11 py-1 px-2"
+                          class="flex-col items-start gap-0.5 py-1.5 px-2"
                         >
                           <strong class="max-w-full overflow-hidden text-ellipsis whitespace-nowrap">
                             {skill().name}

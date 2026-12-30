@@ -389,7 +389,7 @@ export function ProjectSetupPanel(props: {
             <Show when={!showTokenCard() && probe()?.status !== "host-not-allowed"}>
               <button
                 type="button"
-                class="justify-self-start cursor-pointer border-0 bg-transparent p-0 text-xs text-ink-muted transition-colors hover:text-ink"
+                class="min-h-0 justify-self-start cursor-pointer border-0 bg-transparent p-0 text-xs text-ink-muted transition-colors hover:text-ink"
                 onClick={() => setTokenOpen(true)}
               >
                 {t("settingsCore.setupPrivateRepoToggle")}
@@ -474,7 +474,7 @@ export function ProjectSetupPanel(props: {
               </span>
               <button
                 type="button"
-                class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-ink-muted hover:text-ink"
+                class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-ink-muted hover:text-ink"
                 disabled={props.setup.pending()}
                 onClick={() => setEditingDetails(true)}
               >

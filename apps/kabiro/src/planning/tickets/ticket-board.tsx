@@ -1252,7 +1252,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
       <Dialog open={Boolean(selected())} onOpenChange={(next) => !next && props.onEpic("")}>
         <DialogBackdrop />
         <DialogContent
-          class="epic-folder glass-window box-border max-h-[min(80vh,720px)] w-[min(920px,calc(100vw-48px))] overflow-auto rounded-xl p-6 max-[760px]:p-4"
+          class="epic-folder box-border max-h-[min(80vh,720px)] w-[min(920px,calc(100vw-48px))] overflow-auto rounded-lg p-6 max-[760px]:p-4"
           aria-labelledby="epic-folder-title"
         >
           <Show when={selected()}>
@@ -1277,7 +1277,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
                       {(parent) => (
                         <button
                           type="button"
-                          class="epic-folder-breadcrumb inline-flex min-h-[24px] items-center gap-1 rounded-pill border border-line-subtle px-2.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink"
+                          class="epic-folder-breadcrumb inline-flex min-h-6 items-center gap-1 rounded-pill border border-line-subtle px-2.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink"
                           onClick={() => props.onEpic(parent().id)}
                         >
                           <span aria-hidden="true">↑</span>
@@ -1319,7 +1319,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
                           <button
                             type="button"
                             class={[
-                              "workspace-action h-[30px] rounded-pill border px-3 text-xs font-medium transition-colors",
+                              "workspace-action h-[var(--control-height)] rounded-pill border px-3 text-xs font-medium transition-colors",
                               isRunning()
                                 ? "border-line-subtle text-ink-muted hover:text-ink"
                                 : "border-line-accent bg-accent text-river-deep hover:opacity-90",
@@ -1334,7 +1334,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
                         </Show>
                         <button
                           type="button"
-                          class="workspace-action h-[30px] rounded-pill border border-line-subtle px-2.5 text-xs font-medium text-ink-muted hover:text-ink"
+                          class="workspace-action h-[var(--control-height)] rounded-pill border border-line-subtle px-2.5 text-xs font-medium text-ink-muted hover:text-ink"
                           aria-label={t("tickets.epicEditorEditTitle")}
                           disabled={props.pending}
                           onClick={() => setEditing(true)}
@@ -1343,7 +1343,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
                         </button>
                         <button
                           type="button"
-                          class="bare-icon inline-grid size-[30px] place-items-center rounded-full border border-line-subtle text-ink-muted hover:text-ink"
+                          class="inline-grid size-[var(--control-height)] min-h-0 flex-none cursor-pointer place-items-center rounded-full border border-line-subtle bg-transparent p-0 text-ink-muted transition-colors hover:bg-row-hover hover:text-ink pointer-coarse:size-[var(--touch-target)]"
                           aria-label={t("tickets.epicCloseAria")}
                           title={t("tickets.epicCloseAria")}
                           onClick={() => props.onEpic("")}

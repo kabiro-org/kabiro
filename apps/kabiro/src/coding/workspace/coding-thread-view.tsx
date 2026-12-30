@@ -311,7 +311,7 @@ export function CodingThreadView(props: {
                               <div class="mt-0.5 flex justify-end px-1">
                                 <button
                                   type="button"
-                                  class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-ink-faint opacity-0 transition-opacity group-hover/cmsg:opacity-100 focus-visible:opacity-100 hover:text-ink [&_svg]:size-3"
+                                  class="inline-flex min-h-0 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-ink-faint opacity-0 transition-opacity group-hover/cmsg:opacity-100 focus-visible:opacity-100 hover:text-ink [&_svg]:size-3"
                                   aria-label={t("workspace.ideAgentRevertHere")}
                                   data-tip={t("workspace.ideAgentRevertHere")}
                                   onClick={() =>

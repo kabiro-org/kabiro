@@ -523,7 +523,7 @@ function SheetRow(props: {
       <div class="flex min-h-8 items-center justify-between gap-2 px-2.5 py-1">
         <button
           type="button"
-          class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs text-inherit"
+          class="flex min-h-0 min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs text-inherit"
           aria-expanded={hasChecklist() ? (props.checklistOpen ? "true" : "false") : undefined}
           onClick={handlePrimary}
         >
@@ -551,7 +551,7 @@ function SheetRow(props: {
           <Show when={props.item.actionLabel && props.item.onOpen}>
             <button
               type="button"
-              class="cursor-pointer border-0 bg-transparent px-1 py-0.5 text-[11.5px] font-medium text-river-deep transition-opacity hover:underline"
+              class="min-h-0 cursor-pointer border-0 bg-transparent px-1 py-0.5 text-[11.5px] font-medium text-river-deep transition-opacity hover:underline"
               onClick={() => props.item.onOpen?.()}
             >
               {props.item.actionLabel}
@@ -572,7 +572,7 @@ function SheetRow(props: {
             <button
               type="button"
               class={[
-                "inline-grid size-5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-[color,opacity] hover:text-ink [&_svg]:size-3",
+                "inline-grid size-5 min-h-0 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-[color,opacity] hover:text-ink [&_svg]:size-3",
                 props.docked
                   ? "opacity-75 hover:opacity-100"
                   : "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100",
@@ -597,7 +597,7 @@ function SheetRow(props: {
                     type="button"
                     disabled={!interactive()}
                     class={[
-                      "flex w-full items-center justify-between gap-2 rounded-popover-item border-0 bg-transparent px-1.5 py-1 text-left text-xs transition-colors",
+                      "flex min-h-0 w-full items-center justify-between gap-2 rounded-popover-item border-0 bg-transparent px-1.5 py-1 text-left text-xs transition-colors",
                       interactive()
                         ? "cursor-pointer text-ink hover:bg-row-hover"
                         : "cursor-default text-ink-muted",
@@ -796,7 +796,7 @@ export function CompanionTrayStack(props: {
                     >
                       <button
                         type="button"
-                        class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs text-inherit"
+                        class="flex min-h-0 min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs text-inherit"
                         onClick={() => handlePillPrimary(top())}
                       >
                         <span
@@ -826,7 +826,7 @@ export function CompanionTrayStack(props: {
                       <Show when={top().actionLabel && top().onOpen}>
                         <button
                           type="button"
-                          class="flex-none cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-medium text-river-deep hover:underline"
+                          class="min-h-0 flex-none cursor-pointer border-0 bg-transparent p-0 text-[11.5px] font-medium text-river-deep hover:underline"
                           onClick={() => top().onOpen?.()}
                         >
                           {top().actionLabel}
@@ -835,7 +835,7 @@ export function CompanionTrayStack(props: {
                       <Show when={top().onDismiss && props.items.length === 1}>
                         <button
                           type="button"
-                          class="inline-grid size-4 flex-none cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-colors hover:text-ink [&_svg]:size-2.5"
+                          class="inline-grid size-4 min-h-0 flex-none cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-colors hover:text-ink pointer-coarse:size-9 [&_svg]:size-2.5"
                           aria-label={t("common.dismiss")}
                           onClick={() => top().onDismiss?.()}
                         >
@@ -847,7 +847,7 @@ export function CompanionTrayStack(props: {
                     <Show when={props.items.length > 1}>
                       <button
                         type="button"
-                        class="glass-sheet glass-lift inline-grid size-7 flex-none cursor-pointer place-items-center rounded-pill font-mono text-[11px] font-semibold text-ink tabular-nums"
+                        class="glass-sheet glass-lift inline-grid size-7 min-h-0 flex-none cursor-pointer place-items-center rounded-pill font-mono text-[11px] font-semibold text-ink tabular-nums pointer-coarse:size-[var(--touch-target)]"
                         aria-expanded="false"
                         aria-label={t("onboarding.checklistExpand")}
                         onClick={() => openFloatingSheet()}

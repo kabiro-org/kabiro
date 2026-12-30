@@ -176,7 +176,7 @@ export function IDEIconBtn(props: {
   label: string;
   tip?: string | undefined;
   kbd?: string | undefined;
-  size?: "xs" | "sm" | undefined;
+  size?: "2xs" | "xs" | "sm" | undefined;
   active?: boolean | undefined;
   pressed?: boolean | undefined;
   disabled?: boolean | undefined;
@@ -233,11 +233,11 @@ export function IDETinyBtn(props: {
 
 export function IDEPanelHeader(props: { title: string; actions?: JSX.Element }) {
   return (
-    <div class="flex h-9 flex-none items-center justify-between border-b border-line-subtle px-2.5">
-      <span class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
+    <div class="flex h-9 flex-none items-center justify-between gap-2 border-b border-line-subtle px-2.5">
+      <span class="min-w-0 truncate font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
         {props.title}
       </span>
-      <div class="flex items-center gap-0.5">{props.actions}</div>
+      <div class="flex flex-none items-center gap-0.5">{props.actions}</div>
     </div>
   );
 }
@@ -265,9 +265,8 @@ export function InlineConfirm(props: {
       </Button>
       <Button
         variant="icon"
-        size="xs"
+        size="2xs"
         aria-label={props.cancelLabel ?? t("common.cancel")}
-        class="size-5 min-h-0 [&_svg]:size-3"
         onClick={(e) => {
           e.stopPropagation();
           props.onCancel();

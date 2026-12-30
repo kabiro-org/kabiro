@@ -300,7 +300,7 @@ export function ReviewPanel(props: {
                           <div class="flex items-center justify-between gap-2">
                             <button
                               type="button"
-                              class="inline-flex h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-1.5 text-xs font-medium text-ink-muted hover:bg-row-hover hover:text-ink"
+                              class="inline-flex h-6 min-h-0 cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-1.5 text-xs font-medium text-ink-muted hover:bg-row-hover hover:text-ink"
                               onClick={() => setChosenTab("evidence")}
                             >
                               ← {t("workspace.evidenceBackToEvidence")}
@@ -345,7 +345,7 @@ export function ReviewPanel(props: {
                       <Show when={!review.readOnly() && !generalComposerOpen()}>
                         <button
                           type="button"
-                          class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-ink-muted hover:text-ink"
+                          class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-ink-muted hover:text-ink"
                           onClick={focusGeneralComposer}
                         >
                           + {t("workspace.reviewAddGeneralComment")}
@@ -354,7 +354,7 @@ export function ReviewPanel(props: {
                       {resolvedItems().length > 0 && (
                         <button
                           type="button"
-                          class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-ink-muted hover:text-ink"
+                          class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-ink-muted hover:text-ink"
                           aria-expanded={resolvedOpen() ? "true" : "false"}
                           onClick={() => setResolvedOpen((v) => !v)}
                         >

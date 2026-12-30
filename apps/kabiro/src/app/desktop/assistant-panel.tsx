@@ -219,7 +219,7 @@ function CompanionSidebarHeader(p: {
           {crossReturn() && (
             <button
               type="button"
-              class="chat-cross-return inline-flex h-6 max-w-[120px] flex-none cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-subpane px-2 text-xs font-medium text-ink-muted transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep [&_svg]:size-3"
+              class="chat-cross-return inline-flex h-6 min-h-0 max-w-[120px] flex-none cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-subpane px-2 text-xs font-medium text-ink-muted transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep [&_svg]:size-3"
               data-tip={t("desktop.backToProject", { project: crossReturn()?.projectName ?? "" })}
               onClick={() => {
                 const back = crossReturn();

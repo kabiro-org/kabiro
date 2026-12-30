@@ -116,7 +116,7 @@ export function ProfileSettings(props: {
 
   return (
     <form
-      class="access-profile-section grid gap-3 min-w-0"
+      class="settings-section access-profile-section grid gap-0 min-w-0"
       aria-label={t("settingsCore.profileSectionAria")}
       onSubmit={(e) => {
         e.preventDefault();

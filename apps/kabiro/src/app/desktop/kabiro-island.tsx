@@ -238,7 +238,7 @@ function KabiroIslandBody() {
                   <header class="flex h-9 flex-none items-center justify-between gap-2 px-3 pt-1">
                     <button
                       type="button"
-                      class="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-pill border-0 bg-transparent px-1.5 py-0.5 text-left text-xs font-semibold text-ink-soft transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3 [&_svg]:flex-none [&_svg]:text-ink-faint"
+                      class="inline-flex h-6 min-h-0 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-pill border-0 bg-transparent px-1.5 py-0 text-left text-xs font-semibold text-ink-soft transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3 [&_svg]:flex-none [&_svg]:text-ink-faint"
                       data-tip={t("desktop.islandAllSessions")}
                       onClick={() => setSwitcherOpen(true)}
                     >

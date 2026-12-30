@@ -329,11 +329,11 @@ export function CommandPalette(props: Props) {
             item.run();
           }}
         >
-          <div class="command-palette-search flex items-center gap-2.5 border-b border-line-subtle px-3.5 py-3 [&_svg]:size-4 [&_svg]:flex-none [&_svg]:text-ink-muted">
+          <div class="command-palette-search flex items-center gap-2.5 border-b border-line-subtle px-3.5 py-2.5 [&_svg]:size-4 [&_svg]:flex-none [&_svg]:text-ink-muted">
             <Icon name="search" />
             <CommandInput
               type="search"
-              class="min-w-0 flex-1 border-0 bg-transparent p-0 font-sans text-md leading-[1.4] font-normal text-ink shadow-none outline-none placeholder:text-ink-faint"
+              class="h-6 min-h-0 min-w-0 flex-1 border-0 bg-transparent p-0 font-sans text-md leading-[1.4] font-normal text-ink shadow-none outline-none placeholder:text-ink-faint"
               placeholder={t("desktop.paletteSearchPlaceholder")}
               aria-label={t("desktop.paletteSearchAria")}
               autocomplete="off"
@@ -347,7 +347,7 @@ export function CommandPalette(props: Props) {
             {t("desktop.paletteNoMatches", { query: query().trim() })}
           </CommandEmpty>
           <CommandList
-            class="command-palette-results min-h-0 flex-1 overflow-y-auto overscroll-contain p-2"
+            class="command-palette-results min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
             aria-label={t("desktop.paletteResultsAria")}
           >
             <For each={grouped()} keyed={(g) => g.group}>

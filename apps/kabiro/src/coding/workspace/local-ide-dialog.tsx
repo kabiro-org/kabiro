@@ -109,8 +109,8 @@ export function LocalIDEDialog(props: {
           </p>
           <Button
             variant="primary"
-            size="sm"
-            class="min-h-8 w-full justify-center px-4 py-1.5"
+            size="md"
+            class="w-full justify-center"
             onClick={() => void copy("prompt", agentPrompt())}
           >
             {isCopied("prompt") ? t("common.copied") : t("workspace.localAgentCopyPrompt")}

@@ -326,7 +326,7 @@ export function SecuritySettings(props: {
 
   return (
     <section
-      class="model-settings-body grid gap-5"
+      class="model-settings-body grid gap-0"
       aria-label={t(
         props.company ? "settingsCore.navCompanySignIn" : "settingsCore.navProfileSecurity",
       )}

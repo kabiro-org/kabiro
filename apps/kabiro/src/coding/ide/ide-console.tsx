@@ -354,7 +354,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
       ) : (
         <button
           type="button"
-          class="inline cursor-pointer border-0 bg-transparent p-0 font-mono text-inherit underline decoration-line-accent/70 hover:text-river-deep"
+          class="inline min-h-0 cursor-pointer border-0 bg-transparent p-0 font-mono text-inherit underline decoration-line-accent/70 hover:text-river-deep"
           onClick={() => void ide.openFile(p.path, undefined, { line: p.line, column: p.col })}
         >
           {p.label}
@@ -501,7 +501,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                   >
                     <button
                       type="button"
-                      class="inline-flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-mono text-[11px] text-inherit"
+                      class="inline-flex min-h-0 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 font-mono text-[11px] text-inherit"
                       onClick={() => {
                         setActiveTermID(term().id);
                         termHandles.get(term().id)?.focus();
@@ -543,7 +543,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                 aria-label={t("workspace.ideRunScript")}
                 data-tip={t("workspace.ideRunScript")}
                 data-tip-speed="quick"
-                class="me-0.5 inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm border border-line-subtle bg-transparent px-2 font-mono text-[10.5px] font-medium text-ink-muted transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3"
+                class="me-0.5 inline-flex h-6 min-h-0 cursor-pointer items-center gap-1 rounded-sm border border-line-subtle bg-transparent px-2 font-mono text-[10.5px] font-medium text-ink-muted transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3"
               >
                 <Icon name="play" />
                 <span>Scripts</span>
@@ -768,7 +768,7 @@ export function IDEConsoleDrawer(props: { scriptRunner: "bun" | "pnpm" | "yarn" 
                           type="text"
                           aria-label="Filter service logs"
                           placeholder="Filter logs…"
-                          class="h-6 w-32 rounded-xs border border-line-subtle bg-input px-1.5 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
+                          class="h-6 min-h-0 w-32 rounded-xs border border-line-subtle bg-input px-2 py-0 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
                           value={serviceFilter()}
                           onValueChange={setServiceFilter}
                         />

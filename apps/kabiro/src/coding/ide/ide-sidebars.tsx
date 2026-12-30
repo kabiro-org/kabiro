@@ -198,7 +198,7 @@ export function IDESearchSidebar() {
         }
       />
       <form
-        class="grid flex-none gap-1.5 border-b border-line-subtle p-2"
+        class="grid flex-none gap-1.5 border-b border-line-subtle p-2.5"
         onSubmit={(e) => {
           e.preventDefault();
           void runSearch();
@@ -213,7 +213,7 @@ export function IDESearchSidebar() {
             type="text"
             aria-label="Search workspace"
             placeholder="Search in workspace…"
-            class="h-7 min-w-0 flex-1 border-0 bg-transparent px-0 font-sans text-xs text-ink outline-none"
+            class="h-7 min-h-0 min-w-0 flex-1 border-0 bg-transparent px-0 py-0 font-sans text-xs text-ink shadow-none outline-none"
             value={query()}
             onValueChange={(next) => {
               setQuery(next);
@@ -240,20 +240,15 @@ export function IDESearchSidebar() {
               {lbl}
             </IDETinyBtn>
           ))}
-          <IDEIconBtn
-            type="submit"
-            icon="search"
-            label="Run search"
-            class="size-5 min-h-0 [&_svg]:size-3"
-          />
+          <IDEIconBtn type="submit" size="2xs" icon="search" label="Run search" />
         </div>
         <Show when={showReplace() && ide.canWrite()}>
-          <div class="flex items-center gap-1">
+          <div class="flex items-center gap-1.5">
             <Input
               type="text"
               aria-label="Replace with"
               placeholder="Replace with…"
-              class="h-6 min-w-0 flex-1 rounded-sm border border-line-subtle bg-input px-2 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
+              class="h-6 min-h-0 min-w-0 flex-1 rounded-sm border border-line-subtle bg-input px-2 py-0 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
               value={replaceText()}
               onValueChange={(n) => {
                 setReplaceText(n);
@@ -289,7 +284,7 @@ export function IDESearchSidebar() {
             </Show>
           </div>
         </Show>
-        <div class="grid grid-cols-2 gap-1">
+        <div class="grid grid-cols-2 gap-1.5">
           {(
             [
               ["Include glob filter", "Include (*.ts)", include, setInclude],
@@ -300,7 +295,7 @@ export function IDESearchSidebar() {
               type="text"
               aria-label={aria}
               placeholder={ph}
-              class="h-6 rounded-sm border border-line-subtle bg-input px-2 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
+              class="h-6 min-h-0 rounded-sm border border-line-subtle bg-input px-2 py-0 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
               value={get()}
               onValueChange={(n) => {
                 set(n);
@@ -312,25 +307,25 @@ export function IDESearchSidebar() {
       </form>
       <div class="min-h-0 flex-1 overflow-y-auto py-1">
         <Show when={searching()}>
-          <p class="m-0 px-3 py-2 text-xs text-ink-faint">Searching…</p>
+          <p class="m-0 px-2.5 py-2 text-xs text-ink-faint">Searching…</p>
         </Show>
         <Show when={error()}>
-          {(err) => <p class="m-0 px-3 py-2 text-xs text-danger">{err()}</p>}
+          {(err) => <p class="m-0 px-2.5 py-2 text-xs text-danger">{err()}</p>}
         </Show>
         <Show
           when={!searching() && !error() && searchRequest() && query().trim() && !results().length}
         >
-          <p class="m-0 px-3 py-2 text-xs text-ink-faint">No matches found.</p>
+          <p class="m-0 px-2.5 py-2 text-xs text-ink-faint">No matches found.</p>
         </Show>
         <For each={results()} keyed={(f) => f.path}>
           {(file) => {
             const isCollapsed = () => Boolean(collapsed()[file().path]);
             return (
               <div class="border-b border-line-subtle/50 py-1 last:border-b-0">
-                <div class="group/sfile flex items-center justify-between gap-1 px-2 py-0.5">
+                <div class="group/sfile flex items-center justify-between gap-1 px-2.5 py-0.5">
                   <button
                     type="button"
-                    class="flex min-w-0 flex-1 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-left"
+                    class="flex min-h-0 min-w-0 flex-1 cursor-pointer items-center gap-1 border-0 bg-transparent py-0.5 text-left"
                     data-tip={file().path}
                     onClick={() => setCollapsed((p) => ({ ...p, [file().path]: !p[file().path] }))}
                   >
@@ -372,7 +367,7 @@ export function IDESearchSidebar() {
                       <Button
                         variant="ghost"
                         size="xs"
-                        class="flex h-auto min-h-0 w-full justify-start gap-1.5 rounded-none px-3 py-0.5 text-left font-mono text-[11px] font-normal"
+                        class="flex h-auto min-h-0 w-full justify-start gap-1.5 rounded-none px-2.5 py-0.5 text-left font-mono text-[11px] font-normal"
                         onClick={() =>
                           void ide.openFile(file().path, undefined, {
                             line: m().line,
@@ -395,7 +390,7 @@ export function IDESearchSidebar() {
           }}
         </For>
         <Show when={truncated()}>
-          <p class="m-0 px-3 py-2 text-[11px] text-ink-faint">Showing first 200 matches.</p>
+          <p class="m-0 px-2.5 py-2 text-[11px] text-ink-faint">Showing first 200 matches.</p>
         </Show>
       </div>
     </div>
@@ -410,10 +405,10 @@ function GitSection(props: {
   children: JSX.Element;
 }) {
   return (
-    <div class={props.borderTop ? "mt-2 border-t border-line-subtle pt-1.5" : undefined}>
-      <div class="flex items-center justify-between px-2.5 py-1">
+    <div class={props.borderTop ? "mt-1.5 border-t border-line-subtle pt-1.5" : undefined}>
+      <div class="flex items-center justify-between gap-2 px-2.5 py-1">
         <span
-          class={`font-mono text-[10px] font-semibold uppercase tracking-[0.05em] ${props.titleClass ?? "text-ink-faint"}`}
+          class={`min-w-0 truncate font-mono text-[10px] font-semibold uppercase tracking-[0.05em] ${props.titleClass ?? "text-ink-faint"}`}
         >
           {props.title}
         </span>
@@ -435,10 +430,10 @@ function GitFileRow(props: {
   actions?: JSX.Element;
 }) {
   return (
-    <div class="group/git flex items-center gap-1 px-2.5 py-0.5 text-xs hover:bg-row-hover">
+    <div class="group/git flex min-h-[26px] items-center gap-1 px-2.5 py-0.5 text-xs hover:bg-row-hover">
       <button
         type="button"
-        class={`min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent py-1 text-left font-mono text-[11.5px] ${props.nameClass ?? "text-ink"}`}
+        class={`min-h-0 min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent py-0.5 text-left font-mono text-[11.5px] ${props.nameClass ?? "text-ink"}`}
         data-tip={props.path}
         onClick={() => props.onPrimaryClick()}
       >
@@ -450,10 +445,11 @@ function GitFileRow(props: {
       <Show when={props.onOpenFile}>
         {(open) => (
           <IDEIconBtn
+            size="2xs"
             icon="file"
             label={`Open ${props.path}`}
             tip="Open file"
-            class="hidden size-5 min-h-0 group-hover/git:inline-grid [&_svg]:size-3"
+            class="hidden group-hover/git:inline-grid"
             onClick={() => open()()}
           />
         )}
@@ -556,46 +552,11 @@ export function IDEGitSidebar() {
       <IDEPanelHeader
         title={t("workspace.ideSourceControl")}
         actions={
-          <>
-            <Show when={status()?.workspaceKind === "personal" && ide.canWrite()}>
-              {(
-                [
-                  [
-                    "Fetch",
-                    "Fetch remote refs",
-                    () => void runGit("fetch", {}, "Fetched from origin."),
-                  ],
-                  [
-                    () => `Pull${(status()?.behind ?? 0) > 0 ? ` ↓${status()?.behind}` : ""}`,
-                    "Pull latest changes",
-                    () => void runGit("pull", {}, "Pulled latest changes."),
-                  ],
-                  [
-                    () => `Push${(status()?.ahead ?? 0) > 0 ? ` ↑${status()?.ahead}` : ""}`,
-                    "Push to origin",
-                    () =>
-                      status()?.defaultBranch && status()?.branch === status()?.defaultBranch
-                        ? setConfirmDefaultPush(true)
-                        : void runGit("push", {}, "Pushed to origin."),
-                  ],
-                ] as const
-              ).map(([lbl, tip, onClick]) => (
-                <IDETinyBtn
-                  tip={tip}
-                  disabled={busy()}
-                  class="h-6 text-[10.5px] tabular-nums"
-                  onClick={onClick}
-                >
-                  {typeof lbl === "function" ? lbl() : lbl}
-                </IDETinyBtn>
-              ))}
-            </Show>
-            <IDEIconBtn
-              icon="refresh"
-              label="Refresh Git status"
-              onClick={() => void ide.refreshGit()}
-            />
-          </>
+          <IDEIconBtn
+            icon="refresh"
+            label="Refresh Git status"
+            onClick={() => void ide.refreshGit()}
+          />
         }
       />
 
@@ -616,53 +577,94 @@ export function IDEGitSidebar() {
 
       <Show when={status()}>
         {(st) => (
-          <div class="flex flex-none items-center justify-between gap-1.5 border-b border-line-subtle px-2.5 py-1.5 text-xs">
-            <span class="inline-flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-faint">
-              <Icon name="git-branch" />
-              <Show
-                when={
-                  st().workspaceKind === "personal" &&
-                  ide.canWrite() &&
-                  (st().branches?.length ?? 0) > 1
-                }
-                fallback={
-                  <span class="truncate font-mono text-[11px] font-medium text-ink">
-                    {st().branch || "HEAD (detached)"}
-                  </span>
-                }
-              >
-                <ChoiceSelect
-                  variant="ghost"
-                  size="compact"
-                  class="min-w-0 flex-1 font-mono text-[11px]"
-                  aria-label="Switch branch"
-                  disabled={busy()}
-                  value={st().branch}
-                  options={(st().branches ?? []).map((b) => ({ value: b, label: b }))}
-                  onChange={(target) =>
-                    target &&
-                    target !== st().branch &&
-                    void runGit("branch-switch", { targetBranch: target }, `Switched to ${target}`)
+          <>
+            <div class="flex flex-none items-center justify-between gap-1.5 border-b border-line-subtle px-2.5 py-1.5 text-xs">
+              <span class="inline-flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-faint">
+                <Icon name="git-branch" />
+                <Show
+                  when={
+                    st().workspaceKind === "personal" &&
+                    ide.canWrite() &&
+                    (st().branches?.length ?? 0) > 1
                   }
-                />
+                  fallback={
+                    <span class="truncate font-mono text-[11px] font-medium text-ink">
+                      {st().branch || "HEAD (detached)"}
+                    </span>
+                  }
+                >
+                  <ChoiceSelect
+                    variant="ghost"
+                    size="compact"
+                    class="min-w-0 flex-1 font-mono text-[11px]"
+                    aria-label="Switch branch"
+                    disabled={busy()}
+                    value={st().branch}
+                    options={(st().branches ?? []).map((b) => ({ value: b, label: b }))}
+                    onChange={(target) =>
+                      target &&
+                      target !== st().branch &&
+                      void runGit(
+                        "branch-switch",
+                        { targetBranch: target },
+                        `Switched to ${target}`,
+                      )
+                    }
+                  />
+                </Show>
+              </span>
+              <Show when={st().workspaceKind === "personal" && ide.canWrite()}>
+                <IDETinyBtn
+                  tip="Create new branch"
+                  class="h-6 flex-none px-1.5 text-[10.5px]"
+                  onClick={() => setShowBranchInput((v) => !v)}
+                >
+                  + Branch
+                </IDETinyBtn>
               </Show>
-            </span>
+            </div>
             <Show when={st().workspaceKind === "personal" && ide.canWrite()}>
-              <IDETinyBtn
-                tip="Create new branch"
-                class="h-6 flex-none text-[10.5px]"
-                onClick={() => setShowBranchInput((v) => !v)}
-              >
-                + Branch
-              </IDETinyBtn>
+              <div class="grid flex-none grid-cols-3 gap-1 border-b border-line-subtle px-2.5 py-1.5">
+                {(
+                  [
+                    [
+                      "Fetch",
+                      "Fetch remote refs",
+                      () => void runGit("fetch", {}, "Fetched from origin."),
+                    ],
+                    [
+                      () => `Pull${(st().behind ?? 0) > 0 ? ` ↓${st().behind}` : ""}`,
+                      "Pull latest changes",
+                      () => void runGit("pull", {}, "Pulled latest changes."),
+                    ],
+                    [
+                      () => `Push${(st().ahead ?? 0) > 0 ? ` ↑${st().ahead}` : ""}`,
+                      "Push to origin",
+                      () =>
+                        st().defaultBranch && st().branch === st().defaultBranch
+                          ? setConfirmDefaultPush(true)
+                          : void runGit("push", {}, "Pushed to origin."),
+                    ],
+                  ] as const
+                ).map(([lbl, tip, onClick]) => (
+                  <IDETinyBtn
+                    tip={tip}
+                    disabled={busy()}
+                    class="h-6 w-full justify-center border border-line-subtle/80 text-[10.5px] tabular-nums text-ink-muted hover:border-line-default hover:text-ink"
+                    onClick={onClick}
+                  >
+                    {typeof lbl === "function" ? lbl() : lbl}
+                  </IDETinyBtn>
+                ))}
+              </div>
             </Show>
-          </div>
+          </>
         )}
       </Show>
 
       <Show when={showBranchInput()}>
         <form
-          class="flex flex-none gap-1 border-b border-line-subtle p-2"
+          class="flex flex-none gap-1.5 border-b border-line-subtle p-2.5"
           onSubmit={(e) => {
             e.preventDefault();
             const b = newBranch().trim();
@@ -680,7 +682,7 @@ export function IDEGitSidebar() {
           <Input
             type="text"
             placeholder="feat/new-branch"
-            class="h-6 min-w-0 flex-1 rounded-sm border border-line-subtle bg-input px-1.5 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
+            class="h-6 min-h-0 min-w-0 flex-1 rounded-sm border border-line-subtle bg-input px-2 py-0 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
             value={newBranch()}
             onValueChange={setNewBranch}
           />
@@ -698,7 +700,7 @@ export function IDEGitSidebar() {
 
       <Show when={ide.canWrite()}>
         <form
-          class="grid flex-none gap-1.5 border-b border-line-subtle p-2"
+          class="grid flex-none gap-2 border-b border-line-subtle p-2.5"
           onSubmit={(e) => {
             e.preventDefault();
             void submitCommit();
@@ -709,7 +711,7 @@ export function IDEGitSidebar() {
             maxlength={COMMIT_MSG_MAX}
             aria-label="Commit message"
             placeholder={`Commit message… (${formatShortcut("mod+enter")})`}
-            class="resize-y rounded-sm border border-line-subtle bg-input p-1.5 font-sans text-xs text-ink outline-none focus:border-line-accent"
+            class="min-h-[64px] resize-y rounded-sm border border-line-subtle bg-input px-2 py-1.5 font-sans text-xs leading-snug text-ink outline-none focus:border-line-accent"
             value={commitMsg()}
             onValueChange={setCommitMsg}
             onKeyDown={(e) => {
@@ -726,7 +728,7 @@ export function IDEGitSidebar() {
                   tip="Amend previous commit"
                   active={amendMode()}
                   pressed={amendMode()}
-                  class={amendMode() ? undefined : "text-ink-muted"}
+                  class={amendMode() ? "h-6" : "h-6 text-ink-muted"}
                   onClick={() => {
                     const next = !amendMode();
                     setAmendMode(next);
@@ -741,7 +743,7 @@ export function IDEGitSidebar() {
                 <IDETinyBtn
                   tip="Stash working changes"
                   disabled={busy()}
-                  class="text-ink-muted"
+                  class="h-6 text-ink-muted"
                   onClick={() => void runGit("stash-push", {}, "Stashed working tree changes.")}
                 >
                   Stash
@@ -751,7 +753,7 @@ export function IDEGitSidebar() {
                 <IDETinyBtn
                   tip="Pop latest stash"
                   disabled={busy()}
-                  class="text-river-deep"
+                  class="h-6 text-river-deep"
                   onClick={() => void runGit("stash-pop", {}, "Applied latest stash.")}
                 >
                   Pop ({status()?.stashCount})
@@ -767,7 +769,7 @@ export function IDEGitSidebar() {
             variant="primary"
             size="xs"
             disabled={busy() || !canCommit()}
-            class="h-7 min-h-7 w-full justify-center text-xs"
+            class="h-7 min-h-0 w-full justify-center text-xs"
           >
             {amendMode()
               ? "Amend Commit"
@@ -782,7 +784,7 @@ export function IDEGitSidebar() {
 
       <div class="min-h-0 flex-1 overflow-y-auto py-1">
         <Show when={!files().length}>
-          <p class="m-0 px-3 py-3 text-xs text-ink-faint">Working tree is clean.</p>
+          <p class="m-0 px-2.5 py-3 text-xs text-ink-faint">Working tree is clean.</p>
         </Show>
 
         <Show when={conflicts().length > 0}>
@@ -799,10 +801,10 @@ export function IDEGitSidebar() {
                   actions={
                     <Show when={ide.canWrite()}>
                       <IDEIconBtn
+                        size="2xs"
                         icon="check"
                         label={`Mark ${file().path} resolved`}
                         tip="Mark resolved (stage)"
-                        class="size-5 min-h-0 [&_svg]:size-3"
                         onClick={() =>
                           void runGit(
                             "stage",
@@ -852,10 +854,10 @@ export function IDEGitSidebar() {
                     actions={
                       <Show when={ide.canWrite()}>
                         <IDEIconBtn
+                          size="2xs"
                           icon="minus"
                           label={`Unstage ${file().path}`}
                           tip="Unstage"
-                          class="size-5 min-h-0 [&_svg]:size-3"
                           onClick={() => void runGit("unstage", { path: file().path })}
                         />
                       </Show>
@@ -912,17 +914,18 @@ export function IDEGitSidebar() {
                           fallback={
                             <span class="inline-flex flex-none items-center gap-0.5">
                               <IDEIconBtn
+                                size="2xs"
                                 icon="plus"
                                 label={`Stage ${file().path}`}
                                 tip="Stage file"
-                                class="size-5 min-h-0 [&_svg]:size-3"
                                 onClick={() => void runGit("stage", { path: file().path })}
                               />
                               <IDEIconBtn
+                                size="2xs"
                                 icon="undo"
                                 label={`Discard changes in ${file().path}`}
                                 tip="Discard changes"
-                                class="size-5 min-h-0 hover:bg-danger-surface hover:text-danger [&_svg]:size-3"
+                                class="hover:bg-danger-surface hover:text-danger"
                                 onClick={() => setConfirmDiscard(file().path)}
                               />
                             </span>
@@ -995,7 +998,7 @@ export function IDEGitSidebar() {
                   <div>
                     <button
                       type="button"
-                      class={`flex w-full cursor-pointer items-center gap-1.5 border-0 px-2.5 py-1 text-left transition-colors ${isExpanded() ? "bg-accent/55" : "bg-transparent hover:bg-row-hover"}`}
+                      class={`flex min-h-0 w-full cursor-pointer items-center gap-1.5 border-0 px-2.5 py-1.5 text-left transition-colors ${isExpanded() ? "bg-accent/55" : "bg-transparent hover:bg-row-hover"}`}
                       data-tip={`${commit().subject} — ${commit().author} (${sha().slice(0, 7)})`}
                       onClick={() => void toggleCommit(sha())}
                     >
@@ -1022,7 +1025,7 @@ export function IDEGitSidebar() {
                       </div>
                     </button>
                     <Show when={isExpanded()}>
-                      <div class="border-y border-line-subtle/60 bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)] py-1 ps-5 pe-2">
+                      <div class="border-y border-line-subtle/60 bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)] py-1 ps-5 pe-2.5">
                         <Show when={loadingCommit() === sha()}>
                           <p class="m-0 py-1 font-mono text-[10.5px] text-ink-faint">
                             Loading commit files…
@@ -1042,7 +1045,7 @@ export function IDEGitSidebar() {
                                 {(f) => (
                                   <button
                                     type="button"
-                                    class="flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-xs border-0 bg-transparent px-1.5 py-0.5 text-left font-mono text-[11px] text-ink-soft hover:bg-row-hover hover:text-ink"
+                                    class="flex min-h-0 w-full cursor-pointer items-center justify-between gap-1.5 rounded-xs border-0 bg-transparent px-1.5 py-0.5 text-left font-mono text-[11px] text-ink-soft hover:bg-row-hover hover:text-ink"
                                     data-tip={f().path}
                                     onClick={() =>
                                       void ide.openCommitFileDiff(

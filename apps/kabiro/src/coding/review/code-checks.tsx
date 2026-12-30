@@ -31,9 +31,9 @@ const DOT = {
   neutral: "bg-ink-faint",
 } as const;
 const TAB =
-  "cursor-pointer rounded-pill border-0 bg-transparent px-2.5 py-1 text-xs font-medium text-ink-muted hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink";
+  "min-h-0 cursor-pointer rounded-pill border-0 bg-transparent px-2.5 py-1 text-xs font-medium text-ink-muted hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink";
 const BTN =
-  "inline-flex cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2 py-0.5 text-xs font-medium hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]";
+  "inline-flex min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-2 py-1 text-xs font-medium hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)]";
 const LIST = "m-0 grid list-none divide-y divide-line-subtle/60 p-0";
 
 const ExtLink = (p: { href?: string | undefined; label: string }) => (
@@ -625,7 +625,7 @@ function InlineChecksPopoverStrip(props: {
                   <PopoverContent
                     side="bottom"
                     align="start"
-                    class="w-[min(26rem,calc(100vw-24px))] rounded-menu p-3.5 text-ink"
+                    class="w-[min(26rem,calc(100vw-24px))] rounded-menu p-3 text-ink"
                   >
                     <ChecksBody
                       tab="safety"

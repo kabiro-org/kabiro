@@ -69,7 +69,7 @@ export const readDockSplitPayload = (e: DragEvent): DockSplitPayload | undefined
 };
 
 const ACCOUNT_ITEM_CLASS =
-  "dock-account-item flex min-h-[30px] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
+  "dock-account-item flex min-h-[var(--control-height)] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
 const DOCK_FLAT_BTN =
   "relative border border-transparent bg-transparent shadow-none transition-[background-color,color,scale,box-shadow] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] active:not-disabled:scale-[var(--glass-press-scale)]";
 const DOCK_ITEM_CLASS = (compact: boolean) =>
@@ -264,10 +264,10 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
               !projects().some((proj) => proj.slug.startsWith("sandbox-"))
             }
           >
-            <div class="border-t border-line-subtle pt-2">
+            <div class="border-t border-line-subtle p-1.5">
               <button
                 type="button"
-                class="project-row project-choice flex w-full items-center justify-between gap-2 rounded-menu-item bg-transparent px-2 py-1.5 text-left hover:bg-accent"
+                class="project-row project-choice flex w-full items-center justify-between gap-2 rounded-menu-item bg-transparent px-2.5 py-1.5 text-left hover:bg-accent"
                 data-popover-option
                 disabled={s.personalSandbox.busy()}
                 onClick={() => {
@@ -498,7 +498,7 @@ function DockProfileMenu(p: {
           </div>
           <button
             type="button"
-            class="dock-signout-button min-h-[30px] w-full rounded-popover-item border border-line-danger bg-danger-surface px-3 py-1 text-sm font-medium text-danger shadow-none transition-[background-color,border-color] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-danger)_14%,transparent)]"
+            class="dock-signout-button min-h-[var(--control-height)] w-full rounded-popover-item border border-line-danger bg-danger-surface px-3 py-1 text-sm font-medium text-danger shadow-none transition-[background-color,border-color] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-danger)_14%,transparent)]"
             disabled={signingOut()}
             onClick={async () => {
               if (signingOut()) return;

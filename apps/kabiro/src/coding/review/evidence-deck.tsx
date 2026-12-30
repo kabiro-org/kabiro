@@ -22,7 +22,7 @@ type PinState =
   | { kind: "composing"; capture: PanelReviewCapture; position: { x: number; y: number } };
 
 const STAGE_ACTION_BTN =
-  "inline-flex h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-row-hover hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] aria-pressed:text-ink disabled:opacity-40 [&>svg]:size-3";
+  "inline-flex h-6 min-h-0 cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-row-hover hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] aria-pressed:text-ink disabled:opacity-40 [&>svg]:size-3";
 
 const GALLERY_ARROW =
   "absolute top-1/2 z-[3] grid size-8 -translate-y-1/2 cursor-pointer place-items-center rounded-full border border-line-default bg-chrome/90 text-sm font-medium text-ink shadow-float backdrop-blur-sm transition-[opacity,transform,background-color] duration-150 opacity-75 hover:opacity-100 hover:bg-chrome focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-focus";
@@ -438,7 +438,7 @@ export function EvidenceDeckStage(props: {
                         {(e) => (
                           <button
                             type="button"
-                            class="pointer-events-auto absolute z-[2] grid size-7 -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-[50%_50%_50%_3px] border-2 border-ink-inverse bg-river-deep text-xs font-medium text-ink-inverse"
+                            class="pointer-events-auto absolute z-[2] grid size-7 min-h-0 -translate-x-1/2 -translate-y-1/2 cursor-pointer place-items-center rounded-[50%_50%_50%_3px] border-2 border-ink-inverse bg-river-deep text-xs font-medium text-ink-inverse"
                             aria-label={t("workspace.recordingOpenFeedbackAria", {
                               index: e().index + 1,
                             })}

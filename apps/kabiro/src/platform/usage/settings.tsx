@@ -420,7 +420,7 @@ export function UsageSettings(props: {
 
   return (
     <section
-      class="usage-settings grid gap-4 min-w-0 max-[760px]:px-4 [&>section]:min-w-0 [&_small]:text-xs [&_small]:text-ink-muted"
+      class="usage-settings grid gap-0 min-w-0 [&>section]:min-w-0 [&_small]:text-xs [&_small]:text-ink-muted"
       aria-label={t("settingsCore.navUsage")}
     >
       <div class="settings-scope-bar flex-wrap gap-2">
@@ -637,7 +637,7 @@ export function UsageSettings(props: {
                           canPauseAny() && (ws().state === "ready" || ws().state === "starting");
                         const busy = () => pausingID() === ws().id;
                         return (
-                          <div class="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs transition-colors hover:bg-row-hover">
+                          <div class="flex flex-wrap items-center justify-between gap-2 px-2 py-2.5 text-xs transition-colors hover:bg-row-hover">
                             <div class="flex min-w-0 items-center gap-2.5">
                               <span
                                 class={`size-2 flex-none rounded-full ${
@@ -915,7 +915,7 @@ export function LimitsPoliciesSettings(props: {
 
   return (
     <section
-      class="usage-settings limits-policies-settings grid gap-4 min-w-0 max-[760px]:px-4 [&>section]:min-w-0 [&_small]:text-xs [&_small]:text-ink-muted"
+      class="usage-settings limits-policies-settings grid gap-0 min-w-0 [&>section]:min-w-0 [&_small]:text-xs [&_small]:text-ink-muted"
       aria-label={t("settingsCore.navLimitsPolicies")}
     >
       <div class="settings-scope-bar flex-wrap gap-2">
@@ -1073,12 +1073,12 @@ export function LimitsPoliciesSettings(props: {
                                 <span class="font-mono text-ink">{host()}</span>
                                 <Show when={current().canEdit}>
                                   <Button
-                                    variant="quiet"
+                                    variant="icon"
                                     size="xs"
                                     aria-label={t("settingsCore.usageEgressHostsRemoveAria", {
                                       host: host(),
                                     })}
-                                    class="size-6! min-h-0! min-w-0! rounded-xs p-0! text-ink-muted hover:text-ink"
+                                    class="rounded-xs text-ink-muted hover:text-ink"
                                     disabled={disabled()}
                                     onClick={() =>
                                       form.patch({

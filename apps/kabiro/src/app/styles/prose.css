@@ -289,11 +289,8 @@
   :is(.knowledge-document, .ticket-document) {
     @apply mx-auto w-full max-w-[var(--document-width)];
     padding: var(--document-padding-block) var(--document-padding-inline) var(--document-tail-space);
-    @media (min-width: 760px) {
-      padding-inline-start: max(var(--document-padding-inline), 3.75rem);
-    }
   }
   .ticket-document.has-review {
-    max-width: 68rem;
+    max-width: none;
   }
 }

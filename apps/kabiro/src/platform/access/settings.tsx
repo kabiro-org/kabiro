@@ -200,7 +200,7 @@ export function AccessSettings(props: {
 
   return (
     <section
-      class="model-settings-body grid gap-5"
+      class="model-settings-body grid gap-0"
       aria-label={t(props.project ? "settingsCore.navMembers" : "settingsCore.navAccounts")}
       aria-busy={busy() ? "true" : "false"}
     >

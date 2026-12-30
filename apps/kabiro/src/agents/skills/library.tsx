@@ -25,7 +25,7 @@ import { rpc } from "../../platform/rpc/client";
 import { createSettingsAction } from "../../shared/settings-action";
 
 const ROLES = ["planning", "build"] as const;
-const SCROLL = "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1";
+const SCROLL = "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain py-1";
 const GRID =
   "grid grid-cols-4 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-3 @max-[440px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4";
 const AUTHORITY_META = {
@@ -233,7 +233,7 @@ function SkillEditor(props: {
       <Show when={saveAction.error()}>
         <p role="alert">{saveAction.error()}</p>
       </Show>
-      <footer class="model-settings-actions flex-wrap">
+      <footer class="flex flex-wrap items-center justify-end gap-2">
         <Button variant="quiet" size="md" disabled={saveAction.busy()} onClick={props.onCancel}>
           {t("settingsOps.backToLibrary")}
         </Button>
@@ -416,8 +416,8 @@ export function SkillLibrary(props: {
                       <For each={[1, 2, 3, 4, 5, 6]}>
                         {() => (
                           <div class="animate-pulse">
-                            <div class="aspect-4/3 w-full rounded-xl bg-surface-subtle" />
-                            <div class="mt-2 h-4 w-2/3 rounded bg-surface-subtle" />
+                            <div class="settings-skeleton-bar aspect-[3/4] w-full rounded-xs" />
+                            <div class="settings-skeleton-bar mt-2 h-4 w-2/3 rounded-xs" />
                           </div>
                         )}
                       </For>

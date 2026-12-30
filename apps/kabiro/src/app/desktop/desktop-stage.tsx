@@ -319,7 +319,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
         class={[
           "relative grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)] gap-0",
           desktopSplit()
-            ? "grid-cols-[minmax(320px,calc((100%-10px)*var(--split-primary,0.34)))_10px_minmax(320px,1fr)]"
+            ? "grid-cols-[minmax(320px,calc((100%-var(--desktop-gutter))*var(--split-primary,0.34)))_var(--desktop-gutter)_minmax(320px,1fr)]"
             : "grid-cols-[minmax(0,1fr)]",
         ]}
       >
@@ -345,7 +345,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
           class={[
             "relative row-start-1 size-full min-h-0 min-w-0 [&[hidden]]:hidden",
             besidePane()
-              ? "grid grid-cols-[minmax(320px,1fr)_minmax(320px,1fr)] gap-2"
+              ? "grid grid-cols-[minmax(320px,1fr)_minmax(320px,1fr)] gap-[var(--desktop-gutter)]"
               : "flex flex-col",
             desktopSplit() ? "col-start-3" : "col-start-1",
           ]}
@@ -459,7 +459,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
                     `${space() === "board" ? "" : space()}:${s.selectedTicketID() ?? ""}`
                   }
                   loading={
-                    <p class="muted" role="status">
+                    <p class="empty-workspace m-0" role="status">
                       {t("desktop.openingWorkspace")}
                     </p>
                   }
@@ -495,7 +495,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
               style={{ "--resizable-panel-size": `${sidebarRatio()}%` }}
             />
             <ResizableHandle
-              class="tiled-split-divider pointer-events-auto relative grid h-full w-[10px] flex-none cursor-col-resize touch-none place-items-center bg-transparent outline-none after:h-11 after:w-1 after:rounded-pill after:bg-[color-mix(in_srgb,var(--color-ink)_16%,transparent)] after:transition-[background-color,height,box-shadow] after:duration-150 after:ease-standard hover:after:h-[72px] hover:after:bg-river-deep focus-visible:after:h-[72px] focus-visible:after:bg-river-deep focus-visible:after:shadow-focus data-[dragging]:after:h-[72px] data-[dragging]:after:bg-river-deep"
+              class="tiled-split-divider pointer-events-auto relative grid h-full w-[var(--desktop-gutter)] flex-none cursor-col-resize touch-none place-items-center bg-transparent outline-none after:h-11 after:w-1 after:rounded-pill after:bg-[color-mix(in_srgb,var(--color-ink)_16%,transparent)] after:transition-[background-color,height,box-shadow] after:duration-150 after:ease-standard hover:after:h-[72px] hover:after:bg-river-deep focus-visible:after:h-[72px] focus-visible:after:bg-river-deep focus-visible:after:shadow-focus data-[dragging]:after:h-[72px] data-[dragging]:after:bg-river-deep"
               aria-label={t("desktop.resizePanesAria", {
                 primary: companionLabel(),
                 secondary: stageLabel(),

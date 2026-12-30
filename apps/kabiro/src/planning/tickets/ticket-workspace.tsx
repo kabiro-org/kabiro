@@ -116,7 +116,7 @@ function TicketHeaderSwitcher(props: {
         </span>
       </PopoverTrigger>
       <PopoverContent
-        class="floating-menu glass-menu grid w-[min(20rem,calc(100vw-24px))] gap-1.5 shadow-float"
+        class="grid w-[min(20rem,calc(100vw-24px))] gap-1.5"
         side="bottom"
         align="start"
         sideOffset={6}
@@ -718,7 +718,7 @@ function TicketDocument(props: { current: TicketDetail }) {
             <Show when={buildStatus()}>
               <button
                 type="button"
-                class="inline-flex h-7 flex-none cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted hover:bg-danger-surface hover:text-danger disabled:opacity-45 [&_svg]:size-3.5"
+                class="inline-flex h-7 min-h-0 flex-none cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted hover:bg-danger-surface hover:text-danger disabled:opacity-45 [&_svg]:size-3.5"
                 disabled={s.pending()}
                 aria-label={t("tickets.stopImplementation")}
                 data-tip={t("tickets.stopImplementation")}

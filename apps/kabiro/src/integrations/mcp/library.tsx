@@ -302,12 +302,12 @@ function MCPEditor(p: {
           {action.error()}
         </p>
       </Show>
-      <footer class="flex flex-wrap gap-3">
-        <Button variant="primary" size="md" type="submit" disabled={action.busy()}>
-          {t(action.busy() ? "common.saving" : "mcpLibrary.save")}
-        </Button>
+      <footer class="flex flex-wrap items-center justify-end gap-2">
         <Button variant="quiet" size="md" disabled={action.busy()} onClick={p.onCancel}>
           {t("common.cancel")}
+        </Button>
+        <Button variant="primary" size="md" type="submit" disabled={action.busy()}>
+          {t(action.busy() ? "common.saving" : "mcpLibrary.save")}
         </Button>
       </footer>
     </form>
@@ -403,7 +403,7 @@ export function MCPLibrary(p: {
         )?.state === "enable",
     );
   return (
-    <div class="mcp-library skill-library @container/skill-library">
+    <div class="mcp-library skill-library @container/skill-library overflow-y-auto overscroll-contain">
       <Switch
         fallback={
           <>

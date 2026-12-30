@@ -141,7 +141,7 @@ function SwitcherRow(p: { item: ThreadRow }) {
           <Input
             value={draft()}
             onValueChange={setDraft}
-            class="h-7 flex-1 text-xs"
+            class="h-7 min-h-0 flex-1 text-xs"
             aria-label={t("workspace.ideAgentRenameSession")}
             ref={(el) =>
               queueMicrotask(() => {
@@ -537,7 +537,7 @@ export function ThreadSwitcher(p: {
             <div class="chat-thread-group mt-1.5 flex flex-col gap-0.5 border-t border-line-subtle/65 pt-1.5">
               <button
                 type="button"
-                class="flex w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent px-2.5 py-1 text-left font-sans text-[11px] font-medium text-ink-faint hover:text-ink-muted [&_svg]:size-3"
+                class="flex min-h-0 w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent px-2.5 py-1 text-left font-sans text-[11px] font-medium text-ink-faint hover:text-ink-muted [&_svg]:size-3"
                 aria-expanded={settledOpen() ? "true" : "false"}
                 onClick={() => setSettledOpen((v) => !v)}
               >
@@ -622,7 +622,7 @@ export const CompanionCollapsedPill = (p: {
 }) => (
   <button
     type="button"
-    class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-subpane px-2.5 text-xs font-medium text-ink transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep [&_svg]:size-3.5"
+    class="inline-flex h-7 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-subpane px-2.5 text-xs font-medium text-ink transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep [&_svg]:size-3.5"
     data-tip={t("desktop.shortcutToggleOrchestrator")}
     data-tip-kbd={formatShortcut("mod+j")}
     onClick={() => p.onOpen()}

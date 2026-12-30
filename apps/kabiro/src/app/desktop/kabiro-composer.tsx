@@ -396,7 +396,7 @@ export function KabiroComposer(p: {
     >
       <Show when={mentionMatches().length > 0}>
         <div
-          class="glass-menu absolute inset-x-2 bottom-full z-30 mb-1.5 grid max-h-56 overflow-y-auto rounded-md border border-glass-border-strong p-1 shadow-float"
+          class="glass-menu absolute inset-x-2 bottom-full z-30 mb-1.5 grid max-h-56 overflow-y-auto rounded-md border border-glass-border-strong shadow-float"
           role="listbox"
           aria-label={t("desktop.composerMentionAria")}
         >

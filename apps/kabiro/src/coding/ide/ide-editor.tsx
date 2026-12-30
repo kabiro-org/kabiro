@@ -848,7 +848,7 @@ export function IDEEditorPane(props: {
                   aria-label="Editor actions"
                   data-tip="Editor actions"
                   data-tip-speed="quick"
-                  class="inline-grid size-6 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-muted hover:bg-row-hover hover:text-ink [&_svg]:size-3.5"
+                  class="inline-grid size-6 min-h-0 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-muted hover:bg-row-hover hover:text-ink [&_svg]:size-3.5"
                 >
                   <Icon name="more" />
                 </MenuTrigger>
@@ -898,19 +898,19 @@ export function IDEEditorPane(props: {
             <div class="flex min-w-0 items-center gap-0.5 overflow-hidden">
               <div class="me-1 flex flex-none items-center gap-0.5">
                 <IDEIconBtn
+                  size="2xs"
                   icon="chevron-left"
                   label={t("workspace.ideNavigateBack")}
                   disabled={ide.state.navIndex <= 0}
-                  class="size-5 min-h-0 [&_svg]:size-3"
                   onClick={() => ide.navigateHistory(-1)}
                 />
                 <IDEIconBtn
+                  size="2xs"
                   icon="chevron-right"
                   label={t("workspace.ideNavigateForward")}
                   disabled={
                     ide.state.navIndex < 0 || ide.state.navIndex >= ide.state.navHistory.length - 1
                   }
-                  class="size-5 min-h-0 [&_svg]:size-3"
                   onClick={() => ide.navigateHistory(1)}
                 />
               </div>
@@ -932,7 +932,7 @@ export function IDEEditorPane(props: {
                       >
                         <button
                           type="button"
-                          class="cursor-pointer truncate rounded-xs border-0 bg-transparent px-1 py-0.5 font-mono text-[11px] text-ink-faint transition-colors hover:bg-row-hover hover:text-ink"
+                          class="min-h-0 cursor-pointer truncate rounded-xs border-0 bg-transparent px-1 py-0.5 font-mono text-[11px] text-ink-faint transition-colors hover:bg-row-hover hover:text-ink"
                           onClick={() => ide.revealInExplorer(seg().dirPath)}
                         >
                           {seg().name}

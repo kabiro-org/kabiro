@@ -93,7 +93,7 @@ function ApprovedGitHostsCard(props: { active: boolean }) {
                     {origin()}
                     <button
                       type="button"
-                      class="cursor-pointer border-0 bg-transparent p-0 text-xs text-ink-muted hover:text-danger"
+                      class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-xs text-ink-muted hover:text-danger"
                       disabled={saveAction.busy()}
                       aria-label={`${t("settingsCore.setupGitHostsRemove")} ${origin()}`}
                       onClick={() =>
@@ -230,7 +230,7 @@ export function RepositoryMirrorSettings(props: {
 
   return (
     <section
-      class="repository-mirrors grid min-w-0 content-start gap-4 text-sm leading-[var(--leading-body)] max-[760px]:px-4 [&_p]:m-0 [&_p]:[overflow-wrap:anywhere] [&_[role='alert']]:text-danger [&>button]:justify-self-start"
+      class="repository-mirrors grid min-w-0 content-start gap-4 text-sm leading-[var(--leading-body)] [&_p]:m-0 [&_p]:[overflow-wrap:anywhere] [&_[role='alert']]:text-danger [&>button]:justify-self-start"
       aria-label={t("common.repositoryMirrors")}
     >
       <Show when={loadError()}>
@@ -283,7 +283,7 @@ export function RepositoryMirrorSettings(props: {
                     </Show>
                     <Button
                       variant="quiet"
-                      size="sm"
+                      size="md"
                       disabled={busy()}
                       onClick={() => {
                         action.reset();

@@ -353,7 +353,7 @@ export function IDEExplorer() {
 
   const InlineInputRow = (p: { depth: number; placeholder: string }) => (
     <div
-      class="flex items-center gap-1.5 py-0.5 pe-2"
+      class="flex items-center gap-1.5 py-0.5 pe-2.5"
       style={{ "padding-left": `${10 + p.depth * 14}px` }}
     >
       <Input
@@ -364,7 +364,7 @@ export function IDEExplorer() {
             el.select();
           })
         }
-        class="h-6 min-w-0 flex-1 rounded-xs border border-line-accent bg-input px-1.5 font-mono text-[11.5px] text-ink outline-none"
+        class="h-6 min-h-0 min-w-0 flex-1 rounded-xs border border-line-accent bg-input px-1.5 py-0 font-mono text-[11.5px] text-ink outline-none"
         placeholder={p.placeholder}
         value={inlineValue()}
         onValueChange={setInlineValue}
@@ -396,10 +396,10 @@ export function IDEExplorer() {
         >
           <Show when={ide.canWrite() && isDir && !isCompanionRepoPath(row.fullPath)}>
             <IDEIconBtn
+              size="2xs"
               icon="file-plus"
               label={`New file in ${row.entry.name}`}
               tip={t("workspace.ideNewFile")}
-              class="size-5 min-h-0 [&_svg]:size-3"
               onClick={(e) => {
                 e.stopPropagation();
                 startInline({ kind: "new-file", dir: row.fullPath });
@@ -461,16 +461,19 @@ export function IDEExplorer() {
           <>
             <Show when={ide.canWrite() && !isCompanionRepoPath(targetCreateDir())}>
               <IDEIconBtn
+                size="2xs"
                 icon="file-plus"
                 label={t("workspace.ideNewFile")}
                 onClick={() => startInline({ kind: "new-file", dir: targetCreateDir() })}
               />
               <IDEIconBtn
+                size="2xs"
                 icon="folder-plus"
                 label={t("workspace.ideNewFolder")}
                 onClick={() => startInline({ kind: "new-folder", dir: targetCreateDir() })}
               />
               <IDEIconBtn
+                size="2xs"
                 icon="upload"
                 label={t("workspace.ideUploadFiles")}
                 onClick={() => fileInputEl?.click()}
@@ -490,6 +493,7 @@ export function IDEExplorer() {
             <Show when={ide.activePath()}>
               {(p) => (
                 <IDEIconBtn
+                  size="2xs"
                   icon="link"
                   label={t("workspace.ideRevealActiveFile")}
                   onClick={() => void revealPath(p())}
@@ -497,6 +501,7 @@ export function IDEExplorer() {
               )}
             </Show>
             <IDEIconBtn
+              size="2xs"
               icon="search"
               label="Filter files"
               active={showFilter()}
@@ -507,23 +512,29 @@ export function IDEExplorer() {
               }}
             />
             <IDEIconBtn
+              size="2xs"
               icon="collapse-all"
               label={t("workspace.ideCollapseAll")}
               onClick={() => setExpanded({ "": true })}
             />
-            <IDEIconBtn icon="refresh" label="Refresh files" onClick={() => void refreshAll()} />
+            <IDEIconBtn
+              size="2xs"
+              icon="refresh"
+              label="Refresh files"
+              onClick={() => void refreshAll()}
+            />
           </>
         }
       />
 
       <Show when={showFilter()}>
-        <div class="flex flex-none items-center gap-1 border-b border-line-subtle px-2 py-1">
+        <div class="flex flex-none items-center gap-1 border-b border-line-subtle px-2.5 py-1.5">
           <Input
             ref={(el: HTMLInputElement) => requestAnimationFrame(() => el.focus())}
             type="text"
             aria-label="Filter explorer files"
             placeholder="Filter visible files…"
-            class="h-6 min-w-0 flex-1 rounded-xs border border-line-subtle bg-input px-1.5 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
+            class="h-6 min-h-0 min-w-0 flex-1 rounded-xs border border-line-subtle bg-input px-2 py-0 font-mono text-[11px] text-ink outline-none focus:border-line-accent"
             value={treeFilter()}
             onValueChange={setTreeFilter}
             onKeyDown={(e) => {
@@ -575,7 +586,7 @@ export function IDEExplorer() {
       >
         <Show when={rootError()}>
           {(err) => (
-            <div class="grid gap-2 p-3 text-xs text-ink-muted">
+            <div class="grid gap-2 p-2.5 text-xs text-ink-muted">
               <p class="m-0">{err()}</p>
               <Button variant="quiet" size="xs" class="w-fit" onClick={() => void loadDir("")}>
                 {t("common.retry")}
@@ -584,7 +595,7 @@ export function IDEExplorer() {
           )}
         </Show>
         <Show when={loadingRoot() && !(dirs()[""]?.length ?? 0)}>
-          <p class="m-0 px-3 py-2 text-xs text-ink-faint">Loading files…</p>
+          <p class="m-0 px-2.5 py-2 text-xs text-ink-faint">Loading files…</p>
         </Show>
         <Show when={rootCreate()}>
           {(e) => (
@@ -632,7 +643,7 @@ export function IDEExplorer() {
                     data-ide-kind={row().entry.kind}
                     draggable={canMutate() ? "true" : "false"}
                     class={[
-                      "group/row flex h-[26px] cursor-pointer select-none items-center gap-1.5 pe-1.5 text-[12px] transition-colors focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-focus",
+                      "group/row flex h-[26px] cursor-pointer select-none items-center gap-1.5 pe-2 text-[12px] transition-colors focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-focus",
                       companionSectionClass(row().fullPath),
                       isActive()
                         ? "bg-accent/70 font-medium text-ink"
@@ -644,7 +655,7 @@ export function IDEExplorer() {
                         : "",
                       draggingPath() === row().fullPath ? "opacity-45" : "",
                     ]}
-                    style={{ "padding-left": `${8 + row().depth * 14}px` }}
+                    style={{ "padding-left": `${10 + row().depth * 14}px` }}
                     onClick={() => {
                       setSelected({ path: row().fullPath, isDir: isDir() });
                       void (isDir() ? toggleDir(row().fullPath) : ide.openFile(row().fullPath));

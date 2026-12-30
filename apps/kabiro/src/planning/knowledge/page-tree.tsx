@@ -18,9 +18,9 @@ const TREE_EXPAND =
 const DROP_POS: Record<DropPosition, string> = {
   inside: "drop-inside bg-accent shadow-[inset_0_0_0_1px_var(--color-river-deep)]",
   before:
-    "drop-before before:pointer-events-none before:absolute before:top-0 before:right-0 before:left-[calc(var(--tree-depth,0)*var(--space-3))] before:h-0.5 before:bg-river-deep before:content-['']",
+    "drop-before before:pointer-events-none before:absolute before:top-0 before:right-0 before:left-[calc(var(--tree-depth,0)*var(--space-4))] before:h-0.5 before:bg-river-deep before:content-['']",
   after:
-    "drop-after after:pointer-events-none after:absolute after:right-0 after:bottom-0 after:left-[calc(var(--tree-depth,0)*var(--space-3))] after:h-0.5 after:bg-river-deep after:content-['']",
+    "drop-after after:pointer-events-none after:absolute after:right-0 after:bottom-0 after:left-[calc(var(--tree-depth,0)*var(--space-4))] after:h-0.5 after:bg-river-deep after:content-['']",
 };
 
 const dropPos = (y: number, rect: DOMRect): DropPosition => {
@@ -249,7 +249,7 @@ export function KnowledgeTree(props: {
           class={[
             "tree-create-button",
             TREE_BTN,
-            "h-[var(--window-control-size)] min-h-0 w-[var(--window-control-size)] flex-none justify-center px-2 py-1.5 text-ink-muted",
+            "size-[var(--window-control-size)] min-h-0 flex-none justify-center p-0 text-ink-muted",
           ]}
           aria-label={t("knowledge.wikiNewPage")}
           title={t("knowledge.wikiNewPage")}
@@ -262,7 +262,7 @@ export function KnowledgeTree(props: {
           class={[
             "tree-search-button",
             TREE_BTN,
-            "h-[var(--window-control-size)] min-h-0 w-[var(--window-control-size)] flex-none justify-center px-2 py-1.5 text-ink-muted",
+            "size-[var(--window-control-size)] min-h-0 flex-none justify-center p-0 text-ink-muted",
           ]}
           aria-label={t("knowledge.wikiSearch")}
           title={t("knowledge.wikiSearch")}

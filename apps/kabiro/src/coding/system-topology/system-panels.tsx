@@ -55,7 +55,7 @@ export function SystemArchitectureStack(props: {
   return (
     <>
       {(props.snapshot?.summary.openIncidents ?? 0) > 0 && (
-        <div class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-line-danger/60 bg-danger-surface/65 px-4 py-2.5 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-danger/60 bg-danger-surface/65 px-4 py-2.5 text-xs">
           <div class="flex items-center gap-2 text-danger">
             <span class="size-2 flex-none rounded-full bg-[var(--color-danger)]" />
             <strong class="font-medium">
@@ -69,7 +69,7 @@ export function SystemArchitectureStack(props: {
           </div>
           <button
             type="button"
-            class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-danger hover:underline"
+            class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-danger hover:underline"
             onClick={() => props.onOpenSignals()}
           >
             {t("desktop.systemNavSignals")} →
@@ -125,7 +125,7 @@ export function SystemArchitectureStack(props: {
           {props.onOpenIDE && props.snapshot?.mode === "declared" && (
             <button
               type="button"
-              class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-mono text-[11px] text-ink-muted hover:text-ink [&_svg]:size-3"
+              class="inline-flex min-h-0 cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-mono text-[11px] text-ink-muted hover:text-ink [&_svg]:size-3"
               onClick={() => props.onOpenIDE?.({ path: ".kabiro/system.json" })}
             >
               <Icon name="ide" />
@@ -170,7 +170,7 @@ export function SystemArchitectureStack(props: {
                         >
                           <div class="flex min-w-0 items-start justify-between gap-2.5 px-3.5 pt-3 pb-2.5">
                             <div class="flex min-w-0 items-start gap-2.5">
-                              <span class="mt-0.5 inline-grid size-7 flex-none place-items-center rounded-[7px] bg-code text-ink-soft [&_svg]:size-3.5">
+                              <span class="mt-0.5 inline-grid size-7 flex-none place-items-center rounded-xs bg-code text-ink-soft [&_svg]:size-3.5">
                                 <Icon name={KIND_META[node().kind][0]} />
                               </span>
                               <div class="grid min-w-0 gap-0.5">
@@ -179,7 +179,7 @@ export function SystemArchitectureStack(props: {
                                     {node().label}
                                   </strong>
                                   {node().tech && (
-                                    <span class="flex-none rounded-[4px] bg-code px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                                    <span class="flex-none rounded-xs bg-code px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
                                       {node().tech}
                                     </span>
                                   )}
@@ -219,7 +219,7 @@ export function SystemArchitectureStack(props: {
                                 {(c) => (
                                   <span
                                     title={`${c().targetLabel}${c().detail ? ` · ${c().detail}` : ""}`}
-                                    class="inline-flex max-w-full min-w-0 items-center gap-1 whitespace-nowrap rounded-[5px] bg-code px-1.5 py-0.5 font-mono text-[10px] text-ink-muted"
+                                    class="inline-flex max-w-full min-w-0 items-center gap-1 whitespace-nowrap rounded-xs bg-code px-1.5 py-0.5 font-mono text-[10px] text-ink-muted"
                                   >
                                     <span class="flex-none opacity-65">→</span>
                                     <span class="flex-none font-medium text-ink-soft">
@@ -276,7 +276,7 @@ export function NodeInspectorDrawer(props: {
     <aside class="flex min-h-0 flex-col border-t border-line-subtle bg-subpane lg:border-t-0 lg:border-l">
       <div class="flex items-start justify-between gap-2 border-b border-line-subtle px-5 py-3.5">
         <div class="flex min-w-0 items-center gap-2.5">
-          <span class="inline-grid size-7 flex-none place-items-center rounded-[6px] bg-code text-ink-soft [&_svg]:size-4">
+          <span class="inline-grid size-7 flex-none place-items-center rounded-xs bg-code text-ink-soft [&_svg]:size-4">
             <Icon name={KIND_META[props.node.kind][0]} />
           </span>
           <div class="grid min-w-0">
@@ -329,7 +329,7 @@ export function NodeInspectorDrawer(props: {
                   props.onOpenIDE ? (
                     <button
                       type="button"
-                      class="flex w-full cursor-pointer items-center gap-1.5 truncate rounded-xs border border-line-subtle bg-subpane px-2 py-1 text-left font-mono text-[11px] text-ink hover:border-line-accent hover:text-river-deep [&_svg]:size-3 [&_svg]:flex-none"
+                      class="flex min-h-0 w-full cursor-pointer items-center gap-1.5 truncate rounded-xs border border-line-subtle bg-subpane px-2 py-1 text-left font-mono text-[11px] text-ink hover:border-line-accent hover:text-river-deep [&_svg]:size-3 [&_svg]:flex-none"
                       onClick={() => props.onOpenIDE?.({ path })}
                     >
                       <Icon name="ide" />

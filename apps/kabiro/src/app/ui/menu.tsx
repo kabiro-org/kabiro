@@ -112,7 +112,7 @@ export function SplitButton(props: {
         >
           <Icon name="chevron" />
         </MenuTrigger>
-        <MenuContent align="end" class="w-72 p-1">
+        <MenuContent align="end" class="w-72">
           <For each={props.options} keyed={(o) => o.id}>
             {(opt) => (
               <MenuItem

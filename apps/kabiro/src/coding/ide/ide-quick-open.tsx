@@ -218,7 +218,7 @@ export function IDEQuickOpen(props: {
             <Icon name={mode() === "commands" ? "terminal" : "search"} />
             <CommandInput
               type="text"
-              class="min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-xs leading-[1.4] text-ink shadow-none outline-none placeholder:text-ink-faint"
+              class="h-6 min-h-0 min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-xs leading-[1.4] text-ink shadow-none outline-none placeholder:text-ink-faint"
               placeholder={t(
                 mode() === "commands"
                   ? "workspace.ideCommandPalettePlaceholder"

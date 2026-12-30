@@ -476,7 +476,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                   ).map(([icon, label, onClick]) => (
                     <button
                       type="button"
-                      class="bare-icon inline-grid size-6 place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink [&_svg]:size-3.5"
+                      class="inline-grid size-6 min-h-0 flex-none cursor-pointer place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink pointer-coarse:size-9 [&_svg]:size-3.5"
                       aria-label={t(label)}
                       title={t(label)}
                       onClick={onClick}
@@ -667,7 +667,7 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
                 >
                   {(notice) => (
                     <div
-                      class="runtime-app-notice absolute end-3 bottom-3 flex max-w-[calc(100%-var(--space-6))] items-center gap-2.5 rounded-xs bg-document-popover px-3 py-2 text-sm text-ink-muted"
+                      class="runtime-app-notice absolute end-3 bottom-3 flex max-w-[calc(100%-var(--space-6))] items-center gap-2.5 rounded-md bg-document-popover px-3 py-2 text-sm text-ink-muted"
                       role="status"
                     >
                       <span>{notice()}</span>
