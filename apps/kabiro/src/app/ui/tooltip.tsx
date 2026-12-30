@@ -118,6 +118,9 @@ export function SmartTooltipHost() {
   };
 
   onSettled(() => {
+    let moveFrame: number | undefined;
+    let scrollFrame: number | undefined;
+    let pointerY = 0;
     const ac = new AbortController();
     const cap = { capture: true, signal: ac.signal };
     const dismiss = () => hide();
@@ -131,15 +134,19 @@ export function SmartTooltipHost() {
     });
     on("pointermove", (e) => {
       if (e.pointerType === "touch") return;
-      if (pending?.target.getAttribute("data-tip-anchor") === "pointer") {
-        pending.y = e.clientY;
-        return;
-      }
-      const cur = active();
-      if (cur?.pointer)
-        setActive((p) =>
-          p?.element === cur.element ? { ...p, anchor: pointerAnchor(cur.element, e.clientY) } : p,
-        );
+      pointerY = e.clientY;
+      moveFrame ??= requestAnimationFrame(() => {
+        moveFrame = undefined;
+        if (pending?.target.getAttribute("data-tip-anchor") === "pointer") {
+          pending.y = pointerY;
+          return;
+        }
+        const cur = active();
+        if (cur?.pointer)
+          setActive((p) =>
+            p?.element === cur.element ? { ...p, anchor: pointerAnchor(cur.element, pointerY) } : p,
+          );
+      });
     });
     on("pointerout", (e) => {
       if (e.pointerType === "touch") return;
@@ -166,15 +173,21 @@ export function SmartTooltipHost() {
         const el = cur?.element ?? pending?.target;
         if (!el) return;
         if (e.target instanceof Node && e.target !== document && !e.target.contains(el)) return;
-        if (!cur) return hide();
-        const r = cur.element.getBoundingClientRect();
-        if (Math.abs(r.top - shownAt.top) >= 4 || Math.abs(r.left - shownAt.left) >= 4) hide();
+        scrollFrame ??= requestAnimationFrame(() => {
+          scrollFrame = undefined;
+          const cur = active();
+          if (!cur) return hide();
+          const r = cur.element.getBoundingClientRect();
+          if (Math.abs(r.top - shownAt.top) >= 4 || Math.abs(r.left - shownAt.left) >= 4) hide();
+        });
       },
       cap,
     );
     for (const ev of ["resize", "blur"] as const)
       window.addEventListener(ev, dismiss, { signal: ac.signal });
     return () => {
+      if (moveFrame !== undefined) cancelAnimationFrame(moveFrame);
+      if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame);
       ac.abort();
       clear();
       describe(null);

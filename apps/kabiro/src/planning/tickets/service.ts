@@ -13,6 +13,7 @@ import { attachmentIDs } from "#domain/conversation";
 import type { CodingReasoning } from "#domain/models";
 import {
   canonicalRequirementContent,
+  countAcceptanceCriteria,
   isCompleteRequirement,
   requirementContentInput,
   synthesizeRequirementFromTicket,
@@ -143,7 +144,9 @@ async function persistTicketDocumentIn(
     .set({
       title: input.title,
       description: input.description,
-      ...(canonical !== null ? { currentContent: canonical } : {}),
+      ...(canonical !== null
+        ? { currentContent: canonical, criteriaCount: countAcceptanceCriteria(canonical) }
+        : {}),
       ...(ticket.requirementApprovedAt != null && canonical !== null
         ? { requirementDigest: createHash("sha256").update(canonical).digest("hex") }
         : {}),
@@ -188,6 +191,7 @@ export function createTicketService(options: {
           updatedAt: ticketTable.updatedAt,
           trashedAt: ticketTable.trashedAt,
           requirementApprovedAt: ticketTable.requirementApprovedAt,
+          branchName: ticketTable.branchName,
         })
         .from(ticketTable)
         .where(eq(ticketTable.id, ticketID));
@@ -220,6 +224,7 @@ export function createTicketService(options: {
           updatedAt: saved.updatedAt.getTime(),
           trashedAt: saved.trashedAt?.getTime() ?? null,
           requirementApprovedAt: saved.requirementApprovedAt?.getTime() ?? null,
+          ...{ hasChange: Boolean(saved.branchName) },
         },
         requirement: requirementContent(saved.currentContent) ?? null,
         origin: origin ?? null,
@@ -345,6 +350,7 @@ export function createTicketService(options: {
             .update(ticketTable)
             .set({
               currentContent: synthesized.canonicalContent,
+              criteriaCount: countAcceptanceCriteria(synthesized.canonicalContent),
               state: sql`CASE WHEN ${inArray(ticketTable.state, ["inbox", "backlog"])} THEN 'ready'::text ELSE ${ticketTable.state} END`,
               version: sql`${ticketTable.version} + 1`,
               updatedAt: sql`now()`,

@@ -494,6 +494,9 @@ test(
       const builtDigest = `sha256:${"e".repeat(64)}`;
       const events: string[] = [];
       let committedSystemJson = "";
+      let buildBranchExists = false;
+      const buildStarted = Promise.withResolvers<void>();
+      const finishBuild = Promise.withResolvers<void>();
 
       const forge = createForgejoClient({
         apiURL: "https://forge.test/api/v1/",
@@ -513,11 +516,20 @@ test(
             });
           if (method === "GET" && pathname.includes("/contents/.kabiro/system.json"))
             return new Response("not found", { status: 404 });
-          if (method === "POST" && pathname.endsWith("/branches"))
+          if (method === "GET" && pathname.includes("/branches/kabiro"))
+            return buildBranchExists
+              ? Response.json({
+                  name: `kabiro/work-image-${baseSha.slice(0, 7)}`,
+                  commit: { id: baseSha },
+                })
+              : new Response("not found", { status: 404 });
+          if (method === "POST" && pathname.endsWith("/branches")) {
+            buildBranchExists = true;
             return Response.json(
               { name: `kabiro/work-image-${baseSha.slice(0, 7)}`, commit: { id: baseSha } },
               { status: 201 },
             );
+          }
           if (method === "POST" && pathname.endsWith("/contents")) {
             const body = JSON.parse(String(init?.body ?? "{}")) as {
               files?: Array<{ path: string; content: string }>;
@@ -573,6 +585,8 @@ test(
         kanikoImage: `gcr.io/kaniko-project/executor@sha256:${"a".repeat(64)}`,
         executeWorkImageBuild: async (ctx) => {
           events.push(`build:${ctx.destination.taggedRef}`);
+          buildStarted.resolve();
+          await finishBuild.promise;
         },
         probeFetch: (async (input: string | URL | Request) => {
           const u = String(input);
@@ -588,7 +602,14 @@ test(
         "Developer access required",
       );
 
-      const result = await controller.buildWorkImage(adminID, projectId);
+      const pendingBuild = controller.buildWorkImage(adminID, projectId);
+      await buildStarted.promise;
+      const reconciliations = [
+        controller.reconcileWorkImage(projectId),
+        controller.reconcileWorkImage(projectId),
+      ];
+      finishBuild.resolve();
+      const [result] = await Promise.all([pendingBuild, ...reconciliations]);
       expect(result.digest).toBe(builtDigest);
       expect(result.image).toContain(`@${builtDigest}`);
       expect(result.pullRequestUrl).toContain("/pulls/7");
@@ -596,9 +617,11 @@ test(
       expect(events.some((e) => e.startsWith("ensure:wi-"))).toBe(true);
       expect(events.some((e) => e.startsWith("grant:"))).toBe(true);
       expect(events.some((e) => e.startsWith("build:"))).toBe(true);
+      expect(events.filter((e) => e.startsWith("build:"))).toHaveLength(1);
       expect(events.at(-1)?.startsWith("revoke:")).toBe(true);
 
       // Failure during packageGrant still revokes the newly created machine account.
+      buildBranchExists = false;
       const failEvents: string[] = [];
       const failingController = createProjectSetupController({
         database: db,

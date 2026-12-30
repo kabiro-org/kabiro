@@ -59,7 +59,7 @@ export default defineConfig(() => ({
             { name: "document-shared", test: /node_modules\/(?:marked|devlop)\// },
             {
               name: "document-highlighting",
-              test: /node_modules\/(?:highlight\.js|lowlight|hast-util-[^/]+|property-information|comma-separated-tokens|space-separated-tokens)\//,
+              test: /node_modules\/(?:highlight\.js\/lib\/core|lowlight\/|hast-util-[^/]+\/|property-information\/|comma-separated-tokens\/|space-separated-tokens\/)/,
             },
             {
               name: "document-engine",
@@ -77,7 +77,8 @@ export default defineConfig(() => ({
             },
             {
               name: "framework-vendor",
-              test: /node_modules\/(?:@tanstack\/|solid-js|@solidjs\/|zod)\//,
+              test: /node_modules\/(?:@tanstack\/[^/]+|solid-js|@solidjs\/[^/]+|zod)\//,
+              minSize: 0,
             },
           ],
         },

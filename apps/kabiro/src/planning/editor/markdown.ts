@@ -1,36 +1,61 @@
-import { toHtml } from "hast-util-to-html";
-import bash from "highlight.js/lib/languages/bash";
-import css from "highlight.js/lib/languages/css";
-import go from "highlight.js/lib/languages/go";
-import javascript from "highlight.js/lib/languages/javascript";
-import json from "highlight.js/lib/languages/json";
-import python from "highlight.js/lib/languages/python";
-import sql from "highlight.js/lib/languages/sql";
-import typescript from "highlight.js/lib/languages/typescript";
-import xml from "highlight.js/lib/languages/xml";
-import yaml from "highlight.js/lib/languages/yaml";
-import { createLowlight } from "lowlight";
 import { Marked } from "marked";
+import { createRoot, createSignal, runWithOwner } from "solid-js";
 
-const hl = createLowlight({
-  typescript,
-  javascript,
-  json,
-  bash,
-  css,
-  xml,
-  python,
-  go,
-  sql,
-  yaml,
-  plaintext: () => ({ name: "Plain text", contains: [] }),
-});
-hl.registerAlias({
-  typescript: ["ts", "tsx"],
-  javascript: ["js", "jsx"],
-  xml: ["html"],
-  bash: ["sh", "shell"],
-});
+const grammars = {
+  typescript: () => import("highlight.js/lib/languages/typescript"),
+  javascript: () => import("highlight.js/lib/languages/javascript"),
+  json: () => import("highlight.js/lib/languages/json"),
+  bash: () => import("highlight.js/lib/languages/bash"),
+  css: () => import("highlight.js/lib/languages/css"),
+  xml: () => import("highlight.js/lib/languages/xml"),
+  python: () => import("highlight.js/lib/languages/python"),
+  go: () => import("highlight.js/lib/languages/go"),
+  sql: () => import("highlight.js/lib/languages/sql"),
+  yaml: () => import("highlight.js/lib/languages/yaml"),
+};
+type Language = keyof typeof grammars;
+const aliases: Record<string, Language> = {
+  ts: "typescript",
+  tsx: "typescript",
+  js: "javascript",
+  jsx: "javascript",
+  html: "xml",
+  sh: "bash",
+  shell: "bash",
+  yml: "yaml",
+  py: "python",
+};
+let engine: typeof import("highlight.js/lib/core").default | undefined;
+let engineLoading: Promise<NonNullable<typeof engine>> | undefined;
+const loading = new Map<Language, Promise<void>>();
+const [highlightVersion, setHighlightVersion] = runWithOwner(null, () =>
+  createRoot(() => createSignal(0)),
+);
+
+function readyLanguage(lang: string): Language | undefined {
+  highlightVersion();
+  const normalized = lang.toLowerCase();
+  const language =
+    (Object.hasOwn(aliases, normalized) ? aliases[normalized] : undefined) ??
+    (Object.hasOwn(grammars, normalized) ? (normalized as Language) : undefined);
+  if (!language || engine?.getLanguage(language)) return language;
+  if (!loading.has(language)) {
+    engineLoading ??= import("highlight.js/lib/core").then((mod) => (engine = mod.default));
+    loading.set(
+      language,
+      Promise.all([engineLoading, grammars[language]()])
+        .then(([hljs, grammar]) => {
+          hljs.registerLanguage(language, grammar.default);
+          mdCache.clear();
+          setHighlightVersion((v) => v + 1);
+        })
+        .catch(() => {
+          /* Plain code remains usable if a lazy chunk cannot load. */
+        }),
+    );
+  }
+  return language;
+}
 
 const MAX_HL = 80_000;
 const ATTACHMENT_RE = /^\/api\/attachments\/[a-f0-9-]{36}$/i;
@@ -49,24 +74,37 @@ function cached(cache: Map<string, string>, key: string, compute: () => string):
   return val;
 }
 
-const plain = (value: string): ReturnType<typeof hl.highlight> => ({
-  type: "root",
-  children: [{ type: "text", value }],
-  data: { language: undefined, relevance: 0 },
-});
+export function highlightedCode(text: string, lang: string): string | undefined {
+  if (text.length > MAX_HL) return undefined;
+  const language = readyLanguage(lang);
+  const hljs = engine;
+  return language && hljs?.getLanguage(language)
+    ? cached(
+        hlCache,
+        `${language}\0${text}`,
+        () => hljs.highlight(text, { language, ignoreIllegals: true }).value,
+      )
+    : undefined;
+}
 
-export const codeBlockHighlighter = {
-  ...hl,
-  highlight: (...args: Parameters<typeof hl.highlight>) =>
-    args[1].length > MAX_HL ? plain(args[1]) : hl.highlight(...args),
-  highlightAuto: (...args: Parameters<typeof hl.highlightAuto>) =>
-    args[0].length > MAX_HL ? plain(args[0]) : hl.highlightAuto(...args),
-};
-
-export const highlightedCode = (text: string, lang: string): string | undefined =>
-  text.length > MAX_HL || !hl.registered(lang)
-    ? undefined
-    : cached(hlCache, `${lang}\0${text}`, () => toHtml(hl.highlight(lang, text)));
+/** Highlight a whole hunk without polluting the reader's shared snippet cache. */
+export function highlightCodeLines(lines: readonly string[], lang: string): string[] {
+  if (!lines.length) return [];
+  const text = lines.join("\n");
+  const language = text.length <= MAX_HL ? readyLanguage(lang) : undefined;
+  const hljs = engine;
+  if (!language || !hljs?.getLanguage(language)) return lines.map(esc);
+  const html = hljs.highlight(text, { language, ignoreIllegals: true }).value;
+  const stack: string[] = [];
+  return html.split("\n").map((line) => {
+    const prefix = stack.join("");
+    for (const tag of line.matchAll(/<span\b[^>]*>|<\/span>/g)) {
+      if (tag[0] === "</span>") stack.pop();
+      else stack.push(tag[0]);
+    }
+    return prefix + line + "</span>".repeat(stack.length);
+  });
+}
 
 const esc = (v: string) =>
   v
@@ -78,11 +116,9 @@ const esc = (v: string) =>
 const renderCodeControls = (language: string) =>
   `<span class="reader-code-controls"><span>${esc(language === "plaintext" ? "Plain text" : language)}</span><button type="button" data-feedback="idle" aria-label="Copy code"><span data-copy-label>Copy</span></button></span>`;
 
-function createReader(
-  codeControls = false,
-  citationMap?: ReadonlyMap<number, string | undefined>,
-  wikiPageMap?: ReadonlyMap<string, string>,
-) {
+let citationMap: ReadonlyMap<number, string | undefined> | undefined;
+let wikiPageMap: ReadonlyMap<string, string> | undefined;
+function createReader(codeControls = false) {
   const instance = new Marked({
     gfm: true,
     hooks: { postprocess: (html) => html.replaceAll("<table>", '<table tabindex="0">') },
@@ -112,44 +148,38 @@ function createReader(
     },
   });
   const extensions = [
-    ...(wikiPageMap?.size
-      ? [
-          {
-            name: "kabiroWikiReference",
-            level: "inline" as const,
-            start: (s: string) => s.indexOf("#wiki/"),
-            tokenizer(this: { lexer: { state: { inLink?: boolean } } }, s: string) {
-              if (this.lexer.state.inLink) return;
-              const m = /^#wiki\/([a-z0-9]+(?:-[a-z0-9]+)*)(?![\w/-])/.exec(s);
-              const title = m?.[1] && wikiPageMap.get(m[1]);
-              return m && title
-                ? { type: "kabiroWikiReference", raw: m[0], slug: m[1], title }
-                : undefined;
-            },
-            renderer: (t: Record<string, unknown>) =>
-              `<a href="#wiki/${esc(String(t["slug"]))}" rel="noopener noreferrer">${esc(String(t["title"]))}</a>`,
-          },
-        ]
-      : []),
-    ...(citationMap?.size
-      ? [
-          {
-            name: "kabiroCitation",
-            level: "inline" as const,
-            start: (s: string) => s.indexOf("[^"),
-            tokenizer(s: string) {
-              const m = /^\[\^(\d{1,2})\]/.exec(s);
-              const reference = Number(m?.[1]);
-              const label = citationMap.get(reference);
-              return m && label
-                ? { type: "kabiroCitation", raw: m[0], reference, label }
-                : undefined;
-            },
-            renderer: (t: Record<string, unknown>) =>
-              `&#8288;<button type="button" class="inline-citation" data-citation="${t["reference"]}" title="${esc(String(t["label"]))}" aria-label="Source ${t["reference"]}: ${esc(String(t["label"]))}"><sup>${t["reference"]}</sup></button>`,
-          },
-        ]
-      : []),
+    ...[
+      {
+        name: "kabiroWikiReference",
+        level: "inline" as const,
+        start: (s: string) => s.indexOf("#wiki/"),
+        tokenizer(this: { lexer: { state: { inLink?: boolean } } }, s: string) {
+          if (this.lexer.state.inLink) return;
+          const m = /^#wiki\/([a-z0-9]+(?:-[a-z0-9]+)*)(?![\w/-])/.exec(s);
+          const title = m?.[1] && wikiPageMap?.get(m[1]);
+          return m && title
+            ? { type: "kabiroWikiReference", raw: m[0], slug: m[1], title }
+            : undefined;
+        },
+        renderer: (t: Record<string, unknown>) =>
+          `<a href="#wiki/${esc(String(t["slug"]))}" rel="noopener noreferrer">${esc(String(t["title"]))}</a>`,
+      },
+    ],
+    ...[
+      {
+        name: "kabiroCitation",
+        level: "inline" as const,
+        start: (s: string) => s.indexOf("[^"),
+        tokenizer(s: string) {
+          const m = /^\[\^(\d{1,2})\]/.exec(s);
+          const reference = Number(m?.[1]);
+          const label = citationMap?.get(reference);
+          return m && label ? { type: "kabiroCitation", raw: m[0], reference, label } : undefined;
+        },
+        renderer: (t: Record<string, unknown>) =>
+          `&#8288;<button type="button" class="inline-citation" data-citation="${t["reference"]}" title="${esc(String(t["label"]))}" aria-label="Source ${t["reference"]}: ${esc(String(t["label"]))}"><sup>${t["reference"]}</sup></button>`,
+      },
+    ],
   ];
   if (extensions.length) instance.use({ extensions });
   return instance;
@@ -167,22 +197,63 @@ export function markdownHTML(
   citations: readonly { reference: number; label: string }[] = [],
   wikiPages: readonly { slug: string; title: string }[] = [],
 ): string {
-  const key = `${codeControls ? "1" : "0"}\0${citations.map((c) => `${c.reference}:${c.label}`).join("\x1f")}\0${wikiPages.map((p) => `${p.slug}:${p.title}`).join("\x1f")}\0${markdown}`;
-  return cached(mdCache, key, () => {
-    if (!citations.length && !wikiPages.length) return parsePlainMarkdown(markdown, codeControls);
+  highlightVersion();
+  const compute = () => {
     const refs = new Map<number, string | undefined>();
     for (const c of citations) refs.set(c.reference, refs.has(c.reference) ? undefined : c.label);
-    return createReader(
-      codeControls,
-      refs,
-      wikiPages.length ? new Map(wikiPages.map((p) => [p.slug, p.title])) : undefined,
-    ).parse(markdown, { async: false });
-  });
+    citationMap = refs;
+    wikiPageMap = new Map(wikiPages.map((p) => [p.slug, p.title]));
+    try {
+      return parsePlainMarkdown(markdown, codeControls);
+    } finally {
+      citationMap = wikiPageMap = undefined;
+    }
+  };
+  if (markdown.length > 16_000) return compute();
+  const key = `${codeControls ? "1" : "0"}\0${compactKey(citations)}\0${compactKey(wikiPages)}\0${markdown}`;
+  return cached(mdCache, key, compute);
+}
+
+function compactKey(value: readonly unknown[]): string {
+  let a = 2166136261,
+    b = 5381;
+  const json = JSON.stringify(value);
+  for (let i = 0; i < json.length; i++) {
+    a = Math.imul(a ^ json.charCodeAt(i), 16777619);
+    b = Math.imul(b, 33) ^ json.charCodeAt(i);
+  }
+  return `${json.length}:${a >>> 0}:${b >>> 0}`;
 }
 
 const STREAM_FENCE_RE = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/gm;
 
+/** Only settle blank-line boundaries outside fenced code. Offsets are stable stream keys. */
+export function streamingMarkdownBlocks(markdown: string): {
+  settled: { key: number; text: string }[];
+  active: string;
+} {
+  markdown = markdown.replace(/\r\n?/g, "\n");
+  // Marked stores reference definitions separately from token.raw, and they can
+  // affect earlier blocks. Keep that uncommon document shape together.
+  if (/^ {0,3}\[[^\]\n]+\]:/m.test(markdown)) return { settled: [], active: markdown };
+  const settled: { key: number; text: string }[] = [];
+  let start = 0;
+  let end = 0;
+  // Top-level tokens keep lists, quotes, and fenced blocks intact across blank lines.
+  // Reference-style links can depend on definitions arriving later: leave those active.
+  for (const token of reader.lexer(markdown)) {
+    end += token.raw.length;
+    if (/\[(?!\^)[^\]\n]+\](?!\()/.test(token.raw) && token.type !== "code") break;
+    if (token.type !== "code" && token.raw.endsWith("\n\n") && markdown.slice(start, end).trim()) {
+      settled.push({ key: start, text: markdown.slice(start, end) });
+      start = end;
+    }
+  }
+  return { settled, active: markdown.slice(start) };
+}
+
 export function streamingMarkdownHTML(markdown: string, codeControls = false): string {
+  highlightVersion();
   if (!markdown) return "";
   let open:
     | { char: string; len: number; start: number; lang: string; bodyStart: number }

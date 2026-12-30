@@ -3,6 +3,7 @@ import type { Accessor, Setter } from "solid-js";
 import { createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { type DesktopBackgroundKey, defaultDesktopBackgroundKey } from "#domain/interface";
 import { plainErrorMessage } from "../../shared/command-error";
+import { readStorageText, writeStorageJSON, writeStorageText } from "../../shared/browser-storage";
 import { createSettingsAction } from "../../shared/settings-action";
 import { t } from "../i18n/client";
 import {
@@ -42,8 +43,8 @@ export const desktopBackgrounds = (
 const applyBackground = (key: DesktopBackgroundKey, projectID?: string) => {
   document.documentElement.dataset["background"] = key;
   try {
-    localStorage.setItem("kabiro:bg:last", key);
-    if (projectID) localStorage.setItem(`kabiro:bg:project:${projectID}`, key);
+    writeStorageText("kabiro:bg:last", key);
+    if (projectID) writeStorageText(`kabiro:bg:project:${projectID}`, key);
   } catch {}
 };
 
@@ -445,9 +446,10 @@ const desktopStateKey = (userID: string, projectID: string) =>
 
 export function readStoredDesktopState(userID: string, projectID: string) {
   try {
-    const p = JSON.parse(
-      globalThis.localStorage?.getItem(desktopStateKey(userID, projectID)) ?? "null",
-    ) as Record<string, unknown> | null;
+    const p = JSON.parse(readStorageText(desktopStateKey(userID, projectID)) ?? "null") as Record<
+      string,
+      unknown
+    > | null;
     if (
       p &&
       typeof p === "object" &&
@@ -469,12 +471,9 @@ export function writeStoredDesktopState(
   state: { chatOpen: boolean; activeThreadTicketId: string | null },
 ) {
   try {
-    globalThis.localStorage?.setItem(
-      desktopStateKey(userID, projectID),
-      JSON.stringify({
-        chatOpen: state.chatOpen,
-        activeThreadTicketId: state.activeThreadTicketId,
-      }),
-    );
+    writeStorageJSON(desktopStateKey(userID, projectID), {
+      chatOpen: state.chatOpen,
+      activeThreadTicketId: state.activeThreadTicketId,
+    });
   } catch {}
 }

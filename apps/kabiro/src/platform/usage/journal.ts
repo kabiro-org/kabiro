@@ -293,47 +293,33 @@ export function extractRelayUsage(raw: string, provider: string): UsageCounters 
 
 export async function recordRelayUsage(
   { db }: Database,
-  operationID: string | (UsageOperation & { createdAt: Date }),
+  op: UsageOperation & { createdAt: Date },
   counters: Partial<UsageCounters>,
 ) {
-  if (typeof operationID !== "string") {
-    const op = operationID;
-    const overrides = await loadPriceOverridesIn(db);
-    const costMicroUsd = estimateCostMicroUsd(
-      op.provider,
-      op.model,
-      counters,
-      overrides,
-      liveModelPriceCatalog(),
-    );
-    await db.insert(usageOperation).values({
-      id: op.id,
-      projectId: op.projectID,
-      ticketId: op.ticketID ?? null,
-      runId: op.runID ?? null,
-      userId: op.userID,
-      purpose: op.purpose,
-      provider: op.provider,
-      model: op.model,
-      createdAt: op.createdAt,
-      inputTokens: toBigInt(counters.input ?? undefined),
-      outputTokens: toBigInt(counters.output ?? undefined),
-      cacheReadTokens: toBigInt(counters.cacheRead ?? undefined),
-      costMicroUsd,
-    });
-    await notifyUsage(db, op.projectID);
-    return;
-  }
-  const [row] = await db
-    .update(usageOperation)
-    .set({
-      inputTokens: expression`${usageOperation.inputTokens} + ${toBigInt(counters.input ?? undefined)}`,
-      outputTokens: expression`${usageOperation.outputTokens} + ${toBigInt(counters.output ?? undefined)}`,
-      cacheReadTokens: expression`${usageOperation.cacheReadTokens} + ${toBigInt(counters.cacheRead ?? undefined)}`,
-    })
-    .where(eq(usageOperation.id, operationID))
-    .returning({ projectId: usageOperation.projectId });
-  if (row) await notifyUsage(db, row.projectId);
+  const overrides = await loadPriceOverridesIn(db);
+  const costMicroUsd = estimateCostMicroUsd(
+    op.provider,
+    op.model,
+    counters,
+    overrides,
+    liveModelPriceCatalog(),
+  );
+  await db.insert(usageOperation).values({
+    id: op.id,
+    projectId: op.projectID,
+    ticketId: op.ticketID ?? null,
+    runId: op.runID ?? null,
+    userId: op.userID,
+    purpose: op.purpose,
+    provider: op.provider,
+    model: op.model,
+    createdAt: op.createdAt,
+    inputTokens: toBigInt(counters.input ?? undefined),
+    outputTokens: toBigInt(counters.output ?? undefined),
+    cacheReadTokens: toBigInt(counters.cacheRead ?? undefined),
+    costMicroUsd,
+  });
+  await notifyUsage(db, op.projectID);
 }
 
 export async function prepareOpenCodeUsage(

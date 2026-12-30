@@ -1,12 +1,12 @@
 import { createStore, For, Show, untrack } from "solid-js";
 import {
-  BUBBLE_CARD_SURFACE,
   BUBBLE_CHOICE_CARD_CLASS,
   BubbleChoiceList,
 } from "../../agents/conversations/conversation-message-parts";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
+import { BUBBLE_CARD_SURFACE } from "../../app/ui/client";
 import { Input } from "../../app/ui/input";
 import { CodeDiffFileBlock } from "../review/code-diff-file";
 import type {

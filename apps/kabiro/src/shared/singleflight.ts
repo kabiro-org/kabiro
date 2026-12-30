@@ -39,7 +39,10 @@ export function createLiveTTLCache<T>(maxSize = 128) {
           if (entries.get(key)?.promise === promise) entries.delete(key);
           throw cause;
         });
-      if (entries.size >= maxSize) entries.clear();
+      if (!entries.has(key) && entries.size >= maxSize) {
+        const oldest = entries.keys().next().value;
+        if (oldest !== undefined) entries.delete(oldest);
+      }
       entries.set(key, { at: now, promise });
       return promise;
     },

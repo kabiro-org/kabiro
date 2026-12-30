@@ -88,10 +88,10 @@ export async function seedReleaseCandidate(
     UPDATE kabiro.project SET staging_workspace_id = ${stagingID} WHERE id = ${projectID}`;
   await sql`
     INSERT INTO kabiro.ticket (
-      id, project_id, title, description, state, merge_sha, delivered_at, created_by
+      id, project_id, title, description, state, branch_name, merge_sha, delivered_at, created_by
     ) VALUES (
       ${ticketID}, ${projectID}, 'Delivered release candidate', 'Ready for 1.1.0.', 'done',
-      ${candidateSHA}, now(), ${userID}
+      'kabiro/release-candidate', ${candidateSHA}, now(), ${userID}
     )`;
   await sql`
     INSERT INTO kabiro.project_release (

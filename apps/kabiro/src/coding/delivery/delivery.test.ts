@@ -246,6 +246,7 @@ test("Delivery shutdown joins admitted observation, refuses new work, and valida
       where: () => obj,
       orderBy: () => obj,
       as: () => obj,
+      $dynamic: () => obj,
       limit: query,
     };
     return obj;

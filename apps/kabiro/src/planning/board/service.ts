@@ -1,4 +1,15 @@
-import { and, asc, desc, eq, exists, inArray, isNotNull, notInArray, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  notInArray,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
@@ -75,7 +86,7 @@ const ticketFields = cols(ticket, [
 const boardTicketFields = {
   ...ticketFields,
   description: sql<string>`CASE WHEN length(${ticket.description}) > 240 THEN left(${ticket.description}, 240) || '…' ELSE ${ticket.description} END`,
-  criteriaCount: sql<number>`CASE WHEN ${ticket.currentContent} IS NOT NULL AND jsonb_typeof(${ticket.currentContent}::jsonb->'acceptanceCriteria') = 'array' THEN jsonb_array_length(${ticket.currentContent}::jsonb->'acceptanceCriteria') ELSE 0 END`,
+  criteriaCount: ticket.criteriaCount,
   responsibleName: authUser.name,
 };
 const dependencyFields = cols(ticketDependency, [
@@ -161,13 +172,24 @@ async function updateTicketMeta(
         eq(ticket.id, ticketId),
         liveTicketIn(projectId),
         ...(allowedStates ? [inArray(ticket.state, allowedStates)] : []),
+        ...(targetState
+          ? [isNull(ticket.mergeSha), isNull(ticket.deliveryApproval), isNull(ticket.branchName)]
+          : []),
       ),
     )
     .returning(ticketFields);
   if (!updated) {
     const cur = await tx.query.ticket.findFirst({ where: { id: ticketId } });
     if (cur?.trashedAt) throw new CommandError("conflict", "Restore the Ticket before editing");
-    if (targetState && cur && cur.projectId === projectId && !canPlanTicket(cur.state, targetState))
+    if (
+      targetState &&
+      cur &&
+      cur.projectId === projectId &&
+      (!canPlanTicket(cur.state, targetState) ||
+        cur.mergeSha ||
+        cur.deliveryApproval ||
+        cur.branchName)
+    )
       throw new CommandError("conflict", "Ticket state is lifecycle-protected");
     throw new CommandError("not-found", "Ticket not found");
   }

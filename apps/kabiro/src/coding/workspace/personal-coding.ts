@@ -10,7 +10,7 @@ import {
 import { project as projectTable, ticket, workspace, workspaceCodingSession } from "#db/schema";
 import { type CodingAdmission, codingAdmissionInput } from "#domain/agent-execution";
 import { contextItemInput } from "#domain/conversation";
-import { canonicalRequirementContent } from "#domain/requirement";
+import { canonicalRequirementContent, countAcceptanceCriteria } from "#domain/requirement";
 import {
   connectOpenCodeBrowser,
   createAttemptOpenCodeClient,
@@ -339,7 +339,8 @@ export async function shipWorkspaceToReview(
         title,
         description: `Live Workspace change on branch \`${branch}\` (${proj?.slug ?? "project"}).`,
         currentContent: canonicalSpec,
-        state: "ready",
+        criteriaCount: countAcceptanceCriteria(canonicalSpec),
+        state: "in-progress",
         requirementApprovedAt: now,
         requirementApprovedBy: userID,
         requirementDigest: sha256Hex(canonicalSpec),

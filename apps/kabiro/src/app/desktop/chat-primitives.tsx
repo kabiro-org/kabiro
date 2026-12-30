@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import { type Accessor, createSignal, For, onCleanup, Show, useContext } from "solid-js";
-import { BUBBLE_CARD_SURFACE } from "../../agents/conversations/conversation-message-parts";
 import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import { insertDictatedText } from "../../integrations/voice/voice-input";
 import { attachmentText, replaceAttachmentText } from "../../planning/attachments/composer";
@@ -8,6 +7,7 @@ import { TextareaAttachments } from "../../planning/attachments/ui";
 import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
 import {
+  BUBBLE_CARD_SURFACE,
   COMPOSER_TEXTAREA_CLASS,
   composerKeyDown,
   joinClass,
@@ -137,48 +137,83 @@ export function ChatScrollViewport(p: {
       false,
       undefined as number | undefined,
     ];
-    const dist = () => el.scrollHeight - el.clientHeight - el.scrollTop;
-    const sync = () => {
-      const near = dist() <= THRESHOLD;
+    let programTimer: ReturnType<typeof setTimeout> | undefined;
+    let programFrame: number | undefined;
+    let programTarget: number | undefined;
+    let programMode: ScrollBehavior | undefined;
+    const finishProgram = () => {
+      prog = false;
+      programTarget = undefined;
+      programMode = undefined;
+      clearTimeout(programTimer);
+      if (programFrame !== undefined) cancelAnimationFrame(programFrame);
+      programFrame = undefined;
+    };
+    const sync = (distance: number) => {
+      const near = distance <= THRESHOLD;
       if (near) {
         following = true;
         setUnseen(false);
       }
       setAtBottom(following || near);
     };
-    const stick = (behavior: ScrollBehavior = "instant") => {
-      const top = Math.max(0, el.scrollHeight - el.clientHeight);
+    const stick = (
+      behavior: ScrollBehavior = "instant",
+      height = el.scrollHeight,
+      client = el.clientHeight,
+    ) => {
+      const top = Math.max(0, height - client);
+      finishProgram();
       prog = true;
+      programTarget = top;
+      programMode = behavior;
       if (behavior === "smooth") el.scrollTo({ top, behavior });
       else el.scrollTop = top;
-      [lastTop, lastH] = [el.scrollTop, el.scrollHeight];
+      [lastTop, lastH] = [top, height];
       setAtBottom(true);
       setUnseen(false);
-      queueMicrotask(() => {
-        prog = false;
-      });
+      // Instant scroll events land on the next frame; smooth scrolling may span many frames.
+      if (behavior === "instant") {
+        programFrame = requestAnimationFrame(finishProgram);
+      } else {
+        programTimer = setTimeout(finishProgram, 2_000);
+      }
     };
     const breakFollow = () => {
-      if (el.scrollHeight <= el.clientHeight) return;
+      const height = el.scrollHeight,
+        client = el.clientHeight,
+        top = el.scrollTop;
+      if (height <= client) return;
+      finishProgram();
       following = false;
-      sync();
+      sync(height - client - top);
     };
     const ro = new ResizeObserver(() => {
       if (raf !== undefined) return;
       raf = requestAnimationFrame(() => {
         raf = undefined;
-        if (following) stick("instant");
-        else if (dist() > THRESHOLD) {
+        const height = el.scrollHeight,
+          client = el.clientHeight,
+          top = el.scrollTop;
+        if (following) stick("instant", height, client);
+        else if (height - client - top > THRESHOLD) {
           setAtBottom(false);
           setUnseen(true);
         }
-        lastH = el.scrollHeight;
+        lastH = height;
       });
     });
     ro.observe(el);
     if (el.firstElementChild) ro.observe(el.firstElementChild);
     const passive = { passive: true, signal: ac.signal };
     el.addEventListener("wheel", (e) => e.deltaY < 0 && breakFollow(), passive);
+    el.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (e.target === el && (e.offsetX >= el.clientWidth || e.offsetX < 0)) breakFollow();
+      },
+      passive,
+    );
     el.addEventListener(
       "touchstart",
       (e) => {
@@ -199,14 +234,27 @@ export function ChatScrollViewport(p: {
     el.addEventListener(
       "scroll",
       () => {
-        const curTop = el.scrollTop;
-        if (!prog && el.scrollHeight >= lastH && curTop < lastTop - 2 && dist() > THRESHOLD)
+        const curTop = el.scrollTop,
+          height = el.scrollHeight,
+          client = el.clientHeight;
+        const distance = height - client - curTop;
+        const matchesProgram =
+          prog &&
+          (programMode === "instant"
+            ? programTarget !== undefined && Math.abs(curTop - programTarget) <= 2
+            : curTop >= lastTop - 2);
+        if (!matchesProgram && height >= lastH && curTop < lastTop - 2 && distance > THRESHOLD) {
+          finishProgram();
           following = false;
-        [lastTop, lastH] = [curTop, el.scrollHeight];
-        sync();
+        }
+        [lastTop, lastH] = [curTop, height];
+        sync(distance);
+        if (prog && Math.abs(distance) <= 1 && programFrame === undefined)
+          programFrame = requestAnimationFrame(finishProgram);
       },
       passive,
     );
+    el.addEventListener("scrollend", finishProgram, passive);
     stick("instant");
     scroller = {
       toBottom(behavior = "smooth") {
@@ -214,6 +262,7 @@ export function ChatScrollViewport(p: {
         stick(behavior);
       },
       dispose() {
+        finishProgram();
         if (raf !== undefined) cancelAnimationFrame(raf);
         ro.disconnect();
         ac.abort();

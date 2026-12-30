@@ -482,6 +482,13 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     }
   };
   onCleanup(clearWakeTimer);
+  createChangeEffect(
+    () => [selectedProjectID(), windowState.desktopSpace() === "ide"] as const,
+    () => {
+      wakeRetries = 0;
+      clearWakeTimer();
+    },
+  );
   const studioWsQuery = createAsyncRead<string | undefined, string>({
     scope: () => {
       const pid = selectedProjectID();
@@ -514,6 +521,7 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
       assistantTicketID() ? undefined : sessionSelectionKey(store.session),
     );
   const conversationActive = () => windowState.agentOpen() || store.islandMode === "peek";
+  const [threadSwitcherOpen, setThreadSwitcherOpen] = createSignal(false);
   const conversationQuery = createConversationRead({
     selectedProjectID,
     assistantTicketID,
@@ -522,7 +530,9 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     onSuccess: (v) => conversationState.onPublished(v),
   });
   const sessionsQuery = createAsyncRead({
-    scope: () => selectedProjectID() || undefined,
+    scope: () =>
+      conversationActive() || threadSwitcherOpen() ? selectedProjectID() || undefined : undefined,
+    dedupeKey: (pid) => `conversations:${pid}`,
     readSource: (projectId) => ({
       projectId,
       scope: "conversation" as const,
@@ -643,6 +653,7 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     conversationScopeKey: scopeKey,
     conversationState,
     sessions: () => sessionsQuery.data() ?? [],
+    setThreadSwitcherOpen,
     reloadSessions: () => void sessionsQuery.reload(),
     assistantContextLoading: () =>
       Boolean(selectedProjectID() && conversationActive() && conversationQuery.loading()),

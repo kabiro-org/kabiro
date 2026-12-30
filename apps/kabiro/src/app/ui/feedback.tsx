@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { type Component, createMemo, createSignal, Errored, Loading, lazy, Show } from "solid-js";
 import { createChangeEffect } from "../../shared/change-effect";
+import { readSessionText, writeSessionText } from "../../shared/browser-storage";
 import { plainErrorFor } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { Button } from "./button";
@@ -161,8 +162,10 @@ export function tryChunkReload(err: unknown): boolean {
   if (!isChunkLoadError(err)) return false;
   try {
     const key = "kabiro:chunk-reload";
-    if (Date.now() - Number(sessionStorage.getItem(key) ?? "0") > 15_000) {
-      sessionStorage.setItem(key, String(Date.now()));
+    if (
+      Date.now() - Number(readSessionText(key) ?? "0") > 15_000 &&
+      writeSessionText(key, String(Date.now()))
+    ) {
       location.reload();
       return true;
     }

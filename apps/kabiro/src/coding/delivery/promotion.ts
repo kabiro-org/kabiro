@@ -183,6 +183,7 @@ async function loadProjectQueueHead(db: DbExecutor, projectID: string): Promise<
       and(
         eq(T.projectId, projectID),
         isNotNull(T.deliveryApproval),
+        isNotNull(T.deliveryQueuedAt),
         isNull(T.mergeSha),
         isNull(T.trashedAt),
         ne(T.state, "cancelled"),

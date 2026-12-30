@@ -8,8 +8,50 @@ import { Markdown } from "@tiptap/markdown";
 import type { Node as DocumentNode } from "@tiptap/pm/model";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import { StarterKit } from "@tiptap/starter-kit";
+import bash from "highlight.js/lib/languages/bash";
+import css from "highlight.js/lib/languages/css";
+import go from "highlight.js/lib/languages/go";
+import javascript from "highlight.js/lib/languages/javascript";
+import json from "highlight.js/lib/languages/json";
+import python from "highlight.js/lib/languages/python";
+import sql from "highlight.js/lib/languages/sql";
+import typescript from "highlight.js/lib/languages/typescript";
+import xml from "highlight.js/lib/languages/xml";
+import yaml from "highlight.js/lib/languages/yaml";
+import { createLowlight } from "lowlight";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { codeBlockHighlighter } from "./markdown";
+
+const hl = createLowlight({
+  typescript,
+  javascript,
+  json,
+  bash,
+  css,
+  xml,
+  python,
+  go,
+  sql,
+  yaml,
+  plaintext: () => ({ name: "Plain text", contains: [] }),
+});
+hl.registerAlias({
+  typescript: ["ts", "tsx"],
+  javascript: ["js", "jsx"],
+  xml: ["html"],
+  bash: ["sh", "shell"],
+});
+const plain = (value: string): ReturnType<typeof hl.highlight> => ({
+  type: "root",
+  children: [{ type: "text", value }],
+  data: { language: undefined, relevance: 0 },
+});
+export const codeBlockHighlighter = {
+  ...hl,
+  highlight: (...args: Parameters<typeof hl.highlight>) =>
+    args[1].length > 80_000 ? plain(args[1]) : hl.highlight(...args),
+  highlightAuto: (...args: Parameters<typeof hl.highlightAuto>) =>
+    args[0].length > 80_000 ? plain(args[0]) : hl.highlightAuto(...args),
+};
 
 const ATTACHMENT_SRC_RE = /^\/api\/attachments\/[a-f0-9-]{36}$/i;
 type DocumentBlockSection = "basic" | "structure" | "ticket";

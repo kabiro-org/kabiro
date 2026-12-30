@@ -171,6 +171,8 @@ export function applyProjectExecutionPolicy(
 }
 
 const inFlightOperations = new Set<Promise<unknown>>();
+export const projectAtespaceName = (projectID: string) => `proj-${projectID.replaceAll("-", "")}`;
+
 export function trackNativeOperation<T>(operation: Promise<T>) {
   inFlightOperations.add(operation);
   const done = () => void inFlightOperations.delete(operation);

@@ -61,7 +61,11 @@ function RootShell() {
 
 export const Route = createRootRoute({
   validateSearch: (search) => rootSearchSchema.parse(search),
-  loader: ({ location }) => rpc.getBootstrap({ pathname: location.pathname }),
+  loader: async ({ location }) => {
+    const bootstrap = await rpc.getBootstrap({ pathname: location.pathname });
+    if (bootstrap.session) void import("../app/desktop/kabiro").catch(() => {});
+    return bootstrap;
+  },
   staleTime: Number.POSITIVE_INFINITY,
   component: RootShell,
   pendingComponent: () => <OpeningFallback />,

@@ -52,6 +52,7 @@ export const verification = kabiroSchema.table(
     hadRetry: boolean("had_retry").default(false).notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
+    index("verification_ticket_created_idx").on(t.ticketId, t.createdAt),
     index("verification_active_runner_idx").on(t.ticketId).where(sql`${t.runnerId} IS NOT NULL`),
     unique("verification_ticket_commit_sha_key").on(t.ticketId, t.commitSha),
     unique("verification_review_id_key").on(t.reviewId),

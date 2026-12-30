@@ -4,7 +4,9 @@ import { undo, undoDepth } from "@tiptap/pm/history";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { DecorationSet } from "@tiptap/pm/view";
 import { toHtml } from "hast-util-to-html";
+import { Lexer } from "marked";
 import {
+  codeBlockHighlighter,
   documentBlocks,
   documentExtensions,
   documentSlash,
@@ -16,7 +18,12 @@ import {
   voiceSlashCommand,
 } from "./document-editor";
 import { editorPopoverPosition } from "./document-model";
-import { codeBlockHighlighter, highlightedCode, markdownHTML } from "./markdown";
+import {
+  highlightCodeLines,
+  highlightedCode,
+  markdownHTML,
+  streamingMarkdownBlocks,
+} from "./markdown";
 
 function withEditor<T>(content: string, fn: (editor: Editor) => T): T {
   const editor = new Editor({
@@ -201,7 +208,96 @@ describe("document editor, markdown, and highlighting", () => {
       ),
       highlightedCode('const x = "<script>";\n'.padEnd(80_001, " "), "ts"),
       toHtml(codeBlockHighlighter.highlight("ts", "a".repeat(80_001))).includes("hljs-"),
-      highlightedCode("const x = 1;", "ts")?.includes("hljs-keyword"),
-    ]).toEqual([true, false, false, true, true, false, true, true, undefined, false, true]);
+    ]).toEqual([true, false, false, true, true, false, true, true, undefined, false]);
+  });
+
+  test("lazy grammars upgrade cached markdown and balance multi-line hunk spans", async () => {
+    const code = "/* opening\nstill a comment\n*/ const ready = true;";
+    const source = `\`\`\`javascript\n${code}\n\`\`\``;
+    const first = markdownHTML(source);
+    if (!highlightedCode(code, "js")) expect(first).not.toContain("hljs-comment");
+    await expect.poll(() => highlightedCode(code, "js")).toContain("hljs-comment");
+    expect(markdownHTML(source)).toContain("hljs-comment");
+    const lines = highlightCodeLines(code.split("\n"), "js");
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toBe('<span class="hljs-comment">still a comment</span>');
+    for (const line of lines)
+      expect(line.match(/<span\b/g)?.length ?? 0).toBe(line.match(/<\/span>/g)?.length ?? 0);
+    expect(highlightCodeLines(["<unknown>&", ""], "not-supported")).toEqual([
+      "&lt;unknown&gt;&amp;",
+      "",
+    ]);
+    expect(markdownHTML("```constructor\nexample\n```")).toContain("example");
+    expect(highlightCodeLines(["example"], "__proto__")).toEqual(["example"]);
+    expect(highlightCodeLines([], "js")).toEqual([]);
+  });
+
+  test.each([16_000, 16_001, 90_000])(
+    "bounded markdown cache preserves rendering at %i characters",
+    (length) => {
+      const source = `# Heading\n\n${"text ".repeat(Math.ceil(length / 5))}`;
+      expect(markdownHTML(source)).toContain("<h1>Heading</h1>");
+      for (let i = 0; i < 260; i++) markdownHTML(`entry ${i}`);
+      expect(markdownHTML(source)).toContain("<h1>Heading</h1>");
+      expect(
+        markdownHTML("#wiki/tasks", false, [], [{ slug: "tasks", title: "New title" }]),
+      ).toContain("New title");
+    },
+  );
+
+  test("cache skips large inputs and evicts old entries, with compact context keys", () => {
+    const parse = spyOn(Lexer.prototype, "lex");
+    try {
+      const large = "uncached ".repeat(2_001);
+      markdownHTML(large);
+      markdownHTML(large);
+      expect(parse).toHaveBeenCalledTimes(2);
+      const small = `cached-${crypto.randomUUID()}`;
+      markdownHTML(small);
+      markdownHTML(small);
+      expect(parse).toHaveBeenCalledTimes(3);
+      for (let i = 0; i < 256; i++) markdownHTML(`evict-${small}-${i}`);
+      markdownHTML(small);
+      expect(parse).toHaveBeenCalledTimes(260);
+      expect(markdownHTML("claim[^1]", false, [{ reference: 1, label: "A" }])).toContain(
+        'title="A"',
+      );
+      expect(markdownHTML("claim[^1]", false, [{ reference: 1, label: "B" }])).toContain(
+        'title="B"',
+      );
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  test.each(["```", "~~~~"])("streaming blocks stay settled outside %s fences", (fence) => {
+    const leading = "First paragraph.\n\n";
+    const active = `${fence}js\n/* comment\n\nactive`;
+    expect(streamingMarkdownBlocks(leading + active)).toEqual({
+      settled: [{ key: 0, text: leading }],
+      active,
+    });
+    const closed = `${active}\n${fence}\n\n`;
+    expect(streamingMarkdownBlocks(`${leading}${closed}Trailing`)).toEqual({
+      settled: [
+        { key: 0, text: leading },
+        { key: leading.length, text: closed },
+      ],
+      active: "Trailing",
+    });
+  });
+
+  test("streaming settlement preserves list continuations and reference dependencies", () => {
+    const list = "1. First\n\n   Continued\n\n";
+    expect(streamingMarkdownBlocks(`${list}Trailing`)).toEqual({
+      settled: [{ key: 0, text: list }],
+      active: "Trailing",
+    });
+    const reference = "[link][ref]\n\n[ref]: https://example.com\n\nTrailing";
+    expect(streamingMarkdownBlocks(reference)).toEqual({ settled: [], active: reference });
+    expect(streamingMarkdownBlocks("```js\nopen\n\n")).toEqual({
+      settled: [],
+      active: "```js\nopen\n\n",
+    });
   });
 });

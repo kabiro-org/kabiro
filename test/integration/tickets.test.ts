@@ -23,6 +23,74 @@ import {
 } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 
+test.each(["branch", "queued", "delivered", "cancelled-without-change"] as const)(
+  "planning protects lifecycle but permits an unimplemented Ticket to reopen: %s",
+  (kind) =>
+    withTestDb(async (db) => {
+      const owned = await seedTicketWorkspace(db);
+      const id = await seedTicket(db.client, owned.projectID, owned.userID, { state: "ready" });
+      if (kind === "branch")
+        await db.client`UPDATE kabiro.ticket SET branch_name=${`branch-${id}`} WHERE id=${id}`;
+      if (kind === "queued")
+        await db.client`UPDATE kabiro.ticket SET delivery_approval='{}'::jsonb, delivery_queued_at=now() WHERE id=${id}`;
+      if (kind === "delivered")
+        await db.client`UPDATE kabiro.ticket SET branch_name=${`branch-${id}`}, merge_sha='merge', delivered_at=now(), state='done' WHERE id=${id}`;
+      if (kind === "cancelled-without-change")
+        await db.client`UPDATE kabiro.ticket SET state='cancelled' WHERE id=${id}`;
+      const move = createPlanningService(db).moveTicket(owned.userID, {
+        projectId: owned.projectID,
+        ticketId: id,
+        state: "inbox",
+      });
+      if (kind === "cancelled-without-change") expect(await move).toMatchObject({ state: "inbox" });
+      else await expect(move).rejects.toMatchObject({ code: "conflict" });
+    }),
+  60_000,
+);
+
+test.each([
+  [null, 0],
+  ["malformed legacy draft", 0],
+  [
+    JSON.stringify({ summary: "Initial", acceptanceCriteria: ["First", "Second"], nonGoals: [] }),
+    2,
+  ],
+] as const)(
+  "criteria count is maintained on create/save and board reads: %s",
+  (content, count) =>
+    withTestDb(async (db) => {
+      const owned = await seedTicketWorkspace(db);
+      const id = uid();
+      await db.db.transaction((tx) =>
+        insertInitialTicketIn(tx, {
+          id,
+          projectId: owned.projectID,
+          title: "Criteria",
+          description: "",
+          currentContent: content,
+          state: "inbox",
+          createdBy: owned.userID,
+        }),
+      );
+      const board = createPlanningService(db);
+      const findCount = async () =>
+        (await board.getProjectBoard(owned.userID, owned.projectID)).activeTickets.find(
+          (t) => t.id === id,
+        )?.criteriaCount;
+      expect(await findCount()).toBe(count);
+      await createTicketService({ database: db }).save(owned.userID, id, {
+        expectedVersion: 1,
+        title: "Criteria",
+        description: "",
+        requirement: { summary: "Updated", acceptanceCriteria: ["Only"], nonGoals: [] },
+      });
+      expect(await findCount()).toBe(1);
+      const [saved] = await db.client`SELECT criteria_count FROM kabiro.ticket WHERE id=${id}`;
+      expect(saved?.["criteria_count"]).toBe(1);
+    }),
+  60_000,
+);
+
 test(
   "authoring, requirement CAS/follow-ups, Inbox items, Trash/Restore quiescence, dependencies, and Epics",
   () =>

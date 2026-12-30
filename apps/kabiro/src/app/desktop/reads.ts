@@ -46,6 +46,7 @@ export function createPrimaryDesktopQueries(input: {
   });
 
   const lifecycleQuery = createAsyncRead({
+    dedupeKey: (pid) => `project-lifecycle:${pid}`,
     fallbackError: t("desktop.errKabiroUpdatesUnavailable"),
     scope: () => input.selectedProjectID() || undefined,
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
@@ -71,12 +72,15 @@ export function createPrimaryDesktopQueries(input: {
     fallbackError: t("desktop.errSharedUpdatesCouldNotLoad"),
     scope: () => {
       const [projectId, ticketId] = [input.selectedProjectID(), input.selectedTicketID()];
+      const detail = ticketDetailQuery.data();
       const changeId = ticketId
-        ? lifecycleQuery.data()?.changes.findLast((c) => c.id === ticketId)?.id
+        ? (lifecycleQuery.data()?.changes.findLast((c) => c.id === ticketId)?.id ??
+          (detail?.ticket.id === ticketId && detail.ticket.hasChange ? ticketId : undefined))
         : undefined;
       return projectId && changeId ? { projectId, changeId } : undefined;
     },
     readSource: ({ projectId, changeId }) => ({ projectId, scope: "review", resourceId: changeId }),
+    dedupeKey: ({ projectId, changeId }) => `delivery:${projectId}:${changeId}`,
     fetch: ({ changeId }, signal) => rpc.getDelivery(changeId, signal),
   });
 
@@ -95,6 +99,8 @@ export function createConversationRead(input: {
     { projectId: string; ticketId: string | undefined; conversationId: string | undefined }
   >({
     fallbackError: t("desktop.errConversationUpdatesUnavailable"),
+    dedupeKey: ({ projectId, ticketId, conversationId }) =>
+      `conversation:${projectId}:${ticketId ?? ""}:${conversationId ?? "latest"}`,
     scope: () => {
       const [projectId, ticketId, sel] = [
         input.selectedProjectID(),

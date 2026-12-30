@@ -15,6 +15,17 @@ const defaultLocal = (): FullStorage | undefined =>
 const defaultSession = (): Pick<Storage, "getItem" | "setItem" | "removeItem"> | undefined =>
   tryStorage(() => globalThis.sessionStorage, undefined);
 
+export const readSessionText = (key: string): string | null =>
+  tryStorage(() => defaultSession()?.getItem(key) ?? null, null);
+
+export const writeSessionText = (key: string, value: string): boolean =>
+  tryStorage(() => {
+    const storage = defaultSession();
+    if (!storage) return false;
+    storage.setItem(key, value);
+    return true;
+  }, false);
+
 const DRAFT_STORAGE_PREFIX = "kabiro:draft:";
 const draftStorageKey = (scope: string): string => `${DRAFT_STORAGE_PREFIX}${scope}`;
 
@@ -98,6 +109,14 @@ export function subscribeStorageKey(
 
 const LEGACY_DRAFT_PREFIXES = ["coding:", "chat-draft:"] as const;
 const lastLocalDraftWrite = new Map<string, number>();
+const recordLocalDraftWrite = (scope: string) => {
+  lastLocalDraftWrite.delete(scope);
+  lastLocalDraftWrite.set(scope, Date.now());
+  if (lastLocalDraftWrite.size > 64) {
+    const oldest = lastLocalDraftWrite.keys().next().value;
+    if (oldest !== undefined) lastLocalDraftWrite.delete(oldest);
+  }
+};
 
 /**
  * Shared composer draft storage (localStorage-backed so drafts sync live across
@@ -110,11 +129,7 @@ export const readDraftText = (scope: string): string | null => {
 };
 
 export const writeDraftText = (scope: string, value: string): void => {
-  lastLocalDraftWrite.set(scope, Date.now());
-  if (lastLocalDraftWrite.size > 64) {
-    const oldest = lastLocalDraftWrite.keys().next().value;
-    if (oldest !== undefined) lastLocalDraftWrite.delete(oldest);
-  }
+  recordLocalDraftWrite(scope);
   if (value) {
     // Prefer localStorage for cross-tab sync; fall back to sessionStorage if localStorage is unavailable/full.
     if (writeStorageText(draftStorageKey(scope), value)) {
@@ -129,7 +144,7 @@ export const writeDraftText = (scope: string, value: string): void => {
 };
 
 export const removeDraftText = (scope: string): void => {
-  lastLocalDraftWrite.set(scope, Date.now());
+  recordLocalDraftWrite(scope);
   removeStorageKey(draftStorageKey(scope));
   tryStorage(() => defaultSession()?.removeItem(scope), undefined);
 };

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type postgres from "postgres";
 import { ticketWorkspaceIdentity } from "#domain/digests";
 import type { DesktopBackgroundKey } from "#domain/interface";
-import { canonicalRequirementContent } from "#domain/requirement";
+import { canonicalRequirementContent, countAcceptanceCriteria } from "#domain/requirement";
 import type { TicketState } from "#domain/ticket";
 import type {
   createReadInvalidationHub,
@@ -124,7 +124,7 @@ export async function approveTicketRequirement(
   content: string,
 ): Promise<void> {
   await sql`UPDATE kabiro.ticket
-    SET current_content = ${content}, requirement_approved_at = now()
+    SET current_content = ${content}, criteria_count = ${countAcceptanceCriteria(content)}, requirement_approved_at = now()
     WHERE id = ${ticketId}`;
 }
 

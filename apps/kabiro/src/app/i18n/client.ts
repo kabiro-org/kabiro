@@ -1,6 +1,7 @@
 import { resolveRichTemplate, resolveTemplate, translator } from "@solid-primitives/i18n";
 import type { JSX } from "@solidjs/web";
 import { createRoot, createSignal, runWithOwner, untrack } from "solid-js";
+import { readStorageText, removeStorageKey, writeStorageText } from "../../shared/browser-storage";
 import en from "./locales/en.json";
 
 export type SupportedLocale = "en" | "de";
@@ -48,7 +49,7 @@ function readSystemLocale(): SupportedLocale {
 
 function readStoredLocalePreference(): LocalePreference {
   try {
-    const raw = globalThis.localStorage?.getItem(LOCALE_STORAGE_KEY) ?? null;
+    const raw = readStorageText(LOCALE_STORAGE_KEY);
     return isLocalePreference(raw) ? raw : "system";
   } catch {
     return "system";
@@ -115,8 +116,8 @@ export function setLocalePreference(preference: LocalePreference): Promise<void>
   const signals = getLocaleSignals();
   signals.preference[1](preference);
   try {
-    if (preference === "system") globalThis.localStorage?.removeItem(LOCALE_STORAGE_KEY);
-    else globalThis.localStorage?.setItem(LOCALE_STORAGE_KEY, preference);
+    if (preference === "system") removeStorageKey(LOCALE_STORAGE_KEY);
+    else writeStorageText(LOCALE_STORAGE_KEY, preference);
   } catch {
     /* Ignore storage failures. */
   }

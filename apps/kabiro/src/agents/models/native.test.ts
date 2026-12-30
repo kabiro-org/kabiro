@@ -283,9 +283,8 @@ test.each([
       );
       expect(response.status).toBe(blocked ? 429 : 200);
       expect(requests).toBe(blocked ? 0 : 1);
-      expect(connections).toEqual(
-        blocked ? [] : [sessionID === "child" && fast ? childConnection : id],
-      );
+      // Provider identity is resolved once before budget admission, including rejected requests.
+      expect(connections).toEqual([sessionID === "child" && fast ? childConnection : id]);
       if (blocked) expect((await response.json()).error.message).toContain("Monthly token quota");
       else await response.text();
       expect(
@@ -365,6 +364,7 @@ test.each([
       );
       expect(response.status).toBe(expectedStatus);
       expect(upstreamHits).toBe(expectedStatus === 200 ? 1 : 0);
+      await response.text();
     } finally {
       server.stop(true);
     }

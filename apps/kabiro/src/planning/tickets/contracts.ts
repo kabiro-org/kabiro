@@ -41,6 +41,7 @@ export type Ticket = Pick<
   | "criteriaCount"
 > & {
   currentContent?: string | null | undefined;
+  hasChange?: boolean | undefined;
 };
 
 export type TicketDocumentSave = {

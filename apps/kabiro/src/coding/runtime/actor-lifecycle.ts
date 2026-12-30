@@ -9,7 +9,7 @@ import {
 } from "#domain/runtime";
 import { activeRuns } from "../../agents/active-runs";
 import { requireStoppedAgentInputsIn } from "../../agents/agent/api";
-import { admitComputeIn } from "../../platform/usage/api";
+import { reserveComputeSlot } from "../../platform/usage/policy";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
@@ -30,7 +30,7 @@ import {
 } from "./substrate-control";
 import { substrateActorSelector } from "./substrate-template";
 
-export const WORKSPACE_COLUMNS = {
+export const WORKSPACE_SUMMARY_COLUMNS = {
   id: workspace.id,
   projectID: workspace.projectId,
   ownerUserID: workspace.ownerUserId,
@@ -41,13 +41,14 @@ export const WORKSPACE_COLUMNS = {
   atespace: workspace.atespace,
   actorName: workspace.actorName,
   actorUID: workspace.actorUid,
-  spec: workspace.spec,
   createdAt: workspace.createdAt,
   updatedAt: workspace.updatedAt,
 };
+export const WORKSPACE_COLUMNS = { ...WORKSPACE_SUMMARY_COLUMNS, spec: workspace.spec };
 export const selectWorkspace = async (db: DbExecutor, id: string) =>
   (await db.select(WORKSPACE_COLUMNS).from(workspace).where(eq(workspace.id, id)))[0] ?? null;
 export type WorkspaceActorRow = NonNullable<Awaited<ReturnType<typeof selectWorkspace>>>;
+export type WorkspaceSummaryRow = Omit<WorkspaceActorRow, "spec">;
 const refOfActor = (row: { atespace: string; actorName: string }) => ({
   atespace: row.atespace,
   name: row.actorName,
@@ -73,7 +74,7 @@ function computeState(actor: NativeActor | null | undefined): RuntimeAttempt["st
 }
 
 function toRuntimeAttempt(
-  row: WorkspaceActorRow,
+  row: WorkspaceSummaryRow,
   actor?: NativeActor | null,
   currentStaging?: boolean,
   connected = false,
@@ -104,7 +105,7 @@ function toRuntimeAttempt(
   };
 }
 
-function workspaceActor(row: WorkspaceActorRow, actor: NativeActor | null) {
+function workspaceActor(row: WorkspaceSummaryRow, actor: NativeActor | null) {
   if (row.actorUID && actor && actor.metadata.uid !== row.actorUID)
     throw new CommandError("unavailable", "The original native Actor is no longer available.");
   return actor;
@@ -183,7 +184,7 @@ export function createRequestScopedActorLister(
 }
 
 export async function observeWorkspaceComputes(
-  rows: readonly WorkspaceActorRow[],
+  rows: readonly WorkspaceSummaryRow[],
   control?: Pick<SubstrateControl, "listActors">,
   signal?: AbortSignal,
 ) {
@@ -193,13 +194,14 @@ export async function observeWorkspaceComputes(
     control ?? (configuration ? cachedPersistentControl(configuration.connection) : null);
   const deadline = AbortSignal.timeout(PASSIVE_RPC_TIMEOUT_MS);
   const observationSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const actorsByAtespace = new Map<string, NativeActor[] | undefined>();
+  const actorsByAtespace = new Map<string, Map<string, NativeActor> | undefined>();
   if (client)
     await runBounded([...new Set(rows.map((row) => row.atespace))], 4, async (atespace) => {
       actorsByAtespace.set(
         atespace,
         await client
           .listActors(atespace, { signal: observationSignal, timeoutMs: PASSIVE_RPC_TIMEOUT_MS })
+          .then((actors) => new Map(actors.map((actor) => [actor.metadata.name, actor])))
           .catch(() => undefined),
       );
     });
@@ -207,7 +209,7 @@ export async function observeWorkspaceComputes(
   return new Map(
     rows.map((row) => {
       const actors = actorsByAtespace.get(row.atespace);
-      const actor = actors?.find((actor) => actor.metadata.name === row.actorName);
+      const actor = actors?.get(row.actorName);
       let observed: NativeActor | null | undefined;
       try {
         observed = actors === undefined ? undefined : workspaceActor(row, actor ?? null);
@@ -327,7 +329,8 @@ export function createActorLifecycle(deps: {
     await notifyRuntimeAttemptById(db, row.id);
     return row;
   }
-  const single = <T>(id: string, op: () => Promise<T>) => withRuntimeSingleflight(id, op);
+  const single = <T>(id: string, op: () => Promise<T>) =>
+    withRuntimeSingleflight(`runtime:${id}`, op);
   const allow = (row: WorkspaceActorRow, actor: NativeActor) => {
     const token = runtimeConnectorToken(secret, row.id);
     hub.allow(row.id, hashConnectorToken(token), actor.metadata.uid, {
@@ -349,10 +352,17 @@ export function createActorLifecycle(deps: {
     if (!actor)
       throw new CommandError("unavailable", "The original native Actor is no longer available.");
     workspaceActor(row, actor);
-    if (actor.status.state === "ACTOR_STATE_SUSPENDED")
-      await admitComputeIn(db, row.projectID, editor);
     await ensureEgress(row, configuration);
-    const activated = await native.activate(refOfActor(row), actor);
+    const slot =
+      actor.status.state === "ACTOR_STATE_SUSPENDED"
+        ? await reserveComputeSlot(db, row.projectID, editor, row.actorName)
+        : null;
+    let activated: NativeActor;
+    try {
+      activated = await native.activate(refOfActor(row), actor);
+    } finally {
+      slot?.release();
+    }
     allow(row, activated);
     return { row: await rememberActor(db, row, activated), actor: activated };
   }
@@ -366,7 +376,7 @@ export function createActorLifecycle(deps: {
       const observed = await observeWorkspaceCompute(row, editor);
       return { ...observed, connected: hub.connected(id) };
     },
-    async getMany(rows: readonly WorkspaceActorRow[], actorControl?: RequestActorLister) {
+    async getMany(rows: readonly WorkspaceSummaryRow[], actorControl?: RequestActorLister) {
       const observed = await observeWorkspaceComputes(rows, actorControl ?? editor);
       return new Map(
         rows.map((row) => [
@@ -405,12 +415,16 @@ export function createActorLifecycle(deps: {
             "unavailable",
             "ActorTemplate is required to create this Workspace.",
           );
-        await admitComputeIn(db, row.projectID, editor);
-        actor = await native.create(
-          refOfActor(row),
-          template,
-          configuration.workerSelector ?? substrateActorSelector(secret, row.id),
-        );
+        const slot = await reserveComputeSlot(db, row.projectID, editor, row.actorName);
+        try {
+          actor = await native.create(
+            refOfActor(row),
+            template,
+            configuration.workerSelector ?? substrateActorSelector(secret, row.id),
+          );
+        } finally {
+          slot.release();
+        }
       }
       row = await rememberActor(db, row, actor);
       ({ row, actor } = await activateRow(db, row, actor, configuration));

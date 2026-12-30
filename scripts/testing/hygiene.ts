@@ -126,6 +126,11 @@ const APP_RULES: readonly Rule[] = [
     isUiTsx,
   ],
   [/\bOpenCode\b/, 'user-facing "OpenCode" brand leak forbidden in UI TSX', isUiTsx],
+  [
+    /\b(?:localStorage|sessionStorage)\b/,
+    "direct localStorage/sessionStorage forbidden (use shared/browser-storage.ts)",
+    (f) => f !== "apps/kabiro/src/shared/browser-storage.ts",
+  ],
 ];
 
 const UNIT_RULES: readonly Rule[] = [

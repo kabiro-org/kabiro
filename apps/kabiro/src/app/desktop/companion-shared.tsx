@@ -14,6 +14,7 @@ import {
 import {
   type ConversationEntry,
   type InterviewQuestion,
+  interviewQuestionInput,
   unansweredClarification,
 } from "#domain/conversation";
 import { requirementContentInput } from "#domain/requirement";
@@ -25,14 +26,7 @@ import {
   mergeIncrementalMessages,
   settledMessageCursor,
 } from "../../agents/agent/contracts";
-import {
-  ChangeAgentActivityGroup,
-  ChangeAgentMessage,
-  ConversationEntryCard,
-  conversationQuestion,
-  KabiroActionGroup,
-} from "../../agents/conversations/conversation-components";
-import { ChatMessageBubble } from "../../agents/conversations/conversation-message-parts";
+import type { KabiroActionGroup as KabiroActionGroupComponent } from "../../agents/conversations/conversation-components";
 import { formatRequirementMarkdown } from "../../planning/tickets/ticket-workspace-draft";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
@@ -40,7 +34,7 @@ import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { createAsyncRead } from "../realtime/reads";
 import { Button } from "../ui/button";
-import { NotificationBadge } from "../ui/feedback";
+import { definePanel, NotificationBadge } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
 import { interviewReplyLabel, projectConversationTimeline } from "./assistant-presentation";
@@ -48,15 +42,14 @@ import { buildAgentActivityStopped, buildAgentHint } from "./kabiro-agent-state"
 import { ChatScrollViewport, ChatWorkingBubble, setTextareaValue } from "./chat-primitives";
 import {
   buildComposerContextEntries,
-  buildProjectMentionCatalog,
-  type ComposerQueueEntry,
   companionDraftScope,
   normalizeContextEntries,
   resolvePassiveContextItem,
-  selectRunningBuilds,
+  type selectRunningBuilds,
 } from "./companion-context";
 import {
   conversationCommandTarget,
+  dispatchQueuedMessage,
   createStandaloneConversation,
   extractInterviewFormAnswer,
   type StandaloneConversationTarget,
@@ -76,42 +69,37 @@ import {
 import { type ContextChipEntry, KabiroComposer } from "./kabiro-composer";
 import { ThreadSwitcher } from "./thread-switcher";
 
+const ChangeAgentActivityGroup = definePanel(
+  async () =>
+    (await import("../../agents/conversations/conversation-components")).ChangeAgentActivityGroup,
+);
+const ChangeAgentMessage = definePanel(
+  async () =>
+    (await import("../../agents/conversations/conversation-components")).ChangeAgentMessage,
+);
+const ConversationEntryCard = definePanel(
+  async () =>
+    (await import("../../agents/conversations/conversation-components")).ConversationEntryCard,
+);
+const KabiroActionGroup = definePanel(
+  async () =>
+    (await import("../../agents/conversations/conversation-components")).KabiroActionGroup,
+);
+const ChatMessageBubble = definePanel(
+  async () =>
+    (await import("../../agents/conversations/conversation-message-parts")).ChatMessageBubble,
+);
+const conversationQuestion = (entry: ConversationEntry): InterviewQuestion | undefined => {
+  const parsed = interviewQuestionInput.safeParse(entry.payload["question"]);
+  return parsed.success ? parsed.data : undefined;
+};
+
 export type { StandaloneConversationTarget };
 
 export const ticketTitleFor = (s: DesktopShellContextValue, ticketID: string) =>
   s.detail()?.ticket.id === ticketID
     ? s.detail()?.ticket.title
     : s.board.ticketIndex().byID.get(ticketID)?.title;
-
-export async function dispatchQueuedMessage(
-  shell: DesktopShellContextValue,
-  entry: ComposerQueueEntry,
-  stopCurrent = false,
-) {
-  const target = conversationCommandTarget(
-    shell,
-    entry.targetTicketId === undefined
-      ? shell.assistantTicketID()
-      : (entry.targetTicketId ?? undefined),
-  );
-  if (entry.isBuild) {
-    if (stopCurrent && target.ticketID) await shell.commands.coding.stopAgent(target.ticketID);
-    return void (await shell.commands.coding.sendBuildText(target, entry.text, undefined, {
-      preserveComposer: true,
-    }));
-  }
-  if (stopCurrent) await shell.commands.conversation.stopProjectTurn();
-  await shell.commands.conversation.sendProjectMessage(
-    target,
-    entry.text,
-    undefined,
-    entry.contextItems,
-    undefined,
-    {
-      preserveComposer: true,
-    },
-  );
-}
 
 export const proposalTicketID = (
   entry: Pick<ConversationEntry, "id" | "payload">,
@@ -296,8 +284,8 @@ export function useCompanionSurface(options: {
       setMultiSelection((prev) => ({ ...prev, [entryID]: ids })),
     clearInput,
     queueScope,
-    runningBuilds: createMemo(() => selectRunningBuilds(s)),
-    mentionItems: createMemo(() => buildProjectMentionCatalog(s)),
+    runningBuilds: s.presentation.runningBuilds,
+    mentionItems: s.presentation.mentionCatalog,
     activeReply(enabled: boolean): InterviewReplyTarget | undefined {
       if (!enabled || !s.presentation.pendingInterview()) return undefined;
       const entry = s.presentation.currentInterviewQuestion();
@@ -444,6 +432,13 @@ export function CompanionThreadSwitcher(
   const s = useDesktopShell();
   const isSidebar = () => p.surface === "sidebar";
   const coding = () => s.coding;
+  createChangeEffect(
+    () => p.open,
+    (open) => {
+      s.setThreadSwitcherOpen(open);
+      return () => s.setThreadSwitcherOpen(false);
+    },
+  );
   return (
     <ThreadSwitcher
       {...omit(p, "surface", "runningBuilds")}
@@ -641,11 +636,7 @@ export const CompanionSwitcherTrigger = (p: {
   </>
 );
 
-function projectConversationTranscript(
-  entries: ConversationEntry[],
-  messages: AgentMessage[] = [],
-) {
-  const items = projectConversationTimeline(entries, messages);
+function projectConversationTranscript(items: ReturnType<typeof projectConversationTimeline>) {
   type BaseItem = (typeof items)[number];
   type RenderItem =
     | (BaseItem & { grouped: boolean })
@@ -686,16 +677,19 @@ function projectConversationTranscript(
 export function ConversationTranscript(p: {
   entries: ConversationEntry[];
   messages?: AgentMessage[] | undefined;
+  timeline?: ReturnType<typeof projectConversationTimeline> | undefined;
   state: ReturnType<typeof createConversationState>;
   stopped?: boolean | undefined;
   working?: boolean | undefined;
   onNavigate?: ((message: AgentMessage, kind: "file" | "diff") => void) | undefined;
   onRewind?: ((messageId: string) => void) | undefined;
-  onCitation: NonNullable<Parameters<typeof KabiroActionGroup>[0]["onCitation"]>;
+  onCitation: NonNullable<Parameters<typeof KabiroActionGroupComponent>[0]["onCitation"]>;
   renderEntry: (entry: Accessor<ConversationEntry>, grouped: Accessor<boolean>) => JSX.Element;
   onRetry: (text: string) => void;
 }) {
-  const rows = createMemo(() => projectConversationTranscript(p.entries, p.messages));
+  const rows = createMemo(() =>
+    projectConversationTranscript(p.timeline ?? projectConversationTimeline(p.entries, p.messages)),
+  );
   const lastStreamingId = createMemo(() => {
     if (!p.working || p.stopped) return undefined;
     const last = rows().at(-1);

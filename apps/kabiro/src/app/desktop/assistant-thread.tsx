@@ -1,4 +1,4 @@
-import { createSignal, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import type { AgentMessage } from "../../agents/agent/contracts";
 import {
   ConversationEntryCard,
@@ -78,6 +78,15 @@ export function AssistantThread(p: {
 }) {
   const s = useDesktopShell();
   const isBuild = () => s.presentation.conversationMode() === "build";
+  const entries = createMemo(() => {
+    const all = s.conversationState.current()?.entries ?? [];
+    return p.focusEntryID ? all.filter((entry) => entry.id === p.focusEntryID) : all;
+  });
+  const messages = createMemo(() =>
+    isBuild()
+      ? [...s.agentState.agent().messages, ...(s.agentState.agent().admittedMessages ?? [])]
+      : [],
+  );
   const navigateActivity = () =>
     s.permissions.canDevelopProject()
       ? (message: AgentMessage, kind: "file" | "diff") => {
@@ -204,18 +213,9 @@ export function AssistantThread(p: {
         class="scroll-auto"
       >
         <ConversationTranscript
-          entries={
-            p.focusEntryID
-              ? (s.conversationState.current()?.entries ?? []).filter(
-                  (e) => e.id === p.focusEntryID,
-                )
-              : (s.conversationState.current()?.entries ?? [])
-          }
-          messages={
-            isBuild()
-              ? [...s.agentState.agent().messages, ...(s.agentState.agent().admittedMessages ?? [])]
-              : []
-          }
+          entries={entries()}
+          messages={p.focusEntryID ? messages() : undefined}
+          timeline={p.focusEntryID ? undefined : s.presentation.visibleConversation()}
           state={s.conversationState}
           stopped={buildAgentActivityStopped(s.agentState.agent())}
           working={isBuild() && s.presentation.agentTurnBusy(s.presentation.threadChange()?.id)}

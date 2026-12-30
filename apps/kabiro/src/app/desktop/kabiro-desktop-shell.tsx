@@ -19,7 +19,7 @@ import { definePanel } from "../ui/feedback";
 import { playNotificationSound } from "../ui/notification-sound";
 import { KabiroToastHost, notify } from "../ui/toast";
 import { SmartTooltipHost } from "../ui/tooltip";
-import { dispatchQueuedMessage } from "./companion-shared";
+import { dispatchQueuedMessage } from "./conversation-commands";
 import { DESKTOP_SPACES, resolveLocalConnectContext, useDesktopShell } from "./desktop-space-state";
 import { DesktopStage } from "./desktop-stage";
 import { KabiroIsland } from "./kabiro-island";

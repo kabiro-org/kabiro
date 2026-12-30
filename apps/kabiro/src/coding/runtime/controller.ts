@@ -47,7 +47,7 @@ import {
 } from "../../platform/access/authority";
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
-import { admitComputeIn, policyIn } from "../../platform/usage/api";
+import { policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
@@ -56,6 +56,7 @@ import {
   type RequestActorLister,
   selectWorkspace,
   WORKSPACE_COLUMNS,
+  WORKSPACE_SUMMARY_COLUMNS,
   type WorkspaceActorRow,
 } from "./actor-lifecycle";
 import type { RuntimeAttempt } from "./contracts";
@@ -66,6 +67,7 @@ import {
   applyProjectExecutionPolicy,
   cachedPersistentControl,
   configuredSubstrateInstallation,
+  projectAtespaceName,
   type SubstrateInstallationConfiguration,
   substrateInstallationConfiguration,
   substrateStagingOwner,
@@ -83,7 +85,6 @@ type Database = ReturnType<typeof createDatabase>;
 type ForgeClient = ReturnType<typeof createForgejoClient>;
 type ProjectEnvironments = typeof project.$inferSelect.environments;
 
-const projectAtespaceName = (projectID: string) => `proj-${projectID.replaceAll("-", "")}`;
 const freshActorName = (id: string) =>
   `ws-${id.slice(0, 8)}-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
 
@@ -591,7 +592,6 @@ export function createRuntimeController(
       updatedAt: expression`now()`,
     };
     const row = await database.db.transaction(async (tx) => {
-      await admitComputeIn(tx, p.projectID, editor);
       if (p.beforeUpsert) await p.beforeUpsert(tx);
       const [saved] = await tx
         .insert(workspace)
@@ -1035,10 +1035,11 @@ export function createRuntimeController(
       projectID: string | undefined,
       userID: string,
       actorControl?: RequestActorLister,
+      options?: { trustedProjectAccess?: boolean },
     ): Promise<RuntimeAttempt[]> {
       const rows = await database.db
         .select({
-          ...WORKSPACE_COLUMNS,
+          ...WORKSPACE_SUMMARY_COLUMNS,
           currentStaging: expression<boolean>`COALESCE(${project.stagingWorkspaceId} = ${workspace.id}, false)`,
         })
         .from(workspace)
@@ -1051,28 +1052,31 @@ export function createRuntimeController(
               expression`${workspace.kind} IS DISTINCT FROM 'personal'`,
               eq(workspace.ownerUserId, userID),
             ),
-            or(
-              exists(
-                database.db
-                  .select({ one: expression`1` })
-                  .from(authUser)
-                  .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince))),
-              ),
-              exists(
-                database.db
-                  .select({ one: expression`1` })
-                  .from(projectMembership)
-                  .where(
-                    and(
-                      eq(projectMembership.projectId, workspace.projectId),
-                      eq(projectMembership.userId, userID),
-                    ),
+            options?.trustedProjectAccess && projectID !== undefined
+              ? undefined
+              : or(
+                  exists(
+                    database.db
+                      .select({ one: expression`1` })
+                      .from(authUser)
+                      .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince))),
                   ),
-              ),
-            ),
+                  exists(
+                    database.db
+                      .select({ one: expression`1` })
+                      .from(projectMembership)
+                      .where(
+                        and(
+                          eq(projectMembership.projectId, workspace.projectId),
+                          eq(projectMembership.userId, userID),
+                        ),
+                      ),
+                  ),
+                ),
           ),
         )
-        .orderBy(desc(workspace.createdAt));
+        .orderBy(desc(workspace.createdAt))
+        .limit(200);
       const observed = await actors.getMany(rows, actorControl);
       return rows.flatMap((row) => {
         const attempt = observed.get(row.id);

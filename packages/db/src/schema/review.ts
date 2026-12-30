@@ -33,6 +33,9 @@ export const reviewMedia = kabiroSchema.table(
   (t): PgTableExtraConfigValue[] => [
     index("review_media_ticket_commit_idx").on(t.ticketId, t.commitSha, t.createdAt),
     index("review_media_created_at_idx").on(t.createdAt),
+    index("review_media_evidence_idx")
+      .on(t.ticketId, t.commitSha, t.createdAt, t.id)
+      .where(sql`${t.reviewId} IS NOT NULL`),
   ],
 );
 
@@ -63,5 +66,9 @@ export const reviewFeedback = kabiroSchema.table(
   },
   (t): PgTableExtraConfigValue[] => [
     index("review_feedback_ticket_idx").on(t.ticketId, t.createdAt),
+    index("review_feedback_open_ticket_idx")
+      .on(t.ticketId)
+      .where(sql`${t.state} <> 'resolved'::text`),
+    index("review_feedback_media_idx").on(t.mediaId).where(sql`${t.mediaId} IS NOT NULL`),
   ],
 );

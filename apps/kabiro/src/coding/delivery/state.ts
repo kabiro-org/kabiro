@@ -21,7 +21,14 @@ import {
   notifyInvalidation,
   ticketInvalidationEvents,
 } from "#db/invalidation";
-import { project, ticket as T, verification as V, workspace } from "#db/schema";
+import {
+  project,
+  reviewFeedback as RF,
+  reviewMedia as RM,
+  ticket as T,
+  verification as V,
+  workspace,
+} from "#db/schema";
 import type { VerificationDiagnosis, VerificationReceipt } from "#domain/agent-execution";
 import {
   type BlastRadius,
@@ -39,7 +46,7 @@ import { runBounded } from "../../shared/run-bounded";
 import {
   observeWorkspaceComputes,
   type RequestActorLister,
-  WORKSPACE_COLUMNS,
+  WORKSPACE_SUMMARY_COLUMNS,
   type WorkspaceActorRow,
 } from "../runtime/actor-lifecycle";
 import type { RuntimeAttempt } from "../runtime/contracts";
@@ -99,6 +106,7 @@ export const queuedDeliveryWhere = () =>
     isNull(T.mergeSha),
     isNull(T.deliveredAt),
     isNotNull(T.deliveryApproval),
+    isNotNull(T.deliveryQueuedAt),
     isNull(T.codingStoppedAt),
   );
 export const isReviewReady = (r: { state: string; hasBlockingFindings: boolean }) =>
@@ -318,6 +326,7 @@ export async function observeCandidateChecks(
     actionRunID: number | null;
     cancelledAt?: Date | null;
     executionError?: string | null;
+    completedAt?: Date | null;
   },
   listed?: Awaited<ReturnType<ForgeClient["listActionRuns"]>>,
   exactLookup = true,
@@ -369,10 +378,21 @@ export async function observeCandidateChecks(
 async function findVerificationRun(
   forge: Pick<ForgeClient, "listActionRuns"> & Partial<Pick<ForgeClient, "getActionRun">>,
   repositoryURL: string,
-  candidate: { commitSHA: string; actionRunID: number | null },
+  candidate: {
+    commitSHA: string;
+    actionRunID: number | null;
+    completedAt?: Date | null;
+    cancelledAt?: Date | null;
+    executionError?: string | null;
+  },
   listed?: Awaited<ReturnType<ForgeClient["listActionRuns"]>>,
   exactLookup = true,
 ) {
+  exactLookup =
+    exactLookup &&
+    !candidate.cancelledAt &&
+    !candidate.executionError &&
+    (listed === undefined || candidate.completedAt == null);
   let repo: ReturnType<typeof forgeRepositoryFromURL>;
   try {
     repo = forgeRepositoryFromURL(repositoryURL);
@@ -451,6 +471,22 @@ export async function loadDeliveryState(
   );
 }
 
+const vw = alias(workspace, "verification_actor");
+const verificationActorFields = (evidence: boolean) => ({
+  id: evidence ? vw.id : query<string | null>`NULL`,
+  projectID: evidence ? vw.projectId : query<string>`NULL`,
+  ownerUserID: evidence ? vw.ownerUserId : query<string | null>`NULL`,
+  ticketID: evidence ? vw.ticketId : query<string | null>`NULL`,
+  branch: evidence ? vw.branch : query<string>`NULL`,
+  kind: evidence ? vw.kind : query<typeof workspace.$inferSelect.kind>`NULL`,
+  revision: evidence ? vw.revision : query<string>`NULL`,
+  atespace: evidence ? vw.atespace : query<string>`NULL`,
+  actorName: evidence ? vw.actorName : query<string>`NULL`,
+  actorUID: evidence ? vw.actorUid : query<string | null>`NULL`,
+  createdAt: evidence ? vw.createdAt : query<Date>`NULL`,
+  updatedAt: evidence ? vw.updatedAt : query<Date>`NULL`,
+});
+
 async function loadDeliveryStates(
   db: Database["db"],
   forge: ForgeClient,
@@ -461,8 +497,7 @@ async function loadDeliveryStates(
   includeOverlaps = !evidence,
   actorControl?: RequestActorLister,
 ) {
-  const vw = alias(workspace, "verification_actor");
-  const q = db
+  const base = db
     .select({
       id: T.id,
       projectID: T.projectId,
@@ -488,34 +523,18 @@ async function loadDeliveryStates(
       deliveredAt: T.deliveredAt,
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
-      workspace: WORKSPACE_COLUMNS,
-      openReviewThreads: query<number>`(SELECT count(*)::int FROM kabiro.review_feedback rf WHERE rf.ticket_id=${T.id} AND rf.state<>'resolved')`,
-      evidenceMediaId: query<
-        string | null
-      >`(SELECT rm.id::text FROM kabiro.review_media rm WHERE rm.ticket_id=${T.id} AND rm.review_id IS NOT NULL AND rm.commit_sha=${T.headSha} ORDER BY rm.created_at DESC, rm.id DESC LIMIT 1)`,
+      workspace: WORKSPACE_SUMMARY_COLUMNS,
       candidate: evidence ? verificationColumns : verificationSummaryColumns,
-      verificationActor: {
-        id: vw.id,
-        projectID: vw.projectId,
-        ownerUserID: vw.ownerUserId,
-        ticketID: vw.ticketId,
-        branch: vw.branch,
-        kind: vw.kind,
-        revision: vw.revision,
-        atespace: vw.atespace,
-        actorName: vw.actorName,
-        actorUID: vw.actorUid,
-        spec: vw.spec,
-        createdAt: vw.createdAt,
-        updatedAt: vw.updatedAt,
-      },
+      candidateCompletedAt: V.completedAt,
+      verificationActor: verificationActorFields(evidence),
     })
     .from(T)
     .innerJoin(project, eq(project.id, T.projectId))
     .leftJoin(workspace, and(eq(workspace.ticketId, T.id), eq(workspace.kind, "ticket")))
     .leftJoin(V, and(eq(V.ticketId, T.id), eq(V.commitSha, T.headSha)))
-    .leftJoin(vw, eq(vw.id, V.id))
-    .where(and(isNotNull(T.branchName), filter));
+    .where(and(isNotNull(T.branchName), filter))
+    .$dynamic();
+  const q = evidence ? base.leftJoin(vw, eq(vw.id, V.id)) : base;
   const rows = listOrder
     ? await q
         .orderBy(
@@ -528,87 +547,119 @@ async function loadDeliveryStates(
   const projectIDs = [...new Set(rows.map((r) => r.projectID))];
   const queuePositions = new Map<string, number>();
   const scopeOverlapsByTicket = new Map<string, ScopeOverlapPeer[]>();
-  if (projectIDs.length) {
-    const hasQueued = rows.some((r) => r.deliveryApproval && !r.mergeSha);
-    const [queuedRows, overlapRows] = await Promise.all([
-      hasQueued
-        ? db
-            .select({ id: T.id, projectID: T.projectId })
-            .from(T)
-            .where(
-              and(
-                inArray(T.projectId, projectIDs),
-                isNotNull(T.deliveryApproval),
-                isNull(T.mergeSha),
-                isNull(T.trashedAt),
-                ne(T.state, "cancelled"),
-              ),
-            )
-            .orderBy(asc(T.deliveryQueuedAt), asc(T.createdAt), asc(T.id))
-        : Promise.resolve([]),
-      includeOverlaps
-        ? db
-            .select({
-              id: T.id,
-              projectID: T.projectId,
-              title: T.title,
-              changedFiles: V.changedFiles,
-            })
-            .from(T)
-            .innerJoin(V, and(eq(V.ticketId, T.id), eq(V.commitSha, T.headSha)))
-            .where(
-              and(
-                inArray(T.projectId, projectIDs),
-                isNotNull(T.branchName),
-                isNotNull(V.changedFiles),
-                isNull(T.mergeSha),
-                isNull(T.deliveredAt),
-                isNull(T.trashedAt),
-                ne(T.state, "cancelled"),
-              ),
-            )
-            .limit(100)
-        : Promise.resolve([]),
-    ]);
-    const countsByProject = new Map<string, number>();
-    for (const qRow of queuedRows) {
-      const next = (countsByProject.get(qRow.projectID) ?? 0) + 1;
-      countsByProject.set(qRow.projectID, next);
-      queuePositions.set(qRow.id, next);
-    }
-    if (overlapRows.length >= 2) {
-      for (const pid of projectIDs) {
-        const peers = overlapRows
-          .filter(
-            (p) => p.projectID === pid && Array.isArray(p.changedFiles) && p.changedFiles.length,
+  const ticketIDs = rows.map((r) => r.id);
+  const mediaMatches = rows.flatMap((r) =>
+    r.commitSHA ? [and(eq(RM.ticketId, r.id), eq(RM.commitSha, r.commitSHA))] : [],
+  );
+  const hasQueued = rows.some((r) => r.deliveryApproval && !r.mergeSha);
+  const [openRows, mediaRows, queuedRows, overlapRows, computes] = await Promise.all([
+    ticketIDs.length
+      ? db
+          .select({ ticketId: RF.ticketId, count: query<number>`count(*)::int` })
+          .from(RF)
+          .where(and(inArray(RF.ticketId, ticketIDs), ne(RF.state, "resolved")))
+          .groupBy(RF.ticketId)
+      : Promise.resolve([]),
+    mediaMatches.length
+      ? db
+          .selectDistinctOn([RM.ticketId, RM.commitSha], {
+            ticketId: RM.ticketId,
+            commitSha: RM.commitSha,
+            id: RM.id,
+          })
+          .from(RM)
+          .where(and(isNotNull(RM.reviewId), or(...mediaMatches)))
+          .orderBy(RM.ticketId, RM.commitSha, desc(RM.createdAt), desc(RM.id))
+      : Promise.resolve([]),
+    hasQueued
+      ? db
+          .select({ id: T.id, projectID: T.projectId })
+          .from(T)
+          .where(
+            and(
+              inArray(T.projectId, projectIDs),
+              isNotNull(T.deliveryApproval),
+              isNotNull(T.deliveryQueuedAt),
+              isNull(T.mergeSha),
+              isNull(T.trashedAt),
+              ne(T.state, "cancelled"),
+            ),
           )
-          .map((p) => ({
-            id: p.id,
-            title: p.title,
-            files: p.changedFiles as string[],
-          }));
-        if (peers.length < 2) continue;
-        for (const [tid, list] of detectScopeOverlaps(peers)) scopeOverlapsByTicket.set(tid, list);
-      }
+          .orderBy(asc(T.deliveryQueuedAt), asc(T.createdAt), asc(T.id))
+      : Promise.resolve([]),
+    includeOverlaps && projectIDs.length
+      ? db
+          .select({
+            id: T.id,
+            projectID: T.projectId,
+            title: T.title,
+            changedFiles: V.changedFiles,
+          })
+          .from(T)
+          .innerJoin(V, and(eq(V.ticketId, T.id), eq(V.commitSha, T.headSha)))
+          .where(
+            and(
+              inArray(T.projectId, projectIDs),
+              isNotNull(T.branchName),
+              isNotNull(V.changedFiles),
+              isNull(T.mergeSha),
+              isNull(T.deliveredAt),
+              isNull(T.trashedAt),
+              ne(T.state, "cancelled"),
+            ),
+          )
+          .limit(100)
+      : Promise.resolve([]),
+    observeWorkspaceComputes(
+      rows.flatMap((r) => [
+        ...(r.workspace ? [r.workspace] : []),
+        ...(evidence && r.verificationActor?.id ? [r.verificationActor as WorkspaceActorRow] : []),
+      ]),
+      actorControl,
+      signal,
+    ),
+    !evidence
+      ? runBounded(
+          [
+            ...new Set(
+              rows.filter((r) => !(r.mergeSha && r.deliveredAt)).map((r) => r.repositoryURL),
+            ),
+          ],
+          4,
+          async (url) => {
+            runsByRepository.set(
+              url,
+              await Promise.resolve()
+                .then(() => forge.listActionRuns(forgeRepositoryFromURL(url)))
+                .catch(() => []),
+            );
+          },
+        )
+      : Promise.resolve(),
+  ]);
+  const openThreads = new Map(openRows.map((r) => [r.ticketId, r.count]));
+  const evidenceMedia = new Map(mediaRows.map((r) => [`${r.ticketId}:${r.commitSha}`, r.id]));
+  const countsByProject = new Map<string, number>();
+  for (const qRow of queuedRows) {
+    const next = (countsByProject.get(qRow.projectID) ?? 0) + 1;
+    countsByProject.set(qRow.projectID, next);
+    queuePositions.set(qRow.id, next);
+  }
+  if (overlapRows.length >= 2) {
+    for (const pid of projectIDs) {
+      const peers = overlapRows
+        .filter(
+          (p) => p.projectID === pid && Array.isArray(p.changedFiles) && p.changedFiles.length,
+        )
+        .map((p) => ({
+          id: p.id,
+          title: p.title,
+          files: p.changedFiles as string[],
+        }));
+      if (peers.length < 2) continue;
+      for (const [tid, list] of detectScopeOverlaps(peers)) scopeOverlapsByTicket.set(tid, list);
     }
   }
-  const computes = await observeWorkspaceComputes(
-    rows.flatMap((r) => [
-      ...(r.workspace ? [r.workspace] : []),
-      ...(evidence && r.verificationActor?.id ? [r.verificationActor as WorkspaceActorRow] : []),
-    ]),
-    actorControl,
-    signal,
-  );
-  if (!evidence)
-    await runBounded([...new Set(rows.map((r) => r.repositoryURL))], 4, async (url) => {
-      runsByRepository.set(
-        url,
-        await Promise.resolve()
-          .then(() => forge.listActionRuns(forgeRepositoryFromURL(url)))
-          .catch(() => []),
-      );
-    });
   const loadPull = (r: (typeof rows)[number]) =>
     evidence && r.branchName
       ? Promise.resolve()
@@ -631,19 +682,21 @@ async function loadDeliveryStates(
       : undefined;
     return deterministic ? mergeBlastRadius(deterministic, reported) : reported;
   };
+  const loadChecks = (r: (typeof rows)[number]) =>
+    r.candidate && (evidence || !(r.mergeSha && r.deliveredAt))
+      ? observeCandidateChecks(
+          forge,
+          r.repositoryURL,
+          { ...r.candidate, completedAt: r.candidateCompletedAt },
+          runsByRepository.get(r.repositoryURL),
+          evidence || !r.mergeSha,
+        )
+      : null;
   const projectState = async (r: (typeof rows)[number]) => {
     const [compute, verCompute, checks, pull, runReceipt] = await Promise.all([
       r.workspace ? computes.get(r.workspace.id) : null,
       evidence && r.verificationActor?.id ? computes.get(r.verificationActor.id) : null,
-      r.candidate
-        ? observeCandidateChecks(
-            forge,
-            r.repositoryURL,
-            r.candidate,
-            runsByRepository.get(r.repositoryURL),
-            evidence || !r.mergeSha,
-          )
-        : null,
+      loadChecks(r),
       loadPull(r),
       evidence ? loadTicketRunReceipt(db, r.id).catch(() => null) : null,
     ]);
@@ -654,6 +707,8 @@ async function loadDeliveryStates(
         : null;
     const result = {
       ...r,
+      openReviewThreads: openThreads.get(r.id) ?? 0,
+      evidenceMediaId: evidenceMedia.get(`${r.id}:${r.commitSHA}`) ?? null,
       runReceipt,
       activeRun,
       hasActiveTurn: Boolean(r.codingAdmission || activeRun),
@@ -816,7 +871,7 @@ export const listReconcilableChanges = (db: DbExecutor) =>
             ),
         ),
         activeDeliveryWhere(),
-        and(isNotNull(T.deliveryApproval), isNull(T.mergeSha)),
+        and(isNotNull(T.deliveryApproval), isNotNull(T.deliveryQueuedAt), isNull(T.mergeSha)),
       ),
     )
     .orderBy(asc(T.createdAt), asc(T.id));

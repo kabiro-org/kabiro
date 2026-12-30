@@ -50,6 +50,10 @@ export const workspace = kabiroSchema.table(
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
+    index("workspace_project_created_idx").on(t.projectId, t.createdAt),
+    index("workspace_active_actor_idx")
+      .on(t.projectId, t.createdAt)
+      .where(sql`${t.actorUid} IS NOT NULL`),
     uniqueIndex("workspace_one_personal_uidx")
       .on(t.projectId, t.ownerUserId)
       .where(sql`${t.kind} = 'personal'::text`),

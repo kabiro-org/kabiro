@@ -8,7 +8,7 @@ import {
 } from "#db/invalidation";
 import { authUser, project, projectMembership, ticket, ticketConversation } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation";
-import { parseInitialRequirementMarkdown } from "#domain/requirement";
+import { countAcceptanceCriteria, parseInitialRequirementMarkdown } from "#domain/requirement";
 import { createTicketInput } from "#domain/ticket";
 
 /** Initial Ticket creation. Callers own transaction & authorization. */
@@ -35,6 +35,7 @@ export async function insertInitialTicketIn(
     title: input.title,
     description: input.description,
     currentContent: input.currentContent ?? null,
+    criteriaCount: countAcceptanceCriteria(input.currentContent),
     state: input.state,
     createdBy: input.createdBy,
   });

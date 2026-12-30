@@ -37,6 +37,8 @@ export function ChatSkillPicker(props: {
   });
 
   const skillsRead = createAsyncRead({
+    dedupeKey: () =>
+      `skill-invocations:${props.projectID}:${props.workType}:${props.changeID ?? ""}`,
     scope: createMemo(() =>
       open() && props.projectID && !props.disabled
         ? `${props.projectID}:${props.workType}:${props.changeID ?? ""}:${props.scope}`

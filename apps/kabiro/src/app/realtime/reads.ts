@@ -15,6 +15,7 @@ import {
 } from "solid-js";
 import { shallowEqual } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 
 export const SYSTEM_SCOPE_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
 const RECONNECT_MIN_MS = 500;
@@ -49,13 +50,25 @@ type ReadSource = ReadScope | "inbox" | null;
 type InvalidationPayload = { projectId: string; scope: string; resourceId: string };
 type Observer = {
   matches(p: InvalidationPayload): boolean;
-  invalidate(): void;
-  resync(): void;
+  invalidate(seq?: number): void;
+  resync(seq?: number): Promise<void>;
   flushHidden(): void;
+  clearDirty(): void;
 };
 
 export type KabiroReadsContextValue = {
-  subscribe(source: Accessor<ReadSource>, onInvalidate: () => void): () => void;
+  subscribe(
+    source: Accessor<ReadSource>,
+    onInvalidate: (seq?: number) => void,
+    onResync?: (seq?: number) => Promise<void>,
+  ): () => void;
+  fetchShared<T>(
+    key: string,
+    signal: AbortSignal,
+    fetch: (signal: AbortSignal) => Promise<T>,
+    minSeq?: number,
+  ): Promise<T>;
+  bumpReadSeq(): number;
   retry(): void;
   connection: Accessor<ReadConnectionState>;
   online: Accessor<boolean>;
@@ -118,12 +131,33 @@ export function createKabiroReadsContext(
   const observers = new Set<Observer>();
   let authId = typeof options.userId === "function" ? untrack(options.userId) : options.userId;
   let needsAuth = false;
-  let reconnectStream: (() => void) | undefined;
+  let reconnectStream: (() => boolean) | undefined;
   let stopStream: (() => void) | undefined;
+  const inFlight = new Map<
+    string,
+    { promise: Promise<unknown>; controller: AbortController; subscribers: number; seq: number }
+  >();
+  let readSeq = 0;
+  let resyncGen = 0;
+  let resyncWork: Promise<void> | undefined;
 
   const resyncAll = () => {
-    if (!needsAuth) for (const obs of observers) obs.resync();
+    const seq = ++readSeq;
+    const generation = ++resyncGen;
+    const previous = resyncWork;
+    resyncWork = (async () => {
+      await previous;
+      if (needsAuth || generation !== resyncGen) return;
+      await runBounded([...observers], 4, (obs) => obs.resync(seq), {
+        shouldStop: () => needsAuth || generation !== resyncGen,
+      });
+    })().catch(() => {});
   };
+  onCleanup(() => {
+    resyncGen++;
+    for (const entry of inFlight.values()) entry.controller.abort();
+    inFlight.clear();
+  });
   const markNeedsAuth = () => {
     needsAuth = true;
     authId = undefined;
@@ -137,6 +171,7 @@ export function createKabiroReadsContext(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let authProbe: AbortController | undefined;
     let [delayMs, closed, everConnected] = [RECONNECT_MIN_MS, false, false];
+    let forceResync = false;
 
     const isOpen = () =>
       typeof EventSource !== "undefined" && stream?.readyState === EventSource.OPEN;
@@ -156,7 +191,7 @@ export function createKabiroReadsContext(
       if (!active() || probe.signal.aborted) return;
       if (res === "unauth") return markNeedsAuth();
       if (res) {
-        if (authId !== undefined && authId !== res) resyncAll();
+        if (authId !== undefined && authId !== res) forceResync = true;
         authId = res;
       }
       setConnection({ name: "error", reason: "stream-closed" });
@@ -179,12 +214,16 @@ export function createKabiroReadsContext(
         setConnection({ name: "connected" });
         const reconnect = everConnected;
         everConnected = true;
-        if (reconnect) resyncAll();
+        if (reconnect || forceResync) resyncAll();
+        forceResync = false;
       });
       cur.addEventListener("invalidate", (ev) => {
         const payload =
           active(cur) && ev instanceof MessageEvent ? parseInvalidation(ev.data) : undefined;
-        if (payload) for (const obs of observers) if (obs.matches(payload)) obs.invalidate();
+        if (payload) {
+          const seq = ++readSeq;
+          for (const obs of observers) if (obs.matches(payload)) obs.invalidate(seq);
+        }
       });
       cur.addEventListener("error", () => {
         if (!active(cur)) return;
@@ -203,8 +242,11 @@ export function createKabiroReadsContext(
     };
 
     const reconnectFresh = () => {
+      if (!active() || typeof EventSource === "undefined") return false;
+      forceResync = true;
       delayMs = RECONNECT_MIN_MS;
       connect();
+      return true;
     };
     const ac = new AbortController();
     setOnline(isOnline());
@@ -231,13 +273,15 @@ export function createKabiroReadsContext(
       "visibilitychange",
       () => {
         if (document.hidden) return stop(true);
-        for (const obs of observers) obs.flushHidden();
-        if (active() && isOnline() && !isOpen()) reconnectFresh();
+        if (active() && isOnline() && !isOpen()) {
+          for (const obs of observers) obs.clearDirty();
+          reconnectFresh();
+        } else if (isOpen()) for (const obs of observers) obs.flushHidden();
       },
       { signal: ac.signal },
     );
 
-    reconnectStream = () => active() && reconnectFresh();
+    reconnectStream = reconnectFresh;
     stopStream = () => stop();
     return () => {
       closed = true;
@@ -248,22 +292,79 @@ export function createKabiroReadsContext(
   });
 
   return {
-    subscribe(source, onInvalidate) {
+    bumpReadSeq: () => ++readSeq,
+    fetchShared<T>(
+      key: string,
+      signal: AbortSignal,
+      fetch: (signal: AbortSignal) => Promise<T>,
+      minSeq = 0,
+    ) {
+      let entry = inFlight.get(key);
+      if (!entry || entry.seq < minSeq) {
+        const controller = new AbortController();
+        const promise = Promise.resolve().then(() => fetch(controller.signal));
+        entry = { promise, controller, subscribers: 0, seq: Math.max(readSeq, minSeq) };
+        inFlight.set(key, entry);
+        const current = entry;
+        void promise
+          .finally(() => {
+            if (inFlight.get(key) === current) inFlight.delete(key);
+          })
+          .catch(() => {});
+      }
+      entry.subscribers++;
+      const current = entry;
+      const detach = () => {
+        current.subscribers--;
+        if (current.subscribers === 0) {
+          current.controller.abort();
+          if (inFlight.get(key) === current) inFlight.delete(key);
+        }
+      };
+      if (signal.aborted) detach();
+      else signal.addEventListener("abort", detach, { once: true });
+      return (entry.promise as Promise<T>).finally(() =>
+        signal.removeEventListener("abort", detach),
+      );
+    },
+    subscribe(source, onInvalidate, onResync) {
       let dirty = false;
-      const fire = () => {
+      let dirtySeq = 0;
+      const fire = (seq?: number) => {
         if (needsAuth) return;
         if (typeof document !== "undefined" && document.hidden) {
           dirty = true;
+          dirtySeq = Math.max(dirtySeq, seq ?? readSeq);
           return;
         }
         dirty = false;
-        onInvalidate();
+        dirtySeq = 0;
+        onInvalidate(seq);
       };
       const reg: Observer = {
         matches: (p) => untrack(() => matchesSource(source(), p)),
-        invalidate: fire,
-        resync: () => untrack(() => Boolean(source())) && fire(),
-        flushHidden: () => dirty && untrack(() => Boolean(source())) && fire(),
+        invalidate: (seq) => fire(seq),
+        resync: async (seq) => {
+          if (needsAuth || !untrack(() => Boolean(source()))) return;
+          if (typeof document !== "undefined" && document.hidden) {
+            dirty = true;
+            dirtySeq = Math.max(dirtySeq, seq ?? readSeq);
+            return;
+          }
+          dirty = false;
+          dirtySeq = 0;
+          if (onResync) await onResync(seq);
+          else fire(seq);
+        },
+        flushHidden: () => {
+          if (!dirty || !untrack(() => Boolean(source()))) return;
+          const seq = dirtySeq;
+          fire(seq || undefined);
+        },
+        clearDirty: () => {
+          dirty = false;
+          dirtySeq = 0;
+        },
       };
       observers.add(reg);
       const detach = () => void observers.delete(reg);
@@ -271,15 +372,14 @@ export function createKabiroReadsContext(
       return detach;
     },
     retry: () => {
-      if (!needsAuth) for (const obs of observers) obs.invalidate();
+      resyncAll();
     },
     connection,
     online,
     markNeedsAuth,
     reconnectNow() {
       if (needsAuth) return;
-      reconnectStream?.();
-      resyncAll();
+      if (!reconnectStream?.()) resyncAll();
     },
   };
 }
@@ -294,6 +394,7 @@ export type AsyncReadOptions<T, Scope = string> = {
   scope: Accessor<Scope | undefined>;
   readSource?: (scope: Scope) => ReadSource;
   fetch: (scope: Scope, signal?: AbortSignal) => Promise<T>;
+  dedupeKey?: (scope: Scope) => string | undefined;
   fallbackError: string;
   formatError?: (cause: unknown) => string;
   onSuccess?: (value: T, scope: Scope) => void;
@@ -309,6 +410,7 @@ export type AsyncRead<T> = {
   reload: () => Promise<void>;
   mutate: (next: T | undefined) => void;
   optimistic: (next: T | undefined) => void;
+  realtime?: boolean;
 };
 
 export const runOptimistic = <T, R>(
@@ -371,9 +473,10 @@ export function createAsyncRead<T, Scope = string>(
   };
   const emitError = (cause: unknown, target: Scope) => {
     queueMicrotask(() => {
-      if (disposed || !shallowEqual(untrack(targetState).scope, target)) return;
+      if (disposed) return;
+      if (isUnauth(cause)) owner?.markNeedsAuth();
+      if (!shallowEqual(untrack(targetState).scope, target)) return;
       try {
-        if (isUnauth(cause)) owner?.markNeedsAuth();
         options.onError?.(cause, target);
       } catch {}
     });
@@ -404,13 +507,18 @@ export function createAsyncRead<T, Scope = string>(
 
   let inFlightCount = 0;
   let refreshQueued = false;
-  const triggerSseRefresh = () => {
+  let queuedMinSeq = 0;
+  let pendingMinSeq = 0;
+  const triggerSseRefresh = (minSeq?: number) => {
     if (disposed || untrack(targetState).scope === undefined) return;
+    const seq = minSeq ?? owner?.bumpReadSeq() ?? 0;
     if (options.noAbortOnInvalidate && inFlightCount > 0) {
       refreshQueued = true;
+      queuedMinSeq = Math.max(queuedMinSeq, seq);
       return;
     }
     initialConsumed = true;
+    pendingMinSeq = Math.max(pendingMinSeq, seq);
     setOverride(undefined);
     void refresh(resource);
   };
@@ -418,7 +526,9 @@ export function createAsyncRead<T, Scope = string>(
     inFlightCount = Math.max(0, inFlightCount - 1);
     if (inFlightCount > 0 || !refreshQueued || disposed) return;
     refreshQueued = false;
-    queueMicrotask(triggerSseRefresh);
+    const seq = queuedMinSeq;
+    queuedMinSeq = 0;
+    queueMicrotask(() => triggerSseRefresh(seq));
   };
 
   const resource = createDeferred<ReadSnap<T, Scope>>(
@@ -442,12 +552,24 @@ export function createAsyncRead<T, Scope = string>(
         }
       }
 
+      const minSeq = pendingMinSeq;
+      pendingMinSeq = 0;
       const controller = new AbortController();
       onCleanup(() => controller.abort());
       inFlightCount += 1;
       let work: Promise<T>;
       try {
-        work = untrack(() => options.fetch(target, controller.signal));
+        work = untrack(() => {
+          const key = options.dedupeKey?.(target);
+          return key !== undefined && owner
+            ? owner.fetchShared(
+                key,
+                controller.signal,
+                (signal) => options.fetch(target, signal),
+                minSeq,
+              )
+            : options.fetch(target, controller.signal);
+        });
       } catch (cause) {
         finishInFlight();
         return errSnap(target, prev, cause);
@@ -461,7 +583,11 @@ export function createAsyncRead<T, Scope = string>(
         },
         (cause): ReadSnap<T, Scope> => {
           finishInFlight();
-          return controller.signal.aborted || disposed ? prev : errSnap(target, prev, cause);
+          if (controller.signal.aborted || disposed) {
+            if (!disposed && isUnauth(cause)) emitError(cause, target);
+            return prev;
+          }
+          return errSnap(target, prev, cause);
         },
       );
     },
@@ -469,21 +595,38 @@ export function createAsyncRead<T, Scope = string>(
   );
 
   let coalesceTimer: ReturnType<typeof setTimeout> | undefined;
+  let coalesceSeq = 0;
   onCleanup(() => clearTimeout(coalesceTimer));
+  const reload = async (seq?: number) => {
+    clearTimeout(coalesceTimer);
+    coalesceTimer = undefined;
+    coalesceSeq = 0;
+    refreshQueued = false;
+    queuedMinSeq = 0;
+    if (disposed || untrack(targetState).scope === undefined) return;
+    initialConsumed = true;
+    pendingMinSeq = Math.max(pendingMinSeq, seq ?? owner?.bumpReadSeq() ?? 0);
+    setOverride(undefined);
+    await refresh(resource);
+  };
   if (options.readSource) {
     owner?.subscribe(
       () => {
         const target = stableScope();
         return target !== undefined ? (options.readSource?.(target) ?? null) : null;
       },
-      () => {
+      (seq) => {
         if (disposed || untrack(targetState).scope === undefined) return;
+        coalesceSeq = Math.max(coalesceSeq, seq ?? owner.bumpReadSeq());
         clearTimeout(coalesceTimer);
         coalesceTimer = setTimeout(() => {
           coalesceTimer = undefined;
-          triggerSseRefresh();
+          const nextSeq = coalesceSeq;
+          coalesceSeq = 0;
+          triggerSseRefresh(nextSeq);
         }, 80);
       },
+      reload,
     );
   }
 
@@ -496,15 +639,11 @@ export function createAsyncRead<T, Scope = string>(
   const loading: Accessor<boolean> = () => isActive() && !matches(resource().scope);
 
   return {
+    realtime: Boolean(owner && options.readSource),
     data: () => (isActive() && matches(view().scope) ? view().value : undefined),
     error: () => (isActive() && matches(resource().scope) ? resource().error : ""),
     loading,
-    async reload() {
-      if (disposed || untrack(targetState).scope === undefined) return;
-      initialConsumed = true;
-      setOverride(undefined);
-      await refresh(resource);
-    },
+    reload,
     mutate(next) {
       const cur = untrack(targetState);
       if (!disposed && cur.scope !== undefined) setOverride({ target: cur, value: next });

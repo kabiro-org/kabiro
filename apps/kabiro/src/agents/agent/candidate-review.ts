@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { ticket, verification } from "#db/schema";
@@ -123,7 +123,7 @@ export function createCandidateReviewController(
       .select({
         result: verification.reviewResult,
         scenarios: verification.reviewScenarios,
-        criteria: query<number>`jsonb_array_length(${ticket.currentContent}::jsonb->'acceptanceCriteria')`,
+        criteria: ticket.criteriaCount,
       })
       .from(verification)
       .innerJoin(ticket, eq(ticket.id, verification.ticketId))

@@ -1,6 +1,222 @@
 import { describe, expect, test } from "bun:test";
+import { admitComputeIn } from "./api";
 import { createModelUsage, extractRelayUsage, recordRelayUsage, type UsageEntry } from "./journal";
-import { activeSandboxesIn, admitTokenUsageIn, TokenQuotaError, monthLocalBounds } from "./policy";
+import {
+  activeSandboxesIn,
+  admitTokenUsageIn,
+  reserveTokenUsageIn,
+  reserveComputeSlot,
+  ComputeCapacityError,
+  TokenQuotaError,
+  monthLocalBounds,
+} from "./policy";
+
+function admissionDatabase(
+  global: Record<string, unknown>,
+  project: Record<string, unknown> = {},
+  spaces: string[] = [],
+  costMicroUsd = "0",
+) {
+  return {
+    select: (columns: Record<string, unknown>) => ({
+      from: () => ({
+        where: async () =>
+          "tokens" in columns
+            ? [{ tokens: "0", costMicroUsd }]
+            : "payload" in columns
+              ? [{ payload: { policy: global } }]
+              : [{ executionPolicy: { policy: project } }],
+      }),
+    }),
+    selectDistinct: () => ({
+      from: () => ({ where: async () => spaces.map((atespace) => ({ atespace })) }),
+    }),
+  } as unknown as Parameters<typeof reserveTokenUsageIn>[0];
+}
+
+test.each([
+  ["global tokens", { monthlyTokens: 1 }, {}, undefined],
+  ["project tokens", {}, { monthlyTokens: 1 }, undefined],
+  ["run tokens", { perRunTokens: 1 }, {}, "run"],
+  ["global USD", { monthlyUsd: 0.01 }, {}, undefined],
+  ["project USD", {}, { monthlyUsd: 0.01 }, undefined],
+  ["run USD", { perRunUsd: 0.01 }, {}, "run"],
+] as const)(
+  "in-flight %s reservation holds the last allowance until release",
+  async (_label, global, project, runID) => {
+    const db = admissionDatabase(global, project, [], _label.includes("USD") ? "9999" : "0");
+    const options = { runID, provider: "openai", model: "gpt-5-nano", estimatedInputTokens: 1 };
+    const outcomes = await Promise.allSettled([
+      reserveTokenUsageIn(db, "project", options),
+      reserveTokenUsageIn(db, "project", options),
+    ]);
+    const winner = outcomes.find((result) => result.status === "fulfilled");
+    expect(outcomes.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.find((result) => result.status === "rejected")?.reason).toBeInstanceOf(
+      TokenQuotaError,
+    );
+    try {
+      await expect(admitTokenUsageIn(db, "project", options)).rejects.toBeInstanceOf(
+        TokenQuotaError,
+      );
+    } finally {
+      if (winner?.status === "fulfilled") {
+        winner.value.release();
+        winner.value.release();
+      }
+    }
+    const next = await reserveTokenUsageIn(db, "project", options);
+    next.release();
+  },
+);
+
+test.each(["global", "project"] as const)(
+  "%s compute reservation serializes the last slot and inventories unique atespaces",
+  async (scope) => {
+    const db = admissionDatabase(
+      scope === "global" ? { sandboxes: 1 } : {},
+      scope === "project" ? { sandboxes: 1 } : {},
+      ["proj-project", "proj-project"],
+    );
+    const calls: string[] = [];
+    const control = {
+      listActors: async (space: string) => {
+        calls.push(space);
+        return [];
+      },
+    };
+    const outcomes = await Promise.allSettled([
+      reserveComputeSlot(db, "project", control),
+      reserveComputeSlot(db, "project", control),
+    ]);
+    expect(outcomes.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.find((result) => result.status === "rejected")?.reason).toBeInstanceOf(
+      ComputeCapacityError,
+    );
+    expect(calls).toEqual(["proj-project", "proj-project"]);
+    for (const outcome of outcomes)
+      if (outcome.status === "fulfilled") {
+        outcome.value.release();
+        outcome.value.release();
+      }
+    const next = await reserveComputeSlot(db, "project", control);
+    next.release();
+  },
+);
+
+test.each(["kaniko", "first-workspace"])(
+  "global admission sees %s atespace before workspace actorUid persistence",
+  async (kind) => {
+    const db = admissionDatabase({ sandboxes: 1 });
+    const calls: string[] = [];
+    const control = {
+      listActors: async (space: string) => {
+        calls.push(space);
+        return [];
+      },
+    };
+    const lease = await reserveComputeSlot(db, kind, control);
+    try {
+      await expect(reserveComputeSlot(db, "other", control)).rejects.toBeInstanceOf(
+        ComputeCapacityError,
+      );
+      expect(calls.filter((space) => space === `proj-${kind.replaceAll("-", "")}`)).toHaveLength(2);
+      expect(calls).toContain("proj-other");
+    } finally {
+      lease.release();
+    }
+  },
+);
+
+test.each(["global", "project"] as const)(
+  "legacy %s compute admission also respects active leases",
+  async (scope) => {
+    const db = admissionDatabase(
+      scope === "global" ? { sandboxes: 1 } : {},
+      scope === "project" ? { sandboxes: 1 } : {},
+    );
+    const control = { listActors: async () => [] };
+    const lease = await reserveComputeSlot(db, "project", control);
+    try {
+      await expect(admitComputeIn(db, "project", control)).rejects.toBeInstanceOf(
+        ComputeCapacityError,
+      );
+    } finally {
+      lease.release();
+    }
+    await admitComputeIn(db, "project", control);
+  },
+);
+
+test.each(["kaniko", "first-workspace"])(
+  "global inventory retains %s discovery after CreateActor lease release",
+  async (kind) => {
+    const db = admissionDatabase({ sandboxes: 1 });
+    let running = false;
+    const control = {
+      listActors: async (space: string) =>
+        running && space === `proj-${kind.replaceAll("-", "")}`
+          ? ([{ metadata: { name: kind }, status: { state: "ACTOR_STATE_RUNNING" } }] as never)
+          : [],
+    };
+    const lease = await reserveComputeSlot(db, kind, control);
+    running = true;
+    lease.release();
+    try {
+      await expect(reserveComputeSlot(db, "other", control)).rejects.toBeInstanceOf(
+        ComputeCapacityError,
+      );
+    } finally {
+      running = false;
+    }
+    const next = await reserveComputeSlot(db, "other", control);
+    next.release();
+  },
+);
+
+test("compute reservation does not double-count an actor already visible in inventory", async () => {
+  const db = admissionDatabase({ sandboxes: 2 }, {}, []);
+  let visible = false;
+  const control = {
+    listActors: async (space: string) =>
+      visible && space === "proj-projecta"
+        ? ([{ metadata: { name: "ws-a" }, status: { state: "ACTOR_STATE_CREATING" } }] as never)
+        : [],
+  };
+  const leaseA = await reserveComputeSlot(db, "project-a", control, "ws-a");
+  visible = true;
+  try {
+    const leaseB = await reserveComputeSlot(db, "project-b", control, "ws-b");
+    try {
+      await expect(reserveComputeSlot(db, "project-c", control, "ws-c")).rejects.toBeInstanceOf(
+        ComputeCapacityError,
+      );
+    } finally {
+      leaseB.release();
+    }
+  } finally {
+    leaseA.release();
+  }
+});
+
+test.each(["tokens", "priced USD"])(
+  "reservation rejects an estimated input floor larger than the remaining %s allowance",
+  async (kind) => {
+    const db = admissionDatabase(
+      kind === "tokens" ? { monthlyTokens: 1 } : { monthlyUsd: 0.01 },
+      {},
+      [],
+      kind === "tokens" ? "0" : "9999",
+    );
+    await expect(
+      reserveTokenUsageIn(db, "project", {
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        estimatedInputTokens: 2,
+      }),
+    ).rejects.toBeInstanceOf(TokenQuotaError);
+  },
+);
 
 test.each([
   [null, null, "0", "0", false, 0],
@@ -203,7 +419,7 @@ test.each([
   "ACTOR_STATE_SUSPENDED",
 ])("native inventory includes Browser actors in %s", async (state) => {
   const sql = {
-    selectDistinct: () => ({ from: () => ({ where: async () => [{ atespace: "project" }] }) }),
+    selectDistinct: () => ({ from: () => ({ where: async () => [{ atespace: "proj-project" }] }) }),
   } as unknown as Parameters<typeof activeSandboxesIn>[0];
   const calls: string[] = [];
   const count = await activeSandboxesIn(sql, "project", {
@@ -215,7 +431,7 @@ test.each([
     },
   });
   expect(count).toBe(state === "ACTOR_STATE_SUSPENDED" ? 0 : 1);
-  expect(calls).toEqual(["project"]);
+  expect(calls).toEqual(["proj-project"]);
 });
 
 describe("Relay usage extraction & recording", () => {
@@ -324,31 +540,6 @@ describe("Relay usage extraction & recording", () => {
     ["empty or non-usage payload returns null", "openai", "data: [DONE]\n\n", null],
   ] as const)("extractRelayUsage (%s)", (_label, provider, raw, expected) => {
     expect(extractRelayUsage(raw, provider)).toEqual(expected);
-  });
-
-  test("recordRelayUsage issues an atomic increment update on usage_operation", async () => {
-    const updates: Array<{ set: Record<string, unknown>; where: unknown }> = [];
-    const db = {
-      update: () => ({
-        set: (set: Record<string, unknown>) => ({
-          where: (where: unknown) => {
-            updates.push({ set, where });
-            return { returning: async () => [] };
-          },
-        }),
-      }),
-    };
-    await recordRelayUsage({ db } as never, "turn:1", {
-      input: 125,
-      output: 40,
-      cacheRead: 30,
-    });
-    expect(updates).toHaveLength(1);
-    expect(Object.keys(updates[0]?.set ?? {}).sort()).toEqual([
-      "cacheReadTokens",
-      "inputTokens",
-      "outputTokens",
-    ]);
   });
 });
 

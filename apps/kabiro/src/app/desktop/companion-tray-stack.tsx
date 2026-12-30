@@ -1,15 +1,15 @@
 import { bindLayer } from "@ui-sdk/core";
-import { createMemo, createRoot, createSignal, For, Show } from "solid-js";
+import { createMemo, createRoot, createSignal, For, runWithOwner, Show } from "solid-js";
 import type { ProjectReadinessView } from "#domain/project";
 import { stageEnvironmentSecretPrefill } from "../../coding/environments/settings-state";
 import { ticketReference } from "../../planning/projects/contracts";
 import { rpc } from "../../platform/rpc/client";
+import { readStorageText, writeStorageText } from "../../shared/browser-storage";
 import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
 import { createAsyncRead } from "../realtime/reads";
 import { Icon } from "../ui/icon";
 import { notify } from "../ui/toast";
-import { selectRunningBuilds } from "./companion-context";
 import type { DesktopShellContextValue } from "./desktop-space-state";
 
 type CompanionTrayStep = {
@@ -49,28 +49,22 @@ const DOCKED_TONE_BG = {
 } as const;
 
 // Shared reactive dismissal/progress stores across Floating Island and Docked Sidebar.
-const [dismissedReadiness, setDismissedReadiness] = createRoot(() =>
-  createSignal<Record<string, boolean>>({}),
+const [dismissedReadiness, setDismissedReadiness] = runWithOwner(null, () =>
+  createRoot(() => createSignal<Record<string, boolean>>({})),
 );
-const [dismissedOnboarding, setDismissedOnboarding] = createRoot(() =>
-  createSignal<Record<string, boolean>>({}),
+const [dismissedOnboarding, setDismissedOnboarding] = runWithOwner(null, () =>
+  createRoot(() => createSignal<Record<string, boolean>>({})),
 );
-const [completedOnboardingSteps, setCompletedOnboardingSteps] = createRoot(() =>
-  createSignal<Record<string, boolean>>({}),
+const [completedOnboardingSteps, setCompletedOnboardingSteps] = runWithOwner(null, () =>
+  createRoot(() => createSignal<Record<string, boolean>>({})),
 );
 
 function readStorageFlag(key: string): boolean {
-  try {
-    return typeof localStorage !== "undefined" && localStorage.getItem(key) === "1";
-  } catch {
-    return false;
-  }
+  return readStorageText(key) === "1";
 }
 
 function writeStorageFlag(key: string): void {
-  try {
-    if (typeof localStorage !== "undefined") localStorage.setItem(key, "1");
-  } catch {}
+  writeStorageText(key, "1");
 }
 
 function buildReadinessTrayItem(
@@ -187,15 +181,19 @@ function useProjectReadinessTrayItem(s: DesktopShellContextValue, active: () => 
     active() && s.permissions.canDevelopProject() ? s.selectedProjectID() : undefined;
   const readinessQuery = createAsyncRead<ProjectReadinessView, string>({
     scope: projectID,
+    dedupeKey: (pid) => `project-readiness:${pid}`,
     readSource: (pid) => ({ projectId: pid, scope: "lifecycle", resourceId: pid }),
     fetch: (pid, signal) => rpc.getProjectReadiness(pid, signal),
     fallbackError: t("settingsCore.setupUnavailable"),
   });
+  const dismissalScope = (pid: string) => `${s.bootstrap.session.user.id}:${pid}`;
   const isDismissed = (pid: string) =>
-    Boolean(dismissedReadiness()[pid]) || readStorageFlag(`kabiro:readiness-dismissed:${pid}`);
+    Boolean(dismissedReadiness()[dismissalScope(pid)]) ||
+    readStorageFlag(`kabiro:readiness-dismissed:${dismissalScope(pid)}`);
   const dismiss = (pid: string) => {
-    writeStorageFlag(`kabiro:readiness-dismissed:${pid}`);
-    setDismissedReadiness((prev) => ({ ...prev, [pid]: true }));
+    const key = dismissalScope(pid);
+    writeStorageFlag(`kabiro:readiness-dismissed:${key}`);
+    setDismissedReadiness((prev) => ({ ...prev, [key]: true }));
   };
   const runSetup = async (pid: string) => {
     if (startingSetup()) return;
@@ -459,7 +457,7 @@ function buildLiveTrayItems(
       onOpen: () => void s.nav.openPane("ide"),
     });
   }
-  for (const build of selectRunningBuilds(s)) {
+  for (const build of s.presentation.runningBuilds()) {
     if (build.buildTurnState !== "running") continue;
     items.push({
       id: `live:build:${build.id}`,

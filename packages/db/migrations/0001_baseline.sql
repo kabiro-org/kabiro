@@ -339,6 +339,7 @@ CREATE TABLE "kabiro"."ticket" (
 	"title" text NOT NULL,
 	"description" text DEFAULT '' NOT NULL,
 	"current_content" text,
+	"criteria_count" integer DEFAULT 0 NOT NULL,
 	"state" text DEFAULT 'inbox' NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
 	"created_by" uuid NOT NULL,
@@ -369,7 +370,14 @@ CREATE TABLE "kabiro"."ticket" (
 	"delivery_receipt" jsonb,
 	"coding_stopped_at" timestamp with time zone,
 	"delivery_error" text,
-	"delivered_at" timestamp with time zone
+	"delivered_at" timestamp with time zone,
+	CONSTRAINT "ticket_criteria_count_check" CHECK ("criteria_count" >= 0),
+	CONSTRAINT "ticket_state_check" CHECK ("state" IN ('inbox','backlog','ready','in-progress','cancelled','done')),
+	CONSTRAINT "ticket_delivery_pair_check" CHECK (("merge_sha" IS NULL) = ("delivered_at" IS NULL)),
+	CONSTRAINT "ticket_queue_active_check" CHECK (("delivery_queued_at" IS NULL) OR ("delivery_approval" IS NOT NULL AND "merge_sha" IS NULL)),
+	CONSTRAINT "ticket_queue_pair_check" CHECK (("merge_sha" IS NOT NULL) OR (("delivery_approval" IS NULL) = ("delivery_queued_at" IS NULL))),
+	CONSTRAINT "ticket_delivered_state_check" CHECK (("merge_sha" IS NULL) OR ("state" = 'done' AND "branch_name" IS NOT NULL)),
+	CONSTRAINT "ticket_approved_content_check" CHECK (("requirement_approved_at" IS NULL) OR ("current_content" IS NOT NULL))
 );
 
 CREATE TABLE "kabiro"."ticket_conversation" (
@@ -490,6 +498,8 @@ CREATE INDEX "epic_research_idx" ON "kabiro"."epic" USING gin (research_vector(t
 CREATE INDEX "inbox_item_user_updated_idx" ON "kabiro"."inbox_item" ("user_id","updated_at");
 CREATE INDEX "inbox_item_project_idx" ON "kabiro"."inbox_item" ("project_id");
 CREATE INDEX "inbox_item_ticket_idx" ON "kabiro"."inbox_item" ("ticket_id");
+CREATE INDEX "inbox_item_item_key_idx" ON "kabiro"."inbox_item" ("item_key");
+CREATE INDEX "inbox_item_target_kind_idx" ON "kabiro"."inbox_item" ("target_id","kind") WHERE "target_id" IS NOT NULL;
 CREATE INDEX "knowledge_page_parent_order" ON "kabiro"."knowledge_page" ("project_id","parent_id","sort_order","id");
 CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (research_vector(title, current_body) tsvector_ops);
 CREATE INDEX "library_choice_project_idx" ON "kabiro"."library_choice" ("project_id") WHERE "project_id" IS NOT NULL;
@@ -504,13 +514,19 @@ CREATE INDEX "project_membership_user_idx" ON "kabiro"."project_membership" ("us
 CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" ("project_id") WHERE "state" = 'running'::text AND "ended_at" IS NULL;
 CREATE INDEX "project_release_project_published_idx" ON "kabiro"."project_release" ("project_id","published_at","id");
 CREATE INDEX "review_feedback_ticket_idx" ON "kabiro"."review_feedback" ("ticket_id","created_at");
+CREATE INDEX "review_feedback_open_ticket_idx" ON "kabiro"."review_feedback" ("ticket_id") WHERE "state" <> 'resolved'::text;
+CREATE INDEX "review_feedback_media_idx" ON "kabiro"."review_feedback" ("media_id") WHERE "media_id" IS NOT NULL;
 CREATE INDEX "review_media_ticket_commit_idx" ON "kabiro"."review_media" ("ticket_id","commit_sha","created_at");
 CREATE INDEX "review_media_created_at_idx" ON "kabiro"."review_media" ("created_at");
+CREATE INDEX "review_media_evidence_idx" ON "kabiro"."review_media" ("ticket_id","commit_sha","created_at","id") WHERE "review_id" IS NOT NULL;
 CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" ("project_id","epic_id");
 CREATE INDEX "ticket_source_ticket_idx" ON "kabiro"."ticket" ("source_ticket_id") WHERE "source_ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" ("project_id","updated_at","id");
 CREATE UNIQUE INDEX "ticket_project_branch_uidx" ON "kabiro"."ticket" ("project_id","branch_name") WHERE "branch_name" IS NOT NULL;
-CREATE INDEX "ticket_merge_queue_idx" ON "kabiro"."ticket" ("project_id","delivery_queued_at","id") WHERE "delivery_queued_at" IS NOT NULL AND "merge_sha" IS NULL;
+CREATE INDEX "ticket_merge_queue_idx" ON "kabiro"."ticket" ("project_id","delivery_queued_at","created_at","id") WHERE "delivery_approval" IS NOT NULL AND "delivery_queued_at" IS NOT NULL AND "merge_sha" IS NULL;
+CREATE INDEX "ticket_active_change_idx" ON "kabiro"."ticket" ("project_id","created_at") WHERE "branch_name" IS NOT NULL AND "merge_sha" IS NULL AND "trashed_at" IS NULL;
+CREATE INDEX "ticket_project_delivered_idx" ON "kabiro"."ticket" ("project_id","delivered_at","id") WHERE "delivered_at" IS NOT NULL;
+CREATE INDEX "ticket_project_trashed_idx" ON "kabiro"."ticket" ("project_id","trashed_at") WHERE "trashed_at" IS NOT NULL;
 CREATE INDEX "ticket_research_idx" ON "kabiro"."ticket" USING gin (research_vector(title, description || ' ' || coalesce(current_content, '')) tsvector_ops);
 CREATE INDEX "ticket_conversation_project_user_idx" ON "kabiro"."ticket_conversation" ("project_id","created_by","updated_at") WHERE "ticket_id" IS NULL;
 CREATE UNIQUE INDEX "ticket_conversation_ticket_uidx" ON "kabiro"."ticket_conversation" ("ticket_id") WHERE "ticket_id" IS NOT NULL;
@@ -522,7 +538,10 @@ CREATE INDEX "usage_operation_created_at_idx" ON "kabiro"."usage_operation" ("cr
 CREATE INDEX "usage_operation_run_idx" ON "kabiro"."usage_operation" ("run_id") WHERE "run_id" IS NOT NULL;
 CREATE INDEX "usage_operation_project_ticket_idx" ON "kabiro"."usage_operation" ("project_id","ticket_id") WHERE "ticket_id" IS NOT NULL;
 CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" ("user_id","created_at");
+CREATE INDEX "verification_ticket_created_idx" ON "kabiro"."verification" ("ticket_id","created_at");
 CREATE INDEX "verification_active_runner_idx" ON "kabiro"."verification" ("ticket_id") WHERE "runner_id" IS NOT NULL;
+CREATE INDEX "workspace_project_created_idx" ON "kabiro"."workspace" ("project_id","created_at");
+CREATE INDEX "workspace_active_actor_idx" ON "kabiro"."workspace" ("project_id","created_at") WHERE "actor_uid" IS NOT NULL;
 CREATE UNIQUE INDEX "workspace_one_personal_uidx" ON "kabiro"."workspace" ("project_id","owner_user_id") WHERE "kind" = 'personal'::text;
 CREATE UNIQUE INDEX "workspace_one_ticket_uidx" ON "kabiro"."workspace" ("ticket_id") WHERE "kind" = 'ticket'::text;
 CREATE INDEX "workspace_coding_session_workspace_idx" ON "kabiro"."workspace_coding_session" ("workspace_id","updated_at");

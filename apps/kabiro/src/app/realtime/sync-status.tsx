@@ -5,7 +5,7 @@ import { notify } from "../ui/toast";
 import { type AsyncRead, browserOnline, useKabiroReadStatus } from "./reads";
 
 const SYNC_TOAST_ID = "kabiro:sync-status";
-type SyncQuery = Pick<AsyncRead<unknown>, "loading" | "error" | "reload">;
+type SyncQuery = Pick<AsyncRead<unknown>, "loading" | "error" | "reload" | "realtime">;
 
 function createDelayedFlag(active: () => boolean, delayMs: number) {
   const [ready, setReady] = createSignal(false);
@@ -61,10 +61,14 @@ export function PlanningSyncStatus(props: {
     if (retrying()) return;
     setRetrying(true);
     try {
-      if (conn()?.name !== "connected") reads?.reconnectNow();
-      for (const q of props.queries) if (q.error()) void q.reload();
-      reads?.retry();
-      await props.onRetry();
+      if (reads) {
+        if (conn()?.name !== "connected") reads.reconnectNow();
+        else reads.retry();
+      }
+      await Promise.all(
+        props.queries.filter((q) => q.error() && !q.realtime).map((q) => q.reload()),
+      );
+      if (!reads && props.readError && !partialErrors()) await props.onRetry();
     } catch {
       /* Surface failure through sync/read error signals. */
     } finally {

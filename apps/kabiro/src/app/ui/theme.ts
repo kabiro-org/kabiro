@@ -1,12 +1,15 @@
 import { createRoot, createSignal, runWithOwner, untrack } from "solid-js";
 import { type DesktopBackgroundKey, isDesktopBackgroundKey } from "#domain/interface";
-import { subscribeStorageKey } from "../../shared/browser-storage";
+import {
+  readStorageText,
+  removeStorageKey,
+  subscribeStorageKey,
+  writeStorageText,
+} from "../../shared/browser-storage";
 
 export function readCachedDesktopBackground(projectID?: string): DesktopBackgroundKey | undefined {
   try {
-    const value = globalThis.localStorage?.getItem(
-      projectID ? `kabiro:bg:project:${projectID}` : "kabiro:bg:last",
-    );
+    const value = readStorageText(projectID ? `kabiro:bg:project:${projectID}` : "kabiro:bg:last");
     if (value && isDesktopBackgroundKey(value)) return value;
   } catch {}
   return undefined;
@@ -23,11 +26,9 @@ export const resolveThemePreference = (
   systemPrefersDark: boolean,
 ): ResolvedTheme => (preference === "system" ? (systemPrefersDark ? "dark" : "light") : preference);
 
-export function readStoredThemePreference(
-  storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage,
-): ThemePreference {
+export function readStoredThemePreference(storage?: Pick<Storage, "getItem">): ThemePreference {
   try {
-    const raw = storage?.getItem(THEME_STORAGE_KEY);
+    const raw = readStorageText(THEME_STORAGE_KEY, storage);
     return isThemePreference(raw) ? raw : "system";
   } catch {
     return "system";
@@ -36,11 +37,11 @@ export function readStoredThemePreference(
 
 export function writeStoredThemePreference(
   preference: ThemePreference,
-  storage: Pick<Storage, "setItem" | "removeItem"> | undefined = globalThis.localStorage,
+  storage?: Pick<Storage, "setItem" | "removeItem">,
 ): void {
   try {
-    if (preference === "system") storage?.removeItem(THEME_STORAGE_KEY);
-    else storage?.setItem(THEME_STORAGE_KEY, preference);
+    if (preference === "system") removeStorageKey(THEME_STORAGE_KEY, storage);
+    else writeStorageText(THEME_STORAGE_KEY, preference, undefined, storage);
   } catch {}
 }
 
@@ -132,6 +133,8 @@ const isGlassDisabled = (el: HTMLElement) =>
   el.matches(":disabled") ||
   el.getAttribute("aria-disabled") === "true" ||
   el.dataset["dragging"] === "true";
+const glassRect = (next: HTMLElement | null, active: HTMLElement | null, rect: DOMRect | null) =>
+  next ? ((next === active ? rect : null) ?? next.getBoundingClientRect()) : null;
 
 function clearGlassVars(el: HTMLElement | null) {
   if (!el) return;
@@ -176,8 +179,8 @@ export function attachGlassMotionListener(doc: Document = document): () => void 
     event: PointerEvent,
     lift: boolean,
   ): DOMRect | null => {
-    if (!el) return null;
-    const r = rect ?? el.getBoundingClientRect();
+    if (!el || !rect) return null;
+    const r = rect;
     if (r.width <= 0 || r.height <= 0) return null;
     el.dataset["glassHover"] = "true";
     el.style.setProperty("--glass-px", `${clamp(event.clientX - r.left, 0, r.width).toFixed(1)}px`);
@@ -233,7 +236,12 @@ export function attachGlassMotionListener(doc: Document = document): () => void 
     const sheenHit = target?.closest<HTMLElement>(GLASS_SHEEN_SELECTOR) ?? null;
     const nextSheen =
       sheenHit && sheenHit !== nextLift && !isGlassDisabled(sheenHit) ? sheenHit : null;
+    // Read both targets before clearing old styles or writing hover properties.
+    const nextLiftRect = glassRect(nextLift, activeLift, liftRect);
+    const nextSheenRect = glassRect(nextSheen, activeSheen, sheenRect);
     syncObserved(nextLift, nextSheen);
+    liftRect = nextLiftRect;
+    sheenRect = nextSheenRect;
     liftRect = apply(activeLift, liftRect, event, true);
     sheenRect = apply(activeSheen, sheenRect, event, false);
   };
@@ -249,11 +257,23 @@ export function attachGlassMotionListener(doc: Document = document): () => void 
     },
     opts,
   );
-  doc.addEventListener("scroll", invalidateRects, {
-    passive: true,
-    capture: true,
-    signal: ac.signal,
-  });
+  doc.addEventListener(
+    "scroll",
+    (event) => {
+      const target = event.target;
+      if (!(target instanceof Node) || (!activeLift && !activeSheen)) return;
+      if (
+        (activeLift && target.contains(activeLift)) ||
+        (activeSheen && target.contains(activeSheen))
+      )
+        invalidateRects();
+    },
+    {
+      passive: true,
+      capture: true,
+      signal: ac.signal,
+    },
+  );
   window.addEventListener("resize", invalidateRects, opts);
   doc.addEventListener("pointerleave", reset, opts);
   doc.addEventListener("pointercancel", reset, opts);

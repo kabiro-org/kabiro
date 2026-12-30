@@ -97,7 +97,7 @@ mise exec -- bun run reset    # Fresh Greenfield PVC reset (keeps voice cache & 
 ## Upgrades & Observability
 
 - **Stateless upgrades**: `deploy/kabiro` runs statelessly with `Recreate` (so one active instance owns background sweeps without split-brain) and a `preStop` readiness drain (`rm -f /tmp/kabiro-ready.json && sleep 1`) without persistent-volume attach delays.
-- **Database schema**: Fresh installations initialize from the Drizzle baseline `packages/db/migrations/0001_baseline.sql` via `drizzle-orm/postgres-js/migrator`. Chart rollback is not a database rollback.
+- **Database schema**: `packages/db/src/migrate.ts` initializes fresh installations from the Drizzle baseline `packages/db/migrations/0001_baseline.sql` and reconciles additive schema upgrades in place. Chart rollback is not a database rollback.
 - **Prometheus metrics**: Served on `GET /metrics` only on internal/cluster/loopback hosts (`404` on public Edge).
 
 ## Backups & Restore

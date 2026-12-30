@@ -2,6 +2,13 @@ import { expect, test } from "bun:test";
 import { hasParentCycle } from "./schema-primitives";
 import * as T from "./ticket";
 
+test.each(["inbox", "backlog", "ready", "in-progress", "cancelled", "done"] as const)(
+  "completed Tickets cannot move to %s",
+  (state) => {
+    expect(T.canPlanTicket("done", state)).toBe(false);
+  },
+);
+
 test("Ticket planning transitions, Epic/Dependency cycles, and safe Mention extraction", () => {
   expect([
     T.canPlanTicket("inbox", "ready"),

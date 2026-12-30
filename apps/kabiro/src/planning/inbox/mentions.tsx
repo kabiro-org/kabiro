@@ -24,6 +24,13 @@ export function MentionSupport(props: {
   let input: HTMLTextAreaElement | undefined;
   let popup: HTMLElement | undefined;
   let detachLayer: (() => void) | undefined;
+  let placeFrame: number | undefined;
+  const schedulePlace = () => {
+    placeFrame ??= requestAnimationFrame(() => {
+      placeFrame = undefined;
+      place();
+    });
+  };
   let [start, end] = [0, 0];
   const listID = `mention-options-${createUniqueId()}`;
 
@@ -39,6 +46,8 @@ export function MentionSupport(props: {
   });
 
   function close() {
+    if (placeFrame !== undefined) cancelAnimationFrame(placeFrame);
+    placeFrame = undefined;
     detachLayer?.();
     detachLayer = undefined;
     if (!open() && !input) return;
@@ -85,8 +94,8 @@ export function MentionSupport(props: {
     setOpen(true);
     if (!detachLayer) {
       let unbind: (() => void) | undefined;
-      window.addEventListener("resize", place, { passive: true });
-      window.addEventListener("scroll", place, { capture: true, passive: true });
+      window.addEventListener("resize", schedulePlace, { passive: true });
+      window.addEventListener("scroll", schedulePlace, { capture: true, passive: true });
       queueMicrotask(() => {
         if (open() && popup?.isConnected) {
           unbind = bindLayer(popup, { contains: (t) => t === input, onDismiss: close });
@@ -94,8 +103,8 @@ export function MentionSupport(props: {
         }
       });
       detachLayer = () => {
-        window.removeEventListener("resize", place);
-        window.removeEventListener("scroll", place, true);
+        window.removeEventListener("resize", schedulePlace);
+        window.removeEventListener("scroll", schedulePlace, true);
         unbind?.();
       };
     }

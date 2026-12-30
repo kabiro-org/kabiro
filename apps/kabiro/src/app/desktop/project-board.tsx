@@ -1,5 +1,5 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createSignal, Show } from "solid-js";
+import { createMemo, createSignal, Show } from "solid-js";
 import type { BoardStage } from "#domain/interface";
 import { type Epic, ticketReference } from "../../planning/projects/contracts";
 import type { Ticket } from "../../planning/tickets/contracts";
@@ -213,12 +213,30 @@ export function ProjectBoard() {
     const projectId = s.selectedProjectID();
     if (!projectId) return false;
     const id = current?.id ?? crypto.randomUUID();
-    if (current) await rpc.updatePlanningEpic({ projectId, epicId: id, ...input });
-    else await rpc.createPlanningEpic({ projectId, id, ...input });
-    await s.planning.boardQuery.reload();
+    const saved = current
+      ? await rpc.updatePlanningEpic({ projectId, epicId: id, ...input })
+      : await rpc.createPlanningEpic({ projectId, id, ...input });
+    const board = s.planning.boardQuery.data();
+    if (board && s.selectedProjectID() === projectId)
+      s.planning.boardQuery.mutate({
+        ...board,
+        epics: board.epics.some((epic) => epic.id === id)
+          ? board.epics.map((epic) => (epic.id === id ? saved : epic))
+          : [...board.epics, saved],
+      });
     if (s.selectedProjectID() === projectId) s.planning.setSelectedEpicID(id);
     return true;
   };
+
+  const needsYouItems = createMemo(() =>
+    s.inbox
+      .allNeedsYou()
+      .filter((item) => !s.selectedProjectID() || item.projectId === s.selectedProjectID()),
+  );
+  const trashTickets = createMemo(
+    () =>
+      (trashQuery.data()?.tickets as Ticket[] | undefined)?.slice(0, s.planning.trashLimit()) ?? [],
+  );
 
   const toggleEpicRun = async (epic: Epic, action: "start" | "pause") => {
     const projectId = s.selectedProjectID();
@@ -372,9 +390,7 @@ export function ProjectBoard() {
                 s.nav.selectTicket(ticketID);
               }}
               onCreateTicket={() => s.commands.project.openTicketDraft()}
-              needsYouItems={s.inbox
-                .allNeedsYou()
-                .filter((i) => !s.selectedProjectID() || i.projectId === s.selectedProjectID())}
+              needsYouItems={needsYouItems()}
               onOpenInboxItem={(item) => void s.inbox.open(item)}
               canMoveToStage={canMoveToStage}
               onMoveToStage={moveToStage}
@@ -409,23 +425,15 @@ export function ProjectBoard() {
               <header class="ticket-archive-heading mb-1 flex justify-between gap-3 border-b border-line-subtle px-2 pt-1 pb-2 text-sm font-medium text-ink">
                 <span>{t("common.trash")}</span>
                 <span class="whitespace-nowrap text-ink-muted">
-                  {formatPlural(
-                    (trashQuery.data()?.tickets.slice(0, s.planning.trashLimit()) ?? []).length,
-                    {
-                      one: "tickets.boardTicketCountOne",
-                      other: "tickets.boardTicketCountOther",
-                    },
-                  )}
+                  {formatPlural(trashTickets().length, {
+                    one: "tickets.boardTicketCountOne",
+                    other: "tickets.boardTicketCountOther",
+                  })}
                 </span>
               </header>
               <TrashPanel
                 embedded
-                tickets={
-                  (trashQuery.data()?.tickets as Ticket[] | undefined)?.slice(
-                    0,
-                    s.planning.trashLimit(),
-                  ) ?? []
-                }
+                tickets={trashTickets()}
                 loading={trashQuery.loading()}
                 error={trashQuery.error() || undefined}
                 onRetry={() => void trashQuery.reload()}

@@ -107,6 +107,7 @@ const SelectField = (p: {
 function ProjectModelSettings(props: { projectID: string; management: boolean }) {
   const query = createAsyncRead<InheritedModelSettingsView, string>({
     scope: () => props.projectID,
+    dedupeKey: (id) => `project-models:${id}`,
     fetch: (id, signal) => rpc.getProjectModels(id, signal),
     fallbackError: t("settingsCore.modelsLoadFailed"),
   });
@@ -582,6 +583,7 @@ function SystemModelSettings(props: {
 }) {
   const sysQ = createAsyncRead<{ data: Catalogue; settings: ModelSettingsView }, "system">({
     scope: () => "system",
+    dedupeKey: () => "model-settings:system",
     fetch: (_s, signal) => rpc.getModelSettings(undefined, signal),
     fallbackError: t("settingsCore.modelsLoadFailed"),
   });

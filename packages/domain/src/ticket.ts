@@ -34,7 +34,7 @@ export const moveTicketInput = z.strictObject({
 });
 
 export const canPlanTicket = (current: TicketState, next: TicketState) =>
-  current === "in-progress"
+  current === "in-progress" || current === "done"
     ? false
     : current === "cancelled"
       ? next === "inbox"

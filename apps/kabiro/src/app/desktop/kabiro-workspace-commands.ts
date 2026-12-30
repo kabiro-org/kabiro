@@ -1,3 +1,4 @@
+import { useContext } from "solid-js";
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import {
   type PersonalTicketDraft,
@@ -5,7 +6,9 @@ import {
   type TicketDraft,
 } from "../../planning/tickets/contracts";
 import { rpc } from "../../platform/rpc/client";
+import { removeStorageKey, writeStorageJSON } from "../../shared/browser-storage";
 import { t } from "../i18n/client";
+import { KabiroReads } from "../realtime/reads";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import { createChatCommands, type OrchestratorOpenViewHint } from "./conversation-commands";
 import { createRuntimeNavigation } from "./desktop-runtime-panes";
@@ -30,12 +33,6 @@ export type KabiroWorkspaceCommandsDependencies = {
   nav: KabiroNavigation;
   reads: DesktopReads;
   personalDraftKey: () => string;
-};
-
-const tryStorage = (fn: () => void) => {
-  try {
-    fn();
-  } catch {}
 };
 
 export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDependencies) {
@@ -229,6 +226,9 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
   const deliveryFor = (id: string) =>
     presentation.selectedChange()?.id === id ? c.delivery() : undefined;
 
+  const kabiroReads = useContext(KabiroReads);
+  const sseConnected = () => kabiroReads?.connection().name === "connected";
+
   const project = {
     async assignTicketEpic(epicId: string | null) {
       const cur = c.detail()?.ticket;
@@ -239,7 +239,11 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
           ticketId: cur.id,
           epicId,
         });
-        await Promise.all([c.planning.boardQuery.reload(), reads.refreshTicketDetail(cur.id)]);
+        if (!sseConnected())
+          await Promise.all([
+            c.planning.boardQuery.reload(),
+            reads.refreshTicketDetail(cur.id).catch(() => undefined),
+          ]);
       });
     },
     editDependency: (kind: "add" | "remove", prerequisiteId: string) => {
@@ -254,7 +258,11 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
         await (kind === "add"
           ? rpc.addPlanningTicketDependency(data)
           : rpc.removePlanningTicketDependency(data));
-        await Promise.all([c.planning.boardQuery.reload(), reads.refreshTicketDetail(cur.id)]);
+        if (!sseConnected())
+          await Promise.all([
+            c.planning.boardQuery.reload(),
+            reads.refreshTicketDetail(cur.id).catch(() => undefined),
+          ]);
       });
     },
     openTicketDraft(proposed?: PersonalTicketDraft, stage?: "inbox" | "ready") {
@@ -276,8 +284,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
       const draft = stage ? { ...base, stage } : base;
       if (separate) c.personalDrafts.set(primaryTabID, retained);
       c.personalDrafts.set(tabID, draft);
-      if (proposed || stage)
-        tryStorage(() => localStorage.setItem(storageKey, JSON.stringify(draft)));
+      if (proposed || stage) writeStorageJSON(storageKey, draft);
       void nav.openDraft(tabID, draft.title || t("common.newTicket"));
     },
     async publishTicketDraft(
@@ -304,17 +311,12 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
               });
             c.reloadSessions();
           }
-          await c.planning.boardQuery.reload();
           const activate =
             c.selectedProjectID() === projectID &&
             c.windowState.workspaceVisible() &&
             c.windowState.activeDraftID() === draftTabID;
           c.personalDrafts.delete(draftTabID);
-          tryStorage(() =>
-            localStorage.removeItem(
-              draftTabID.replace(/^ticket-draft:/, `ticket-draft:${c.userID}:`),
-            ),
-          );
+          removeStorageKey(draftTabID.replace(/^ticket-draft:/, `ticket-draft:${c.userID}:`));
           c.panes.closeDraft(draftTabID, projectID);
           if (activate) nav.selectTicket(draft.id);
         })
@@ -383,7 +385,7 @@ export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDepen
     async ticketTrashCommand(ticketID: string, action: "trash" | "restore") {
       await c.mutate(async () => {
         await (action === "restore" ? rpc.restoreTicket(ticketID) : rpc.trashTicket(ticketID));
-        await reads.refreshServerState();
+        if (!sseConnected()) await reads.refreshServerState();
       });
     },
     async implementTicket() {

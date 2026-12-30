@@ -9,7 +9,7 @@ import { CommandError } from "../../shared/command-error";
 import {
   observeWorkspaceComputes,
   type RequestActorLister,
-  WORKSPACE_COLUMNS,
+  WORKSPACE_SUMMARY_COLUMNS,
 } from "./actor-lifecycle";
 import { declaredAppName, parseSpecSystemContract } from "./substrate-template";
 
@@ -59,13 +59,25 @@ export function createProjectAppPreviews(
         if (contractAppsCache.get(key) === p) contractAppsCache.delete(key);
         throw err;
       });
-    if (contractAppsCache.size >= 64) contractAppsCache.clear();
+    if (contractAppsCache.size >= 64) {
+      const oldest = contractAppsCache.keys().next().value;
+      if (oldest !== undefined) contractAppsCache.delete(oldest);
+    }
     contractAppsCache.set(key, p);
     return p;
   };
 
-  return async (projectID: string, userID: string, actorControl?: RequestActorLister) => {
-    const { develop: canDevelop } = await projectAccessIn(database.db, userID, projectID);
+  return async (
+    projectID: string,
+    userID: string,
+    actorControl?: RequestActorLister,
+    options?: { trustedProjectAccess?: boolean; canDevelop?: boolean },
+  ) => {
+    // Project access alone is not Developer authority. Only reuse the role when supplied.
+    const canDevelop =
+      options?.trustedProjectAccess && options.canDevelop !== undefined
+        ? options.canDevelop
+        : (await projectAccessIn(database.db, userID, projectID)).develop;
     const db = database.db;
     const ticketPreview = and(eq(workspace.kind, "ticket"), isNull(ticket.trashedAt));
     const [[staging], workspaces] = await Promise.all([
@@ -73,9 +85,8 @@ export function createProjectAppPreviews(
         .select({
           repositoryURL: project.repositoryUrl,
           defaultBranch: project.defaultBranch,
-          revision: workspace.revision,
           workspaceID: workspace.id,
-          actor: WORKSPACE_COLUMNS,
+          actor: WORKSPACE_SUMMARY_COLUMNS,
           systemContract: sql<Record<string, unknown> | null>`${workspace.spec}->'systemContract'`,
         })
         .from(project)
@@ -83,10 +94,9 @@ export function createProjectAppPreviews(
         .where(eq(project.id, projectID)),
       db
         .select({
-          ...WORKSPACE_COLUMNS,
+          ...WORKSPACE_SUMMARY_COLUMNS,
           owner: authUser.name,
           title: ticket.title,
-          revision: workspace.revision,
           systemContract: sql<Record<string, unknown> | null>`${workspace.spec}->'systemContract'`,
           repositoryURL: project.repositoryUrl,
         })
@@ -117,7 +127,7 @@ export function createProjectAppPreviews(
       ? (async () => {
           const fromSpec = appsFromContractJson(staging.systemContract);
           if (fromSpec) return fromSpec;
-          let rev = staging.revision;
+          let rev = staging.actor?.revision;
           if (!rev) {
             const repo = repositoryFor(staging.repositoryURL);
             const branch =

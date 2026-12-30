@@ -26,9 +26,11 @@ import {
 import {
   cachedPersistentControl,
   configuredSubstrateInstallation,
+  projectAtespaceName,
 } from "../../coding/runtime/substrate-config";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
+import { createKeyedQueue } from "../../shared/singleflight";
 import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
 import { liveModelPriceCatalog } from "./pricing";
 
@@ -63,6 +65,39 @@ export class TokenQuotaError extends CommandError {
 
 type QuotaTotals = { tokens: bigint; costMicroUsd: bigint };
 const ZERO_QUOTA: QuotaTotals = { tokens: 0n, costMicroUsd: 0n };
+
+// Process-local leases cover the gap before Substrate/usage persistence becomes visible.
+// State lives in a factory, rather than an unbounded raw module-level registry.
+function createAdmissionLedger() {
+  return {
+    queue: createKeyedQueue(),
+    tokens: new Set<{
+      projectID: string | null;
+      runID?: string | null | undefined;
+      totals: QuotaTotals;
+    }>(),
+    computeLeases: new Set<{
+      projectID: string;
+      atespace: string;
+      actorName?: string | undefined;
+    }>(),
+    // Builds have no Workspace row: retain their discovery scope until inventory is empty.
+    actorAtespaces: new Set<string>(),
+  };
+}
+const admission = createAdmissionLedger();
+const plusQuota = (a: QuotaTotals, b: QuotaTotals): QuotaTotals => ({
+  tokens: a.tokens + b.tokens,
+  costMicroUsd: a.costMicroUsd + b.costMicroUsd,
+});
+function reservedQuota(
+  matches: (lease: { projectID: string | null; runID?: string | null | undefined }) => boolean,
+) {
+  let totals = ZERO_QUOTA;
+  for (const lease of admission.tokens)
+    if (matches(lease)) totals = plusQuota(totals, lease.totals);
+  return totals;
+}
 
 async function queryMonthlyTotalsIn(
   sql: DbExecutor,
@@ -112,43 +147,91 @@ function assertBudgetLimits(input: {
   globalUsed: QuotaTotals;
   projectUsed: QuotaTotals;
   runUsed: QuotaTotals;
+  reserve?: QuotaTotals;
 }) {
+  const exceeds = (used: bigint, cap: bigint, floor: bigint) => used >= cap || used + floor > cap;
   if (
-    (input.globalTokensCap !== null && input.globalUsed.tokens >= BigInt(input.globalTokensCap)) ||
-    (input.projectTokensCap !== null && input.projectUsed.tokens >= BigInt(input.projectTokensCap))
+    (input.globalTokensCap !== null &&
+      exceeds(
+        input.globalUsed.tokens,
+        BigInt(input.globalTokensCap),
+        input.reserve?.tokens ?? 0n,
+      )) ||
+    (input.projectTokensCap !== null &&
+      exceeds(
+        input.projectUsed.tokens,
+        BigInt(input.projectTokensCap),
+        input.reserve?.tokens ?? 0n,
+      ))
   )
     throw new TokenQuotaError("monthly_token_quota");
   if (
     (input.globalUsdCap !== null &&
-      input.globalUsed.costMicroUsd >= usdToMicroUsd(input.globalUsdCap)) ||
+      exceeds(
+        input.globalUsed.costMicroUsd,
+        usdToMicroUsd(input.globalUsdCap),
+        input.reserve?.costMicroUsd ?? 0n,
+      )) ||
     (input.projectUsdCap !== null &&
-      input.projectUsed.costMicroUsd >= usdToMicroUsd(input.projectUsdCap))
+      exceeds(
+        input.projectUsed.costMicroUsd,
+        usdToMicroUsd(input.projectUsdCap),
+        input.reserve?.costMicroUsd ?? 0n,
+      ))
   )
     throw new TokenQuotaError(
       "monthly_usd_quota",
       "Monthly spend cap has been reached. Adjust the limit in Limits & policies or wait until the next billing month.",
     );
-  if (input.runTokensCap !== null && input.runUsed.tokens >= BigInt(input.runTokensCap))
+  if (
+    input.runTokensCap !== null &&
+    exceeds(input.runUsed.tokens, BigInt(input.runTokensCap), input.reserve?.tokens ?? 0n)
+  )
     throw new TokenQuotaError(
       "run_token_cap",
       "This run reached the per-run token cap. Workspace edits are preserved; adjust the cap in Limits & policies or start a new turn.",
     );
-  if (input.runUsdCap !== null && input.runUsed.costMicroUsd >= usdToMicroUsd(input.runUsdCap))
+  if (
+    input.runUsdCap !== null &&
+    exceeds(
+      input.runUsed.costMicroUsd,
+      usdToMicroUsd(input.runUsdCap),
+      input.reserve?.costMicroUsd ?? 0n,
+    )
+  )
     throw new TokenQuotaError(
       "run_usd_cap",
       "This run reached the per-run spend cap. Workspace edits are preserved; adjust the cap in Limits & policies or start a new turn.",
     );
 }
 
-export async function admitTokenUsageIn(
+function tokenReservationFloor(
+  reserve: boolean,
+  estimatedInputTokens: number | undefined,
+  pricing: ReturnType<typeof resolveModelPricing>,
+  hasUsdCap: boolean,
+): QuotaTotals {
+  if (!reserve) return ZERO_QUOTA;
+  const estimate =
+    typeof estimatedInputTokens === "number" && Number.isFinite(estimatedInputTokens)
+      ? estimatedInputTokens
+      : 1;
+  const tokens = BigInt(Math.max(1, Math.ceil(estimate)));
+  const pricedCost = pricing ? BigInt(Math.ceil(Number(tokens) * pricing.input)) : 0n;
+  return { tokens, costMicroUsd: hasUsdCap && pricedCost < 1n ? 1n : pricedCost };
+}
+
+async function checkTokenUsageIn(
   sql: DbExecutor,
   projectID: string | null,
   options?: {
     runID?: string | null | undefined;
     provider?: string | null | undefined;
     model?: string | null | undefined;
+    estimatedInputTokens?: number;
   },
-): Promise<void> {
+  reserve = false,
+): Promise<QuotaTotals> {
   const policy = await policyIn(sql, projectID);
   const globalTokensCap = policy.kabiro.monthlyTokens;
   const projectTokensCap = projectID ? policy.effective.monthlyTokens : null;
@@ -156,20 +239,24 @@ export async function admitTokenUsageIn(
   const projectUsdCap = projectID ? policy.effective.monthlyUsd : null;
   const runTokensCap = options?.runID ? policy.effective.perRunTokens : null;
   const runUsdCap = options?.runID ? policy.effective.perRunUsd : null;
+  const usdOnly = (usd: number | null, tokens: number | null) => usd !== null && tokens === null;
   const hasUsdOnlyMonthly =
-    (globalUsdCap !== null && globalTokensCap === null) ||
-    (projectUsdCap !== null && projectTokensCap === null);
-  const hasUsdOnlyRun = runUsdCap !== null && runTokensCap === null;
+    usdOnly(globalUsdCap, globalTokensCap) || usdOnly(projectUsdCap, projectTokensCap);
+  const hasUsdOnlyRun = usdOnly(runUsdCap, runTokensCap);
+  const pricing =
+    options?.provider && options.model
+      ? resolveModelPricing(
+          options.provider,
+          options.model,
+          policy.effective.modelPriceOverrides,
+          liveModelPriceCatalog(),
+        )
+      : null;
   if (
     (hasUsdOnlyMonthly || hasUsdOnlyRun) &&
     options?.provider &&
     options?.model &&
-    resolveModelPricing(
-      options.provider,
-      options.model,
-      policy.effective.modelPriceOverrides,
-      liveModelPriceCatalog(),
-    ) === null
+    pricing === null
   )
     throw new TokenQuotaError(
       "unpriced_usd_cap",
@@ -178,7 +265,13 @@ export async function admitTokenUsageIn(
   const needGlobal = globalTokensCap !== null || globalUsdCap !== null;
   const needProject = Boolean(projectID && (projectTokensCap !== null || projectUsdCap !== null));
   const needRun = Boolean(options?.runID && (runTokensCap !== null || runUsdCap !== null));
-  if (!needGlobal && !needProject && !needRun) return;
+  const floor = tokenReservationFloor(
+    reserve,
+    options?.estimatedInputTokens,
+    pricing,
+    globalUsdCap !== null || projectUsdCap !== null || runUsdCap !== null,
+  );
+  if (!needGlobal && !needProject && !needRun) return floor;
 
   const [globalUsed, projectUsed, runUsed] = await Promise.all([
     needGlobal ? queryMonthlyTotalsIn(sql, policy.timezone, null) : Promise.resolve(ZERO_QUOTA),
@@ -194,9 +287,47 @@ export async function admitTokenUsageIn(
     projectUsdCap,
     runTokensCap,
     runUsdCap,
-    globalUsed,
-    projectUsed,
-    runUsed,
+    globalUsed: plusQuota(
+      globalUsed,
+      reservedQuota(() => true),
+    ),
+    projectUsed: plusQuota(
+      projectUsed,
+      reservedQuota((lease) => lease.projectID === projectID),
+    ),
+    runUsed: plusQuota(
+      runUsed,
+      reservedQuota((lease) => lease.runID === options?.runID),
+    ),
+    reserve: floor,
+  });
+  return floor;
+}
+
+export async function admitTokenUsageIn(
+  sql: DbExecutor,
+  projectID: string | null,
+  options?: Parameters<typeof checkTokenUsageIn>[2],
+): Promise<void> {
+  await admission.queue.run("tokens", async () => {
+    await checkTokenUsageIn(sql, projectID, options);
+  });
+}
+
+export function reserveTokenUsageIn(
+  sql: DbExecutor,
+  projectID: string | null,
+  options?: Parameters<typeof checkTokenUsageIn>[2],
+) {
+  return admission.queue.run("tokens", async () => {
+    const totals = await checkTokenUsageIn(sql, projectID, options, true);
+    const lease = { projectID, runID: options?.runID, totals };
+    admission.tokens.add(lease);
+    return {
+      release: () => {
+        admission.tokens.delete(lease);
+      },
+    };
   });
 }
 
@@ -268,11 +399,16 @@ export async function activeSandboxesIn(
         ? and(eq(workspace.projectId, projectID), isNotNull(workspace.actorUid))
         : isNotNull(workspace.actorUid),
     );
-  const atespaces = rows.length
-    ? rows.map((r) => r.atespace)
-    : projectID
-      ? [`proj-${projectID.replaceAll("-", "")}`]
-      : [];
+  const atespaces = [
+    ...new Set([
+      ...rows.map((r) => r.atespace),
+      ...(projectID ? [projectAtespaceName(projectID)] : []),
+      ...[
+        ...[...admission.computeLeases].map((lease) => lease.atespace),
+        ...admission.actorAtespaces,
+      ].filter((space) => !projectID || space === projectAtespaceName(projectID)),
+    ]),
+  ];
   if (!atespaces.length) return 0;
   const installation = configuredSubstrateInstallation();
   const native =
@@ -280,9 +416,9 @@ export async function activeSandboxesIn(
   if (!native) throw new CommandError("unavailable", "Substrate compute status is unavailable.");
   let count = 0;
   await runBounded(atespaces, 8, async (atespace) => {
-    const actors = await native.listActors(atespace).catch((err) => {
-      if (!rows.length) return [];
-      throw err;
+    const actors = await native.listActors(atespace).catch((cause) => {
+      if (cause instanceof Error && "code" in cause && cause.code === "NotFound") return [];
+      throw cause;
     });
     count += actors.filter((actor) =>
       [
@@ -302,15 +438,98 @@ export async function admitComputeIn(
   projectID: string | null,
   control?: Pick<ReturnType<typeof cachedPersistentControl>, "listActors">,
 ): Promise<void> {
+  await admission.queue.run("global", async () => {
+    await checkComputeSlot(sql, projectID, control);
+  });
+}
+
+async function checkComputeSlot(
+  sql: DbExecutor,
+  projectID: string | null,
+  control?: Pick<ReturnType<typeof cachedPersistentControl>, "listActors">,
+) {
   const policy = await policyIn(sql, projectID);
-  const [kLim, pLim] = [policy.kabiro.sandboxes, projectID ? policy.effective.sandboxes : null];
-  if (kLim === null && pLim === null) return;
-  const [kUsed, pUsed] = await Promise.all([
-    kLim !== null ? activeSandboxesIn(sql, null, control) : 0,
-    pLim !== null && projectID ? activeSandboxesIn(sql, projectID, control) : 0,
-  ]);
+  const kLim = policy.kabiro.sandboxes;
+  const pLim = projectID ? policy.effective.sandboxes : null;
+  if (kLim === null && pLim === null) return policy.effective;
+  const rows = await sql
+    .selectDistinct({ atespace: workspace.atespace, projectID: workspace.projectId })
+    .from(workspace)
+    .where(isNotNull(workspace.actorUid));
+  const projectSpace = projectID ? projectAtespaceName(projectID) : null;
+  const projectSpaces = new Set(
+    rows.filter((row) => row.projectID === projectID).map((row) => row.atespace),
+  );
+  if (projectSpace) projectSpaces.add(projectSpace);
+  const spaces = [
+    ...new Set([
+      ...rows.map((row) => row.atespace),
+      ...(projectSpace ? [projectSpace] : []),
+      ...[...admission.computeLeases].map((lease) => lease.atespace),
+      ...admission.actorAtespaces,
+    ]),
+  ];
+  const installation = configuredSubstrateInstallation();
+  const native =
+    control ?? (installation ? cachedPersistentControl(installation.connection) : null);
+  if (!native) throw new CommandError("unavailable", "Substrate compute status is unavailable.");
+  let kUsed = 0;
+  let pUsed = 0;
+  const activeActorKeys = new Set<string>();
+  const leasedAtespaces = new Set([...admission.computeLeases].map((lease) => lease.atespace));
+  await runBounded(spaces, 8, async (atespace) => {
+    const actors = await native.listActors(atespace).catch((cause) => {
+      // A first-time atespace may not exist yet; all other inventory failures fail closed.
+      if (cause instanceof Error && "code" in cause && cause.code === "NotFound") return [];
+      throw cause;
+    });
+    const active = actors.filter((actor) =>
+      [
+        "ACTOR_STATE_CREATING",
+        "ACTOR_STATE_STARTING",
+        "ACTOR_STATE_RUNNING",
+        "ACTOR_STATE_RESUMING",
+        "ACTOR_STATE_SUSPENDING",
+      ].includes(actor.status.state),
+    );
+    for (const actor of active) activeActorKeys.add(`${atespace}/${actor.metadata.name}`);
+    const used = active.length;
+    kUsed += used;
+    if (projectSpaces.has(atespace)) pUsed += used;
+    if (!used && !leasedAtespaces.has(atespace)) admission.actorAtespaces.delete(atespace);
+  });
+  for (const lease of admission.computeLeases) {
+    if (lease.actorName && activeActorKeys.has(`${lease.atespace}/${lease.actorName}`)) continue;
+    kUsed += 1;
+    if (lease.projectID === projectID || projectSpaces.has(lease.atespace)) pUsed += 1;
+  }
   if ((kLim !== null && kUsed + 1 > kLim) || (pLim !== null && pUsed + 1 > pLim))
     throw new ComputeCapacityError();
+  return policy.effective;
+}
+
+export function reserveComputeSlot(
+  sql: DbExecutor,
+  projectID: string,
+  control?: Pick<ReturnType<typeof cachedPersistentControl>, "listActors">,
+  actorName?: string,
+) {
+  return admission.queue.run("global", async () => {
+    const effective = await checkComputeSlot(sql, projectID, control);
+    const atespace = projectAtespaceName(projectID);
+    const lease = { projectID, atespace, actorName };
+    admission.computeLeases.add(lease);
+    admission.actorAtespaces.add(atespace);
+    let released = false;
+    return {
+      effective,
+      release: () => {
+        if (released) return;
+        released = true;
+        admission.computeLeases.delete(lease);
+      },
+    };
+  });
 }
 
 function toPolicySettingsView(input: {
@@ -523,6 +742,14 @@ async function readUsageSettingsView(input: {
   };
 }
 
+function requirePolicyUpdate(rows: readonly unknown[]) {
+  if (!rows.length)
+    throw new CommandError(
+      "conflict",
+      "Limits changed while you were editing. Reload and try again.",
+    );
+}
+
 export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
   return {
     async get(
@@ -573,22 +800,32 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
           updatedAt: new Date().toISOString(),
         };
         if (projectID) {
-          await db
+          const updated = await db
             .update(projectTable)
             .set({ executionPolicy: record, updatedAt: query`now()` })
-            .where(eq(projectTable.id, projectID));
+            .where(
+              and(
+                eq(projectTable.id, projectID),
+                query`coalesce((${projectTable.executionPolicy}->>'version')::integer, 0) = ${cur.version}`,
+              ),
+            )
+            .returning({ id: projectTable.id });
+          requirePolicyUpdate(updated);
         } else {
           const payload: GlobalExecutionPolicyPayload = {
             ...record,
             timezone: input.timezone ?? cur.timezone,
           };
-          await db
+          const updated = await db
             .insert(installationSetting)
             .values({ key: EXECUTION_POLICY_KEY, payload, updatedBy: actorID })
             .onConflictDoUpdate({
               target: installationSetting.key,
               set: { payload, updatedBy: actorID, updatedAt: query`now()` },
-            });
+              setWhere: query`coalesce((${installationSetting.payload}->>'version')::integer, 0) = ${cur.version}`,
+            })
+            .returning({ key: installationSetting.key });
+          requirePolicyUpdate(updated);
         }
         await notifyInvalidation(db, [
           { projectId: projectID ?? SYSTEM_PROJECT_ID, scope: "policy" },

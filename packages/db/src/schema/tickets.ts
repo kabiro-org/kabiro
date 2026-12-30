@@ -64,6 +64,7 @@ export const ticket = kabiroSchema.table(
     title: text("title").notNull(),
     description: text("description").default("").notNull(),
     currentContent: text("current_content"),
+    criteriaCount: integer("criteria_count").default(0).notNull(),
     state: text("state").$type<TicketState>().default("inbox").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by")
@@ -118,8 +119,41 @@ export const ticket = kabiroSchema.table(
       .on(t.projectId, t.branchName)
       .where(sql`${t.branchName} IS NOT NULL`),
     index("ticket_merge_queue_idx")
-      .on(t.projectId, t.deliveryQueuedAt, t.id)
-      .where(sql`${t.deliveryQueuedAt} IS NOT NULL AND ${t.mergeSha} IS NULL`),
+      .on(t.projectId, t.deliveryQueuedAt, t.createdAt, t.id)
+      .where(
+        sql`${t.deliveryApproval} IS NOT NULL AND ${t.deliveryQueuedAt} IS NOT NULL AND ${t.mergeSha} IS NULL`,
+      ),
+    index("ticket_active_change_idx")
+      .on(t.projectId, t.createdAt)
+      .where(sql`${t.branchName} IS NOT NULL AND ${t.mergeSha} IS NULL AND ${t.trashedAt} IS NULL`),
+    index("ticket_project_delivered_idx")
+      .on(t.projectId, t.deliveredAt, t.id)
+      .where(sql`${t.deliveredAt} IS NOT NULL`),
+    index("ticket_project_trashed_idx")
+      .on(t.projectId, t.trashedAt)
+      .where(sql`${t.trashedAt} IS NOT NULL`),
+    check("ticket_criteria_count_check", sql`${t.criteriaCount} >= 0`),
+    check(
+      "ticket_state_check",
+      sql`${t.state} IN ('inbox','backlog','ready','in-progress','cancelled','done')`,
+    ),
+    check("ticket_delivery_pair_check", sql`(${t.mergeSha} IS NULL) = (${t.deliveredAt} IS NULL)`),
+    check(
+      "ticket_queue_active_check",
+      sql`(${t.deliveryQueuedAt} IS NULL) OR (${t.deliveryApproval} IS NOT NULL AND ${t.mergeSha} IS NULL)`,
+    ),
+    check(
+      "ticket_queue_pair_check",
+      sql`(${t.mergeSha} IS NOT NULL) OR ((${t.deliveryApproval} IS NULL) = (${t.deliveryQueuedAt} IS NULL))`,
+    ),
+    check(
+      "ticket_delivered_state_check",
+      sql`(${t.mergeSha} IS NULL) OR (${t.state} = 'done' AND ${t.branchName} IS NOT NULL)`,
+    ),
+    check(
+      "ticket_approved_content_check",
+      sql`(${t.requirementApprovedAt} IS NULL) OR (${t.currentContent} IS NOT NULL)`,
+    ),
     index("ticket_research_idx").using(
       "gin",
       sql`research_vector(title, description || ' ' || coalesce(current_content, '')) tsvector_ops`,
@@ -189,5 +223,9 @@ export const inboxItem = kabiroSchema.table(
     index("inbox_item_user_updated_idx").on(t.userId, t.updatedAt),
     index("inbox_item_project_idx").on(t.projectId),
     index("inbox_item_ticket_idx").on(t.ticketId),
+    index("inbox_item_item_key_idx").on(t.itemKey),
+    index("inbox_item_target_kind_idx")
+      .on(t.targetId, t.kind)
+      .where(sql`${t.targetId} IS NOT NULL`),
   ],
 );

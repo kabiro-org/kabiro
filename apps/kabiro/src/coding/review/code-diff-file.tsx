@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { CandidateReviewResult } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
-import { highlightedCode } from "../../planning/editor/markdown";
+import { highlightCodeLines } from "../../planning/editor/markdown";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { ChangeCodeDiffFile } from "../delivery/contracts";
 import { ReviewComposer } from "./feedback-item";
@@ -71,18 +71,25 @@ export function CodeDiffFileBlock(props: {
   const hunks = createMemo(() => {
     if (!props.open) return [];
     const lang = codeLanguageForPath(props.file.filename);
-    return parseUnifiedPatch(props.file.patch).map((hunk, hi) => ({
-      ...hunk,
-      key: `${hi}:${hunk.oldStart}:${hunk.newStart}`,
-      lines: hunk.lines.map((line, li) => ({
-        ...line,
-        key: `${li}:${line.kind}:${line.oldLine ?? ""}:${line.newLine ?? ""}`,
-        html:
-          lang && line.kind !== "meta" && line.content
-            ? highlightedCode(line.content, lang)
-            : undefined,
-      })),
-    }));
+    return parseUnifiedPatch(props.file.patch).map((hunk, hi) => {
+      const code = hunk.lines.filter((line) => line.kind !== "meta");
+      const highlighted = lang
+        ? highlightCodeLines(
+            code.map((line) => line.content),
+            lang,
+          )
+        : [];
+      let index = 0;
+      return {
+        ...hunk,
+        key: `${hi}:${hunk.oldStart}:${hunk.newStart}`,
+        lines: hunk.lines.map((line, li) => ({
+          ...line,
+          key: `${li}:${line.kind}:${line.oldLine ?? ""}:${line.newLine ?? ""}`,
+          html: line.kind !== "meta" ? highlighted[index++] : undefined,
+        })),
+      };
+    });
   });
 
   const anchored = createMemo(() => {

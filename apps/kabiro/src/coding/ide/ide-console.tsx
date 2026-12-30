@@ -108,6 +108,7 @@ function XTermPane(props: {
   let fitRef: import("@xterm/addon-fit").FitAddon | undefined;
   let triggerConnect: (() => void) | undefined;
   let socket: WebSocket | undefined;
+  let visibleFrame: number | undefined;
   let queued = props.initialCommand ? `${props.initialCommand}\r` : "";
   const encoder = new TextEncoder();
 
@@ -128,20 +129,28 @@ function XTermPane(props: {
   );
   createChangeEffect(
     () => props.visible,
-    (vis) =>
-      vis &&
-      fitRef &&
-      requestAnimationFrame(() => {
+    (vis) => {
+      if (visibleFrame !== undefined) cancelAnimationFrame(visibleFrame);
+      visibleFrame = undefined;
+      if (!vis || !fitRef) return;
+      visibleFrame = requestAnimationFrame(() => {
+        visibleFrame = undefined;
         fitRef?.fit();
         termRef?.focus();
-      }),
+      });
+    },
   );
+  onCleanup(() => {
+    if (visibleFrame !== undefined) cancelAnimationFrame(visibleFrame);
+  });
 
   onSettled(() => {
     const el = hostEl;
     if (!el) return;
     let [disposed, retryAttempt, connectedOnce] = [false, 0, false];
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+    let fitFrame: number | undefined;
     let ro: ResizeObserver | undefined;
     props.onHandle({
       clear: () => termRef?.clear(),
@@ -209,11 +218,21 @@ function XTermPane(props: {
       term.onData(
         (data) => socket?.readyState === WebSocket.OPEN && socket.send(encoder.encode(data)),
       );
-      term.onResize(
-        ({ cols, rows }) =>
-          socket?.readyState === WebSocket.OPEN && socket.send(resizeMsg(cols, rows)),
-      );
-      ro = new ResizeObserver(() => !disposed && el.offsetParent !== null && fit.fit());
+      term.onResize(({ cols, rows }) => {
+        clearTimeout(resizeTimer);
+        const ws = socket;
+        resizeTimer = setTimeout(() => {
+          if (!disposed && ws && socket === ws && ws.readyState === WebSocket.OPEN)
+            ws.send(resizeMsg(cols, rows));
+        }, 80);
+      });
+      ro = new ResizeObserver(() => {
+        if (disposed || fitFrame !== undefined) return;
+        fitFrame = requestAnimationFrame(() => {
+          fitFrame = undefined;
+          if (!disposed && el.offsetParent !== null) fit.fit();
+        });
+      });
       ro.observe(el);
 
       const connect = () => {
@@ -269,6 +288,8 @@ function XTermPane(props: {
       props.onHandle(undefined);
       triggerConnect = undefined;
       clearTimeout(retryTimer);
+      clearTimeout(resizeTimer);
+      if (fitFrame !== undefined) cancelAnimationFrame(fitFrame);
       ro?.disconnect();
       socket?.close(1000);
       socket = undefined;

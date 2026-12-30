@@ -1,12 +1,22 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, onCleanup, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { type ContextItem, type ConversationEntry, contextItemInput } from "#domain/conversation";
 import { ContextChip, contextItemKey } from "../../app/desktop/context-chip";
 import { formatTime, t } from "../../app/i18n/client";
-import { createClipboardFeedback, hasOpenDialog, setCopyButtonState } from "../../app/ui/client";
+import {
+  BUBBLE_CARD_SURFACE,
+  createClipboardFeedback,
+  hasOpenDialog,
+  setCopyButtonState,
+} from "../../app/ui/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { CopyButton } from "../../app/ui/feedback";
-import { markdownHTML, streamingMarkdownHTML } from "../../planning/editor/markdown";
+import {
+  markdownHTML,
+  streamingMarkdownBlocks,
+  streamingMarkdownHTML,
+} from "../../planning/editor/markdown";
+import { createChangeEffect } from "../../shared/change-effect";
 
 function splitInlineCode(text: string): Array<{ code: boolean; text: string }> {
   const parts: Array<{ code: boolean; text: string }> = [];
@@ -26,8 +36,6 @@ export const MARKDOWN_BODY_CLASS =
 
 const USER_BUBBLE_SURFACE =
   "user-bubble-surface relative py-2 px-3.5 rounded-md rounded-br-xs bg-[var(--material-message-user)] text-ink transition-[background-color] duration-[var(--duration-fast)] ease-standard";
-export const BUBBLE_CARD_SURFACE =
-  "rounded-md border border-line-subtle/75 bg-[var(--material-message-assistant)] text-ink transition-[background-color,border-color] duration-[var(--duration-fast)] ease-standard";
 export const ASSISTANT_BUBBLE_SURFACE = `assistant-bubble-surface relative py-2.5 px-3.5 ${BUBBLE_CARD_SURFACE}`;
 export const ASSISTANT_BUBBLE_BASE =
   "agent-message assistant group/msg relative min-w-0 shrink-0 block box-border w-fit max-w-[92%] self-start first:mt-0 p-0 border-0 bg-transparent text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none";
@@ -117,6 +125,7 @@ export function BubbleChoiceList(props: {
   onSettled(() => {
     if (props.shortcuts === false) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key < "1" || e.key > "8") return;
       if (props.disabled || isShortcutBlocked(e) || !isChoiceListVisible(listEl)) return;
       const num = Number(e.key);
       const opt =
@@ -264,13 +273,44 @@ export function ChatMessageBubble(props: {
 }) {
   const isUser = () => props.sender === "user";
   const citations = () => props.citations ?? [];
+  const [streamText, setStreamText] = createSignal(props.text);
+  let streamFrame: number | undefined;
+  createChangeEffect(
+    () => [props.text, props.streaming] as const,
+    ([text, streaming]) => {
+      if (!streaming) {
+        if (streamFrame !== undefined) cancelAnimationFrame(streamFrame);
+        streamFrame = undefined;
+        setStreamText(text);
+        return;
+      }
+      streamFrame ??= requestAnimationFrame(() => {
+        streamFrame = undefined;
+        setStreamText(props.text);
+      });
+    },
+  );
+  onCleanup(() => {
+    if (streamFrame !== undefined) cancelAnimationFrame(streamFrame);
+  });
+  const streamBlocks = createMemo(() =>
+    props.streaming ? streamingMarkdownBlocks(streamText()) : { settled: [], active: "" },
+  );
   const rendered = createMemo(() => {
     if (props.contentOverride !== undefined) return "";
-    if (props.streaming) return streamingMarkdownHTML(props.text, !isUser());
+    if (props.streaming) return "";
     const list = citations();
     const refs = list.length ? conversationCitationRefs(list) : [];
     return markdownHTML(props.text, !isUser(), refs);
   });
+  const body = () => (
+    <Show when={props.streaming} fallback={<div class="contents" innerHTML={rendered()} />}>
+      <For each={streamBlocks().settled} keyed={(block) => block.key}>
+        {(block) => <div class="contents" innerHTML={markdownHTML(block().text, !isUser())} />}
+      </For>
+      <div class="contents" innerHTML={streamingMarkdownHTML(streamBlocks().active, !isUser())} />
+    </Show>
+  );
   const handleBodyClick = createMarkdownBodyClickHandler(
     () => props.copyScope ?? props.id ?? props.text,
     () => props.onCitation,
@@ -323,10 +363,11 @@ export function ChatMessageBubble(props: {
                   <Show when={props.text}>
                     {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The parsed native citation and code-copy buttons provide keyboard activation; this container only delegates their click events. */}
                     <div
-                      class={MARKDOWN_BODY_CLASS}
-                      innerHTML={rendered()}
+                      class={`${MARKDOWN_BODY_CLASS} [&>div:first-child>*:first-child]:mt-0 [&>div:last-child>*:last-child]:mb-0`}
                       onClick={handleBodyClick}
-                    />
+                    >
+                      {body()}
+                    </div>
                   </Show>
                 }
               >
@@ -399,7 +440,11 @@ export function ChatMessageBubble(props: {
               </For>
             </div>
           </Show>
-          <div class={MARKDOWN_BODY_CLASS} innerHTML={rendered()} />
+          <div
+            class={`${MARKDOWN_BODY_CLASS} [&>div:first-child>*:first-child]:mt-0 [&>div:last-child>*:last-child]:mb-0`}
+          >
+            {body()}
+          </div>
           <Show when={props.truncated}>
             <p class={TRUNCATION_NOTE_CLASS}>{t("common.chatShortenedMessagePreview")}</p>
           </Show>

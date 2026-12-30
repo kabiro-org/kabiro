@@ -18,6 +18,17 @@ export const requirementContentInput = z.strictObject({
 });
 export type RequirementContent = z.infer<typeof requirementContentInput>;
 
+export function countAcceptanceCriteria(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || !("acceptanceCriteria" in parsed)) return 0;
+    return Array.isArray(parsed.acceptanceCriteria) ? parsed.acceptanceCriteria.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export function isCompleteRequirement(raw: string): boolean {
   try {
     return requirementContentInput.safeParse(JSON.parse(raw)).success;

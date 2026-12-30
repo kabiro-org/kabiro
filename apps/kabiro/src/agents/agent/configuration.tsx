@@ -18,11 +18,13 @@ export function AgentBlockers(props: {
   const scope = () => (!props.settingsOpen ? props.projectID : undefined);
   const modelsQuery = createAsyncRead<InheritedModelSettingsView, string>({
     scope,
+    dedupeKey: (id) => `project-models:${id}`,
     fetch: (id, signal) => rpc.getProjectModels(id, signal),
     fallbackError: t("workspace.agentConfigCheckError"),
   });
   const skillsQuery = createAsyncRead<SkillLibraryView, string>({
     scope,
+    dedupeKey: (id) => `skill-library:summary:${id}`,
     fetch: (id, signal) => rpc.getSkillLibrary({ projectId: id, summaryOnly: true }, signal),
     fallbackError: t("workspace.agentConfigCheckError"),
   });

@@ -15,7 +15,11 @@ import { resolvedLocale, type TranslationKey, t } from "../i18n/client";
 import { runOptimistic } from "../realtime/reads";
 import { playNotificationSound } from "../ui/notification-sound";
 import type { createAssistantPresentation } from "./assistant-presentation";
-import { normalizeContextItems, resolvePassiveContextItem } from "./companion-context";
+import {
+  type ComposerQueueEntry,
+  normalizeContextItems,
+  resolvePassiveContextItem,
+} from "./companion-context";
 import {
   conversationScopeKey as buildConversationScopeKey,
   clearDraftText,
@@ -23,10 +27,42 @@ import {
   createConversationState,
   draftTextSnapshot,
 } from "./conversation-state";
-import { activeOrchestratorConversationId, sessionSelectionKey } from "./desktop-space-state";
+import {
+  activeOrchestratorConversationId,
+  type DesktopShellContextValue,
+  sessionSelectionKey,
+} from "./desktop-space-state";
 import type { DesktopCore } from "./kabiro";
 import type { createKabiroAgentState } from "./kabiro-agent-state";
 import { createConversationRead, type DesktopReads } from "./reads";
+
+export async function dispatchQueuedMessage(
+  shell: DesktopShellContextValue,
+  entry: ComposerQueueEntry,
+  stopCurrent = false,
+) {
+  const target = conversationCommandTarget(
+    shell,
+    entry.targetTicketId === undefined
+      ? shell.assistantTicketID()
+      : (entry.targetTicketId ?? undefined),
+  );
+  if (entry.isBuild) {
+    if (stopCurrent && target.ticketID) await shell.commands.coding.stopAgent(target.ticketID);
+    return void (await shell.commands.coding.sendBuildText(target, entry.text, undefined, {
+      preserveComposer: true,
+    }));
+  }
+  if (stopCurrent) await shell.commands.conversation.stopProjectTurn();
+  await shell.commands.conversation.sendProjectMessage(
+    target,
+    entry.text,
+    undefined,
+    entry.contextItems,
+    undefined,
+    { preserveComposer: true },
+  );
+}
 
 const TURN_NOTICE_KEYS: Record<string, TranslationKey> = {
   failed: "desktop.errSavedAgentFailed",

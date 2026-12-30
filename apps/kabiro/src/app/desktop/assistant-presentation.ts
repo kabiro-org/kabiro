@@ -2,6 +2,7 @@ import { createMemo } from "solid-js";
 import type { ConversationEntry } from "#domain/conversation";
 import {
   type ConversationMode,
+  type ContextItem,
   clarificationAction,
   unansweredClarification,
 } from "#domain/conversation";
@@ -15,9 +16,11 @@ import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
 import type { IconName } from "../ui/icon";
 import { indexInterviewAnswers } from "./conversation-state";
-import type { ChatTarget } from "./desktop-space-state";
+import { buildProjectMentionCatalog, selectRunningBuilds } from "./companion-context";
+import type { ChatTarget, DesktopShellContextValue } from "./desktop-space-state";
 import type { DesktopCore } from "./kabiro";
 import { buildAgentNeedsStart, type createKabiroAgentState } from "./kabiro-agent-state";
+import type { SwitcherBuildSummary } from "./thread-switcher";
 
 export const interviewReplyLabel = (ticketID: string | undefined) =>
   ticketID
@@ -74,6 +77,12 @@ export function createAssistantPresentation(deps: {
     );
   };
   return {
+    runningBuilds: createMemo((): SwitcherBuildSummary[] =>
+      selectRunningBuilds(c as unknown as DesktopShellContextValue),
+    ),
+    mentionCatalog: createMemo((): ContextItem[] =>
+      buildProjectMentionCatalog(c as unknown as DesktopShellContextValue),
+    ),
     selectedChange,
     threadChange,
     conversationMode,
@@ -124,7 +133,7 @@ export function createAssistantPresentation(deps: {
     visibleConversation: createMemo(() =>
       projectConversationTimeline(
         conversation()?.entries ?? [],
-        c.assistantTicketID() && threadChange() && conversationMode() === "build"
+        conversationMode() === "build"
           ? [...agentState.agent().messages, ...(agentState.agent().admittedMessages ?? [])]
           : [],
       ),

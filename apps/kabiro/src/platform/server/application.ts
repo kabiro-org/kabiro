@@ -71,7 +71,7 @@ import { createEpicRunController } from "../../planning/tickets/epic-run";
 import { createTicketService } from "../../planning/tickets/service";
 import { createTicketTrashController } from "../../planning/tickets/trash";
 import { CommandError } from "../../shared/command-error";
-import { projectAuthorityIn } from "../access/authority";
+import { projectAccessIn } from "../access/authority";
 import { createForgeAccessReconciliation } from "../access/forge";
 import { createRuntimeAccess } from "../access/runtime";
 import { createAccessRevocation, createAccessService } from "../access/service";
@@ -418,12 +418,15 @@ async function createKabiroCore() {
     delivery: deliveryController,
     runtime: runtimeController,
     async projectLifecycle(userID: string, projectID: string) {
-      await projectAuthorityIn(database.db, userID, projectID);
+      const access = await projectAccessIn(database.db, userID, projectID);
       const actorControl = createRequestScopedActorLister();
       const [changes, attempts, previewList] = await Promise.all([
         deliveryController.listLifecycle(projectID, actorControl),
-        runtimeController.list(projectID, userID, actorControl),
-        previews(projectID, userID, actorControl).catch(() => []),
+        runtimeController.list(projectID, userID, actorControl, { trustedProjectAccess: true }),
+        previews(projectID, userID, actorControl, {
+          trustedProjectAccess: true,
+          canDevelop: access.develop,
+        }).catch(() => []),
       ]);
       return { changes, attempts, previews: previewList };
     },

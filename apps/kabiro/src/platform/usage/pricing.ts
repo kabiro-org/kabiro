@@ -111,7 +111,7 @@ export async function loadTicketRunReceipt(
       cacheReadTokens: query<string>`coalesce(sum(${usageOperation.cacheReadTokens}), 0)::text`,
       durationMs: query<number>`coalesce(sum(${usageOperation.durationMs}), 0)::int`,
       frozenCostMicroUsd: query<string>`coalesce(sum(coalesce(${usageOperation.costMicroUsd}, 0)), 0)::text`,
-      missingCostCount: query<number>`count(*) filter (where ${usageOperation.costMicroUsd} is null)::int`,
+      missingCostCount: query<number>`count(*) filter (where ${usageOperation.costMicroUsd} is null and (${usageOperation.inputTokens} > 0 or ${usageOperation.outputTokens} > 0))::int`,
       missingInputTokens: query<string>`coalesce(sum(case when ${usageOperation.costMicroUsd} is null then ${usageOperation.inputTokens} else 0 end), 0)::text`,
       missingOutputTokens: query<string>`coalesce(sum(case when ${usageOperation.costMicroUsd} is null then ${usageOperation.outputTokens} else 0 end), 0)::text`,
       missingCacheReadTokens: query<string>`coalesce(sum(case when ${usageOperation.costMicroUsd} is null then ${usageOperation.cacheReadTokens} else 0 end), 0)::text`,

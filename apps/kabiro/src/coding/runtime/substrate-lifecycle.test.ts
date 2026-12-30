@@ -15,6 +15,110 @@ import {
   substrateInstallationConfiguration,
 } from "./substrate-config";
 import { createSubstrateControl, type NativeActor } from "./substrate-control";
+import { createLiveTTLCache } from "../../shared/singleflight";
+
+test.each([2, 3])("TTL cache at capacity %s evicts only the oldest entry", async (capacity) => {
+  const cache = createLiveTTLCache<number>(capacity);
+  const loaded: string[] = [];
+  const get = (key: string, ttl = 60_000) =>
+    cache.get(key, ttl, async () => {
+      loaded.push(key);
+      return loaded.length;
+    });
+  for (let i = 0; i < capacity; i++) await get(String(i));
+  await get("new");
+  for (let i = 1; i < capacity; i++) await get(String(i));
+  expect(loaded).toEqual([...Array.from({ length: capacity }, (_, i) => String(i)), "new"]);
+  await get("0");
+  expect(loaded.at(-1)).toBe("0");
+});
+
+test.each([2, 3])(
+  "refreshing an existing TTL key at capacity %s does not evict unrelated entries",
+  async (capacity) => {
+    const cache = createLiveTTLCache<number>(capacity);
+    let loaded = 0;
+    const get = (key: string, ttl = 60_000) => cache.get(key, ttl, async () => ++loaded);
+    for (let i = 0; i < capacity; i++) await get(String(i));
+    await get("0", 0);
+    for (let i = 1; i < capacity; i++) await get(String(i));
+    expect(loaded).toBe(capacity + 1);
+  },
+);
+
+test.each([
+  ["missing", 0, false, false],
+  ["success", 3, false, true],
+  ["success", 4, false, false],
+  ["missing", 0, true, false],
+  ["failed", 0, false, false],
+  ["aborted", 0, false, false],
+] as const)(
+  "Kaniko %s with %s transient errors and cleanupFailure=%s",
+  async (state, errors, cleanupFailure, succeeds) => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "--no-env-file",
+        "-e",
+        `
+    import assert from "node:assert/strict";
+    import { mock } from "bun:test";
+    import { SubstrateRPCError } from ${JSON.stringify(new URL("./substrate-control.ts", import.meta.url).pathname)};
+    import { waitForRuntimeCondition } from ${JSON.stringify(new URL("./demand.ts", import.meta.url).pathname)};
+    const actualWait = waitForRuntimeCondition;
+    import { renderKanikoBuildActorTemplate } from ${JSON.stringify(new URL("../../platform/setup/work-image.ts", import.meta.url).pathname)};
+    const calls = [], waits = [], reports = [];
+    let observations = 0, released = 0, tracked = 0;
+    const actor = { metadata: { name: "build", uid: "uid" }, status: { state: "ACTOR_STATE_RUNNING" } };
+    const abort = new AbortController();
+    const control = {
+      async getActor() {
+        calls.push("get"); observations++;
+        if (observations <= ${errors}) throw new SubstrateRPCError("Unavailable", "transient");
+        if (${JSON.stringify(state)} === "missing") return null;
+        return { ...actor, status: { state: ${JSON.stringify(state === "failed" ? "ACTOR_STATE_FAILED" : "ACTOR_STATE_SUCCEEDED")} } };
+      },
+      async ensureActorEgressPolicy() { calls.push("egress"); },
+      async deleteActor() { calls.push("delete-actor"); await Promise.resolve(); calls.push("actor-deleted"); if (${cleanupFailure}) throw Error("cleanup"); },
+      async deleteActorTemplate() { calls.push("delete-template"); },
+    };
+    mock.module(${JSON.stringify(new URL("./substrate-config.ts", import.meta.url).pathname)}, () => ({
+      configuredSubstrateInstallation: () => ({ connection: {}, provisioner: {}, workerSelector: {}, connectorURL: "https://kabiro.example", egressHosts: [] }),
+      cachedPersistentControl: () => control,
+      projectAtespaceName: id => "proj-" + id,
+      applyProjectExecutionPolicy: (_base, policy, options) => { assert.equal(options.applyTier, true); return { resources: { cpuMilli: 500, memoryMiB: 512 } }; },
+      trackNativeOperation: p => { tracked++; return p; },
+    }));
+    mock.module(${JSON.stringify(new URL("./actor-lifecycle.ts", import.meta.url).pathname)}, () => ({
+      createNativeActorLifecycle: () => ({ async create(_ref, template) { calls.push("create"); assert.equal(template.resources.limits.cpuMillicores, "500"); assert.equal(template.resources.limits.memoryBytes, String(512 * 1024 ** 2)); if (${JSON.stringify(state)} === "aborted") abort.abort(); return actor; } }),
+    }));
+    mock.module(${JSON.stringify(new URL("../../platform/usage/policy.ts", import.meta.url).pathname)}, () => ({
+      async reserveComputeSlot() { calls.push("reserve"); let done = false; return { effective: { computeTier: "small", egressHosts: [] }, release() { if (!done) { done = true; released++; calls.push("release"); } } }; },
+    }));
+    mock.module(${JSON.stringify(new URL("../../platform/server/failure-log.ts", import.meta.url).pathname)}, () => ({ reportFailure: label => error => reports.push(label) }));
+    mock.module(${JSON.stringify(new URL("./demand.ts", import.meta.url).pathname)}, () => ({
+      waitForRuntimeCondition: options => actualWait({ ...options, sleep: async ms => { waits.push(ms); } }),
+    }));
+    const { executeKanikoWorkImageBuild } = await import(${JSON.stringify(new URL("./work-image-executor.ts", import.meta.url).pathname)});
+    let failure;
+    try { await executeKanikoWorkImageBuild({ db: {}, projectID: "project", buildID: "12345678-1234-1234-1234-123456789abc", kanikoImage: "gcr.io/kaniko-project/executor@sha256:" + "a".repeat(64), archiveURL: "https://forge.example/archive.tar.gz", destination: { registryRoot: "https://forge.example", repository: "forge.example/project/work", tag: "commit" }, registryCredentials: { username: "user", password: "password" }, dockerfilePath: ".kabiro/work.Dockerfile", egressHosts: [] }, abort.signal); } catch (error) { failure = error; }
+    assert.equal(!failure, ${succeeds});
+    assert.equal(released, 1); assert.equal(tracked, 1);
+    assert.ok(calls.indexOf("release") < calls.indexOf("egress"));
+    assert.ok(calls.indexOf("actor-deleted") < calls.indexOf("delete-template"));
+    assert.equal(waits.length, ${state === "aborted" ? 0 : Math.min(errors, 3)});
+    if (waits.length) assert.deepEqual(waits, [1500, 2250, 3375].slice(0, waits.length));
+    if (${cleanupFailure}) assert.ok(reports.some(label => label.includes("Actor cleanup")));
+    if (${JSON.stringify(state)} === "missing") assert.match(failure.message, /disappeared/);
+  `,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+  },
+);
 
 test.each([
   ["ACTOR_STATE_RUNNING", "ready"],

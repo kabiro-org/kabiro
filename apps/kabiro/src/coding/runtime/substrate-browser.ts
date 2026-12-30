@@ -8,7 +8,8 @@ import { RuntimeParentOperationError, resolveActorEgressRules } from "#domain/ru
 import { computeTierResources } from "#domain/usage";
 import { timingSafeEqualString } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
-import { admitComputeIn, policyIn } from "../../platform/usage/api";
+import { policyIn } from "../../platform/usage/api";
+import { reserveComputeSlot } from "../../platform/usage/policy";
 import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 import { createNativeActorLifecycle } from "./actor-lifecycle";
@@ -22,6 +23,7 @@ import {
   trackNativeOperation,
 } from "./substrate-config";
 import {
+  type NativeActor,
   PASSIVE_RPC_TIMEOUT_MS,
   SUBSTRATE_CONTROL_DEFAULTS,
   type SubstrateControl,
@@ -314,16 +316,9 @@ export function createSubstrateBrowsers(
       throw new Error("Native Browser requires the current declared App channels");
     const { effective } = await policyIn(tx, a.projectID);
     const actorName = `browser-${scope.id.replaceAll("-", "")}`;
-    const retained = await control.getActor({ atespace: a.atespace, name: actorName });
-    if (
-      !retained ||
-      !["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING", "ACTOR_STATE_SUSPENDING"].includes(
-        retained.status.state,
-      )
-    )
-      await admitComputeIn(tx, a.projectID, control);
     await notifyRuntimeAttemptById(tx, scope.attemptID);
     return {
+      projectID: a.projectID,
       atespace: a.atespace,
       actorName,
       apps,
@@ -364,7 +359,7 @@ export function createSubstrateBrowsers(
         if (connections.has(scope.id)) return;
         signal?.throwIfAborted();
         const { image, ...transport } = resolveTransport();
-        const { atespace, actorName, resources, apps, actorSelector } =
+        const { projectID, atespace, actorName, resources, apps, actorSelector } =
           await database.db.transaction((tx) => prepareSessionBinding(tx, scope));
         provisionedActors.set(scope.id, {
           atespace,
@@ -390,7 +385,17 @@ export function createSubstrateBrowsers(
             ...(kabiroCA ? { kabiroCA } : {}),
             apps,
           });
-          const created = await actors.create(ref, template, actorSelector);
+          const retained = await control.getActor(ref, { signal });
+          const slot = !retained
+            ? await reserveComputeSlot(database.db, projectID, control, actorName)
+            : null;
+          let created: NativeActor;
+          try {
+            signal?.throwIfAborted();
+            created = retained ?? (await actors.create(ref, template, actorSelector));
+          } finally {
+            slot?.release();
+          }
           await control.ensureActorEgressPolicy(
             ref,
             resolveActorEgressRules({
@@ -401,7 +406,16 @@ export function createSubstrateBrowsers(
             }),
             { signal },
           );
-          const actor = await actors.activate(ref, created);
+          const resumeSlot =
+            created.status.state === "ACTOR_STATE_SUSPENDED"
+              ? await reserveComputeSlot(database.db, projectID, control, actorName)
+              : null;
+          let actor: NativeActor;
+          try {
+            actor = await actors.activate(ref, created);
+          } finally {
+            resumeSlot?.release();
+          }
           const client = await connect(
             {
               ...transport,

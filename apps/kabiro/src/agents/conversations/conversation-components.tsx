@@ -6,9 +6,11 @@ import {
   interviewQuestionInput,
 } from "#domain/conversation";
 import { asRecord } from "#domain/schema-primitives";
+import { readStorageText, writeStorageJSON } from "../../shared/browser-storage";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
+import { BUBBLE_CARD_SURFACE } from "../../app/ui/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { markdownHTML } from "../../planning/editor/markdown";
@@ -23,7 +25,6 @@ import {
 import {
   ASSISTANT_BUBBLE_BASE,
   ASSISTANT_BUBBLE_SURFACE,
-  BUBBLE_CARD_SURFACE,
   BUBBLE_CHOICE_CARD_CLASS,
   BubbleChoiceList,
   BubbleTimestamp,
@@ -341,7 +342,7 @@ function MultiSelectForm(props: {
       if (props.controlledSelected !== undefined) return [];
       try {
         return interviewAnswerInput
-          .parse(JSON.parse(localStorage.getItem(props.storageKey) ?? "null"))
+          .parse(JSON.parse(readStorageText(props.storageKey) ?? "null"))
           .selectedOptionIds.filter((id) => !props.customIds.includes(id));
       } catch {
         return [];
@@ -354,10 +355,7 @@ function MultiSelectForm(props: {
     if (!isControlled()) {
       setLocalSelected(ids);
       try {
-        localStorage.setItem(
-          props.storageKey,
-          JSON.stringify({ selectedOptionIds: ids, customText: "" }),
-        );
+        writeStorageJSON(props.storageKey, { selectedOptionIds: ids, customText: "" });
       } catch {}
     }
     props.onSelectedChange?.(ids);

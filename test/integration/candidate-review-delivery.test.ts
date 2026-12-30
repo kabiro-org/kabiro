@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { sql as expression, type SQL } from "drizzle-orm";
+import { eq, sql as expression, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import { reviewMedia as RM } from "#db/schema";
+import { reviewMedia as RM, ticket } from "#db/schema";
 import { candidateReviewResultInput, type VisualReview } from "#domain/review";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
@@ -16,6 +16,7 @@ import { createModelsController } from "../../apps/kabiro/src/agents/models/api"
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { createChangeIntegration } from "../../apps/kabiro/src/coding/delivery/integration";
 import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/promotion";
+import { loadDeliverySummaries } from "../../apps/kabiro/src/coding/delivery/state";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import { RuntimeHub, RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
@@ -38,6 +39,51 @@ import { nativeJobsFixture } from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
 
 const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
+
+test.each(["active", "completed", "cancelled", "failed", "delivered"] as const)(
+  "summary batches review evidence and avoids historical Actions lookups: %s",
+  (state) =>
+    withOwnedResource(candidateReviewFixture, async (f) => {
+      const sql = f.database.client;
+      await sql`UPDATE kabiro.verification SET completed_at=${state === "active" ? null : new Date()}, cancelled_at=${state === "cancelled" ? new Date() : null}, execution_error=${state === "failed" ? "failed" : null} WHERE id=${f.verificationID}`;
+      if (state === "delivered")
+        await sql`UPDATE kabiro.ticket SET merge_sha=${f.commit}, delivered_at=now(), state='done' WHERE id=${f.changeID}`;
+      for (const feedbackState of ["open", "open", "resolved"])
+        await sql`INSERT INTO kabiro.review_feedback(id,ticket_id,author_id,state,commit_sha) VALUES(${uid()},${f.changeID},${f.userID},${feedbackState},${f.commit})`;
+      const older = "00000000-0000-4000-8000-000000000001";
+      const latest = "00000000-0000-4000-8000-000000000002";
+      await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,commit_sha,created_at) VALUES
+        (${older},${f.changeID},${f.reviewID},${f.commit},'2026-01-01'),
+        (${latest},${f.changeID},${f.reviewID},${f.commit},'2026-01-01'),
+        (${uid()},${f.changeID},NULL,${f.commit},'2026-01-02'),
+        (${uid()},${f.changeID},${f.reviewID},${sha("e")},'2026-01-03')`;
+      let lists = 0;
+      let exact = 0;
+      const forge = mockForge({
+        listActionRuns: async () => {
+          lists++;
+          return [];
+        },
+        getActionRun: async () => {
+          exact++;
+          return null;
+        },
+      });
+      const [summary] = await loadDeliverySummaries(
+        f.database.db,
+        forge,
+        eq(ticket.id, f.changeID),
+      );
+      expect(summary).toMatchObject({
+        id: f.changeID,
+        openReviewThreads: 2,
+        evidenceMediaId: latest,
+      });
+      expect(lists).toBe(state === "delivered" ? 0 : 1);
+      expect(exact).toBe(state === "active" ? 1 : 0);
+    }),
+  60_000,
+);
 
 async function candidateReviewFixture() {
   const ownedDb = await openOwnedDatabase();
@@ -402,7 +448,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
     (evidence) =>
       withOwnedResource(candidateReviewFixture, async (f) => {
         const sql = f.database.client;
-        await sql`UPDATE kabiro.ticket SET delivery_approval=jsonb_build_object('commitSha',head_sha,'baseSha',base_sha,'approvedBy',created_by,'approvedAt',now()) WHERE id=${f.changeID}`;
+        await sql`UPDATE kabiro.ticket SET delivery_queued_at=now(), delivery_approval=jsonb_build_object('commitSha',head_sha,'baseSha',base_sha,'approvedBy',created_by,'approvedAt',now()) WHERE id=${f.changeID}`;
         let [merges, retired] = [0, 0];
         const stagingRevisions: Array<string | undefined> = [];
         const controller = createDeliveryController(
@@ -986,8 +1032,8 @@ describe("Candidate review, visual review, integration, delivery & verification 
 
         // Seed Ticket B with overlapping file scope in the same project.
         await sql`
-          INSERT INTO kabiro.ticket (id, project_id, title, description, current_content, state, requirement_approved_at, branch_name, base_sha, head_sha, pr_number, created_by)
-          VALUES (${ticketB}, ${f.projectID}, 'Second queued change', 'Touches shared file.', ${
+          INSERT INTO kabiro.ticket (id, project_id, title, description, criteria_count, current_content, state, requirement_approved_at, branch_name, base_sha, head_sha, pr_number, created_by)
+          VALUES (${ticketB}, ${f.projectID}, 'Second queued change', 'Touches shared file.', (SELECT criteria_count FROM kabiro.ticket WHERE id=${f.changeID}), ${
             (await sql`SELECT current_content FROM kabiro.ticket WHERE id=${f.changeID}`)[0]?.[
               "current_content"
             ]

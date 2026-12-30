@@ -375,9 +375,65 @@ export function createProjectSetupController(options: {
     }
   }
 
+  async function prepareWorkImageBuild(
+    projectID: string,
+    forgePublicURL: string,
+    reconcile: boolean,
+  ) {
+    if (buildingWorkImages.has(projectID)) {
+      if (reconcile) return null;
+      throw new CommandError("conflict", "A work-image build is already running.");
+    }
+    const [projRow] = await db
+      .select({ url: project.repositoryUrl, executionPolicy: project.executionPolicy })
+      .from(project)
+      .where(eq(project.id, projectID))
+      .limit(1);
+    const repository = projRow?.url ? forgeRepositoryFromURL(projRow.url) : null;
+    if (!repository || !projRow) {
+      if (reconcile) return null;
+      throw new CommandError("not-found", "Project not found");
+    }
+    const defaultBranch = await options.forge.getDefaultBranch(repository);
+    const dockerfile = await options.forge.getOptionalFile(
+      repository,
+      WORK_IMAGE_DOCKERFILE_PATH,
+      defaultBranch.headSha,
+    );
+    if (dockerfile === null) {
+      if (reconcile) return null;
+      throw new CommandError(
+        "conflict",
+        `Add ${WORK_IMAGE_DOCKERFILE_PATH} before building a custom work image.`,
+      );
+    }
+    const destination = buildWorkImageDestination(forgePublicURL, projectID, defaultBranch.headSha);
+    const existingSystemJson = await options.forge.getOptionalFile(
+      repository,
+      SYSTEM_CONTRACT_PATH,
+      defaultBranch.headSha,
+    );
+    const branch = `kabiro/work-image-${defaultBranch.headSha.slice(0, 7)}`;
+    const alreadyPinned = Boolean(
+      existingSystemJson?.includes(`${destination.repository}@sha256:`),
+    );
+    const branchExists = Boolean(await options.forge.getBranch(repository, branch));
+    if (reconcile && (alreadyPinned || branchExists)) return null;
+    if (!reconcile && branchExists) {
+      throw new CommandError("conflict", "This revision already has a work-image build branch.");
+    }
+    return { projRow, repository, defaultBranch, destination, existingSystemJson, branch };
+  }
+
+  function executeProjectWorkImageBuild(projectID: string): Promise<ProjectWorkImageBuildView>;
+  function executeProjectWorkImageBuild(
+    projectID: string,
+    reconcile: true,
+  ): Promise<ProjectWorkImageBuildView | null>;
   async function executeProjectWorkImageBuild(
     projectID: string,
-  ): Promise<ProjectWorkImageBuildView> {
+    reconcile = false,
+  ): Promise<ProjectWorkImageBuildView | null> {
     if (
       !options.kanikoImage ||
       !options.forgePublicURL?.startsWith("https://") ||
@@ -396,37 +452,12 @@ export function createProjectSetupController(options: {
     const executeBuild = options.executeWorkImageBuild;
 
     return workImageQueue.run(projectID, async () => {
-      const [projRow] = await db
-        .select({
-          url: project.repositoryUrl,
-          defaultBranch: project.defaultBranch,
-          executionPolicy: project.executionPolicy,
-        })
-        .from(project)
-        .where(eq(project.id, projectID))
-        .limit(1);
-      const repository = projRow?.url ? forgeRepositoryFromURL(projRow.url) : null;
-      if (!repository || !projRow) throw new CommandError("not-found", "Project not found");
-
-      const defaultBranch = await options.forge.getDefaultBranch(repository);
-      const dockerfile = await options.forge.getOptionalFile(
-        repository,
-        WORK_IMAGE_DOCKERFILE_PATH,
-        defaultBranch.headSha,
-      );
-      if (dockerfile === null) {
-        throw new CommandError(
-          "conflict",
-          `Add ${WORK_IMAGE_DOCKERFILE_PATH} before building a custom work image.`,
-        );
-      }
-
+      // Idempotency is checked under the build queue, never before waiting for it.
+      const prepared = await prepareWorkImageBuild(projectID, forgePublicURL, reconcile);
+      if (!prepared) return null;
+      const { projRow, repository, defaultBranch, destination, existingSystemJson, branch } =
+        prepared;
       const buildID = crypto.randomUUID();
-      const destination = buildWorkImageDestination(
-        forgePublicURL,
-        projectID,
-        defaultBranch.headSha,
-      );
       const username = `wi-${buildID.replaceAll("-", "").slice(0, 20)}`;
       const password = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().slice(0, 8);
       const egressHosts = kanikoBuildEgressHosts(
@@ -483,11 +514,6 @@ export function createProjectSetupController(options: {
         }
       }
 
-      const existingSystemJson = await options.forge.getOptionalFile(
-        repository,
-        SYSTEM_CONTRACT_PATH,
-        defaultBranch.headSha,
-      );
       const updatedSystemJson = pinWorkImageDigestInSystemContract(
         existingSystemJson,
         destination.repository,
@@ -503,7 +529,6 @@ export function createProjectSetupController(options: {
         );
       }
 
-      const branch = `kabiro/work-image-${defaultBranch.headSha.slice(0, 7)}`;
       await options.forge.ensureBranch(repository, branch, defaultBranch.headSha);
       const { commitSha } = await options.forge.upsertFile({
         repository,
@@ -531,30 +556,8 @@ export function createProjectSetupController(options: {
   }
 
   async function reconcileWorkImage(projectID: string): Promise<void> {
-    if (!workImageBuildAvailable() || buildingWorkImages.has(projectID)) return;
-    const [projRow] = await db
-      .select({ url: project.repositoryUrl })
-      .from(project)
-      .where(eq(project.id, projectID))
-      .limit(1);
-    const repository = projRow?.url ? forgeRepositoryFromURL(projRow.url) : null;
-    if (!repository) return;
-    const defaultBranch = await options.forge.getDefaultBranch(repository);
-    const [dockerfile, existingSystemJson] = await Promise.all([
-      options.forge.getOptionalFile(repository, WORK_IMAGE_DOCKERFILE_PATH, defaultBranch.headSha),
-      options.forge.getOptionalFile(repository, SYSTEM_CONTRACT_PATH, defaultBranch.headSha),
-    ]);
-    if (dockerfile === null) return;
-    const dest = buildWorkImageDestination(
-      options.forgePublicURL as string,
-      projectID,
-      defaultBranch.headSha,
-    );
-    // Already pinned to this repository's Forgejo work image OR PR branch already exists -> idempotent.
-    if (existingSystemJson?.includes(`${dest.repository}@sha256:`)) return;
-    const branch = `kabiro/work-image-${defaultBranch.headSha.slice(0, 7)}`;
-    if (await options.forge.getBranch(repository, branch)) return;
-    await executeProjectWorkImageBuild(projectID);
+    if (!workImageBuildAvailable()) return;
+    await executeProjectWorkImageBuild(projectID, true);
   }
 
   async function finalizeImportedProject(

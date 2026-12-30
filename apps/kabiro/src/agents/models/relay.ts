@@ -13,7 +13,7 @@ import type { UsageCounters } from "#domain/usage";
 import { json, maximumHTTPRequestBytes, readBoundedRequestBody } from "../../platform/server/http";
 import { reportFailure } from "../../platform/server/failure-log";
 import { extractRelayUsage, mergeUsageCounters, recordRelayUsage } from "../../platform/usage/api";
-import { admitTokenUsageIn, TokenQuotaError } from "../../platform/usage/api";
+import { reserveTokenUsageIn, TokenQuotaError } from "../../platform/usage/policy";
 import { CommandError } from "../../shared/command-error";
 import { timingSafeEqualString } from "../active-runs";
 import type { createOpenCodeSessions } from "../agent/opencode-adapter";
@@ -32,7 +32,6 @@ type RelayTarget = {
   rewriteModelId?: string | null | undefined;
   rewriteReasoning?: PlanningReasoning | null | undefined;
   modelLabel?: string | undefined;
-  usageOperationId?: string | undefined;
   runID?: string | undefined;
   ticketID?: string | null | undefined;
   userID?: string | undefined;
@@ -105,6 +104,8 @@ function tapRelayUsage(
   contentType: string,
   provider: ModelProvider,
   onUsage: (counters: UsageCounters) => Promise<void>,
+  onSettled: () => void,
+  signal?: AbortSignal,
 ): ReadableStream<Uint8Array> {
   const isSSE = contentType.toLowerCase().includes("text/event-stream");
   const decoder = new TextDecoder("utf-8");
@@ -135,8 +136,18 @@ function tapRelayUsage(
           );
       }
       if (acc) await onUsage(acc).catch(reportFailure("Relay usage accounting failed"));
-    } catch {}
+    } catch (cause) {
+      reportFailure("Relay usage settlement failed")(cause);
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      onSettled();
+    }
   };
+  const abort = () => {
+    void settle(false);
+  };
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
   const reader = body.getReader();
   const ingest = (chunk: Uint8Array) => {
     try {
@@ -161,7 +172,9 @@ function tapRelayUsage(
           pendingState.rawJson = pendingState.rawJson.slice(-ROLLING_TAIL);
         }
       }
-    } catch {}
+    } catch (cause) {
+      reportFailure("Relay usage decoding failed")(cause);
+    }
   };
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -183,7 +196,7 @@ function tapRelayUsage(
     },
     async cancel(reason) {
       await settle(false);
-      await reader.cancel(reason).catch(() => {});
+      await reader.cancel(reason).catch(reportFailure("Relay upstream cancellation failed"));
     },
   });
 }
@@ -279,10 +292,6 @@ async function resolveWorkspaceRelayTarget(
     modelLabel: modelId,
     runID: active.id,
     ticketID: ws.ticketId,
-    usageOperationId:
-      ws.kind === "personal"
-        ? `personal:${binding.id}:msg_kabiro_${active.id.replaceAll("-", "")}`
-        : `turn:${active.id}`,
   };
 }
 
@@ -309,43 +318,14 @@ async function admitAndResolveRelay(
   const connectionID = target.modelConnection
     ? modelConnectionReference.parse(target.modelConnection).connectionID
     : null;
-  const modelName = target.rewriteModelId ?? googleModel ?? undefined;
-  const runChecks = (provider?: ModelProvider) =>
-    Promise.all([
-      assertConnectionAllowedIn(database.db, projectID, connectionID).then(
-        () => ({ ok: true as const }),
-        (error: unknown) => ({ ok: false as const, error }),
-      ),
-      admitTokenUsageIn(database.db, projectID, {
-        runID: target.runID,
-        provider,
-        model: modelName,
-      }).then(
-        () => ({ ok: true as const }),
-        (error: unknown) => ({ ok: false as const, error }),
-      ),
-    ]);
-  const checkFailure = (
-    allowOutcome: { ok: true } | { ok: false; error: unknown },
-    quotaOutcome: { ok: true } | { ok: false; error: unknown },
-  ) => {
-    if (!allowOutcome.ok) {
-      if (allowOutcome.error instanceof CommandError && allowOutcome.error.code === "forbidden")
-        return { ok: false as const, response: json({ error: allowOutcome.error.message }, 403) };
-      throw allowOutcome.error;
-    }
-    if (!quotaOutcome.ok) {
-      if (!(quotaOutcome.error instanceof TokenQuotaError)) throw quotaOutcome.error;
-      return { ok: false as const, response: quotaErrorResponse(quotaOutcome.error) };
-    }
-    return null;
-  };
-  const [parsed, [preAllow, preQuota]] = await Promise.all([
-    readModelRequest(request),
-    runChecks(connectionID ? undefined : fallbackProvider),
-  ]);
-  const preFailed = checkFailure(preAllow, preQuota);
-  if (preFailed) return preFailed;
+  try {
+    await assertConnectionAllowedIn(database.db, projectID, connectionID);
+  } catch (error) {
+    if (error instanceof CommandError && error.code === "forbidden")
+      return { ok: false as const, response: json({ error: error.message }, 403) };
+    throw error;
+  }
+  const parsed = await readModelRequest(request);
   if (!parsed.ok) return { ok: false as const, response: parsed.response };
   const resolvedOutcome = await (async () => {
     if (!connectionID) return { ...fallbackConnection, provider: fallbackProvider };
@@ -353,7 +333,10 @@ async function admitAndResolveRelay(
     return { ...r, provider: (r.provider || "openai") as ModelProvider };
   })().then(
     (value) => ({ ok: true as const, value }),
-    () => ({ ok: false as const }),
+    (cause) => {
+      reportFailure("Relay connection resolution failed")(cause);
+      return { ok: false as const };
+    },
   );
   if (!resolvedOutcome.ok)
     return { ok: false as const, response: json({ error: "Model provider is unavailable" }, 502) };
@@ -363,12 +346,25 @@ async function admitAndResolveRelay(
       ok: false as const,
       response: json({ error: "Kabiro model relay is not configured" }, 503),
     };
-  if (connectionID) {
-    const [postAllow, postQuota] = await runChecks(resolved.provider);
-    const postFailed = checkFailure(postAllow, postQuota);
-    if (postFailed) return postFailed;
+  const modelName =
+    target.rewriteModelId ??
+    googleModel ??
+    (typeof parsed.payload.parsed["model"] === "string"
+      ? parsed.payload.parsed["model"]
+      : "unknown");
+  try {
+    const lease = await reserveTokenUsageIn(database.db, projectID, {
+      runID: target.runID,
+      provider: resolved.provider,
+      model: modelName,
+      estimatedInputTokens: Math.max(1, Math.ceil(parsed.payload.bytes.byteLength / 4)),
+    });
+    return { ok: true as const, payload: parsed.payload, resolved, lease, modelName };
+  } catch (error) {
+    if (error instanceof TokenQuotaError)
+      return { ok: false as const, response: quotaErrorResponse(error) };
+    throw error;
   }
-  return { ok: true as const, payload: parsed.payload, resolved };
 }
 
 async function executeRelay(
@@ -392,26 +388,27 @@ async function executeRelay(
     googleModel,
   );
   if (!prepared.ok) return prepared.response;
-  const { payload, resolved } = prepared;
-  if (!resolved.baseURL || !resolved.apiKey)
-    return json({ error: "Kabiro model relay is not configured" }, 503);
-
-  const effectiveSuffix =
-    googleModel && target.rewriteModelId && googleModel !== target.rewriteModelId
-      ? suffix.replace(`models/${googleModel}:`, `models/${target.rewriteModelId}:`)
-      : suffix;
-  const body = applyRelayPayloadOverrides(payload.parsed, payload.bytes, {
-    googleModel,
-    rewriteId: target.rewriteModelId,
-    suffix: effectiveSuffix,
-    reasoning: target.rewriteReasoning,
-  });
-  const querySuffix =
-    GOOGLE_RELAY_SUFFIX.test(effectiveSuffix) &&
-    new URL(request.url).searchParams.get("alt") === "sse"
-      ? "?alt=sse"
-      : "";
+  const { payload, resolved, lease, modelName } = prepared;
+  let streaming = false;
   try {
+    if (!resolved.baseURL || !resolved.apiKey)
+      return json({ error: "Kabiro model relay is not configured" }, 503);
+
+    const effectiveSuffix =
+      googleModel && target.rewriteModelId && googleModel !== target.rewriteModelId
+        ? suffix.replace(`models/${googleModel}:`, `models/${target.rewriteModelId}:`)
+        : suffix;
+    const body = applyRelayPayloadOverrides(payload.parsed, payload.bytes, {
+      googleModel,
+      rewriteId: target.rewriteModelId,
+      suffix: effectiveSuffix,
+      reasoning: target.rewriteReasoning,
+    });
+    const querySuffix =
+      GOOGLE_RELAY_SUFFIX.test(effectiveSuffix) &&
+      new URL(request.url).searchParams.get("alt") === "sse"
+        ? "?alt=sse"
+        : "";
     const response = await fetch(
       `${resolved.baseURL.replace(/\/$/, "")}/${effectiveSuffix}${querySuffix}`,
       {
@@ -424,9 +421,13 @@ async function executeRelay(
         signal: request.signal,
         redirect: "error",
       },
-    ).catch(() => null);
+    ).catch((cause) => {
+      reportFailure("Relay upstream request failed")(cause);
+      return null;
+    });
     if (!response) return json({ error: "Model provider is unavailable" }, 502);
     if (!response.ok) {
+      lease.release();
       const errText = await response.text().catch(() => "");
       if (target.modelLabel)
         console.error(
@@ -438,9 +439,12 @@ async function executeRelay(
       );
     }
     const contentType = response.headers.get("content-type") ?? "application/json";
-    const responseBody =
-      response.body && target.usageOperationId
-        ? tapRelayUsage(response.body, contentType, resolved.provider, (counters) =>
+    const responseBody = response.body
+      ? tapRelayUsage(
+          response.body,
+          contentType,
+          resolved.provider,
+          (counters) =>
             recordRelayUsage(
               database,
               {
@@ -451,19 +455,26 @@ async function executeRelay(
                 userID: target.userID ?? null,
                 purpose: "coding",
                 provider: resolved.provider,
-                model: target.rewriteModelId ?? googleModel ?? "unknown",
+                model: modelName,
                 createdAt: requestStartedAt,
               },
               counters,
             ),
-          )
-        : response.body;
-    return new Response(responseBody, {
+          lease.release,
+          request.signal,
+        )
+      : response.body;
+    const result = new Response(responseBody, {
       status: response.status,
       headers: { "content-type": contentType, "cache-control": "no-store" },
     });
-  } catch {
+    streaming = Boolean(response.body);
+    return result;
+  } catch (cause) {
+    reportFailure("Relay execution failed")(cause);
     return json({ error: "Model provider is unavailable" }, 502);
+  } finally {
+    if (!streaming) lease.release();
   }
 }
 
