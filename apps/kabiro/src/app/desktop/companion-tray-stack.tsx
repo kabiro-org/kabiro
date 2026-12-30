@@ -86,7 +86,6 @@ function buildReadinessTrayItem(
 ): CompanionTrayItem {
   const base = {
     id: `readiness:${pid}`,
-    badge: t("onboarding.readinessTitle"),
     onDismiss: opts.onDismiss,
   };
   const activeTicket = data.setupTicket?.active ? data.setupTicket : undefined;
