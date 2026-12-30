@@ -11,7 +11,6 @@ import {
   canonicalRequirementContent,
   isCompleteRequirement,
   requirementContentInput,
-  requirementFormattingKey,
   synthesizeRequirementFromTicket,
   type TicketDocumentInput,
 } from "#domain/requirement";
@@ -90,6 +89,7 @@ async function persistTicketDocumentIn(
       currentContent: ticketTable.currentContent,
       state: ticketTable.state,
       requirementApprovedAt: ticketTable.requirementApprovedAt,
+      deliveryApproval: ticketTable.deliveryApproval,
     })
     .from(ticketTable)
     .where(liveTicketById(ticketID));
@@ -101,10 +101,8 @@ async function persistTicketDocumentIn(
     throw new CommandError("conflict", "Restore the Ticket before editing");
   if (ticket.state === "done")
     throw new CommandError("conflict", "Completed Tickets are read-only.");
-  const contentChanged =
-    canonical !== null &&
-    (ticket.currentContent == null ||
-      requirementFormattingKey(ticket.currentContent) !== requirementFormattingKey(canonical));
+  if (ticket.deliveryApproval != null)
+    throw new CommandError("conflict", "Tickets in the publish queue are read-only.");
   const referenced = `${input.description}\n${canonical ?? ""}`;
   if (attachmentIDs(referenced).length)
     await bindAttachmentReferencesIn(tx, {
@@ -113,23 +111,14 @@ async function persistTicketDocumentIn(
       content: referenced,
       shared: true,
     });
-  const refreshApproval =
-    ticket.requirementApprovedAt != null && contentChanged && canonical !== null;
   const [updated] = await tx
     .update(ticketTable)
     .set({
       title: input.title,
       description: input.description,
       ...(canonical !== null ? { currentContent: canonical } : {}),
-      ...(refreshApproval
-        ? {
-            requirementApprovedAt: sql`now()`,
-            requirementApprovedBy: userID,
-            requirementDigest: createHash("sha256").update(canonical).digest("hex"),
-            deliveryApproval: null,
-            carriedApproval: null,
-            deliveryQueuedAt: null,
-          }
+      ...(ticket.requirementApprovedAt != null && canonical !== null
+        ? { requirementDigest: createHash("sha256").update(canonical).digest("hex") }
         : {}),
       state: complete
         ? sql`CASE WHEN ${inArray(ticketTable.state, ["inbox", "backlog"])} THEN 'ready'::text ELSE ${ticketTable.state} END`

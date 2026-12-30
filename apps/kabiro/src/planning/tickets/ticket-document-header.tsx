@@ -236,7 +236,7 @@ export function TicketDocumentHeader(props: {
           </Button>
         )}
       </For>
-      <Show when={!canEditTicketSpecification(tk())}>
+      <Show when={!canEditTicketSpecification(tk(), s.presentation.selectedChange()?.state)}>
         <span
           class="ticket-readonly-badge inline-flex h-6 flex-none items-center gap-1 rounded-pill border border-line-subtle bg-subpane px-2.5 text-[11px] font-medium text-ink-muted whitespace-nowrap [&_svg]:size-3"
           role="status"
@@ -248,7 +248,9 @@ export function TicketDocumentHeader(props: {
                 ? "tickets.readOnlyTrashed"
                 : tk().state === "cancelled"
                   ? "tickets.readOnlyCancelled"
-                  : "tickets.readOnlyDone",
+                  : tk().state === "done" || s.presentation.selectedChange()?.state === "delivered"
+                    ? "tickets.readOnlyDone"
+                    : "tickets.readOnlyPublishing",
             )}
           </span>
         </span>
@@ -343,7 +345,7 @@ export function TicketDocumentHeader(props: {
           <DocumentTitle
             value={props.draft.fields().title}
             label={t("tickets.ticketTitleLabel")}
-            editable={canEditTicketSpecification(tk())}
+            editable={canEditTicketSpecification(tk(), s.presentation.selectedChange()?.state)}
             placeholder={t("tickets.untitledTicket")}
             class="ticket-inline-title"
             onChange={props.onEditTitle}

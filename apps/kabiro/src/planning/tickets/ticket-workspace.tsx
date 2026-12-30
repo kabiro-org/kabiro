@@ -283,9 +283,10 @@ function TicketDocument(props: { current: TicketDetail }) {
     () => null,
   );
 
-  const canEdit = () => canEditTicketSpecification(tk());
+  const canEdit = () => canEditTicketSpecification(tk(), change()?.state);
   const draft = createTicketDraft({
     ticket: tk,
+    changeState: () => change()?.state,
     requirement: () => props.current.requirement,
     drafts: s.ticketDrafts,
     onSaveDocument: ticketCmd.saveTicketDocument,

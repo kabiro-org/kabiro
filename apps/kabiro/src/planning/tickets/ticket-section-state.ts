@@ -124,8 +124,13 @@ const msgOr = (raw: string | null | undefined, key: Key) =>
 const firstMatch = <T>(rules: readonly (readonly [boolean, T])[]): T | undefined =>
   rules.find(([ok]) => ok)?.[1];
 
-export const canEditTicketSpecification = (tk: TicketView) =>
-  !tk.trashedAt && tk.state !== "cancelled" && tk.state !== "done";
+export const canEditTicketSpecification = (tk: TicketView, changeState?: string) =>
+  !tk.trashedAt &&
+  tk.state !== "cancelled" &&
+  tk.state !== "done" &&
+  changeState !== "queued" &&
+  changeState !== "delivering" &&
+  changeState !== "delivered";
 export const normalizedRequirement = (c: RequirementContent): RequirementContent => ({
   summary: c.summary.trim(),
   acceptanceCriteria: c.acceptanceCriteria.map((v) => v.trim()).filter(Boolean),

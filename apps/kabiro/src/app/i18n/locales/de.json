@@ -1329,6 +1329,7 @@
   "tickets.propertyEpic": "Epic: {{ title }}",
   "tickets.readOnlyCancelled": "Schreibgeschützt · Abgebrochen",
   "tickets.readOnlyDone": "Schreibgeschützt · Abgeschlossen",
+  "tickets.readOnlyPublishing": "Schreibgeschützt · Wird veröffentlicht",
   "tickets.readOnlyTrashed": "Schreibgeschützt · Im Papierkorb",
   "tickets.recoveryBuildFailed": "Der Coding-Durchlauf ist vorzeitig fehlgeschlagen. Prüfe den Coding-Thread oder öffne die IDE zum Fortfahren.",
   "tickets.recoveryChecksFailed": "Automatisierte Prüfungen sind für diese Version fehlgeschlagen. Öffne die CI-Logs oder die IDE zur Behebung.",

@@ -1329,6 +1329,7 @@
   "tickets.propertyEpic": "Epic: {{ title }}",
   "tickets.readOnlyCancelled": "Read-only · Cancelled",
   "tickets.readOnlyDone": "Read-only · Completed",
+  "tickets.readOnlyPublishing": "Read-only · Publishing",
   "tickets.readOnlyTrashed": "Read-only · In Trash",
   "tickets.recoveryBuildFailed": "The coding turn failed before finishing. Inspect the coding thread or open the IDE to continue.",
   "tickets.recoveryChecksFailed": "Automated checks failed on this version. Inspect the CI logs or open the IDE to fix them.",
