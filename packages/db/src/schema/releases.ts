@@ -9,6 +9,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { ProvenanceBundle } from "#domain/provenance";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
@@ -37,6 +38,7 @@ export const projectRelease = kabiroSchema.table(
     runUrl: text("run_url"),
     releaseUrl: text("release_url"),
     artifacts: jsonb("artifacts").default([]).notNull(),
+    provenanceBundle: jsonb("provenance_bundle").$type<ProvenanceBundle | null>(),
     runnerId: bigint("runner_id", { mode: "number" }),
     runnerUuid: text("runner_uuid"),
     runnerToken: text("runner_token"),

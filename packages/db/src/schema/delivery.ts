@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  boolean,
   index,
   jsonb,
   type PgTableExtraConfigValue,
@@ -48,6 +49,7 @@ export const verification = kabiroSchema.table(
     blastRadius: text("blast_radius").$type<BlastRadius | null>(),
     repairPromptedAt: timestamp("repair_prompted_at", { withTimezone: true }),
     reviewRepairPromptedAt: timestamp("review_repair_prompted_at", { withTimezone: true }),
+    hadRetry: boolean("had_retry").default(false).notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
     index("verification_active_runner_idx").on(t.ticketId).where(sql`${t.runnerId} IS NOT NULL`),

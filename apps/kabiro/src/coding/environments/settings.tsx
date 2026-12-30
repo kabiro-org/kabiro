@@ -11,6 +11,7 @@ import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import {
   createSettingsDraftStore,
   SettingsAuthorityBadge,
@@ -347,15 +348,40 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
                               .join(" · ") || t("settingsCore.envNoAccess")}
                           </span>
                           <Show when={current().canManage}>
-                            <Button
-                              variant="quiet"
-                              size="sm"
-                              class="danger-link justify-self-end"
-                              disabled={!editable()}
-                              onClick={() => removeVar(entry().id)}
-                            >
-                              {t("settingsCore.envRemoveVariable")}
-                            </Button>
+                            <Menu>
+                              <MenuTrigger
+                                class="quiet-button workspace-menu-trigger size-7 justify-self-end p-0 text-ink-muted hover:text-ink"
+                                aria-label={t("common.actionsForNamed", { name: label() })}
+                                disabled={!editable()}
+                              >
+                                <Icon name="more" />
+                              </MenuTrigger>
+                              <MenuContent
+                                class="w-[180px]"
+                                align="end"
+                                aria-label={t("common.actionsForNamed", { name: label() })}
+                              >
+                                <MenuItem
+                                  value="edit"
+                                  class="px-3 py-2"
+                                  disabled={!editable()}
+                                  onSelect={() => {
+                                    setShowValue(false);
+                                    setEditingID(isEditing() ? undefined : entry().id);
+                                  }}
+                                >
+                                  {t("settingsCore.envEditVariable")}
+                                </MenuItem>
+                                <MenuItem
+                                  value="remove"
+                                  class="px-3 py-2 text-danger"
+                                  disabled={!editable()}
+                                  onSelect={() => removeVar(entry().id)}
+                                >
+                                  {t("settingsCore.envRemoveVariable")}
+                                </MenuItem>
+                              </MenuContent>
+                            </Menu>
                           </Show>
                         </article>
                         <Show when={isEditing()}>

@@ -47,9 +47,18 @@ export const approvedModelCatalogue = (input: {
 export const modelProvider = z.enum(["openai", "anthropic", "deepseek", "google"]);
 export type ModelProvider = z.output<typeof modelProvider>;
 
+const connectionLabelInput = z
+  .string()
+  .trim()
+  .max(80)
+  .transform((v) => (v.length > 0 ? v : null))
+  .nullable()
+  .optional();
+
 const modelConnectionMetadata = z.strictObject({
   provider: modelProvider,
   endpoint: z.string().max(500).nullable(),
+  label: connectionLabelInput,
   discoveredModels: z.array(modelIdInput).max(500).optional(),
 });
 export type ModelConnectionMetadata = z.output<typeof modelConnectionMetadata>;
@@ -57,6 +66,7 @@ export type ModelConnectionMetadata = z.output<typeof modelConnectionMetadata>;
 export const modelConnectionWrite = z.strictObject({
   provider: modelProvider,
   endpoint: z.string().max(500).nullable(),
+  label: connectionLabelInput,
   connectionID: z.uuid(),
   version: safeNonNegInt,
   apiKey: trimmed(4096).refine((k) => !/[\r\n\0]/.test(k)),
@@ -98,10 +108,25 @@ const scopedModelOverrideInput = z.strictObject({
   buildModelId: modelIdInput.nullable(),
   subagentModelId: modelIdInput.nullable().optional(),
 });
-export const projectModelInput = scopedModelOverrideInput;
+export const projectModelInput = scopedModelOverrideInput.extend({
+  allowedConnectionIds: z
+    .array(z.uuid())
+    .max(64)
+    .transform((ids) => [...new Set(ids)])
+    .nullable()
+    .optional(),
+});
 export type ProjectModelSettings = z.infer<typeof projectModelInput>;
 export const personalModelInput = scopedModelOverrideInput;
 export type PersonalModelSettings = z.infer<typeof personalModelInput>;
+
+export type ProjectAllowedConnectionOption = {
+  connectionID: string;
+  provider: ModelProvider;
+  label: string | null;
+  endpoint: string | null;
+  models: string[];
+};
 
 export type EffectiveModel = {
   modelId: string;
@@ -115,5 +140,6 @@ export type InheritedModelSettingsView = {
   personal: PersonalModelSettings;
   effective: { planning: EffectiveModel; build: EffectiveModel; subagent?: EffectiveModel };
   projectEffective: { planning: EffectiveModel; build: EffectiveModel; subagent?: EffectiveModel };
+  connections: ProjectAllowedConnectionOption[];
   canManageProject: boolean;
 };

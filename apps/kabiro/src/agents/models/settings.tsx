@@ -18,6 +18,7 @@ import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
+import { Switch } from "../../app/ui/switch";
 import {
   SETTINGS_BODY_CLASS,
   SettingsAuthorityBadge,
@@ -69,10 +70,16 @@ const reasoningSchema = (r: ModelRole) =>
 const connectionLabel = (c: {
   provider: ModelProvider;
   endpoint: string | null;
+  label?: string | null | undefined;
   connectionID: string;
 }) => {
   const host = c.endpoint ? new URL(c.endpoint).host : c.provider;
-  return `${host.endsWith(".openai.azure.com") ? `Azure · ${host.replace(/\.openai\.azure\.com$/, "")}` : host} · ${c.connectionID.slice(0, 6)}`;
+  const hostLabel = host.endsWith(".openai.azure.com")
+    ? `Azure · ${host.replace(/\.openai\.azure\.com$/, "")}`
+    : host;
+  return c.label?.trim()
+    ? `${c.label.trim()} · ${hostLabel}`
+    : `${hostLabel} · ${c.connectionID.slice(0, 6)}`;
 };
 
 const SelectField = (p: {
@@ -80,6 +87,7 @@ const SelectField = (p: {
   label: string;
   value: string;
   disabled: boolean;
+  searchable?: boolean | undefined;
   options: { value: string; label: string }[];
   onChange: (v: string) => void;
 }) => (
@@ -89,6 +97,7 @@ const SelectField = (p: {
       class="w-full"
       value={p.value}
       disabled={p.disabled}
+      searchable={p.searchable}
       options={p.options}
       onChange={p.onChange}
     />
@@ -106,6 +115,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
     planningModelId?: string | null;
     buildModelId?: string | null;
     subagentModelId?: string | null;
+    allowedConnectionIds?: string[] | null;
   }>({});
   createChangeEffect(
     () => `${props.projectID}:${props.management}`,
@@ -126,12 +136,56 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
     const f = fieldOf(r);
     return f in edits() ? (edits()[f] ?? null) : (saved()?.[f] ?? null);
   };
+  const currentAllowedIds = (): string[] | null => {
+    const v = query.data();
+    const base = v?.project.allowedConnectionIds ?? null;
+    return "allowedConnectionIds" in edits() ? (edits().allowedConnectionIds ?? null) : base;
+  };
+  const availableModels = createMemo(() => {
+    const v = query.data();
+    if (!v) return [];
+    const allowed = props.management
+      ? currentAllowedIds()
+      : (v.project.allowedConnectionIds ?? null);
+    if (allowed === null) return v.system.models;
+    return [
+      ...new Set(
+        v.connections.filter((c) => allowed.includes(c.connectionID)).flatMap((c) => c.models),
+      ),
+    ];
+  });
+  const roleModelOptions = createMemo(() => [
+    { value: "", label: t("settingsCore.modelsUseInheritedDefault") },
+    ...availableModels().map((id) => ({ value: id, label: id })),
+  ]);
+  const allowedDirty = () => {
+    if (!props.management) return false;
+    const v = query.data();
+    if (!v) return false;
+    const base = v.project.allowedConnectionIds ?? null;
+    const cur = currentAllowedIds();
+    return JSON.stringify(base) !== JSON.stringify(cur);
+  };
   const dirty = () =>
     Boolean(
-      saved() && modelRoles.some((role) => currentVal(role) !== (saved()?.[fieldOf(role)] ?? null)),
+      saved() &&
+        (modelRoles.some((role) => currentVal(role) !== (saved()?.[fieldOf(role)] ?? null)) ||
+          allowedDirty()),
     );
   const setModel = (r: ModelRole, id: string | null) => {
     setEdits((prev) => ({ ...prev, [fieldOf(r)]: id }));
+    action.reset();
+  };
+  const toggleConnection = (connectionID: string) => {
+    const v = query.data();
+    if (!v || !props.management) return;
+    const allIds = v.connections.map((c) => c.connectionID);
+    const prev = currentAllowedIds() ?? allIds;
+    const next = prev.includes(connectionID)
+      ? prev.filter((id) => id !== connectionID)
+      : [...prev, connectionID];
+    const normalized = allIds.every((id) => next.includes(id)) ? null : next;
+    setEdits((e) => ({ ...e, allowedConnectionIds: normalized }));
     action.reset();
   };
 
@@ -164,6 +218,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
                 planningModelId: currentVal("planning"),
                 buildModelId: currentVal("build"),
                 subagentModelId: currentVal("subagent"),
+                ...(mgmt ? { allowedConnectionIds: currentAllowedIds() } : {}),
               };
               void action
                 .run(
@@ -244,10 +299,8 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
                           id={`${role()}-project-model`}
                           value={currentVal(role()) ?? ""}
                           disabled={action.busy() || !canEdit()}
-                          options={[
-                            { value: "", label: t("settingsCore.modelsUseInheritedDefault") },
-                            ...cur().system.models.map((id) => ({ value: id, label: id })),
-                          ]}
+                          searchable
+                          options={roleModelOptions()}
                           onChange={(v) => setModel(role(), v || null)}
                         />
                         <Show when={canEdit()}>
@@ -265,6 +318,55 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
                   )}
                 </For>
               </div>
+              <Show when={props.management && cur().connections.length > 0}>
+                <div class="mt-4 grid gap-2.5 border-t border-line-subtle pt-4">
+                  <div class="grid gap-0.5">
+                    <h4 class="m-0 text-sm font-semibold text-ink">
+                      {t("settingsCore.modelsAllowedConnectionsTitle")}
+                    </h4>
+                    <p class="m-0 text-xs text-ink-muted">
+                      {t("settingsCore.modelsAllowedConnectionsDesc")}
+                    </p>
+                  </div>
+                  <div class="divide-y divide-line-subtle rounded-sm border border-line-subtle bg-subpane/40">
+                    <For each={cur().connections} keyed={(c) => c.connectionID}>
+                      {(conn) => {
+                        const checked = () => {
+                          const ids = currentAllowedIds();
+                          return ids === null || ids.includes(conn().connectionID);
+                        };
+                        const host = () =>
+                          conn().endpoint
+                            ? new URL(conn().endpoint as string).host
+                            : conn().provider;
+                        const primaryTitle = () => conn().label?.trim() || host();
+                        return (
+                          <div class="flex items-center justify-between gap-4 px-3.5 py-2.5">
+                            <label
+                              for={`allow-conn-${conn().connectionID}`}
+                              class="grid min-w-0 flex-1 cursor-pointer gap-0.5 select-none"
+                            >
+                              <span class="truncate text-sm font-medium text-ink">
+                                {primaryTitle()}
+                              </span>
+                              <span class="truncate font-mono text-xs text-ink-muted">
+                                {host()} · {conn().provider} · {formatNumber(conn().models.length)}{" "}
+                                {t("settingsCore.navModels")}
+                              </span>
+                            </label>
+                            <Switch
+                              id={`allow-conn-${conn().connectionID}`}
+                              checked={checked()}
+                              disabled={action.busy() || !canEdit()}
+                              onCheckedChange={() => toggleConnection(conn().connectionID)}
+                            />
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </div>
+              </Show>
             </SettingsCard>
           </form>
         )}
@@ -416,6 +518,7 @@ function ModelRoleRow(props: {
             label={t("common.model")}
             value={draft().custom ? "__custom" : draft().model}
             disabled={props.disabled || !conn()}
+            searchable
             options={[
               { value: "", label: t("settingsCore.modelsChooseModel") },
               ...modelOptions().map((id) => ({ value: id, label: id })),
@@ -487,6 +590,7 @@ function SystemModelSettings(props: {
   const [draft, setDraft] = createSignal<{
     target?: ModelConnectionView | undefined;
     provider: ModelProvider;
+    label: string;
     apiKey: string;
     endpoint: string;
   } | null>(null);
@@ -499,6 +603,7 @@ function SystemModelSettings(props: {
     setDraft({
       target,
       provider: target?.provider ?? "openai",
+      label: target?.label ?? "",
       apiKey: "",
       endpoint: target?.endpoint ?? "",
     });
@@ -650,6 +755,7 @@ function SystemModelSettings(props: {
                                 connectionID: d.target?.connectionID ?? crypto.randomUUID(),
                                 version: d.target?.version ?? 0,
                                 provider: d.provider,
+                                label: d.label.trim() || null,
                                 endpoint: d.endpoint.trim() || null,
                                 apiKey: d.apiKey,
                               });
@@ -700,6 +806,20 @@ function SystemModelSettings(props: {
                           />
                         </SettingsField>
                       </div>
+                      <SettingsField
+                        for="connection-label"
+                        label={t("settingsCore.modelsConnectionNameLabel")}
+                      >
+                        <Input
+                          id="connection-label"
+                          class="w-full"
+                          maxlength={80}
+                          placeholder={t("settingsCore.modelsConnectionNamePlaceholder")}
+                          value={form().label}
+                          disabled={disabled()}
+                          onValueChange={(label) => setDraft((c) => (c ? { ...c, label } : null))}
+                        />
+                      </SettingsField>
                       <SettingsField
                         for="connection-endpoint"
                         label={t("settingsCore.modelsEndpointLabel")}

@@ -2,12 +2,14 @@ import { eq, sql as expression, lt } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { modelConnection, usageOperation } from "#db/schema";
+import { estimateCostMicroUsd } from "#domain/pricing";
 import { type UsageCounters, type UsagePurpose, unknownCounters } from "#domain/usage";
 
 type UsageOperation = {
   id: string;
   projectID: string | null;
   ticketID?: string | null | undefined;
+  runID?: string | null | undefined;
   userID: string | null;
   purpose: UsagePurpose;
   provider: string;
@@ -47,12 +49,14 @@ async function upsertUsage(
   totals?: Partial<UsageTotals>,
   notify = false,
 ) {
+  const costMicroUsd = totals ? estimateCostMicroUsd(op.provider, op.model, totals) : null;
   const [row] = await db
     .insert(usageOperation)
     .values({
       id: op.id,
       projectId: op.projectID,
       ticketId: op.ticketID ?? null,
+      runId: op.runID ?? null,
       userId: op.userID,
       purpose: op.purpose,
       provider: op.provider,
@@ -60,6 +64,7 @@ async function upsertUsage(
       inputTokens: toBigInt(totals?.input),
       outputTokens: toBigInt(totals?.output),
       cacheReadTokens: toBigInt(totals?.cacheRead),
+      costMicroUsd,
     })
     .onConflictDoUpdate({
       target: usageOperation.id,
@@ -67,6 +72,11 @@ async function upsertUsage(
         inputTokens: expression`GREATEST(${usageOperation.inputTokens}, EXCLUDED.input_tokens)`,
         outputTokens: expression`GREATEST(${usageOperation.outputTokens}, EXCLUDED.output_tokens)`,
         cacheReadTokens: expression`GREATEST(${usageOperation.cacheReadTokens}, EXCLUDED.cache_read_tokens)`,
+        ...(costMicroUsd !== null
+          ? {
+              costMicroUsd: expression`GREATEST(coalesce(${usageOperation.costMicroUsd}, 0), EXCLUDED.cost_micro_usd)`,
+            }
+          : {}),
       },
     })
     .returning({ projectId: usageOperation.projectId });
@@ -280,9 +290,12 @@ export async function recordRelayUsage(
 ) {
   if (typeof operationID !== "string") {
     const op = operationID;
+    const costMicroUsd = estimateCostMicroUsd(op.provider, op.model, counters);
     await db.insert(usageOperation).values({
       id: op.id,
       projectId: op.projectID,
+      ticketId: op.ticketID ?? null,
+      runId: op.runID ?? null,
       userId: op.userID,
       purpose: op.purpose,
       provider: op.provider,
@@ -291,6 +304,7 @@ export async function recordRelayUsage(
       inputTokens: toBigInt(counters.input ?? undefined),
       outputTokens: toBigInt(counters.output ?? undefined),
       cacheReadTokens: toBigInt(counters.cacheRead ?? undefined),
+      costMicroUsd,
     });
     await notifyUsage(db, op.projectID);
     return;
@@ -313,6 +327,7 @@ export async function prepareOpenCodeUsage(
     operationID: string;
     projectID: string;
     ticketID?: string | null | undefined;
+    runID?: string | null | undefined;
     userID: string | null;
     purpose?: "coding" | undefined;
     modelID: string;
@@ -332,6 +347,7 @@ export async function prepareOpenCodeUsage(
     id: input.operationID,
     projectID: input.projectID,
     ticketID: input.ticketID ?? null,
+    runID: input.runID ?? null,
     userID: input.userID,
     purpose: input.purpose ?? "coding",
     provider,

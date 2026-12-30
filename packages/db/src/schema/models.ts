@@ -11,6 +11,7 @@ export const modelConnection = kabiroSchema.table(
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     provider: text("provider").$type<ModelProvider>().notNull(),
     endpoint: text("endpoint").notNull(),
+    label: text("label"),
     secretKey: text("secret_key").notNull(),
     discoveredModels: jsonb("discovered_models").$type<string[]>().default([]).notNull(),
     updatedBy: uuid("updated_by").references(() => authUser.id),

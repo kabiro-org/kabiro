@@ -40,6 +40,7 @@ export type ReadScope = {
     | "planning"
     | "projects"
     | "usage"
+    | "policy"
     | "environments";
   resourceId: string;
 };

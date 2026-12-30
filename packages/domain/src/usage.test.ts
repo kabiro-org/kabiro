@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import * as P from "./pricing";
 import * as U from "./usage";
 
 const defPol = (o: Partial<U.ExecutionPolicy> = {}) => ({ ...U.defaultExecutionPolicy(), ...o });
@@ -163,4 +164,71 @@ test.each([
   ],
 ] as const)("formatRunReceipt: %s", (_label, receipt, expected) => {
   expect(U.formatRunReceipt(receipt)).toBe(expected);
+});
+
+test.each([
+  ["standard", "standard", "standard", true],
+  ["standard", "human-approval", "human-approval", true],
+  ["standard", "four-eyes", "four-eyes", true],
+  ["human-approval", "standard", "human-approval", false],
+  ["human-approval", "four-eyes", "four-eyes", true],
+  ["four-eyes", "human-approval", "four-eyes", false],
+] as const)("delivery policy precedence %s / %s", (kabiroPol, projectPol, effective, tighter) => {
+  const a = defPol({ deliveryPolicy: kabiroPol });
+  const b = defPol({ deliveryPolicy: projectPol });
+  expect(U.effectiveExecutionPolicy(a, b).deliveryPolicy).toBe(effective);
+  expect(U.tighterExecutionPolicy(a, b)).toBe(tighter);
+});
+
+test.each([
+  [100, null, 100, true],
+  [100, 50, 50, true],
+  [100, 150, 100, false],
+  [null, 25, 25, true],
+] as const)("USD budget cap precedence %s / %s", (globalUsd, projectUsd, effectiveUsd, tighter) => {
+  const a = defPol({ monthlyUsd: globalUsd, perRunUsd: globalUsd });
+  const b = defPol({ monthlyUsd: projectUsd, perRunUsd: projectUsd });
+  expect(U.effectiveExecutionPolicy(a, b).monthlyUsd).toBe(effectiveUsd);
+  expect(U.effectiveExecutionPolicy(a, b).perRunUsd).toBe(effectiveUsd);
+  expect(U.tighterExecutionPolicy(a, b)).toBe(tighter);
+});
+
+test.each([
+  [
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    { input: 1_000_000, output: 100_000, cacheRead: 500_000 },
+    3_150_000n,
+  ],
+  [
+    "openai",
+    "openai/gpt-5.4-mini",
+    { input: 2_000_000, output: 500_000, cacheRead: 1_000_000 },
+    1_300_000n,
+  ],
+  ["openai", "gpt-5.999-unreleased", { input: 1_000_000, output: 100_000, cacheRead: 0 }, null],
+  ["anthropic", "openai/gpt-5.4-mini", { input: 1_000_000, output: 100_000, cacheRead: 0 }, null],
+  ["custom", "custom-local-vllm-model", { input: 500_000, output: 100_000, cacheRead: 0 }, null],
+] as const)("pricing estimate for %s / %s", (provider, model, counters, expectedMicroUsd) => {
+  expect(P.estimateCostMicroUsd(provider, model, counters)).toBe(expectedMicroUsd);
+});
+
+test.each([
+  [0.001, false],
+  [0, false],
+  [-5, false],
+  [0.01, true],
+  [25.5, true],
+] as const)("usd budget cap validation %s -> %s", (cap, valid) => {
+  expect(U.executionPolicyCommand.safeParse({ policy: { monthlyUsd: cap } }).success).toBe(valid);
+  expect(U.executionPolicyCommand.safeParse({ policy: { perRunUsd: cap } }).success).toBe(valid);
+});
+
+test.each([
+  [0n, "$0.00"],
+  [5_000n, "<$0.01"],
+  [420_000n, "$0.42"],
+  [12_500_000n, "$12.50"],
+] as const)("formatUsdFromMicroUsd %s", (microUsd, formatted) => {
+  expect(P.formatUsdFromMicroUsd(microUsd)).toBe(formatted);
 });

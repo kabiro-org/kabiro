@@ -198,9 +198,32 @@ export function isAllowedEgressHostname(host: string): boolean {
   );
 }
 
+const deliveryPolicy = z.enum(["standard", "human-approval", "four-eyes"]);
+export type DeliveryPolicy = z.output<typeof deliveryPolicy>;
+
+const DELIVERY_POLICY_RANK: Record<DeliveryPolicy, number> = {
+  standard: 0,
+  "human-approval": 1,
+  "four-eyes": 2,
+};
+
+const usdCap = (max: number) =>
+  z
+    .number()
+    .finite()
+    .min(0.01)
+    .max(max)
+    .transform((value) => Math.round(value * 100) / 100)
+    .nullable()
+    .default(null);
+
 const executionPolicy = z.strictObject({
   sandboxes: nonNegInt.max(256).nullable().default(null),
   monthlyTokens: z.number().int().min(1).max(100_000_000_000).nullable().default(null),
+  monthlyUsd: usdCap(1_000_000),
+  perRunTokens: z.number().int().min(1).max(10_000_000_000).nullable().default(null),
+  perRunUsd: usdCap(100_000),
+  deliveryPolicy: deliveryPolicy.default("standard"),
   computeTier: computeTier.default("small"),
   parallelBuilds: z.number().int().min(1).max(16).default(3),
   autoQueueLowBlastRadius: z.boolean().default(true),
@@ -244,35 +267,50 @@ export const executionPolicyCommand = z.strictObject({
 
 export const usageMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Use YYYY-MM month format");
 
+const tighterLimit = (a: number | null, b: number | null) =>
+  a === null ? b : b === null ? a : Math.min(a, b);
+
+const isTighterOrEqual = (kabiro: number | null, project: number | null) =>
+  project === null || kabiro === null || project <= kabiro;
+
 export function effectiveExecutionPolicy(
   kabiro: ExecutionPolicy,
   project: ExecutionPolicy | null,
 ): ExecutionPolicy {
-  const [a, b] = [kabiro.sandboxes, project?.sandboxes ?? null];
-  const [ka, pa] = [kabiro.monthlyTokens, project?.monthlyTokens ?? null];
+  const effectiveDeliveryPolicy =
+    project &&
+    DELIVERY_POLICY_RANK[project.deliveryPolicy] > DELIVERY_POLICY_RANK[kabiro.deliveryPolicy]
+      ? project.deliveryPolicy
+      : kabiro.deliveryPolicy;
   return {
-    sandboxes: a === null ? b : b === null ? a : Math.min(a, b),
-    monthlyTokens: ka === null ? pa : pa === null ? ka : Math.min(ka, pa),
+    sandboxes: tighterLimit(kabiro.sandboxes, project?.sandboxes ?? null),
+    monthlyTokens: tighterLimit(kabiro.monthlyTokens, project?.monthlyTokens ?? null),
+    monthlyUsd: tighterLimit(kabiro.monthlyUsd, project?.monthlyUsd ?? null),
+    perRunTokens: tighterLimit(kabiro.perRunTokens, project?.perRunTokens ?? null),
+    perRunUsd: tighterLimit(kabiro.perRunUsd, project?.perRunUsd ?? null),
+    deliveryPolicy: effectiveDeliveryPolicy,
     computeTier: project?.computeTier ?? kabiro.computeTier,
     parallelBuilds: project
       ? Math.min(kabiro.parallelBuilds, project.parallelBuilds)
       : kabiro.parallelBuilds,
     autoQueueLowBlastRadius:
-      kabiro.autoQueueLowBlastRadius && (project?.autoQueueLowBlastRadius ?? true),
+      effectiveDeliveryPolicy === "standard" &&
+      kabiro.autoQueueLowBlastRadius &&
+      (project?.autoQueueLowBlastRadius ?? true),
     egressHosts: [...new Set([...kabiro.egressHosts, ...(project?.egressHosts ?? [])])],
     ...(kabiro.modelPriceOverrides ? { modelPriceOverrides: kabiro.modelPriceOverrides } : {}),
   };
 }
 
 export const tighterExecutionPolicy = (kabiro: ExecutionPolicy, project: ExecutionPolicy) =>
-  (project.sandboxes === null ||
-    kabiro.sandboxes === null ||
-    project.sandboxes <= kabiro.sandboxes) &&
-  (project.monthlyTokens === null ||
-    kabiro.monthlyTokens === null ||
-    project.monthlyTokens <= kabiro.monthlyTokens) &&
+  isTighterOrEqual(kabiro.sandboxes, project.sandboxes) &&
+  isTighterOrEqual(kabiro.monthlyTokens, project.monthlyTokens) &&
+  isTighterOrEqual(kabiro.monthlyUsd, project.monthlyUsd) &&
+  isTighterOrEqual(kabiro.perRunTokens, project.perRunTokens) &&
+  isTighterOrEqual(kabiro.perRunUsd, project.perRunUsd) &&
   project.parallelBuilds <= kabiro.parallelBuilds &&
-  (!project.autoQueueLowBlastRadius || kabiro.autoQueueLowBlastRadius);
+  (!project.autoQueueLowBlastRadius || kabiro.autoQueueLowBlastRadius) &&
+  DELIVERY_POLICY_RANK[project.deliveryPolicy] >= DELIVERY_POLICY_RANK[kabiro.deliveryPolicy];
 
 type TokenTotals = {
   input: string;
@@ -283,20 +321,35 @@ export type UsageSummaryRow = TokenTotals & {
   provider: string;
   model: string;
   purpose: UsagePurpose;
+  costMicroUsd: string | null;
 };
 
-export type UsageSettingsView = {
-  selectedMonth: string;
-  currentMonth: string;
-  availableMonths: string[];
-  isCurrentMonth: boolean;
-  totalTokens: TokenTotals;
+export type UsageMetricsSummary = {
+  totalCostMicroUsd: string | null;
+  unpricedOperations: number;
+  deliveredTickets: number;
+  costPerDeliveredTicketMicroUsd: string | null;
+  firstPassVerifiedTickets: number;
+  firstPassEligibleTickets: number;
+  firstPassRate: number | null;
+};
+
+export type PolicySettingsView = {
   kabiro: ExecutionPolicy;
   project: ExecutionPolicy | null;
   effective: ExecutionPolicy;
   timezone: string;
   version: number;
   canEdit: boolean;
-  summary: UsageSummaryRow[];
   detailScope: "kabiro" | "project" | "own";
+};
+
+export type UsageSettingsView = PolicySettingsView & {
+  selectedMonth: string;
+  currentMonth: string;
+  availableMonths: string[];
+  isCurrentMonth: boolean;
+  totalTokens: TokenTotals;
+  metrics: UsageMetricsSummary;
+  summary: UsageSummaryRow[];
 };

@@ -41,6 +41,7 @@ import {
   type RetryDeliveryStep,
   retryDeliveryStep,
 } from "./promotion";
+import { buildDeliveryRecordIn, sha256Hex } from "./provenance";
 import {
   type AgentController,
   activeDeliveryWhere,
@@ -122,6 +123,7 @@ async function readCommissionableTicket(db: DbExecutor, ticketID: string) {
 async function admitTicketImplementationIn(
   tx: DbExecutor,
   ticketID: string,
+  userID: string,
   meta: { repositoryURL: string; defaultBranch: string },
   defaultBranch: { name: string; headSha: string } | undefined,
 ) {
@@ -131,7 +133,13 @@ async function admitTicketImplementationIn(
   const activeRun = activeRuns.byTicket(ticketID);
   if (activeRun && activeRun.changeId === null)
     throw new CommandError("conflict", "Wait for the Requirements response before implementing.");
-  const approve = locked.requirementApprovedAt ? {} : { requirementApprovedAt: query`now()` };
+  const approve = locked.requirementApprovedAt
+    ? {}
+    : {
+        requirementApprovedAt: query`now()`,
+        requirementApprovedBy: userID,
+        requirementDigest: sha256Hex(locked.currentContent),
+      };
   if (!isActiveImpl(locked)) {
     if (
       !defaultBranch ||
@@ -314,7 +322,7 @@ export function createDeliveryController(
     let rollback: (() => void | Promise<void>) | undefined;
     try {
       return await db.transaction(async (tx) => {
-        await admitTicketImplementationIn(tx, ticketID, meta, defaultBranch);
+        await admitTicketImplementationIn(tx, ticketID, userID, meta, defaultBranch);
         const admitted = (await impl.admitBuild(tx, ticketID)) as
           | { commit?: () => void; rollback?: () => void | Promise<void> }
           | undefined;
@@ -585,7 +593,8 @@ export function createDeliveryController(
     let policyAllowsAutoQueue = false;
     try {
       const pol = await policyIn(db, state.projectID);
-      policyAllowsAutoQueue = pol.effective.autoQueueLowBlastRadius;
+      policyAllowsAutoQueue =
+        pol.effective.autoQueueLowBlastRadius && pol.effective.deliveryPolicy === "standard";
     } catch {
       return false;
     }
@@ -851,6 +860,38 @@ export function createDeliveryController(
       ticketID: string,
       step: RetryStepInput,
     ): Promise<DeliveryView> => requireView(await api.retryStep(ticketID, userID, step)),
+    async exportProvenance(userID: string, ticketID: string) {
+      const [row] = await db
+        .select({
+          id: T.id,
+          projectId: T.projectId,
+          headSha: T.headSha,
+          mergeSha: T.mergeSha,
+          deliveredAt: T.deliveredAt,
+          deliveryReceipt: T.deliveryReceipt,
+        })
+        .from(T)
+        .where(eq(T.id, ticketID))
+        .limit(1);
+      if (!row) throw new CommandError("not-found", "Ticket not found");
+      await projectAccessIn(db, userID, row.projectId);
+      if (!row.deliveredAt || !row.mergeSha)
+        throw new CommandError("conflict", "Provenance is available after the Ticket is delivered");
+      const record =
+        row.deliveryReceipt ??
+        (await buildDeliveryRecordIn(db, {
+          ticketId: row.id,
+          source: "reconstructed",
+          commitSha: row.headSha ?? row.mergeSha,
+          mergeSha: row.mergeSha,
+          deliveredAt: row.deliveredAt,
+        }));
+      if (!record) throw new CommandError("not-found", "Ticket not found");
+      return {
+        filename: `delivery-provenance-${row.id.slice(0, 8)}.json`,
+        record,
+      };
+    },
     reconcile,
   };
   return api;

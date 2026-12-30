@@ -1,4 +1,5 @@
 export {
+  assertConnectionAllowedIn,
   createModelsController,
   installationPlanningConnection,
   modelEnvironment,

@@ -1,10 +1,14 @@
-import { For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { formatRunReceipt, type RunReceipt } from "#domain/usage";
 import { type TicketDetail, useDesktopShell } from "../../app/desktop/desktop-space-state";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
+import { notify } from "../../app/ui/toast";
 import type { ReviewActions } from "../../coding/review/panel";
+import { rpc } from "../../platform/rpc/client";
+import { plainErrorMessage } from "../../shared/command-error";
+import { downloadJsonFile } from "../../shared/download-json";
 import { DocumentTitle } from "../editor/document-title";
 import {
   type BuildStatusView,
@@ -183,6 +187,21 @@ export function TicketDocumentHeader(props: {
 }) {
   const s = useDesktopShell();
   const tk = () => props.current.ticket;
+  const [exportingProvenance, setExportingProvenance] = createSignal(false);
+  const exportTicketProvenance = () => {
+    if (exportingProvenance()) return;
+    setExportingProvenance(true);
+    void rpc
+      .exportTicketProvenance(tk().id)
+      .then((out) => downloadJsonFile(out.filename, out.record))
+      .catch((cause) => {
+        notify.error(t("tickets.exportProvenanceFailed"), {
+          description:
+            cause instanceof Error ? plainErrorMessage(cause.message) : t("common.unexpectedError"),
+        });
+      })
+      .finally(() => setExportingProvenance(false));
+  };
   const pillClass = () => `${props.compact ? "max-w-[14rem]" : "max-w-full"} text-ink-muted`;
   const relationPills = () => (
     <>
@@ -217,6 +236,23 @@ export function TicketDocumentHeader(props: {
           </Button>
         )}
       </For>
+      <Show when={s.presentation.selectedChange()?.state === "delivered"}>
+        <Button
+          variant="pill"
+          size="xs"
+          class={pillClass()}
+          disabled={exportingProvenance()}
+          onClick={exportTicketProvenance}
+        >
+          <span class="truncate">
+            {t(
+              exportingProvenance()
+                ? "tickets.exportProvenanceBusy"
+                : "tickets.exportProvenanceBtn",
+            )}
+          </span>
+        </Button>
+      </Show>
     </>
   );
 

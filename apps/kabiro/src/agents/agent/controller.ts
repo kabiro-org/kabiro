@@ -31,6 +31,7 @@ import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platfor
 import { reportFailure } from "../../platform/server/failure-log";
 import { recordUsageDuration } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
+import { buildExecutionProvenanceIn } from "../../coding/delivery/provenance";
 import { type ActiveRun, activeRuns, ticketOperationQueue } from "../active-runs";
 import { createModelsController } from "../models/api";
 import type { createBuildBrowserController } from "./browser-controller";
@@ -475,10 +476,26 @@ export function createAgentController(
           binding: row.workspaceSpec,
         },
       );
+      const executionReceipt =
+        run.kind === "build" || run.kind === "repair"
+          ? await buildExecutionProvenanceIn(database.db, {
+              runId: run.id,
+              kind: run.kind,
+              commitSha: commitSHA,
+              userId: run.userId,
+              modelId: run.modelId,
+              connectionId: run.modelConnection?.connectionID ?? null,
+              skillRevisionIds: run.skillRevisionIds,
+            }).catch((cause) => {
+              reportFailure("Execution provenance capture failed", { ticketId: ticketID })(cause);
+              return null;
+            })
+          : null;
       const [committed] = await database.db
         .update(ticket)
         .set({
           headSha: commitSHA,
+          lastExecutionReceipt: executionReceipt,
           deliveryError: null,
           updatedAt: query`now()`,
         })

@@ -1,19 +1,24 @@
-import { and, asc, eq, gte, lt, sql as query } from "drizzle-orm";
+import { and, asc, eq, gte, isNotNull, lt, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
   installationSetting,
   type ProjectExecutionPolicyRecord,
   project as projectTable,
+  ticket as ticketTable,
   usageOperation,
+  verification as verificationTable,
   workspace,
 } from "#db/schema";
+import { resolveModelPricing, usdToMicroUsd } from "#domain/pricing";
 import {
   defaultExecutionPolicy,
   effectiveExecutionPolicy,
   executionPolicyCommand,
+  type PolicySettingsView,
   parseStoredExecutionPolicy,
   tighterExecutionPolicy,
+  type UsageMetricsSummary,
   type UsageSettingsView,
   type UsageSummaryRow,
   usageMonth,
@@ -37,44 +42,156 @@ export class ComputeCapacityError extends CommandError {
   }
 }
 
+export type QuotaLimitCode =
+  | "monthly_token_quota"
+  | "monthly_usd_quota"
+  | "run_token_cap"
+  | "run_usd_cap"
+  | "unpriced_usd_cap";
+
 export class TokenQuotaError extends CommandError {
-  constructor() {
-    super(
-      "conflict",
-      "Monthly token quota has been reached. Adjust the limit in Usage settings or wait until the next billing month.",
-    );
+  readonly quotaCode: QuotaLimitCode;
+  constructor(
+    quotaCode: QuotaLimitCode = "monthly_token_quota",
+    message = "Monthly token quota has been reached. Adjust the limit in Limits & policies or wait until the next billing month.",
+  ) {
+    super("conflict", message);
+    this.quotaCode = quotaCode;
   }
 }
 
-export async function admitTokenUsageIn(sql: DbExecutor, projectID: string | null): Promise<void> {
-  const policy = await policyIn(sql, projectID);
-  const globalCap = policy.kabiro.monthlyTokens;
-  const projectCap = projectID ? policy.effective.monthlyTokens : null;
-  if (globalCap === null && projectCap === null) return;
-  const totalIn = async (id: string | null) => {
-    const [row] = await sql
-      .select({
-        tokens: query<string>`coalesce(sum(coalesce(${usageOperation.inputTokens}, 0) + coalesce(${usageOperation.outputTokens}, 0)), 0)::text`,
-      })
-      .from(usageOperation)
-      .where(
-        and(
-          query`${usageOperation.createdAt} >= (date_trunc('month', now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone})`,
-          query`${usageOperation.createdAt} < ((date_trunc('month', now() AT TIME ZONE ${policy.timezone}) + interval '1 month') AT TIME ZONE ${policy.timezone})`,
-          id ? eq(usageOperation.projectId, id) : undefined,
-        ),
-      );
-    return BigInt(row?.tokens ?? "0");
+type QuotaTotals = { tokens: bigint; costMicroUsd: bigint };
+const ZERO_QUOTA: QuotaTotals = { tokens: 0n, costMicroUsd: 0n };
+
+async function queryMonthlyTotalsIn(
+  sql: DbExecutor,
+  timezone: string,
+  projectID: string | null,
+): Promise<QuotaTotals> {
+  const [row] = await sql
+    .select({
+      tokens: query<string>`coalesce(sum(coalesce(${usageOperation.inputTokens}, 0) + coalesce(${usageOperation.outputTokens}, 0)), 0)::text`,
+      costMicroUsd: query<string>`coalesce(sum(coalesce(${usageOperation.costMicroUsd}, 0)), 0)::text`,
+    })
+    .from(usageOperation)
+    .where(
+      and(
+        query`${usageOperation.createdAt} >= (date_trunc('month', now() AT TIME ZONE ${timezone}) AT TIME ZONE ${timezone})`,
+        query`${usageOperation.createdAt} < ((date_trunc('month', now() AT TIME ZONE ${timezone}) + interval '1 month') AT TIME ZONE ${timezone})`,
+        projectID ? eq(usageOperation.projectId, projectID) : undefined,
+      ),
+    );
+  return {
+    tokens: BigInt(row?.tokens ?? "0"),
+    costMicroUsd: BigInt(row?.costMicroUsd ?? "0"),
   };
-  const [globalUsed, projectUsed] = await Promise.all([
-    globalCap !== null ? totalIn(null) : 0n,
-    projectCap !== null && projectID ? totalIn(projectID) : 0n,
-  ]);
+}
+
+async function queryRunTotalsIn(sql: DbExecutor, runID: string): Promise<QuotaTotals> {
+  const [row] = await sql
+    .select({
+      tokens: query<string>`coalesce(sum(coalesce(${usageOperation.inputTokens}, 0) + coalesce(${usageOperation.outputTokens}, 0)), 0)::text`,
+      costMicroUsd: query<string>`coalesce(sum(coalesce(${usageOperation.costMicroUsd}, 0)), 0)::text`,
+    })
+    .from(usageOperation)
+    .where(eq(usageOperation.runId, runID));
+  return {
+    tokens: BigInt(row?.tokens ?? "0"),
+    costMicroUsd: BigInt(row?.costMicroUsd ?? "0"),
+  };
+}
+
+function assertBudgetLimits(input: {
+  globalTokensCap: number | null;
+  projectTokensCap: number | null;
+  globalUsdCap: number | null;
+  projectUsdCap: number | null;
+  runTokensCap: number | null;
+  runUsdCap: number | null;
+  globalUsed: QuotaTotals;
+  projectUsed: QuotaTotals;
+  runUsed: QuotaTotals;
+}) {
   if (
-    (globalCap !== null && globalUsed >= BigInt(globalCap)) ||
-    (projectCap !== null && projectUsed >= BigInt(projectCap))
+    (input.globalTokensCap !== null && input.globalUsed.tokens >= BigInt(input.globalTokensCap)) ||
+    (input.projectTokensCap !== null && input.projectUsed.tokens >= BigInt(input.projectTokensCap))
   )
-    throw new TokenQuotaError();
+    throw new TokenQuotaError("monthly_token_quota");
+  if (
+    (input.globalUsdCap !== null &&
+      input.globalUsed.costMicroUsd >= usdToMicroUsd(input.globalUsdCap)) ||
+    (input.projectUsdCap !== null &&
+      input.projectUsed.costMicroUsd >= usdToMicroUsd(input.projectUsdCap))
+  )
+    throw new TokenQuotaError(
+      "monthly_usd_quota",
+      "Monthly spend cap has been reached. Adjust the limit in Limits & policies or wait until the next billing month.",
+    );
+  if (input.runTokensCap !== null && input.runUsed.tokens >= BigInt(input.runTokensCap))
+    throw new TokenQuotaError(
+      "run_token_cap",
+      "This run reached the per-run token cap. Workspace edits are preserved; adjust the cap in Limits & policies or start a new turn.",
+    );
+  if (input.runUsdCap !== null && input.runUsed.costMicroUsd >= usdToMicroUsd(input.runUsdCap))
+    throw new TokenQuotaError(
+      "run_usd_cap",
+      "This run reached the per-run spend cap. Workspace edits are preserved; adjust the cap in Limits & policies or start a new turn.",
+    );
+}
+
+export async function admitTokenUsageIn(
+  sql: DbExecutor,
+  projectID: string | null,
+  options?: {
+    runID?: string | null | undefined;
+    provider?: string | null | undefined;
+    model?: string | null | undefined;
+  },
+): Promise<void> {
+  const policy = await policyIn(sql, projectID);
+  const globalTokensCap = policy.kabiro.monthlyTokens;
+  const projectTokensCap = projectID ? policy.effective.monthlyTokens : null;
+  const globalUsdCap = policy.kabiro.monthlyUsd;
+  const projectUsdCap = projectID ? policy.effective.monthlyUsd : null;
+  const runTokensCap = options?.runID ? policy.effective.perRunTokens : null;
+  const runUsdCap = options?.runID ? policy.effective.perRunUsd : null;
+  const hasUsdOnlyMonthly =
+    (globalUsdCap !== null && globalTokensCap === null) ||
+    (projectUsdCap !== null && projectTokensCap === null);
+  const hasUsdOnlyRun = runUsdCap !== null && runTokensCap === null;
+  if (
+    (hasUsdOnlyMonthly || hasUsdOnlyRun) &&
+    options?.provider &&
+    options?.model &&
+    resolveModelPricing(options.provider, options.model) === null
+  )
+    throw new TokenQuotaError(
+      "unpriced_usd_cap",
+      `Spend caps cannot be enforced for unpriced model "${options.model}". Set a token cap in Limits & policies or choose a priced model.`,
+    );
+  const needGlobal = globalTokensCap !== null || globalUsdCap !== null;
+  const needProject = Boolean(projectID && (projectTokensCap !== null || projectUsdCap !== null));
+  const needRun = Boolean(options?.runID && (runTokensCap !== null || runUsdCap !== null));
+  if (!needGlobal && !needProject && !needRun) return;
+
+  const [globalUsed, projectUsed, runUsed] = await Promise.all([
+    needGlobal ? queryMonthlyTotalsIn(sql, policy.timezone, null) : Promise.resolve(ZERO_QUOTA),
+    needProject && projectID
+      ? queryMonthlyTotalsIn(sql, policy.timezone, projectID)
+      : Promise.resolve(ZERO_QUOTA),
+    needRun && options?.runID ? queryRunTotalsIn(sql, options.runID) : Promise.resolve(ZERO_QUOTA),
+  ]);
+  assertBudgetLimits({
+    globalTokensCap,
+    projectTokensCap,
+    globalUsdCap,
+    projectUsdCap,
+    runTokensCap,
+    runUsdCap,
+    globalUsed,
+    projectUsed,
+    runUsed,
+  });
 }
 
 const fmtMonth = (y: number, m: number) =>
@@ -174,6 +291,92 @@ export async function admitComputeIn(
     throw new ComputeCapacityError();
 }
 
+function toPolicySettingsView(input: {
+  projectID: string | null;
+  rights: { systemManager: boolean; manager: boolean };
+  policy: Awaited<ReturnType<typeof policyIn>>;
+}): PolicySettingsView {
+  return {
+    kabiro: input.policy.kabiro,
+    project: input.policy.project,
+    effective: input.policy.effective,
+    timezone: input.policy.timezone,
+    version: input.policy.version,
+    canEdit: input.rights.manager,
+    detailScope: !input.projectID ? "kabiro" : input.rights.manager ? "project" : "own",
+  };
+}
+
+async function readDeliveredMetricsIn(
+  db: DbExecutor,
+  projectID: string | null,
+  periodStart: Date,
+  periodEnd: Date,
+) {
+  const deliveredWhere = and(
+    isNotNull(ticketTable.deliveredAt),
+    gte(ticketTable.deliveredAt, periodStart),
+    lt(ticketTable.deliveredAt, periodEnd),
+    ...(projectID ? [eq(ticketTable.projectId, projectID)] : []),
+  );
+  const perTicketVer = db
+    .select({
+      ticketId: verificationTable.ticketId,
+      attempts: query<number>`count(*)::int`.as("attempts"),
+      repairs:
+        query<number>`count(*) filter (where ${verificationTable.repairPromptedAt} is not null or ${verificationTable.reviewRepairPromptedAt} is not null or ${verificationTable.hadRetry} = true)::int`.as(
+          "repairs",
+        ),
+    })
+    .from(verificationTable)
+    .innerJoin(ticketTable, eq(ticketTable.id, verificationTable.ticketId))
+    .where(deliveredWhere)
+    .groupBy(verificationTable.ticketId)
+    .as("per_ticket_ver");
+
+  const [[deliveredSummary], [verSummary]] = await Promise.all([
+    db
+      .select({
+        deliveredTickets: query<number>`count(distinct ${ticketTable.id})::int`,
+        costMicroUsd: query<string | null>`sum(${usageOperation.costMicroUsd})::text`,
+      })
+      .from(ticketTable)
+      .leftJoin(
+        usageOperation,
+        and(
+          eq(usageOperation.ticketId, ticketTable.id),
+          eq(usageOperation.projectId, ticketTable.projectId),
+        ),
+      )
+      .where(deliveredWhere),
+    db
+      .select({
+        eligible: query<number>`count(*)::int`,
+        firstPass: query<number>`count(*) filter (where ${perTicketVer.attempts} = 1 and ${perTicketVer.repairs} = 0)::int`,
+      })
+      .from(perTicketVer),
+  ]);
+
+  const deliveredTickets = Number(deliveredSummary?.deliveredTickets ?? 0);
+  const deliveredCost = deliveredSummary?.costMicroUsd ?? null;
+  const costPerDeliveredTicketMicroUsd =
+    deliveredTickets > 0 && deliveredCost !== null
+      ? (BigInt(deliveredCost) / BigInt(deliveredTickets)).toString()
+      : null;
+  const firstPassEligibleTickets = Number(verSummary?.eligible ?? 0);
+  const firstPassVerifiedTickets = Number(verSummary?.firstPass ?? 0);
+  return {
+    deliveredTickets,
+    costPerDeliveredTicketMicroUsd,
+    firstPassVerifiedTickets,
+    firstPassEligibleTickets,
+    firstPassRate:
+      firstPassEligibleTickets > 0
+        ? Math.round((firstPassVerifiedTickets / firstPassEligibleTickets) * 100)
+        : null,
+  };
+}
+
 async function readUsageSettingsView(input: {
   db: DbExecutor;
   actorID: string;
@@ -210,35 +413,67 @@ async function readUsageSettingsView(input: {
     .from(query`(SELECT 1) AS _p`);
   const currentMonth = period?.currentMonth ?? new Date().toISOString().slice(0, 7);
   const selectedMonth = reqMonth ?? currentMonth;
-  const summary: UsageSummaryRow[] = await db
-    .select({
-      provider: usageOperation.provider,
-      model: usageOperation.model,
-      purpose: usageOperation.purpose,
-      input: query<string>`coalesce(sum(${usageOperation.inputTokens}), 0)::text`,
-      output: query<string>`coalesce(sum(${usageOperation.outputTokens}), 0)::text`,
-      cacheRead: query<string>`coalesce(sum(${usageOperation.cacheReadTokens}), 0)::text`,
-    })
-    .from(usageOperation)
-    .where(
-      and(
-        gte(usageOperation.createdAt, period?.starts ? new Date(period.starts) : new Date()),
-        lt(usageOperation.createdAt, period?.ends ? new Date(period.ends) : new Date()),
-        ...(projectID ? [eq(usageOperation.projectId, projectID)] : []),
-        ...(!rights.manager ? [eq(usageOperation.userId, actorID)] : []),
+  const periodStart = period?.starts ? new Date(period.starts) : new Date();
+  const periodEnd = period?.ends ? new Date(period.ends) : new Date();
+  const [rawSummary, deliveredMetrics] = await Promise.all([
+    db
+      .select({
+        provider: usageOperation.provider,
+        model: usageOperation.model,
+        purpose: usageOperation.purpose,
+        input: query<string>`coalesce(sum(${usageOperation.inputTokens}), 0)::text`,
+        output: query<string>`coalesce(sum(${usageOperation.outputTokens}), 0)::text`,
+        cacheRead: query<string>`coalesce(sum(${usageOperation.cacheReadTokens}), 0)::text`,
+        costMicroUsd: query<string | null>`sum(${usageOperation.costMicroUsd})::text`,
+        unpricedOperations: query<number>`count(*) filter (where ${usageOperation.costMicroUsd} is null and (${usageOperation.inputTokens} > 0 or ${usageOperation.outputTokens} > 0))::int`,
+      })
+      .from(usageOperation)
+      .where(
+        and(
+          gte(usageOperation.createdAt, periodStart),
+          lt(usageOperation.createdAt, periodEnd),
+          ...(projectID ? [eq(usageOperation.projectId, projectID)] : []),
+          ...(!rights.manager ? [eq(usageOperation.userId, actorID)] : []),
+        ),
+      )
+      .groupBy(usageOperation.provider, usageOperation.model, usageOperation.purpose)
+      .orderBy(
+        asc(usageOperation.purpose),
+        asc(usageOperation.provider),
+        asc(usageOperation.model),
       ),
-    )
-    .groupBy(usageOperation.provider, usageOperation.model, usageOperation.purpose)
-    .orderBy(asc(usageOperation.purpose), asc(usageOperation.provider), asc(usageOperation.model));
+    rights.manager
+      ? readDeliveredMetricsIn(db, projectID, periodStart, periodEnd)
+      : Promise.resolve({
+          deliveredTickets: 0,
+          costPerDeliveredTicketMicroUsd: null,
+          firstPassVerifiedTickets: 0,
+          firstPassEligibleTickets: 0,
+          firstPassRate: null,
+        }),
+  ]);
 
+  const summary: UsageSummaryRow[] = rawSummary.map(
+    ({ unpricedOperations: _unpriced, ...row }) => row,
+  );
   const totals = summary.reduce(
     (a, r) => ({
       input: a.input + BigInt(r.input),
       output: a.output + BigInt(r.output),
       cacheRead: a.cacheRead + BigInt(r.cacheRead),
+      costMicroUsd:
+        r.costMicroUsd !== null ? (a.costMicroUsd ?? 0n) + BigInt(r.costMicroUsd) : a.costMicroUsd,
     }),
-    { input: 0n, output: 0n, cacheRead: 0n },
+    { input: 0n, output: 0n, cacheRead: 0n, costMicroUsd: null as bigint | null },
   );
+  const unpricedOperations = rawSummary.reduce((sum, r) => sum + Number(r.unpricedOperations), 0);
+
+  const metrics: UsageMetricsSummary = {
+    totalCostMicroUsd: totals.costMicroUsd !== null ? totals.costMicroUsd.toString() : null,
+    unpricedOperations,
+    ...deliveredMetrics,
+  };
+
   const [cy, cm] = currentMonth.split("-").map(Number) as [number, number];
   const months = Array.from({ length: 13 }, (_, i) => {
     const total = cy * 12 + (cm - 1) - i;
@@ -248,6 +483,7 @@ async function readUsageSettingsView(input: {
   months.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
 
   return {
+    ...toPolicySettingsView({ projectID, rights, policy }),
     selectedMonth,
     currentMonth,
     availableMonths: months,
@@ -257,14 +493,8 @@ async function readUsageSettingsView(input: {
       output: totals.output.toString(),
       cacheRead: totals.cacheRead.toString(),
     },
-    kabiro: policy.kabiro,
-    project: policy.project,
-    effective: policy.effective,
-    timezone: policy.timezone,
-    version: policy.version,
-    canEdit: rights.manager,
+    metrics,
     summary,
-    detailScope: !projectID ? "kabiro" : rights.manager ? "project" : "own",
   };
 }
 
@@ -281,7 +511,18 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
       ]);
       return readUsageSettingsView({ db: database.db, actorID, projectID, rights, policy, month });
     },
-    async set(actorID: string, projectID: string | null, raw: unknown): Promise<UsageSettingsView> {
+    async getPolicy(actorID: string, projectID: string | null): Promise<PolicySettingsView> {
+      const [rights, policy] = await Promise.all([
+        authorizeUsageScopeIn(database.db, actorID, projectID),
+        policyIn(database.db, projectID),
+      ]);
+      return toPolicySettingsView({ projectID, rights, policy });
+    },
+    async set(
+      actorID: string,
+      projectID: string | null,
+      raw: unknown,
+    ): Promise<PolicySettingsView> {
       const input = executionPolicyCommand.parse(raw);
       const saved = await database.db.transaction(async (db) => {
         const rights = await authorizeUsageScopeIn(db, actorID, projectID, true);
@@ -319,12 +560,18 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
             });
         }
         await notifyInvalidation(db, [
+          { projectId: projectID ?? SYSTEM_PROJECT_ID, scope: "policy" },
           { projectId: projectID ?? SYSTEM_PROJECT_ID, scope: "usage" },
-          ...(projectID ? [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }] : []),
+          ...(projectID
+            ? [
+                { projectId: SYSTEM_PROJECT_ID, scope: "policy" as const },
+                { projectId: SYSTEM_PROJECT_ID, scope: "usage" as const },
+              ]
+            : []),
         ]);
         return { rights, policy: await policyIn(db, projectID) };
       });
-      return readUsageSettingsView({ db: database.db, actorID, projectID, ...saved });
+      return toPolicySettingsView({ projectID, ...saved });
     },
   };
 }

@@ -10,7 +10,9 @@ import { forgeRepositoryFromURL } from "#forge/repository";
 import { activeRuns } from "../../agents/active-runs";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
+import { policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
+import { buildDeliveryRecordIn } from "./provenance";
 import {
   type AgentController,
   activeDeliveryWhere,
@@ -73,6 +75,31 @@ export async function enqueueApprovedTicket(
   if (!commitSHA || !baseSHA)
     throw new CommandError("conflict", "Current commit is not eligible for delivery");
   const ok = await db.transaction(async (tx) => {
+    const [policy, [authorRow]] = await Promise.all([
+      policyIn(tx, state.projectID),
+      tx
+        .select({
+          createdBy: T.createdBy,
+          lastExecutionReceipt: T.lastExecutionReceipt,
+        })
+        .from(T)
+        .where(eq(T.id, state.id))
+        .limit(1),
+    ]);
+    if (options?.autoQueued && policy.effective.deliveryPolicy !== "standard") return false;
+    if (policy.effective.deliveryPolicy === "four-eyes") {
+      const receipt = authorRow?.lastExecutionReceipt;
+      if (!receipt || receipt.commitSha !== commitSHA)
+        throw new CommandError(
+          "forbidden",
+          "Four-eyes delivery policy requires recorded candidate authorship for the current commit.",
+        );
+      if (receipt.userId === userID)
+        throw new CommandError(
+          "forbidden",
+          "Four-eyes delivery policy requires a different team member to approve this Change.",
+        );
+    }
     const patched = await patchTicket(
       tx,
       and(
@@ -275,12 +302,21 @@ async function finishDeliveredTicket(
   const db = deps.database.db;
   const repository = forgeRepositoryFromURL(state.repositoryURL);
   const finalized = await db.transaction(async (tx) => {
+    const deliveredAt = new Date();
+    const deliveryReceipt = await buildDeliveryRecordIn(tx, {
+      ticketId: state.id,
+      source: "frozen",
+      commitSha: state.commitSHA ?? mergedHeadSha,
+      mergeSha: mergedHeadSha,
+      deliveredAt,
+    });
     const patch = {
       mergeSha: mergedHeadSha,
       deliveryQueuedAt: null,
       humanReviewRequired: false,
       deliveryError: null,
-      deliveredAt: query`now()`,
+      deliveredAt,
+      deliveryReceipt,
       state: "done" as const,
       version: query`${T.version} + 1`,
       updatedAt: query`now()`,
@@ -565,6 +601,7 @@ export async function retryDeliveryStep(
           cancelledAt: null,
           executionError: null,
           completedAt: null,
+          hadRetry: true,
           updatedAt: query`now()`,
           runnerId: null,
           runnerUuid: null,
@@ -597,6 +634,7 @@ export async function retryDeliveryStep(
           reviewState: "pending",
           reviewResult: null,
           reviewScenarios: [],
+          hadRetry: true,
           updatedAt: query`now()`,
         })
         .where(and(eq(V.ticketId, ticketID), eq(V.reviewId, step.previousReviewID)))

@@ -14,9 +14,10 @@ import { json, maximumHTTPRequestBytes, readBoundedRequestBody } from "../../pla
 import { reportFailure } from "../../platform/server/failure-log";
 import { extractRelayUsage, mergeUsageCounters, recordRelayUsage } from "../../platform/usage/api";
 import { admitTokenUsageIn, TokenQuotaError } from "../../platform/usage/api";
+import { CommandError } from "../../shared/command-error";
 import { timingSafeEqualString } from "../active-runs";
 import type { createOpenCodeSessions } from "../agent/opencode-adapter";
-import { createModelsController, readModelEnv } from "./controller";
+import { assertConnectionAllowedIn, createModelsController, readModelEnv } from "./controller";
 import { providerAuthHeaders } from "./native";
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -32,6 +33,8 @@ type RelayTarget = {
   rewriteReasoning?: PlanningReasoning | null | undefined;
   modelLabel?: string | undefined;
   usageOperationId?: string | undefined;
+  runID?: string | undefined;
+  ticketID?: string | null | undefined;
   userID?: string | undefined;
 };
 
@@ -243,11 +246,94 @@ async function resolveWorkspaceRelayTarget(
     rewriteReasoning: child ? active.subagentReasoning : active.codingReasoning,
     userID: active.userId,
     modelLabel: modelId,
+    runID: active.id,
+    ticketID: ws.ticketId,
     usageOperationId:
       ws.kind === "personal"
         ? `personal:${binding.id}:msg_kabiro_${active.id.replaceAll("-", "")}`
         : `turn:${active.id}`,
   };
+}
+
+const quotaErrorResponse = (error: TokenQuotaError) =>
+  json(
+    {
+      type: "error",
+      error: { type: "rate_limit_error", code: error.quotaCode, message: error.message },
+    },
+    429,
+  );
+
+async function admitAndResolveRelay(
+  database: ReturnType<typeof createDatabase>,
+  models: ReturnType<typeof createModelsController>,
+  fallbackConnection: { baseURL: string | undefined; apiKey: string | undefined },
+  request: Request,
+  target: RelayTarget,
+  projectID: string,
+  googleModel: string | null,
+) {
+  const fallbackProvider = (process.env["KABIRO_MODEL_PROVIDER"]?.trim() ||
+    "openai") as ModelProvider;
+  const connectionID = target.modelConnection
+    ? modelConnectionReference.parse(target.modelConnection).connectionID
+    : null;
+  const modelName = target.rewriteModelId ?? googleModel ?? undefined;
+  const [parsed, allowOutcome, quotaOutcome] = await Promise.all([
+    readModelRequest(request),
+    assertConnectionAllowedIn(database.db, projectID, connectionID).then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+    admitTokenUsageIn(database.db, projectID, {
+      runID: target.runID,
+      provider: fallbackProvider,
+      model: modelName,
+    }).then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error }),
+    ),
+  ]);
+  if (!allowOutcome.ok) {
+    if (allowOutcome.error instanceof CommandError && allowOutcome.error.code === "forbidden")
+      return { ok: false as const, response: json({ error: allowOutcome.error.message }, 403) };
+    throw allowOutcome.error;
+  }
+  if (!quotaOutcome.ok) {
+    if (!(quotaOutcome.error instanceof TokenQuotaError)) throw quotaOutcome.error;
+    if (quotaOutcome.error.quotaCode !== "unpriced_usd_cap" || !connectionID)
+      return { ok: false as const, response: quotaErrorResponse(quotaOutcome.error) };
+  }
+  if (!parsed.ok) return { ok: false as const, response: parsed.response };
+  const resolvedOutcome = await (async () => {
+    if (!connectionID) return { ...fallbackConnection, provider: fallbackProvider };
+    const r = await models.resolveConnection(connectionID);
+    return { ...r, provider: (r.provider || "openai") as ModelProvider };
+  })().then(
+    (value) => ({ ok: true as const, value }),
+    () => ({ ok: false as const }),
+  );
+  if (!resolvedOutcome.ok)
+    return { ok: false as const, response: json({ error: "Model provider is unavailable" }, 502) };
+  const resolved = resolvedOutcome.value;
+  if (!resolved.baseURL || !resolved.apiKey)
+    return {
+      ok: false as const,
+      response: json({ error: "Kabiro model relay is not configured" }, 503),
+    };
+  if (!quotaOutcome.ok && connectionID) {
+    try {
+      await admitTokenUsageIn(database.db, projectID, {
+        runID: target.runID,
+        provider: resolved.provider,
+        model: modelName,
+      });
+    } catch (error) {
+      if (!(error instanceof TokenQuotaError)) throw error;
+      return { ok: false as const, response: quotaErrorResponse(error) };
+    }
+  }
+  return { ok: true as const, payload: parsed.payload, resolved };
 }
 
 async function executeRelay(
@@ -261,24 +347,17 @@ async function executeRelay(
 ): Promise<Response> {
   const requestStartedAt = new Date();
   const googleModel = GOOGLE_RELAY_SUFFIX.exec(suffix)?.[1] ?? null;
-  const fallbackProvider = (process.env["KABIRO_MODEL_PROVIDER"]?.trim() ||
-    "openai") as ModelProvider;
-  const [parsed, resolvedOutcome] = await Promise.all([
-    readModelRequest(request),
-    (async () => {
-      if (!target.modelConnection) return { ...fallbackConnection, provider: fallbackProvider };
-      const r = await models.resolveConnection(
-        modelConnectionReference.parse(target.modelConnection).connectionID,
-      );
-      return { ...r, provider: (r.provider || "openai") as ModelProvider };
-    })().then(
-      (value) => ({ ok: true as const, value }),
-      () => ({ ok: false as const }),
-    ),
-  ]);
-  if (!parsed.ok) return parsed.response;
-  if (!resolvedOutcome.ok) return json({ error: "Model provider is unavailable" }, 502);
-  const resolved = resolvedOutcome.value;
+  const prepared = await admitAndResolveRelay(
+    database,
+    models,
+    fallbackConnection,
+    request,
+    target,
+    projectID,
+    googleModel,
+  );
+  if (!prepared.ok) return prepared.response;
+  const { payload, resolved } = prepared;
   if (!resolved.baseURL || !resolved.apiKey)
     return json({ error: "Kabiro model relay is not configured" }, 503);
 
@@ -286,7 +365,7 @@ async function executeRelay(
     googleModel && target.rewriteModelId && googleModel !== target.rewriteModelId
       ? suffix.replace(`models/${googleModel}:`, `models/${target.rewriteModelId}:`)
       : suffix;
-  const body = applyRelayPayloadOverrides(parsed.payload.parsed, parsed.payload.bytes, {
+  const body = applyRelayPayloadOverrides(payload.parsed, payload.bytes, {
     googleModel,
     rewriteId: target.rewriteModelId,
     suffix: effectiveSuffix,
@@ -332,6 +411,8 @@ async function executeRelay(
               {
                 id: `relay:${crypto.randomUUID()}`,
                 projectID,
+                ticketID: target.ticketID ?? null,
+                runID: target.runID ?? null,
                 userID: target.userID ?? null,
                 purpose: "coding",
                 provider: resolved.provider,
@@ -398,18 +479,6 @@ export function createModelRelay(
       sessions,
     );
     if (target instanceof Response) return target;
-    try {
-      await admitTokenUsageIn(database.db, ws.projectId);
-    } catch (error) {
-      if (!(error instanceof TokenQuotaError)) throw error;
-      return json(
-        {
-          type: "error",
-          error: { type: "rate_limit_error", code: "monthly_token_quota", message: error.message },
-        },
-        429,
-      );
-    }
     return executeRelay(
       database,
       models,

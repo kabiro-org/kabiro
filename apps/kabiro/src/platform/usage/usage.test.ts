@@ -42,6 +42,106 @@ test.each([
 );
 
 test.each([
+  [
+    "monthly_usd_quota",
+    { monthlyUsd: 10 },
+    { tokens: "0", costMicroUsd: "10000000" },
+    null,
+    undefined,
+    true,
+  ],
+  [
+    "monthly_usd_quota",
+    { monthlyUsd: 10 },
+    { tokens: "0", costMicroUsd: "9999999" },
+    null,
+    undefined,
+    false,
+  ],
+  [
+    "run_usd_cap",
+    { perRunUsd: 2 },
+    { tokens: "0", costMicroUsd: "2000000" },
+    "run-1",
+    undefined,
+    true,
+  ],
+  [
+    "run_usd_cap",
+    { perRunUsd: 2 },
+    { tokens: "0", costMicroUsd: "1500000" },
+    "run-1",
+    undefined,
+    false,
+  ],
+  [
+    "run_token_cap",
+    { perRunTokens: 500 },
+    { tokens: "500", costMicroUsd: "0" },
+    "run-2",
+    undefined,
+    true,
+  ],
+  [
+    "run_token_cap",
+    { perRunTokens: 500 },
+    { tokens: "499", costMicroUsd: "0" },
+    "run-2",
+    undefined,
+    false,
+  ],
+  [
+    "unpriced_usd_cap",
+    { monthlyUsd: 10 },
+    { tokens: "0", costMicroUsd: "0" },
+    null,
+    { provider: "openai", model: "custom-local-vllm" },
+    true,
+  ],
+  [
+    "unpriced_usd_cap",
+    { monthlyUsd: 10, monthlyTokens: 1_000_000 },
+    { tokens: "10", costMicroUsd: "0" },
+    null,
+    { provider: "openai", model: "custom-local-vllm" },
+    false,
+  ],
+] as const)(
+  "budget cap enforcement %s blocked=%s",
+  async (expectedCode, policyPatch, usageRow, runID, modelCtx, blocked) => {
+    const db = {
+      select: (columns: Record<string, unknown>) => {
+        const isTotal = "tokens" in columns;
+        const isGlobal = "payload" in columns;
+        return {
+          from: () => ({
+            where: async () => {
+              if (isTotal) return [usageRow];
+              return isGlobal
+                ? [{ payload: { policy: policyPatch, timezone: "UTC" } }]
+                : [{ executionPolicy: null }];
+            },
+          }),
+        };
+      },
+    } as unknown as Parameters<typeof admitTokenUsageIn>[0];
+    const opts = { ...(runID ? { runID } : {}), ...(modelCtx ?? {}) };
+    if (blocked) {
+      let caught: unknown;
+      try {
+        await admitTokenUsageIn(db, "project", Object.keys(opts).length ? opts : undefined);
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).toBeInstanceOf(TokenQuotaError);
+      expect((caught as TokenQuotaError).quotaCode).toBe(expectedCode);
+    } else {
+      await admitTokenUsageIn(db, "project", Object.keys(opts).length ? opts : undefined);
+    }
+  },
+);
+
+test.each([
   ["project", true, "system", "system"],
   ["project", true, "project", "project"],
   ["project", false, "system", "project"],

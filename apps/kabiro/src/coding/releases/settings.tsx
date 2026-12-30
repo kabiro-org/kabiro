@@ -9,6 +9,7 @@ import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-contro
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
+import { downloadJsonFile } from "../../shared/download-json";
 import { createSettingsAction } from "../../shared/settings-action";
 
 type Release = ReleaseSettingsView["releases"][number];
@@ -69,6 +70,7 @@ function ReleaseRow(p: {
   open: boolean;
   busy: boolean;
   onToggle: () => void;
+  onExportProvenance: () => void;
   ask: AskFn;
 }) {
   const host = () => p.data.registryURL.replace(/^https?:\/\//, "");
@@ -117,6 +119,13 @@ function ReleaseRow(p: {
               <a href={p.rel.runURL} target="_blank" rel="noreferrer">
                 {t("settingsOps.releaseViewBuildLog")}
               </a>
+            )}
+            {p.rel.state === "published" && (
+              <Btn
+                off={p.busy}
+                label={t("settingsOps.releaseExportProvenanceBtn")}
+                onClick={p.onExportProvenance}
+              />
             )}
             {p.rel.state === "running" && p.data.canPublish && (
               <Btn
@@ -409,6 +418,16 @@ export function ReleaseSettings(props: { projectID: string; active: boolean }) {
                           busy={action.busy()}
                           onToggle={() =>
                             setExpandedID((cur) => (cur === rel().id ? undefined : rel().id))
+                          }
+                          onExportProvenance={() =>
+                            run(async () => {
+                              const out = await rpc.exportReleaseProvenance({
+                                projectId: props.projectID,
+                                id: rel().id,
+                              });
+                              downloadJsonFile(out.filename, out.bundle);
+                              return undefined;
+                            })
                           }
                           ask={ask}
                         />
