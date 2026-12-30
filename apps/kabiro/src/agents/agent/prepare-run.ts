@@ -29,7 +29,13 @@ import type { BuildIntent, Database, PreparedRun } from "./controller";
 
 export type BuildRunInput =
   | { kind: "change-start"; codingReasoning?: CodingReasoning; text?: string; personal?: boolean }
-  | { kind: "change-prompt"; commandId: string; text: string; personal?: boolean }
+  | {
+      kind: "change-prompt";
+      commandId: string;
+      text: string;
+      personal?: boolean;
+      humanContext?: string;
+    }
   | { kind: "change-repair"; commandId?: string; text: string; personal?: boolean };
 
 export type BuildRunOptions = {
@@ -74,12 +80,22 @@ async function makePreparedRun(
       codingAdmission: codingAdmissionInput.parse(run),
       opencodeSessionId: run.sessionId,
       codingStoppedAt: null,
+      humanControl: null,
       deliveryError: null,
     })
-    .where(and(eq(ticket.id, run.ticketId), isNull(ticket.codingAdmission)))
+    .where(
+      and(
+        eq(ticket.id, run.ticketId),
+        isNull(ticket.codingAdmission),
+        or(
+          isNull(ticket.humanControl),
+          eq(query<string>`${ticket.humanControl}->>'userId'`, run.userId),
+        ),
+      ),
+    )
     .returning({ id: ticket.id });
   if (!admitted.length)
-    throw new CommandError("conflict", "A Coding request already owns this Ticket.");
+    throw new CommandError("conflict", "A Coding request or another developer owns this Ticket.");
   return {
     run: {
       ...run,
@@ -263,9 +279,11 @@ export async function prepareBuildRunIn(
     ),
   ];
   const isBootstrap = isStart || !existingSession;
+  const humanContext = input.kind === "change-prompt" ? input.humanContext : undefined;
   const text = (
     isBootstrap || input.kind === "change-repair"
       ? [
+          humanContext,
           userPrompt,
           PRESERVE_NOTICE,
           ...(isStart ? [] : ["Approved specification:", specification]),
@@ -273,7 +291,7 @@ export async function prepareBuildRunIn(
           buildBrowserInstructions(runID),
           buildGoalInstructions(spec.acceptanceCriteria.length),
         ]
-      : [userPrompt, PRESERVE_NOTICE, knowledge, buildBrowserInstructions(runID)]
+      : [humanContext, userPrompt, PRESERVE_NOTICE, knowledge, buildBrowserInstructions(runID)]
   )
     .filter(Boolean)
     .join("\n\n");

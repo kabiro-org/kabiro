@@ -406,7 +406,7 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
   const invalidate = (attemptID?: string, sessionID?: string) =>
     messages.deletePrefix(attemptID ? `${attemptID}:${sessionID ?? ""}` : undefined);
   const readMessages = (attemptID: string, sessionID: string) =>
-    messages.get(`${attemptID}:${sessionID}`, 600, () =>
+    messages.get(`${attemptID}:${sessionID}`, 180, () =>
       client(attemptID).message.list({ sessionID, limit: 100, order: "desc" }, t()),
     );
   const read = async (attemptID: string, sessionID: string, admittedInputID?: string) => {
@@ -712,7 +712,7 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
           timer = setTimeout(() => {
             timer = undefined;
             if (!signal.aborted) options.onNotify();
-          }, 600);
+          }, 200);
       });
       const native = client(attemptID);
       const observe = async () => {

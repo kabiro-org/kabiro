@@ -57,6 +57,7 @@ export function createChangeAgentStop(
         .update(ticket)
         .set({
           codingStoppedAt: query`now()`,
+          humanControl: null,
           deliveryError: null,
           codingAdmission: null,
           updatedAt: query`now()`,

@@ -1,3 +1,4 @@
+import type { HumanControlLease } from "#domain/agent-execution";
 import type {
   BlastRadius,
   CandidateReviewResult,
@@ -75,6 +76,7 @@ export type TicketDeliverySummary = {
   evidenceMediaId?: string | undefined;
   buildTurnState?: "running" | undefined;
   buildTurnPurpose?: "review" | "implementation" | undefined;
+  humanControl?: HumanControlLease | undefined;
 };
 
 export type ChangeCodeDiffFile = {

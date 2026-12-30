@@ -52,6 +52,8 @@ export type PersonalCodingView = {
   lastError: string | null;
   messages: AgentMessage[];
   todos?: AgentTodoItem[] | undefined;
+  incremental?: boolean | undefined;
+  afterMessageId?: string | undefined;
   pendingForm: PersonalCodingPendingForm | null;
   dirtyFiles: PersonalCodingDirtyFile[];
   branch: string | null;

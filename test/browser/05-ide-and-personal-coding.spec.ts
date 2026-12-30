@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import type { AgentView } from "../../apps/kabiro/src/agents/agent/contracts";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { test } from "../fixtures/browser-test";
 import { mockKabiroRpc } from "../fixtures/rpc";
@@ -639,4 +640,171 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
   expect(await page.evaluate(() => (window as ProbeWin).__activeCodingIntervals?.size ?? -1)).toBe(
     0,
   );
+});
+
+test("Standalone Ticket ADE binds the single Companion to the Ticket Build session for live steering, takeover, rewind, and handback", async ({
+  page,
+}) => {
+  const { projectId: projectID } = await session.addProject({
+    name: "Ticket ADE Handover",
+    slugPrefix: "ticket-ade-handover",
+    membership: { role: "developer", manageProject: true },
+  });
+  const ticketID = crypto.randomUUID();
+  const workspaceID = crypto.randomUUID();
+  const steered: string[] = [];
+  const rewound: Array<string | undefined> = [];
+  let tookOver = 0;
+  let handedBack = 0;
+  let submitted = 0;
+  let agentView: AgentView = {
+    state: "working",
+    runtimeState: "ready",
+    messages: [
+      msg("msg_turn_1", "user", "Implement OAuth callback validation"),
+      msg("msg_turn_1_tool", "tool", "Updated src/auth.ts", {
+        name: "edit",
+        status: "completed",
+        navigation: { path: "src/auth.ts", hasDiff: true, line: 4 },
+      }),
+      msg("msg_turn_1_asst", "assistant", "Updating token verification flow."),
+    ],
+    messagesAvailable: true,
+    sessionAvailable: true,
+    runtimeConnected: true,
+    canRewind: false,
+  };
+  await mockKabiroRpc(page, {
+    workspaces: {
+      sources: {
+        ensure: async () => ({
+          workspaceID,
+          ticketID,
+          label: "Ticket · OAuth callback validation",
+          state: "ready",
+          failure: null,
+        }),
+      },
+      submission: {
+        submitTicket: async () => {
+          submitted += 1;
+          agentView = {
+            ...agentView,
+            state: "committed",
+            humanControl: undefined,
+            canRewind: true,
+          };
+          return {
+            requestID: crypto.randomUUID(),
+            workspaceID,
+            changeID: ticketID,
+            attemptID: workspaceID,
+            state: "succeeded" as const,
+            commitSHA: "b".repeat(40),
+            submittedBy: session.userID,
+          };
+        },
+      },
+    },
+    conversations: {
+      get: async () => ({
+        id: crypto.randomUUID(),
+        projectId: projectID,
+        ticketId: ticketID,
+        title: "OAuth callback validation",
+        mode: "build",
+        entries: [],
+      }),
+      listSessions: async () => [],
+    },
+    agent: {
+      get: async () => structuredClone(agentView),
+      prompt: async (_u, _id, input: { text: string }) => {
+        steered.push(input.text);
+        agentView = {
+          ...agentView,
+          admittedMessages: [{ id: "msg_steer_1", role: "user", text: input.text, at: Date.now() }],
+        };
+        return structuredClone(agentView);
+      },
+      takeOver: async () => {
+        tookOver += 1;
+        agentView = {
+          ...agentView,
+          state: "waiting",
+          canRewind: true,
+          humanControl: {
+            userId: session.userID,
+            userName: "Developer",
+            takenOverAt: new Date().toISOString(),
+          },
+        };
+        return structuredClone(agentView);
+      },
+      rewind: async (_u, _id, input: { messageId?: string | undefined }) => {
+        rewound.push(input.messageId);
+        agentView = {
+          ...agentView,
+          messages: [msg("msg_turn_1", "user", "Implement OAuth callback validation")],
+          admittedMessages: undefined,
+        };
+        return structuredClone(agentView);
+      },
+      handBack: async () => {
+        handedBack += 1;
+        agentView = {
+          ...agentView,
+          state: "working",
+          canRewind: false,
+          humanControl: undefined,
+        };
+        return structuredClone(agentView);
+      },
+    },
+  });
+  await page.route("**/api/workspaces/*/source/**", (r) => r.fulfill({ status: 200, json: {} }));
+  await page.route("**/api/workspaces/*/runtime/processes/**", (r) =>
+    r.fulfill({ status: 200, json: { processes: [] } }),
+  );
+
+  await page.goto(`/projects/${projectID}/ide?workspace=${workspaceID}`, {
+    waitUntil: "domcontentloaded",
+  });
+  const companion = page.locator("aside.stage-pane-chat");
+  await expect(companion).toBeVisible();
+  await expect(companion).toHaveAttribute("data-companion-mode", "build");
+  await expect(companion.getByText("Updating token verification flow.")).toBeVisible();
+
+  // 1. Live Steering while Build is running (no hard stop).
+  const composer = companion.locator("textarea");
+  await expect(composer).toHaveAttribute("placeholder", "Send a steering note without stopping…");
+  await composer.fill("Use constant-time comparison for state tokens");
+  await composer.press("Enter");
+  await expect(companion.getByText("Use constant-time comparison for state tokens")).toBeVisible();
+  expect(steered).toEqual(["Use constant-time comparison for state tokens"]);
+
+  // 2. 1-Click Take over -> calm human-control bar with Submit & Verify and Hand back to Agent.
+  await companion.getByRole("button", { name: "Take over in ADE" }).click();
+  expect(tookOver).toBe(1);
+  await expect(companion.getByText("You have control of this Workspace")).toBeVisible();
+  await expect(companion.getByRole("button", { name: "Submit & Verify" })).toBeVisible();
+  await expect(companion.getByRole("button", { name: "Hand back to Agent" })).toBeVisible();
+
+  // 3. Linear Checkpoint Rewind on a Ticket Build user message.
+  await companion
+    .getByRole("button", { name: "Revert workspace & chat to before this message" })
+    .first()
+    .click();
+  expect(rewound).toEqual(["msg_turn_1"]);
+  await expect(companion.getByText("Updating token verification flow.")).toHaveCount(0);
+
+  // 4. Hand back to Agent resumes working state cleanly, and Submit & Verify works without inference.
+  await companion.getByRole("button", { name: "Hand back to Agent" }).click();
+  expect(handedBack).toBe(1);
+  await expect(companion.getByRole("button", { name: "Take over in ADE" })).toBeVisible();
+
+  await companion.getByRole("button", { name: "Take over in ADE" }).click();
+  await companion.getByRole("button", { name: "Submit & Verify" }).click();
+  expect(submitted).toBe(1);
+  await expect(companion.getByText("You have control of this Workspace")).toHaveCount(0);
 });

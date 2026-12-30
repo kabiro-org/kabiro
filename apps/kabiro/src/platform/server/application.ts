@@ -266,6 +266,8 @@ async function createKabiroCore() {
       controller: models,
       sessions: openCodeSessions,
       forge: forgeClient,
+      onControlChanged: (workspaceID, allowedUserID) =>
+        runtimeAccess.revokeWorkspaceSSH(workspaceID, allowedUserID ?? undefined),
     },
   );
   deliveryController = createDeliveryController(
@@ -457,6 +459,7 @@ async function createKabiroCore() {
     attachments: attachmentStore,
     workspaces: {
       sources: workspaceSources,
+      submission: workspaceSubmission,
       personalCoding: createPersonalCoding(
         database,
         runtimeHub,

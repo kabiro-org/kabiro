@@ -58,6 +58,18 @@ _Avoid_: Developer IDE, Code Tab
 Human review feedback anchored directly to a code diff line, visual preview region, or evidence screenshot region, distinct from Companion Threads.
 _Avoid_: Review Chat
 
+**Steering Note**:
+A mid-run guidance message injected into an active Thread without aborting execution, refining implementation details without silently altering approved requirements.
+_Avoid_: Nudge, Interruption, Mid-run Override
+
+**Checkpoint**:
+A turn boundary in a Thread and its matching Workspace state that a developer can rewind to linearly within the same Ticket and branch.
+_Avoid_: Ticket Fork, Branch Fork, Savepoint
+
+**Handover**:
+The transfer of Workspace write control between an autonomous Ticket agent and a human developer in the ADE or via Remote-SSH, preserving separate Git commit attribution on return.
+_Avoid_: Manual Mode, Takeover Lock, Lockout
+
 ### Review & Delivery
 
 **Evidence Deck**:

@@ -1,5 +1,5 @@
 import { createMemo, untrack } from "solid-js";
-import type { AgentView } from "../../agents/agent/contracts";
+import { type AgentView, settledMessageCursor } from "../../agents/agent/contracts";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import { rpc } from "../../platform/rpc/client";
@@ -144,10 +144,19 @@ export function createDesktopReads(deps: {
       },
       readSource: ({ projectId, agentId }) => ({ projectId, scope: "agent", resourceId: agentId }),
       noAbortOnInvalidate: true,
-      fetch: async ({ agentId, history }, signal) => ({
-        readSignal: agentState.currentReadSignal(agentId),
-        view: await rpc.getAgentView({ changeId: agentId, history }, signal),
-      }),
+      fetch: async ({ agentId, history }, signal) => {
+        const afterMessageId =
+          history && agentState.agentViewLoaded(agentId)
+            ? settledMessageCursor(agentState.agent(agentId).messages)
+            : undefined;
+        return {
+          readSignal: agentState.currentReadSignal(agentId),
+          view: await rpc.getAgentView(
+            { changeId: agentId, history, ...(afterMessageId ? { afterMessageId } : {}) },
+            signal,
+          ),
+        };
+      },
       onSuccess: ({ view, readSignal }, { agentId, history }) =>
         agentState.publishAgentView(agentId, view, { readSignal, historyRequested: history }),
     });

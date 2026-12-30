@@ -59,6 +59,8 @@ test.each([
   ],
   [{ codingAdmission: { kind: "build" }, deliveryError: "Earlier failure" }, "building"],
   [{ codingAdmission: { kind: "review" } }, "reviewing"],
+  [{ humanControl: { userId: "u1" } }, "building"],
+  [{ humanControl: { userId: "u1" }, codingStoppedAt: new Date() }, "building"],
   [{ codingStoppedAt: new Date() }, "stopped"],
   [{ deliveryError: "Failed to submit" }, "failed"],
   [
@@ -102,7 +104,7 @@ test.each([
   ).toBe(expected);
 });
 
-test.each(["review-crashed", "stopped"] as const)(
+test.each(["review-crashed", "stopped", "handover"] as const)(
   "Delivery refuses an exact candidate when %s",
   (reason) => {
     const state = {
@@ -114,9 +116,14 @@ test.each(["review-crashed", "stopped"] as const)(
       ticketState: "in-progress",
       deliveryError: reason === "review-crashed" ? "Independent review crashed" : null,
       codingStoppedAt: reason === "stopped" ? new Date() : null,
+      humanControl:
+        reason === "handover"
+          ? { userId: "u1", userName: "Max", takenOverAt: new Date().toISOString() }
+          : null,
     } as unknown as DeliveryState;
     const approve = () => checkReadyForDelivery(state, { commitSHA: "candidate", baseSHA: "main" });
     if (reason === "stopped") expect(approve).toThrow("current implementation");
+    else if (reason === "handover") expect(approve).toThrow("Hand back or submit");
     else expect(approve()).toBe(false);
   },
 );

@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { changeAgentPromptInput, changeAgentStartInput } from "#domain/agent-execution";
+import {
+  changeAgentHandBackInput,
+  changeAgentPromptInput,
+  changeAgentRewindInput,
+  changeAgentStartInput,
+  ticketWorkspaceSubmitInput,
+} from "#domain/agent-execution";
 import { conversationMessageInput, interviewAnswerCommandInput } from "#domain/conversation";
 import { knowledgeCreateInput, knowledgeEditInput } from "#domain/knowledge";
 import {
@@ -98,12 +104,24 @@ const saveEnv = v(
 export const kabiroProcedures = {
   // Coding Agent
   getAgentView: p(
-    v(z.strictObject({ changeId: z.uuid(), history: z.boolean().default(true) })),
-    (k, a, d) => k.agent.get(a, d.changeId, d.history),
+    v(
+      z.strictObject({
+        changeId: z.uuid(),
+        history: z.boolean().default(true),
+        afterMessageId: z.string().min(1).max(200).optional(),
+      }),
+    ),
+    (k, a, d) => k.agent.get(a, d.changeId, d.history, d.afterMessageId),
   ),
   startCoding: byIdIn(changeAgentStartInput, (k, a, i, x) => k.agent.start(a, i, x)),
   stopCoding: byId((k, a, i) => k.agent.stop(a, i)),
   sendCodingPrompt: byIdIn(changeAgentPromptInput, (k, a, i, x) => k.agent.prompt(a, i, x)),
+  takeOverCoding: byId((k, a, i) => k.agent.takeOver(a, i)),
+  handBackCoding: byIdIn(changeAgentHandBackInput, (k, a, i, x) => k.agent.handBack(a, i, x)),
+  rewindCoding: byIdIn(changeAgentRewindInput, (k, a, i, x) => k.agent.rewind(a, i, x)),
+  submitTicketWorkspace: byIdIn(ticketWorkspaceSubmitInput, (k, a, i, x) =>
+    k.workspaces.submission.submitTicket(a, i, x),
+  ),
 
   // Conversations
   getConversation: p(

@@ -47,6 +47,7 @@ export function StandaloneIDEShell(props: {
   allowed: boolean;
 }) {
   const [workspaceID, setWorkspaceID] = createSignal(props.initialWorkspaceID);
+  const [workspaceTicketID, setWorkspaceTicketID] = createSignal<string | undefined>();
   const [prepFailure, setPrepFailure] = createSignal<string | undefined>();
   const [chrome, setChrome] = createSignal<IDEChromeState | undefined>();
   const [nav, setNav] = createSignal<ActivityNavigationRequest | undefined>();
@@ -79,7 +80,11 @@ export function StandaloneIDEShell(props: {
         ? rpc.ensureWorkspaceSource(props.initialWorkspaceID)
         : rpc.ensurePersonalSource(props.projectID)
     )
-      .then((res) => setWorkspaceID(res.workspaceID))
+      .then((res) => {
+        setWorkspaceID(res.workspaceID);
+        setWorkspaceTicketID(res.ticketID);
+        if (res.ticketID) setTarget({ kind: "ticket", ticketID: res.ticketID });
+      })
       .catch((c: unknown) =>
         setPrepFailure(
           c instanceof Error ? plainErrorMessage(c.message) : "Could not open workspace.",
@@ -91,10 +96,10 @@ export function StandaloneIDEShell(props: {
     {
       projectID: () => props.projectID,
       workspaceID,
-      enabled: () => props.allowed,
+      enabled: () => props.allowed && !workspaceTicketID(),
       onWakeWorkspace: ensureWorkspace,
     },
-    () => props.allowed,
+    () => props.allowed && !workspaceTicketID(),
   );
 
   createChangeEffect(
@@ -151,19 +156,31 @@ export function StandaloneIDEShell(props: {
     <main class="flex h-dvh w-screen flex-row gap-[var(--desktop-gutter)] overflow-hidden bg-[var(--color-paper-cool)] p-[var(--desktop-gutter)] text-ink">
       <Show when={props.allowed && companionOpen()}>
         <aside
-          data-companion-mode={target().kind === "coding" ? "coding" : "plan"}
+          data-companion-mode={
+            target().kind === "coding" ? "coding" : workspaceTicketID() ? "build" : "plan"
+          }
           class="stage-pane-chat glass-window flex h-full w-[min(380px,36vw)] min-w-[320px] flex-none flex-col overflow-hidden bg-panel"
         >
           <WindowChromeBar
             start={
               <div class="chat-header-start flex min-w-0 items-center gap-1">
-                <Show when={target().kind !== "coding"}>
+                <Show
+                  when={
+                    workspaceTicketID()
+                      ? target().kind !== "ticket" ||
+                        (target() as { ticketID: string }).ticketID !== workspaceTicketID()
+                      : target().kind !== "coding"
+                  }
+                >
                   <IDEIconBtn
                     size="sm"
                     icon="arrow-left"
                     label={t("desktop.backToCoding")}
                     class="rounded-pill text-ink-muted hover:text-ink"
-                    onClick={() => setTarget({ kind: "coding" })}
+                    onClick={() => {
+                      const tid = workspaceTicketID();
+                      setTarget(tid ? { kind: "ticket", ticketID: tid } : { kind: "coding" });
+                    }}
                   />
                 </Show>
                 <ThreadSwitcher
@@ -262,6 +279,10 @@ export function StandaloneIDEShell(props: {
                 onOpenProject={() =>
                   openExternal(`/projects/${encodeURIComponent(props.projectID)}`)
                 }
+                onOpenFile={
+                  bridge() ? (path, line, opts) => bridge()?.openFile(path, line, opts) : undefined
+                }
+                onAgentTurnComplete={() => bridge()?.onAgentTurnComplete()}
               />
             }
           >
@@ -353,7 +374,8 @@ export function StandaloneIDEShell(props: {
               setBridge((cur) => (next === undefined && expected && cur !== expected ? cur : next))
             }
             onFocusCompanion={() => {
-              setTarget({ kind: "coding" });
+              const tid = workspaceTicketID();
+              setTarget(tid ? { kind: "ticket", ticketID: tid } : { kind: "coding" });
               setCompanionOpen(true);
             }}
           />
@@ -367,6 +389,7 @@ export function StandaloneIDEShell(props: {
             target={{
               projectID: props.projectID,
               workspaceID: workspaceID(),
+              ticketID: workspaceTicketID(),
               label: props.project?.name,
             }}
             onClose={() => setLocalIDEOpen(false)}

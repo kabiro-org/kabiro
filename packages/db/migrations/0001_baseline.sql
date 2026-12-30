@@ -358,6 +358,7 @@ CREATE TABLE "kabiro"."ticket" (
 	"opencode_session_id" text,
 	"coding_transcript" jsonb,
 	"coding_admission" jsonb,
+	"human_control" jsonb,
 	"delivery_approval" jsonb,
 	"carried_approval" jsonb,
 	"delivery_queued_at" timestamp with time zone,

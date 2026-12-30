@@ -8,6 +8,7 @@ import { withEnv } from "../../../../../test/fixtures/integration-helpers";
 import {
   getRuntimeGitGrant,
   prepareAndPushChangeCommit,
+  pushLocalChangeCommits,
   resolveRepositoryRevision,
   runtimeSourceCapability,
   serveRuntimeRepository,
@@ -244,4 +245,42 @@ describe("runtime Git HTTP and repository bindings", () => {
       expect(op["password"]).toBeUndefined();
     }
   });
+
+  test.each([
+    ["confirmed", "b".repeat(40), true],
+    ["unconfirmed", "c".repeat(40), false],
+  ] as const)(
+    "pushLocalChangeCommits fast-forward pushes SSH commits (%s) and releases grant",
+    async (_label, remoteSHA, ok) => {
+      const [base, head] = ["a".repeat(40), "b".repeat(40)];
+      let seenGrantID = "";
+      const run = () =>
+        pushLocalChangeCommits(
+          async (_attemptID, op) => {
+            expect(op.action).toBe("git-push");
+            expect(op.expectedSha).toBe(base);
+            expect(op.commitSha).toBe(head);
+            const m = op["repositoryURL"]?.match(
+              /^https:\/\/kabiro\.test\/internal\/personal-git\/([a-f0-9-]{36})\/([a-f0-9]{64})$/,
+            );
+            seenGrantID = m?.[1] ?? "";
+            expect(getRuntimeGitGrant(seenGrantID)?.allowPush).toBe(true);
+            return { remoteSHA };
+          },
+          {
+            attemptID: "attempt-1",
+            operationId: crypto.randomUUID(),
+            expectedPushSha: base,
+            commitSha: head,
+            branch: "kabiro/change",
+            repositoryURL: "https://git.kabiro.test/owned/demo.git",
+            binding: { connectorURL: "https://kabiro.test/internal/runtime-ready" },
+          },
+        );
+      if (ok) expect(await run()).toBe(head);
+      else await expect(run()).rejects.toThrow("fast-forwarded");
+      expect(seenGrantID).not.toBe("");
+      expect(getRuntimeGitGrant(seenGrantID)).toBeUndefined();
+    },
+  );
 });

@@ -87,6 +87,15 @@ export function AssistantThread(p: {
       : undefined;
 
   const [scrollPulse, setScrollPulse] = createSignal(0);
+  const rewindCheckpoint = () => {
+    const id = s.presentation.threadChange()?.id;
+    return isBuild() && id && s.permissions.canDevelopProject() && s.agentState.agent().canRewind
+      ? (messageId: string) =>
+          void s.commands.coding
+            .rewindAgent(id, messageId)
+            .then((ok) => ok && s.ideBridge()?.onAgentTurnComplete())
+      : undefined;
+  };
   const bumpScroll = () => setScrollPulse((n) => n + 1);
   let threadHostEl: HTMLDivElement | undefined;
 
@@ -209,7 +218,9 @@ export function AssistantThread(p: {
           }
           state={s.conversationState}
           stopped={buildAgentActivityStopped(s.agentState.agent())}
+          working={isBuild() && s.presentation.agentTurnBusy(s.presentation.threadChange()?.id)}
           onNavigate={navigateActivity()}
+          onRewind={rewindCheckpoint()}
           onCitation={(citation) => openCitation(s, citation)}
           onRetry={(text) => {
             bumpScroll();

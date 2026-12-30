@@ -15,7 +15,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { CodingAdmission } from "#domain/agent-execution";
+import type { CodingAdmission, HumanControlLease } from "#domain/agent-execution";
 import type { CarriedApprovalRecord } from "#domain/review";
 import type { EpicRunState, TicketState } from "#domain/ticket";
 import { authUser } from "./auth";
@@ -87,6 +87,7 @@ export const ticket = kabiroSchema.table(
     opencodeSessionId: text("opencode_session_id"),
     codingTranscript: jsonb("coding_transcript").$type<Record<string, unknown> | null>(),
     codingAdmission: jsonb("coding_admission").$type<CodingAdmission | null>(),
+    humanControl: jsonb("human_control").$type<HumanControlLease | null>(),
     deliveryApproval: jsonb("delivery_approval").$type<{
       commitSha: string;
       baseSha: string;

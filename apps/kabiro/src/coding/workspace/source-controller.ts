@@ -46,6 +46,7 @@ interface SourceWorkspaceView {
   readonly label: string;
   readonly state: WorkspaceSourceState;
   readonly failure: string | null;
+  readonly ticketID?: string | undefined;
 }
 
 const companionSourcePath = (value: unknown) =>
@@ -140,6 +141,7 @@ export function createWorkspaceSourceController(
     const paused = !compute || compute.state === "paused" || compute.state === "stopped";
     return {
       workspaceID: current.workspaceID,
+      ...(current.changeID ? { ticketID: current.changeID } : {}),
       label:
         current.kind === "personal"
           ? `Personal · ${current.projectName}`

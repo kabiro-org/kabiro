@@ -4,6 +4,18 @@ import {
   type SessionMessageAssistant,
   type SessionMessageAssistantTool,
 } from "@opencode/client";
+import {
+  changeAgentHandBackInput,
+  changeAgentRewindInput,
+  composeSteeringNotePrompt,
+  humanControlLeaseInput,
+} from "#domain/agent-execution";
+import {
+  type AgentMessage,
+  mergeIncrementalMessages,
+  settledMessageCursor,
+  sliceIncrementalMessages,
+} from "./contracts";
 import { createAgentFollower, firstChangedLine } from "./follow-agent";
 import {
   activityNavigation,
@@ -903,4 +915,114 @@ describe("agent turn classification, projection, path/error invariants & paginat
       }
     },
   );
+
+  test.each([
+    [
+      "Use runBounded instead of a custom worker pool",
+      "Do NOT silently alter, relax, or expand the approved Ticket specification",
+    ],
+    ["Keep the helper inside src/shared", "Steering note from a teammate"],
+  ] as const)(
+    "steering note wraps spec guardrail while projecting clean user text (%s)",
+    (note, guardrail) => {
+      const wrapped = composeSteeringNotePrompt(note);
+      expect(wrapped).toContain(guardrail);
+      expect(wrapped).toContain(note);
+      const projected = projectOpenCodeSession({
+        data: [
+          {
+            id: "msg_steer_1",
+            type: "user",
+            text: wrapped,
+            metadata: { kabiroUserText: note, kabiroSteeringNote: true },
+            time: { created: 10 },
+          },
+        ],
+      });
+      expect(projected.messages).toEqual([{ id: "msg_steer_1", role: "user", text: note, at: 10 }]);
+    },
+  );
+
+  test.each([
+    [changeAgentRewindInput, {}, true],
+    [changeAgentRewindInput, { messageId: "msg_turn_2" }, true],
+    [changeAgentRewindInput, { messageId: "" }, false],
+    [changeAgentHandBackInput, {}, true],
+    [
+      changeAgentHandBackInput,
+      { text: "Finish tests", commitMessage: "Refactor auth interface" },
+      true,
+    ],
+    [changeAgentHandBackInput, { extra: "nope" }, false],
+    [
+      humanControlLeaseInput,
+      {
+        userId: "11111111-1111-4111-8111-111111111111",
+        userName: "Max",
+        takenOverAt: "2026-12-30T10:00:00.000Z",
+      },
+      true,
+    ],
+    [humanControlLeaseInput, { userId: "not-a-uuid", userName: "Max", takenOverAt: "bad" }, false],
+  ] as const)("handover and checkpoint schemas validate input #%#", (schema, input, ok) => {
+    expect(schema.safeParse(input).success).toBe(ok);
+  });
+
+  test("incremental delta cursor slices >95% of wire payload and preserves object identity for untouched history", () => {
+    const history: AgentMessage[] = Array.from({ length: 98 }, (_, i) => ({
+      id: `m${i}:text:0`,
+      role: i % 2 === 0 ? "user" : "assistant",
+      text: `Historical message ${i} ${"x".repeat(400)}`,
+      at: i + 1,
+    }));
+    const streamingPrev: AgentMessage[] = [
+      ...history,
+      {
+        id: "m98:tool:0",
+        role: "tool",
+        text: "Updated src/app.ts",
+        at: 99,
+        activity: { name: "edit", status: "running", detail: "working" },
+      },
+      { id: "m98:text:0", role: "assistant", text: "Streaming part 1", at: 100 },
+    ];
+    const cursor = settledMessageCursor(streamingPrev);
+    expect(cursor).toBe("m97:text:0");
+
+    const updatedFull: AgentMessage[] = [
+      ...history.map((m) => ({ ...m })),
+      {
+        id: "m98:tool:0",
+        role: "tool",
+        text: "Updated src/app.ts",
+        at: 99,
+        activity: { name: "edit", status: "completed", detail: "done" },
+      },
+      { id: "m98:text:0", role: "assistant", text: "Streaming part 1 + part 2", at: 100 },
+    ];
+    const sliced = sliceIncrementalMessages(updatedFull, cursor);
+    expect(sliced.incremental).toBe(true);
+    expect(sliced.messages).toHaveLength(2);
+    const fullBytes = JSON.stringify(updatedFull).length;
+    const deltaBytes = JSON.stringify(sliced.messages).length;
+    expect(deltaBytes / fullBytes).toBeLessThan(0.05);
+
+    const merged = mergeIncrementalMessages(
+      streamingPrev,
+      sliced.messages,
+      sliced.afterMessageId,
+      sliced.incremental,
+    );
+    expect(merged).toHaveLength(100);
+    // Untouched historical messages keep exact object identity for Solid 2 fine-grained updates.
+    expect(merged[0]).toBe(streamingPrev[0]);
+    expect(merged[97]).toBe(streamingPrev[97]);
+    expect(merged[98]?.activity?.status).toBe("completed");
+    expect(merged[99]?.text).toBe("Streaming part 1 + part 2");
+
+    // On checkpoint rewind (cursor disappeared), server falls back to full list cleanly.
+    const rewound = sliceIncrementalMessages(updatedFull.slice(0, 10), cursor);
+    expect(rewound.incremental).toBeUndefined();
+    expect(rewound.messages).toHaveLength(10);
+  });
 });

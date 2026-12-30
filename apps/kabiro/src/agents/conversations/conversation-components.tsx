@@ -132,25 +132,46 @@ const OptionLabel = (p: { label: string; description?: string }) => (
 export function ChangeAgentMessage(props: {
   message: AgentMessage;
   stopped?: boolean;
+  streaming?: boolean;
   onActivityToggle?: (open: boolean) => void;
   onNavigate?: ((message: AgentMessage, kind: "file" | "diff") => void) | undefined;
+  onRewind?: ((messageId: string) => void) | undefined;
 }) {
   return (
     <Show
       when={props.message.activity}
       fallback={
-        <ChatMessageBubble
-          sender={props.message.role === "reasoning" ? "assistant" : props.message.role}
-          text={props.message.text}
-          id={`coding-message-${props.message.id}`}
-          copyScope={props.message.id}
-          timestamp={props.message.at}
-          showTime={props.message.role !== "tool"}
-          truncated={props.message.truncated}
-          actorLabel={t(
-            props.message.role === "user" ? "common.chatActorYou" : "common.chatActorAssistant",
-          )}
-        />
+        <div class="group/cmsg relative flex flex-col">
+          <ChatMessageBubble
+            sender={props.message.role === "reasoning" ? "assistant" : props.message.role}
+            text={props.message.text}
+            streaming={props.streaming}
+            id={`coding-message-${props.message.id}`}
+            copyScope={props.message.id}
+            timestamp={props.message.at}
+            showTime={props.message.role !== "tool"}
+            truncated={props.message.truncated}
+            actorLabel={t(
+              props.message.role === "user" ? "common.chatActorYou" : "common.chatActorAssistant",
+            )}
+            footer={
+              props.message.role === "user" && props.onRewind ? (
+                <div class="mt-0.5 flex justify-end px-1">
+                  <button
+                    type="button"
+                    class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-ink-faint opacity-0 transition-opacity group-hover/cmsg:opacity-100 focus-visible:opacity-100 hover:text-ink [&_svg]:size-3"
+                    aria-label={t("workspace.ideAgentRevertHere")}
+                    data-tip={t("workspace.ideAgentRevertHere")}
+                    onClick={() => props.onRewind?.(props.message.id)}
+                  >
+                    <Icon name="undo" />
+                    <span>{t("desktop.rewindToCheckpoint")}</span>
+                  </button>
+                </div>
+              ) : undefined
+            }
+          />
+        </div>
       }
     >
       {(activity) => {
@@ -161,11 +182,7 @@ export function ChangeAgentMessage(props: {
             onOpenChange={(o) => props.onActivityToggle?.(o)}
           >
             <CollapsibleTrigger
-              class={[
-                "agent-activity-heading w-fit max-w-full border border-line-subtle/60 bg-subpane/75 leading-[1.25] [&>svg]:text-ink-faint group-data-[open]/activity:[&>svg]:rotate-0",
-                ROW_CLS,
-                status() === "error" && "border-line-danger bg-danger-surface",
-              ]}
+              class={`agent-activity-heading w-fit max-w-full border border-line-subtle/60 bg-subpane/75 leading-[1.25] [&>svg]:text-ink-faint group-data-[open]/activity:[&>svg]:rotate-0 ${ROW_CLS}${status() === "error" ? " border-line-danger bg-danger-surface" : ""}`}
             >
               <Icon name="chevron" />
               <Show when={props.message.text !== activity().name}>

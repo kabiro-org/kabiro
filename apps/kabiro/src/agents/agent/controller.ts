@@ -1,8 +1,16 @@
 import { and, eq, exists, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyAgentActivity, notifyChangeById } from "#db/invalidation";
-import { project, ticket, verification, workspace } from "#db/schema";
-import { type CodingAdmission, codingAdmissionInput } from "#domain/agent-execution";
+import { authUser, project, ticket, verification, workspace } from "#db/schema";
+import {
+  changeAgentHandBackInput,
+  changeAgentPromptInput,
+  changeAgentRewindInput,
+  type CodingAdmission,
+  codingAdmissionInput,
+  composeSteeringNotePrompt,
+  type HumanControlLease,
+} from "#domain/agent-execution";
 import { type CodingReasoning, codingReasoningInput } from "#domain/models";
 import { candidateReviewPermissions, candidateReviewResultInput } from "#domain/review";
 import { nativeLifecycleWindowMS, substrateRepositoryCloneURL } from "#domain/runtime";
@@ -11,6 +19,7 @@ import {
   type createRuntimeController,
   NO_CHANGES_TO_COMMIT,
   prepareAndPushChangeCommit,
+  pushLocalChangeCommits,
   type RuntimeHub,
   RuntimeParentOperationError,
   readWorkspaceGitStatus,
@@ -18,14 +27,19 @@ import {
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { waitForRuntimeCondition } from "../../coding/runtime/demand";
 import { declaredAppName, parseSpecSystemContract } from "../../coding/runtime/substrate-template";
-import { projectAuthorityIn } from "../../platform/access/authority";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { recordUsageDuration } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
-import { type ActiveRun, activeRuns } from "../active-runs";
+import { type ActiveRun, activeRuns, ticketOperationQueue } from "../active-runs";
 import { createModelsController } from "../models/api";
 import type { createBuildBrowserController } from "./browser-controller";
-import type { AgentMessage, AgentTodoItem, AgentView } from "./contracts";
+import {
+  type AgentMessage,
+  type AgentTodoItem,
+  type AgentView,
+  sliceIncrementalMessages,
+} from "./contracts";
 import {
   bounded,
   extractOpenCodeTodos,
@@ -86,6 +100,7 @@ async function readTicketWorkspace(
       mergeSha: ticket.mergeSha,
       deliveryApproval: ticket.deliveryApproval,
       codingStoppedAt: ticket.codingStoppedAt,
+      humanControl: ticket.humanControl,
       deliveryError: ticket.deliveryError,
       trashedAt: ticket.trashedAt,
       repositoryURL: project.repositoryUrl,
@@ -133,6 +148,7 @@ function deriveViewState(
         ? "starting"
         : "idle";
   if (live) return live.attemptId && live.sessionId ? "working" : "starting";
+  if (row.humanControl) return row.headSHA ? "committed" : row.sessionID ? "waiting" : "idle";
   if (turn?.state === "stopped" || row.codingStoppedAt) return "stopped";
   if (turn?.state === "failed" || row.deliveryError) return "failed";
   if (row.headSHA) return "committed";
@@ -143,18 +159,39 @@ const pendingAdmitted = (
   live: ReturnType<typeof activeRuns.byChange>,
   history: boolean,
   seen?: ReadonlySet<string>,
-) =>
-  history && live?.promptId && live.promptText && !seen?.has(live.promptId)
-    ? [
-        {
-          id: live.promptId,
-          commandId: live.commandId,
-          role: "user" as const,
-          text: bounded(live.promptText, 8_000),
-          at: live.startedAt,
-        },
-      ]
-    : [];
+) => {
+  if (!history || !live) return [];
+  const out: Array<{ id: string; commandId: string; role: "user"; text: string; at: number }> = [];
+  if (live.promptId && live.promptText && !seen?.has(live.promptId))
+    out.push({
+      id: live.promptId,
+      commandId: live.commandId,
+      role: "user" as const,
+      text: bounded(live.promptText, 8_000),
+      at: live.startedAt,
+    });
+  for (const steer of live.pendingSteers ?? [])
+    if (!seen?.has(steer.id))
+      out.push({
+        id: steer.id,
+        commandId: steer.commandId,
+        role: "user" as const,
+        text: bounded(steer.text, 8_000),
+        at: steer.at,
+      });
+  return out;
+};
+
+const buildLiveInputMap = (
+  live: ReturnType<typeof activeRuns.byChange>,
+  sessionID: string | null | undefined,
+): Map<string, string | null> => {
+  const out = new Map<string, string | null>();
+  if (!live || live.sessionId !== sessionID) return out;
+  if (live.promptId) out.set(live.promptId, live.promptText ?? null);
+  for (const s of live.pendingSteers ?? []) out.set(s.id, s.text);
+  return out;
+};
 
 const viewError = (
   state: AgentView["state"],
@@ -238,6 +275,7 @@ export function createAgentController(
     allowedOrigins?: readonly string[];
     sessions?: ReturnType<typeof createOpenCodeSessions>;
     forge?: ForgeClient;
+    onControlChanged?: (workspaceID: string, allowedWriterUserID: string | null) => void;
   },
 ) {
   const observation = new AbortController();
@@ -337,18 +375,20 @@ export function createAgentController(
     return retained ? { ...retained, todos: [] as AgentTodoItem[] } : empty;
   }
 
-  async function loadView(ticketID: string, turnID?: string, history = true, includeNav = true) {
+  async function loadView(
+    ticketID: string,
+    turnID?: string,
+    history = true,
+    includeNav = true,
+    afterMessageId?: string,
+  ) {
     const [turn, row, live] = [
       readTurnObservation({ changeID: ticketID, ...(turnID && { turnID }) }),
       await readTicketWorkspace(database, ticketID, runtime),
       activeRuns.byChange(ticketID),
     ];
     const wsID = row?.workspaceID;
-    const liveInput = new Map<string, string | null>(
-      live?.promptId && live.sessionId === row?.sessionID
-        ? [[live.promptId, live.promptText ?? null]]
-        : [],
-    );
+    const liveInput = buildLiveInputMap(live, row?.sessionID);
     const resolved = wsID
       ? await resolveMessages(ticketID, history, includeNav, row, liveInput)
       : {
@@ -362,19 +402,36 @@ export function createAgentController(
       wsID ? new Set(resolved.messages.map((m) => m.id)) : undefined,
     );
     const state = deriveViewState(live, row, turn);
+    const sessionAvailable = Boolean(
+      wsID && row.sessionID && !row.sessionID.startsWith("ses_kabiro_review_"),
+    );
+    const runtimeConnected = wsID ? hub.connected(wsID) : false;
+    const fullMessages = wsID
+      ? navigationMessages(resolved.messages, includeNav)
+      : resolved.messages;
+    const sliced = sliceIncrementalMessages(fullMessages, afterMessageId);
     return {
       state,
       turn,
       ...(wsID && { runtimeState: row.workspaceState ?? undefined, commitSHA: row.headSHA }),
       lastError: viewError(state, wsID, turn, row),
-      messages: wsID ? navigationMessages(resolved.messages, includeNav) : resolved.messages,
+      messages: sliced.messages,
+      ...(sliced.incremental
+        ? { incremental: true as const, afterMessageId: sliced.afterMessageId }
+        : {}),
       ...(admittedMessages.length && { admittedMessages }),
       ...(resolved.todos.length && { todos: resolved.todos }),
       messagesAvailable: resolved.messagesAvailable,
-      sessionAvailable: Boolean(
-        wsID && row.sessionID && !row.sessionID.startsWith("ses_kabiro_review_"),
+      sessionAvailable,
+      runtimeConnected,
+      ...(row?.humanControl ? { humanControl: row.humanControl } : {}),
+      canRewind: Boolean(
+        sessionAvailable &&
+          runtimeConnected &&
+          row?.workspaceState === "ready" &&
+          !live &&
+          resolved.messages.some((m) => m.role === "user"),
       ),
-      runtimeConnected: wsID ? hub.connected(wsID) : false,
     };
   }
 
@@ -658,6 +715,7 @@ export function createAgentController(
       });
       if (!ready) throw new CommandError("unavailable", "Implementation startup was not confirmed");
       run.attemptId = workspaceID;
+      models?.onControlChanged?.(workspaceID, null);
       await setTicketError(database.db, ticketID, null, run.id);
       notifyActivity(ticketID);
       await finishObservation(run, intent, workspaceID, signal, () =>
@@ -686,6 +744,48 @@ export function createAgentController(
         ),
       );
 
+  async function settleObservationResult(
+    run: ActiveRun,
+    intent: Pick<BuildIntent, "sessionID" | "promptID" | "bootstrap" | "userText" | "isReview">,
+    workspaceID: string,
+    startedAt: number,
+    result: Parameters<Parameters<typeof nativeSessions.execute>[3]["onSettled"]>[0],
+  ) {
+    const ticketID = run.changeId as string;
+    if (closed || activeRuns.get(run.id) !== run) return;
+    await recordUsageDuration(database, `turn:${run.id}`, Date.now() - startedAt).catch(() => {});
+    if (result.input?.type === "user" && !intent.userText && !intent.bootstrap) {
+      intent.bootstrap = result.input.metadata?.["kabiroBootstrap"] === true;
+      intent.userText = intent.bootstrap
+        ? null
+        : String(result.input.metadata?.["kabiroUserText"] ?? result.input.text);
+      run.promptText = intent.userText ?? undefined;
+    }
+    if (result.state === "stopped") return void (await stop.persist(ticketID, "user"));
+    if (result.state === "failed")
+      return void (await failRun(run, ticketID, intent.isReview, result.error));
+    const summary = intent.isReview
+      ? await settleReviewSuccess(run)
+      : ((await commitRun(run, workspaceID)).summary ??
+        "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.");
+    activeRuns.finish(run.id, {
+      scope: changeOutcomeScope(ticketID),
+      observation: buildTurnObservation(run, "completed", summary),
+    });
+    trackBg(
+      archives.snapshotTurn({
+        changeID: ticketID,
+        turnID: run.id,
+        runtimeAttemptID: workspaceID,
+        sessionID: intent.sessionID,
+        promptInputs: new Map([
+          [intent.promptID, intent.bootstrap ? null : intent.userText],
+          ...(run.pendingSteers ?? []).map((s): [string, string | null] => [s.id, s.text]),
+        ]),
+      }),
+    );
+  }
+
   async function finishObservation(
     run: ActiveRun,
     intent: Pick<BuildIntent, "sessionID" | "promptID" | "bootstrap" | "userText" | "isReview">,
@@ -703,41 +803,10 @@ export function createAgentController(
       release: () => clearAdmission(run),
       onError: (cause) => failRun(run, ticketID, intent.isReview, cause),
       onObservationError: reportFailure("Coding observation is unavailable"),
-      onSettled: async (result) => {
-        await recordUsageDuration(database, `turn:${run.id}`, Date.now() - startedAt).catch(
-          () => {},
-        );
-        if (result.input?.type === "user" && !intent.userText && !intent.bootstrap) {
-          intent.bootstrap = result.input.metadata?.["kabiroBootstrap"] === true;
-          intent.userText = intent.bootstrap
-            ? null
-            : String(result.input.metadata?.["kabiroUserText"] ?? result.input.text);
-          run.promptText = intent.userText ?? undefined;
-        }
-        if (result.state === "stopped") {
-          await stop.persist(ticketID, "user");
-          return;
-        }
-        if (result.state === "failed")
-          return void (await failRun(run, ticketID, intent.isReview, result.error));
-        const summary = intent.isReview
-          ? await settleReviewSuccess(run)
-          : ((await commitRun(run, workspaceID)).summary ??
-            "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.");
-        activeRuns.finish(run.id, {
-          scope: changeOutcomeScope(ticketID),
-          observation: buildTurnObservation(run, "completed", summary),
-        });
-        trackBg(
-          archives.snapshotTurn({
-            changeID: ticketID,
-            turnID: run.id,
-            runtimeAttemptID: workspaceID,
-            sessionID: intent.sessionID,
-            promptInputs: new Map([[intent.promptID, intent.bootstrap ? null : intent.userText]]),
-          }),
-        );
-      },
+      onSettled: (result) =>
+        ticketOperationQueue.run(ticketID, () =>
+          settleObservationResult(run, intent, workspaceID, startedAt, result),
+        ),
     });
   }
 
@@ -784,6 +853,10 @@ export function createAgentController(
   }
   async function notifyObservation(run: ActiveRun, workspaceID: string) {
     if (closed || activeRuns.get(run.id) !== run) return;
+    if (hub.connected(workspaceID) && run.attemptId === workspaceID) {
+      await notifyAgentActivity(database.db, run.projectId, run.changeId as string);
+      return;
+    }
     const row = await readTicketWorkspace(database, run.changeId as string, runtime);
     if (row && row.workspaceID !== workspaceID) {
       run.abort.abort();
@@ -911,6 +984,313 @@ export function createAgentController(
     recoverWorkspace,
     reportFailure("Coding recovery"),
   );
+
+  async function readDeveloperAuthor(userID: string) {
+    const [u] = await database.db
+      .select({ name: authUser.name, email: authUser.email })
+      .from(authUser)
+      .where(eq(authUser.id, userID))
+      .limit(1);
+    return {
+      name: u?.name?.trim() || "Developer",
+      email: u?.email?.trim() || "developer@localhost",
+    };
+  }
+
+  async function ensureWorkspaceConnectedForSync(
+    ticketID: string,
+    userID: string,
+    initial: TicketWorkspaceRow,
+  ): Promise<TicketWorkspaceRow & { workspaceID: string }> {
+    let row = initial;
+    if (!row.workspaceID) throw new CommandError("unavailable", "Ticket Workspace is unavailable.");
+    if (row.workspaceState === "ready" && hub.connected(row.workspaceID))
+      return row as TicketWorkspaceRow & { workspaceID: string };
+    row = await ensureRunWorkspace(ticketID, userID);
+    const wsID = row.workspaceID;
+    const ready =
+      wsID && row.workspaceState === "ready" && hub.connected(wsID)
+        ? true
+        : wsID && (row.workspaceState === "starting" || row.workspaceState === "ready")
+          ? await waitForRuntimeCondition({
+              workspaceID: wsID,
+              hub,
+              signal: observation.signal,
+              timeoutMS: Math.min(nativeLifecycleWindowMS, 30_000),
+              initialDelayMS: 500,
+              check: async () => {
+                if (closed) return "stop";
+                const current = await requireActiveTicketWorkspace(database, ticketID, runtime);
+                if (current.workspaceState !== "starting" && current.workspaceState !== "ready")
+                  return "stop";
+                return current.workspaceState === "ready" && hub.connected(wsID) ? "done" : "wait";
+              },
+            })
+          : false;
+    row = await requireActiveTicketWorkspace(database, ticketID, runtime);
+    if (
+      !ready ||
+      !row.workspaceID ||
+      row.workspaceState !== "ready" ||
+      !hub.connected(row.workspaceID)
+    )
+      throw new CommandError(
+        "unavailable",
+        "Wake the Ticket Workspace before handing back so human edits can be committed cleanly.",
+      );
+    return row as TicketWorkspaceRow & { workspaceID: string };
+  }
+
+  async function updateSyncedTicketHead(
+    ticketID: string,
+    userID: string,
+    expectedRemoteHead: string,
+    nextSHA: string,
+  ) {
+    const updated = await database.db
+      .update(ticket)
+      .set({
+        headSha: nextSHA,
+        codingStoppedAt: null,
+        deliveryError: null,
+        updatedAt: query`now()`,
+      })
+      .where(
+        and(
+          eq(ticket.id, ticketID),
+          isNull(ticket.codingAdmission),
+          or(
+            isNull(ticket.humanControl),
+            eq(query<string>`${ticket.humanControl}->>'userId'`, userID),
+          ),
+          query`COALESCE(${ticket.headSha}, ${ticket.baseSha}) = ${expectedRemoteHead}`,
+        ),
+      )
+      .returning({ id: ticket.id });
+    if (!updated.length)
+      throw new CommandError(
+        "conflict",
+        "Ticket state changed during handback synchronization. Retry.",
+      );
+    await notifyChangeById(database.db, ticketID);
+  }
+
+  async function syncHumanEditsBeforeAgentTurn(
+    ticketID: string,
+    userID: string,
+    commitMessage?: string,
+  ): Promise<string | undefined> {
+    const initial = await requireActiveTicketWorkspace(database, ticketID, runtime);
+    if (initial.humanControl && initial.humanControl.userId !== userID)
+      throw new CommandError(
+        "conflict",
+        `${initial.humanControl.userName} currently has control of this Ticket Workspace.`,
+      );
+    if (!initial.workspaceID || !initial.branchName || !initial.baseSHA) return undefined;
+    const row = await ensureWorkspaceConnectedForSync(ticketID, userID, initial);
+    const branchName = row.branchName as string;
+    models?.onControlChanged?.(row.workspaceID, null);
+    const status = await readWorkspaceGitStatus(hub, row.workspaceID, branchName);
+    if (status.branch && status.branch !== branchName)
+      throw new CommandError(
+        "conflict",
+        `Switch the Ticket Workspace back to branch ${branchName} before handing back to the agent.`,
+      );
+    const expectedRemoteHead = row.headSHA ?? (row.baseSHA as string);
+    const repoURL = substrateRepositoryCloneURL(row.repositoryURL, row.workspaceSpec);
+    if (status.files.length > 0) {
+      const author = await readDeveloperAuthor(userID);
+      const commitSHA = await prepareAndPushChangeCommit(
+        (attemptID, op) => hub.parentOperation(attemptID, op),
+        {
+          attemptID: row.workspaceID,
+          operationId: crypto.randomUUID(),
+          prepareAction: "git-prepare-commit",
+          expectedPrepareSha: status.head || expectedRemoteHead,
+          expectedPushSha: expectedRemoteHead,
+          mergeParentSha: "",
+          commitMessage: commitMessage?.trim() || "Human edits before handback",
+          authorName: author.name,
+          authorEmail: author.email,
+          branch: branchName,
+          repositoryURL: repoURL,
+          binding: row.workspaceSpec,
+        },
+      );
+      await updateSyncedTicketHead(ticketID, userID, expectedRemoteHead, commitSHA);
+      const files = status.files
+        .slice(0, 20)
+        .map((f) => f.path)
+        .join(", ");
+      return [
+        `Human developer ${author.name} committed edits (${commitSHA.slice(0, 12)}) before handing back:`,
+        `Files: ${files}${status.files.length > 20 ? ", …" : ""}`,
+        `Inspect \`git show ${commitSHA.slice(0, 12)}\` if needed and build cleanly on top of these changes.`,
+      ].join("\n");
+    }
+    if (status.head && status.head !== expectedRemoteHead) {
+      await pushLocalChangeCommits((attemptID, op) => hub.parentOperation(attemptID, op), {
+        attemptID: row.workspaceID,
+        operationId: crypto.randomUUID(),
+        expectedPushSha: expectedRemoteHead,
+        commitSha: status.head,
+        branch: branchName,
+        repositoryURL: repoURL,
+        binding: row.workspaceSpec,
+      });
+      await updateSyncedTicketHead(ticketID, userID, expectedRemoteHead, status.head);
+      return `Human developer pushed local commits up to ${status.head.slice(0, 12)} before handing back. Inspect \`git log --stat ${expectedRemoteHead.slice(0, 12)}..${status.head.slice(0, 12)}\` if needed and build cleanly on top of these changes.`;
+    }
+    return undefined;
+  }
+
+  async function steerActiveRun(changeID: string, text: string, userID: string, commandId: string) {
+    if (closed) throw new Error("Agent controller is closed");
+    const live = activeRuns.byChange(changeID);
+    if (!live || live.abort.signal.aborted) return null;
+    if (live.kind === "review")
+      throw new CommandError(
+        "conflict",
+        "Wait for independent review to finish before sending a Steering Note.",
+      );
+    const parsed = changeAgentPromptInput.parse({ commandId, text });
+    await projectDevelopmentAuthorityIn(database.db, userID, live.projectId);
+    const [saved] = await database.db
+      .select({ id: ticket.id })
+      .from(ticket)
+      .where(
+        and(eq(ticket.id, changeID), eq(query<string>`${ticket.codingAdmission}->>'id'`, live.id)),
+      );
+    if (!saved || activeRuns.byChange(changeID) !== live || live.abort.signal.aborted) return null;
+    if (!live.attemptId || !live.sessionId || !hub.connected(live.attemptId))
+      throw new CommandError("conflict", "Build is still starting. Retry in a moment.");
+    const promptID = `msg_kabiro_${parsed.commandId.replaceAll("-", "")}`;
+    const admitted = await clientFor(live.attemptId).session.prompt(
+      {
+        sessionID: live.sessionId,
+        id: promptID,
+        text: composeSteeringNotePrompt(parsed.text),
+        delivery: "steer",
+        resume: false,
+        metadata: { kabiroUserText: parsed.text, kabiroSteeringNote: true },
+      },
+      { signal: AbortSignal.timeout(10_000) },
+    );
+    if (!admitted?.id)
+      throw new CommandError(
+        "unavailable",
+        "Steering Note could not be confirmed by OpenCode. Your draft was retained.",
+      );
+    live.pendingSteers = [
+      ...(live.pendingSteers ?? []),
+      { id: promptID, commandId: parsed.commandId, text: parsed.text, at: Date.now() },
+    ];
+    notifyActivity(changeID, live.attemptId);
+    return loadView(changeID, live.id, true, true);
+  }
+
+  async function claimTakeOverIn(
+    tx: DbExecutor,
+    changeID: string,
+    userID: string,
+    lease: HumanControlLease,
+    grant: CodingAdmission | null | undefined,
+  ) {
+    const claimed = await tx
+      .update(ticket)
+      .set({ updatedAt: query`now()` })
+      .where(
+        and(
+          eq(ticket.id, changeID),
+          grant
+            ? eq(query<string>`${ticket.codingAdmission}->>'id'`, grant.id)
+            : query`${ticket.codingAdmission} is null`,
+          or(
+            isNull(ticket.humanControl),
+            eq(query<string>`${ticket.humanControl}->>'userId'`, userID),
+          ),
+        ),
+      )
+      .returning({ id: ticket.id });
+    if (!claimed.length)
+      throw new CommandError("conflict", "Ticket control state changed. Retry takeover.");
+    const run = activeRuns.byChange(changeID);
+    if (run || grant) {
+      await stop.confirm(changeID, run);
+      const reviewID = run?.reviewId ?? (grant?.kind === "review" ? grant.commandId : null);
+      if (run) {
+        run.abort.abort();
+        activeRuns.finish(run.id, {
+          scope: changeOutcomeScope(changeID),
+          observation: buildTurnObservation(run, "stopped", "Paused for human takeover"),
+        });
+      }
+      if (reviewID)
+        await tx
+          .update(verification)
+          .set({ reviewState: "incomplete", updatedAt: query`now()` })
+          .where(
+            and(
+              eq(verification.ticketId, changeID),
+              eq(verification.reviewId, reviewID),
+              eq(verification.reviewState, "running"),
+            ),
+          );
+    }
+    await tx
+      .update(ticket)
+      .set({
+        codingAdmission: null,
+        codingStoppedAt: null,
+        deliveryError: null,
+        humanControl: lease,
+        updatedAt: query`now()`,
+      })
+      .where(eq(ticket.id, changeID));
+    await notifyChangeById(tx, changeID);
+  }
+
+  async function commitCheckpointRewind(
+    changeID: string,
+    userID: string,
+    row: TicketWorkspaceRow & { workspaceID: string; branchName: string; headSHA: string },
+  ) {
+    const status = await readWorkspaceGitStatus(hub, row.workspaceID, row.branchName);
+    if (!status.files.length) return;
+    const author = await readDeveloperAuthor(userID);
+    const commitSHA = await prepareAndPushChangeCommit(
+      (attemptID, op) => hub.parentOperation(attemptID, op),
+      {
+        attemptID: row.workspaceID,
+        operationId: crypto.randomUUID(),
+        prepareAction: "git-prepare-commit",
+        expectedPrepareSha: status.head || row.headSHA,
+        expectedPushSha: row.headSHA,
+        mergeParentSha: "",
+        commitMessage: "Rewind to checkpoint",
+        authorName: author.name,
+        authorEmail: author.email,
+        branch: row.branchName,
+        repositoryURL: substrateRepositoryCloneURL(row.repositoryURL, row.workspaceSpec),
+        binding: row.workspaceSpec,
+      },
+    );
+    const updated = await database.db
+      .update(ticket)
+      .set({ headSha: commitSHA, deliveryError: null, updatedAt: query`now()` })
+      .where(
+        and(
+          eq(ticket.id, changeID),
+          isNull(ticket.codingAdmission),
+          query`COALESCE(${ticket.headSha}, ${ticket.baseSha}) = ${row.headSHA}`,
+        ),
+      )
+      .returning({ id: ticket.id });
+    if (!updated.length)
+      throw new CommandError("conflict", "Ticket head changed during checkpoint rewind.");
+    await notifyChangeById(database.db, changeID);
+    for (const listener of committedListeners) listener(changeID);
+  }
 
   const startExecution = (run: ActiveRun, intent: BuildIntent) => {
     const work = executeRun(run, intent);
@@ -1053,15 +1433,151 @@ export function createAgentController(
       repair = false,
       personal = true,
     ) =>
-      runDirect(changeID, () =>
-        prepareBuildRun(
-          database,
+      ticketOperationQueue.run(changeID, async () => {
+        if (!repair) {
+          const steered = await steerActiveRun(changeID, text, userID, commandId);
+          if (steered) return steered;
+        }
+        const humanContext = repair
+          ? undefined
+          : await syncHumanEditsBeforeAgentTurn(changeID, userID);
+        return runDirect(changeID, () =>
+          prepareBuildRun(
+            database,
+            changeID,
+            userID,
+            {
+              kind: repair ? "change-repair" : "change-prompt",
+              commandId,
+              text,
+              personal,
+              ...(humanContext ? { humanContext } : {}),
+            },
+            buildOpts,
+          ),
+        );
+      }),
+    takeOver: (changeID: string, userID: string) =>
+      ticketOperationQueue.run(changeID, async () => {
+        if (closed) throw new Error("Agent controller is closed");
+        const row = await requireActiveTicketWorkspace(database, changeID, runtime);
+        await projectDevelopmentAuthorityIn(database.db, userID, row.projectID);
+        if (row.humanControl && row.humanControl.userId !== userID)
+          throw new CommandError(
+            "conflict",
+            `${row.humanControl.userName} currently has control of this Ticket Workspace.`,
+          );
+        const author = await readDeveloperAuthor(userID);
+        const lease: HumanControlLease = {
+          userId: userID,
+          userName: author.name,
+          takenOverAt: new Date().toISOString(),
+        };
+        const [binding] = await database.db
+          .select({ grant: ticket.codingAdmission })
+          .from(ticket)
+          .where(eq(ticket.id, changeID));
+        await database.db.transaction((tx) =>
+          claimTakeOverIn(tx, changeID, userID, lease, binding?.grant),
+        );
+        if (row.workspaceID) models?.onControlChanged?.(row.workspaceID, userID);
+        notifyActivity(changeID);
+        await browser?.closeChange(changeID);
+        return loadView(changeID, undefined, true, true);
+      }),
+    handBack: (
+      changeID: string,
+      userID: string,
+      raw: {
+        commandId?: string | undefined;
+        text?: string | undefined;
+        commitMessage?: string | undefined;
+      } = {},
+    ) =>
+      ticketOperationQueue.run(changeID, async () => {
+        if (closed) throw new Error("Agent controller is closed");
+        const input = changeAgentHandBackInput.parse(raw);
+        const row = await requireActiveTicketWorkspace(database, changeID, runtime);
+        await projectDevelopmentAuthorityIn(database.db, userID, row.projectID);
+        const humanContext = await syncHumanEditsBeforeAgentTurn(
           changeID,
           userID,
-          { kind: repair ? "change-repair" : "change-prompt", commandId, text, personal },
-          buildOpts,
-        ),
-      ),
+          input.commitMessage,
+        );
+        const commandId = input.commandId ?? crypto.randomUUID();
+        const text =
+          input.text?.trim() || "Continue implementing the approved Ticket specification.";
+        return runDirect(changeID, () =>
+          prepareBuildRun(
+            database,
+            changeID,
+            userID,
+            {
+              kind: "change-prompt",
+              commandId,
+              text,
+              personal: true,
+              ...(humanContext ? { humanContext } : {}),
+            },
+            buildOpts,
+          ),
+        );
+      }),
+    rewind: (changeID: string, userID: string, raw: { messageId?: string | undefined } = {}) =>
+      ticketOperationQueue.run(changeID, async () => {
+        if (closed) throw new Error("Agent controller is closed");
+        const input = changeAgentRewindInput.parse(raw);
+        if (activeRuns.hasActiveChange(changeID))
+          throw new CommandError(
+            "conflict",
+            "Take over or stop the active Build before rewinding to a checkpoint.",
+          );
+        const row = await requireActiveTicketWorkspace(database, changeID, runtime);
+        await projectDevelopmentAuthorityIn(database.db, userID, row.projectID);
+        if (row.humanControl && row.humanControl.userId !== userID)
+          throw new CommandError(
+            "conflict",
+            `${row.humanControl.userName} currently has control of this Ticket Workspace.`,
+          );
+        const [admitted] = await database.db
+          .select({ grant: ticket.codingAdmission })
+          .from(ticket)
+          .where(eq(ticket.id, changeID))
+          .limit(1);
+        if (admitted?.grant)
+          throw new CommandError(
+            "conflict",
+            "Take over or stop the active Build before rewinding to a checkpoint.",
+          );
+        if (
+          !row.workspaceID ||
+          !row.sessionID ||
+          row.sessionID.startsWith("ses_kabiro_review_") ||
+          row.workspaceState !== "ready" ||
+          !hub.connected(row.workspaceID)
+        )
+          throw new CommandError(
+            "unavailable",
+            "Open or wake the Ticket Workspace before rewinding to a checkpoint.",
+          );
+        await nativeSessions.revert(row.workspaceID, row.sessionID, input.messageId);
+        if (row.branchName && row.headSHA)
+          await commitCheckpointRewind(changeID, userID, {
+            ...row,
+            workspaceID: row.workspaceID,
+            branchName: row.branchName,
+            headSHA: row.headSHA,
+          });
+        trackBg(
+          archives.snapshotTurn({
+            changeID,
+            runtimeAttemptID: row.workspaceID,
+            sessionID: row.sessionID,
+          }),
+        );
+        notifyActivity(changeID, row.workspaceID);
+        return loadView(changeID, undefined, true, true);
+      }),
     admitPromptIn: (
       tx: DbExecutor,
       changeID: string,
@@ -1085,32 +1601,33 @@ export function createAgentController(
           changedFiles,
         ),
       ),
-    async stop(changeID: string, includeNav = true) {
-      const [binding] = await database.db
-        .select({ grant: ticket.codingAdmission })
-        .from(ticket)
-        .where(eq(ticket.id, changeID));
-      await database.db.transaction(async (tx) => {
-        const claimed = await tx
-          .update(ticket)
-          .set({ updatedAt: query`now()` })
-          .where(
-            and(
-              eq(ticket.id, changeID),
-              binding?.grant
-                ? eq(query<string>`${ticket.codingAdmission}->>'id'`, binding.grant.id)
-                : query`${ticket.codingAdmission} is null`,
-            ),
-          )
-          .returning({ id: ticket.id });
-        if (!claimed.length) return;
-        await stop.confirm(changeID, activeRuns.byChange(changeID));
-        await stop.persist(changeID, "user", tx);
-      });
-      notifyActivity(changeID);
-      await browser?.closeChange(changeID);
-      return loadView(changeID, undefined, true, includeNav);
-    },
+    stop: (changeID: string, includeNav = true) =>
+      ticketOperationQueue.run(changeID, async () => {
+        const [binding] = await database.db
+          .select({ grant: ticket.codingAdmission })
+          .from(ticket)
+          .where(eq(ticket.id, changeID));
+        await database.db.transaction(async (tx) => {
+          const claimed = await tx
+            .update(ticket)
+            .set({ updatedAt: query`now()` })
+            .where(
+              and(
+                eq(ticket.id, changeID),
+                binding?.grant
+                  ? eq(query<string>`${ticket.codingAdmission}->>'id'`, binding.grant.id)
+                  : query`${ticket.codingAdmission} is null`,
+              ),
+            )
+            .returning({ id: ticket.id });
+          if (!claimed.length) return;
+          await stop.confirm(changeID, activeRuns.byChange(changeID));
+          await stop.persist(changeID, "user", tx);
+        });
+        notifyActivity(changeID);
+        await browser?.closeChange(changeID);
+        return loadView(changeID, undefined, true, includeNav);
+      }),
     get: loadView,
   };
 }

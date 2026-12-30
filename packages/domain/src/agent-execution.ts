@@ -21,6 +21,34 @@ export const changeAgentPromptInput = z.strictObject({
   text: trimmed(8_000),
 });
 export const changeAgentRepairInput = z.strictObject({ text: trimmed(20_000) });
+export const changeAgentRewindInput = z.strictObject({
+  messageId: nonEmpty(200).optional(),
+});
+export const changeAgentHandBackInput = z.strictObject({
+  commandId: z.uuid().optional(),
+  text: trimmedOpt(8_000).optional(),
+  commitMessage: trimmedOpt(240).optional(),
+});
+export const ticketWorkspaceSubmitInput = z.strictObject({
+  message: trimmedOpt(240).optional(),
+});
+
+export const humanControlLeaseInput = z.strictObject({
+  userId: z.uuid(),
+  userName: trimmed(160),
+  takenOverAt: z.iso.datetime(),
+});
+export type HumanControlLease = z.infer<typeof humanControlLeaseInput>;
+
+export function composeSteeringNotePrompt(note: string) {
+  return [
+    "Steering note from a teammate while your Build turn is running:",
+    "- Apply implementation guidance (patterns, files, edge cases, architecture) right away without restarting.",
+    "- Do NOT silently alter, relax, or expand the approved Ticket specification or acceptance criteria. If this note conflicts with the approved specification, do not drift silently—call out the conflict clearly in your reply so the team can update the Ticket specification explicitly.",
+    "",
+    note.trim(),
+  ].join("\n");
+}
 
 // The current human-admitted Coding request, not an OpenCode execution lifecycle.
 export const codingAdmissionInput = z.object({

@@ -477,8 +477,20 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
   const previewOptions = createMemo(() =>
     formatOptions(s.agentState.previewTargets(), "staging", "desktop.liveAppMain"),
   );
-  const openSelectedIDE = (target: TypedRuntimeTarget) =>
-    s.commands.runtime.openIDETarget(target, { activate: s.windowState.desktopSpace() === "ide" });
+  const syncCompanionToIDE = (target: TypedRuntimeTarget) => {
+    s.setStore((st) => {
+      st.chatTarget =
+        target.kind === "change" && target.changeId
+          ? { kind: "ticket", ticketID: target.changeId }
+          : { kind: "coding" };
+    });
+  };
+  const openSelectedIDE = (target: TypedRuntimeTarget) => {
+    syncCompanionToIDE(target);
+    return s.commands.runtime.openIDETarget(target, {
+      activate: s.windowState.desktopSpace() === "ide",
+    });
+  };
   const idePopoutURL = createMemo(() => {
     const [pid, wsID] = [
       s.selectedProjectID(),
@@ -490,8 +502,9 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
     return `/projects/${encodeURIComponent(pid)}/ide?${qs.toString()}`;
   });
   const dockCoding = (openOnlyIfClosed = false) => {
+    const ticketID = s.panes.ide()?.ticketID ?? s.panes.ide()?.changeID;
     s.setStore((st) => {
-      st.chatTarget = { kind: "coding" };
+      st.chatTarget = ticketID ? { kind: "ticket", ticketID } : { kind: "coding" };
     });
     s.windowState.dockChat(openOnlyIfClosed ? { openOnlyIfClosed: true } : undefined);
   };

@@ -86,6 +86,7 @@ export const activeDeliveryWhere = () =>
     isNull(T.deliveredAt),
     isNull(T.deliveryApproval),
     isNull(T.codingStoppedAt),
+    isNull(T.humanControl),
   );
 export const preDeliveryWhere = () =>
   and(isNull(T.mergeSha), isNull(T.deliveredAt), isNull(T.deliveryApproval));
@@ -401,6 +402,7 @@ export function projectDeliveryStatus(s: {
   baseSHA: string | null;
   codingAdmission: { kind: string } | null;
   codingStoppedAt: Date | null;
+  humanControl?: { userId: string } | null | undefined;
   deliveryApproval: { commitSha: string; baseSha: string } | null;
   deliveryError: string | null;
   queuePosition?: number | null | undefined;
@@ -414,6 +416,7 @@ export function projectDeliveryStatus(s: {
   }
   if (s.trashed || s.ticketState === "cancelled" || !s.branchName) return null;
   if (s.codingAdmission) return s.codingAdmission.kind === "review" ? "reviewing" : "building";
+  if (s.humanControl) return "building";
   if (s.codingStoppedAt) return "stopped";
   if (s.deliveryError) return "failed";
   if (!s.commitSHA) return "building";
@@ -473,6 +476,7 @@ async function loadDeliveryStates(
       humanReviewRequired: T.humanReviewRequired,
       codingStoppedAt: T.codingStoppedAt,
       codingAdmission: T.codingAdmission,
+      humanControl: T.humanControl,
       deliveryError: T.deliveryError,
       deliveredAt: T.deliveredAt,
       repositoryURL: project.repositoryUrl,
@@ -715,6 +719,7 @@ function toSummary(row: DeliveryState): TicketDeliverySummary {
             run.kind === "review" ? ("review" as const) : ("implementation" as const),
         }
       : {}),
+    ...(row.humanControl ? { humanControl: row.humanControl } : {}),
   };
 }
 
@@ -736,6 +741,7 @@ export function nextDeliveryAction(s: DeliveryState): "cancel" | "noop" | "verif
     s.deliveredAt ||
     s.deliveryApproval ||
     s.codingStoppedAt ||
+    s.humanControl ||
     (s.codingAdmission && s.codingAdmission.kind !== "review") ||
     (s.activeRun && s.activeRun.kind !== "review") ||
     (s.latestReview?.state === "incomplete" && s.latestReview.hasBlockingFindings)
@@ -762,6 +768,11 @@ export function checkReadyForDelivery(
     return false;
   if (s.openReviewThreads > 0)
     throw new CommandError("conflict", "Resolve the open review Threads before Delivery.");
+  if (s.humanControl)
+    throw new CommandError(
+      "conflict",
+      "Hand back or submit your Workspace changes before delivery.",
+    );
   if (
     s.trashed ||
     s.ticketState === "cancelled" ||

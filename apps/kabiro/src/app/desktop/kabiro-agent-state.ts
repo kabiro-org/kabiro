@@ -1,5 +1,5 @@
 import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
-import type { AgentView } from "../../agents/agent/contracts";
+import { type AgentView, mergeIncrementalMessages } from "../../agents/agent/contracts";
 import { createAgentFollower } from "../../agents/agent/follow-agent";
 import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../../coding/runtime/contracts";
 import { runtimeStateLabel } from "../../coding/runtime/runtime-workspace-state";
@@ -193,14 +193,25 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     const hist = options?.historyRequested ?? true;
     setSnapshots((previous) => {
       const prev = previous.get(changeID);
+      const mergedMessages =
+        (!hist || !view.messagesAvailable) && prev
+          ? prev.messages
+          : mergeIncrementalMessages(
+              prev?.messages,
+              view.messages,
+              view.afterMessageId,
+              view.incremental,
+            );
       return new Map([
         ...previous,
         [
           changeID,
           {
             ...view,
+            incremental: undefined,
+            afterMessageId: undefined,
             messagesAvailable: !hist && prev ? prev.messagesAvailable : view.messagesAvailable,
-            messages: (!hist || !view.messagesAvailable) && prev ? prev.messages : view.messages,
+            messages: mergedMessages,
             ...(!hist && prev?.admittedMessages ? { admittedMessages: prev.admittedMessages } : {}),
           },
         ],
