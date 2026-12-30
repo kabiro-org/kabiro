@@ -307,11 +307,20 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
             jobs: [
               {
                 id: 3,
-                name: "verify",
+                name: "lint & typecheck",
+                status: "success",
+                steps: [
+                  { number: 0, name: "Biome lint", status: "success" },
+                  { number: 1, name: "TypeScript check", status: "success" },
+                ],
+              },
+              {
+                id: 4,
+                name: "checkout tests",
                 status: "success",
                 steps: [
                   { number: 0, name: "Set up job", status: "success" },
-                  { number: 1, name: "Run checkout checks", status: "success" },
+                  { number: 1, name: "Run checkout tests", status: "success" },
                 ],
               },
             ],
@@ -417,8 +426,8 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
   await reviewPanel.getByRole("button", { name: "Show after", exact: true }).click();
 
   // Open each UI-SDK Popover (Checks, Criteria, Safety) without shifting the screenshot vertically.
-  await page.getByRole("button", { name: /1 check passed/ }).click();
-  await expect(page.getByText("verify")).toBeVisible();
+  await page.getByRole("button", { name: /2 CI checks passed/ }).click();
+  await expect(page.getByText("lint & typecheck")).toBeVisible();
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: /1\/1 criteria verified/ }).click();
@@ -458,7 +467,7 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
     reviewPanel.getByText("Make the 400 banner text shorter so it fits cleanly on one line."),
   ).toBeVisible();
 
-  // Add 2 replies to verify continuous Git-Tree SVG thread bubbles.
+  // Add 2 replies to verify 100% pure SVG thread tree + inline edit & delete.
   await reviewPanel.getByRole("button", { name: "Reply", exact: true }).click();
   await reviewPanel
     .locator(".review-feedback textarea")
@@ -471,6 +480,26 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
     .fill("Agreed, also omit the raw HTTP status code from the user banner.");
   await reviewPanel.locator(".review-feedback button[type='submit']").click();
   await expect(reviewPanel.getByText("Agreed, also omit the raw HTTP status code")).toBeVisible();
+
+  const feedbackThread = reviewPanel.locator(".review-feedback").first();
+  await feedbackThread.scrollIntoViewIfNeeded();
+
+  // Inline edit the root comment with the full attachment-capable composer, then delete a reply.
+  await feedbackThread.locator("header").getByRole("button", { name: "Edit", exact: true }).click();
+  const editTextarea = feedbackThread.locator("textarea").first();
+  await expect(editTextarea).toBeVisible();
+  await editTextarea.fill("Shorten the 400 banner to one crisp line without the raw status code.");
+  await feedbackThread.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(
+    feedbackThread.getByText(
+      "Shorten the 400 banner to one crisp line without the raw status code.",
+    ),
+  ).toBeVisible();
+
+  const secondReply = feedbackThread.locator(".group\\/reply").nth(1);
+  await secondReply.hover();
+  await secondReply.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(reviewPanel.getByText("Agreed, also omit the raw HTTP status code")).toHaveCount(0);
 
   // Split-Button appears in WindowChromeBar with Fix & auto-deliver option.
   const moreBtn = page.getByRole("button", { name: "More change request options" });
@@ -496,10 +525,10 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
   await codePanel.getByRole("button", { name: "Post comment", exact: true }).click();
   await expect(codePanel.getByText("Cap key length at 128 chars.")).toBeVisible();
 
-  await codePanel.getByRole("button", { name: /1 check passed|CI passed/ }).click();
+  await codePanel.getByRole("button", { name: /2 CI checks passed|CI passed/ }).click();
   const checksDrawer = page.getByRole("complementary", { name: "CI checks and verification" });
   await expect(checksDrawer).toBeVisible();
-  await expect(checksDrawer.getByText("verify", { exact: true })).toBeVisible();
+  await expect(checksDrawer.getByText("lint & typecheck", { exact: true })).toBeVisible();
   await checksDrawer.getByRole("button", { name: "Safety", exact: true }).click();
   await expect(
     checksDrawer.getByText("Very long request keys could use extra memory"),

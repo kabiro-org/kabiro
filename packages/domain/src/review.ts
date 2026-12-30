@@ -382,7 +382,8 @@ export const feedbackCreateInput = z.strictObject({
 });
 export const feedbackUpdateInput = z.strictObject({
   feedbackId: z.uuid(),
-  action: z.enum(["reply", "resolve", "reopen"]),
+  action: z.enum(["reply", "resolve", "reopen", "edit", "delete"]),
+  messageId: z.string().min(1).max(128).optional(),
   body: trimmed(2_000).optional(),
 });
 export const feedbackDispatchInput = z.strictObject({
@@ -398,7 +399,13 @@ export type ReviewFeedback = {
   commitSha: string;
   annotation: z.infer<typeof annotationInput> | null;
   createdAt: string;
-  messages: Array<{ id: string; author: string; body: string; createdAt: string }>;
+  messages: Array<{
+    id: string;
+    authorId?: string;
+    author: string;
+    body: string;
+    createdAt: string;
+  }>;
 };
 
 export const pendingReviewThreads = (feedback: readonly ReviewFeedback[]) =>

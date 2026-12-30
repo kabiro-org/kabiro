@@ -214,7 +214,7 @@ function SafetyProofBody(props: { proof: ReviewSafetyProof; canDevelop?: boolean
       <Show when={props.canDevelop !== false}>
         <div class="border-t border-line-subtle pt-2">
           <Collapsible>
-            <CollapsibleTrigger class="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-ink-faint hover:text-ink-muted">
+            <CollapsibleTrigger class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium leading-none text-ink-faint hover:text-ink-muted">
               {t("workspace.safetyTechnicalDetails")}
             </CollapsibleTrigger>
             <CollapsiblePanel class="mt-1.5 grid gap-1 font-mono text-[11px] text-ink-muted">
@@ -275,10 +275,10 @@ function ChecksBody(props: {
               </For>
             </ul>
             <Show when={props.onOpenSpec}>
-              <div class="flex justify-end border-t border-line-subtle pt-2">
+              <div class="flex items-center justify-end border-t border-line-subtle pt-2">
                 <button
                   type="button"
-                  class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
+                  class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium leading-none text-ink-muted hover:text-ink"
                   onClick={() => props.onOpenSpec?.()}
                 >
                   {t("tickets.chapterProduct")} →
@@ -296,7 +296,7 @@ function ChecksBody(props: {
                   <li class="py-1.5 first:pt-0 last:pb-0">
                     <Collapsible defaultOpen={job().status === "failure"}>
                       <CollapsibleTrigger
-                        class="flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs"
+                        class="flex min-h-0 w-full cursor-pointer items-center gap-2 border-0 bg-transparent py-0.5 text-left text-xs"
                         disabled={!job().steps.length && !job().failureOutput}
                       >
                         <StatusGlyph status={job().status} />
@@ -378,9 +378,9 @@ function ChecksBody(props: {
           )}
           <Show when={props.canDevelop !== false && forgejoSsoURL(props.delivery?.actionRunUrl)}>
             {(href) => (
-              <div class="flex justify-end border-t border-line-subtle pt-2">
+              <div class="flex items-center justify-end border-t border-line-subtle pt-2">
                 <a
-                  class="text-xs font-medium text-ink-muted no-underline hover:text-ink"
+                  class="text-[11px] font-medium leading-none text-ink-muted no-underline hover:text-ink"
                   href={href()}
                   target="_blank"
                   rel="noopener noreferrer"

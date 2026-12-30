@@ -229,6 +229,7 @@ export function ReviewPanel(props: {
     <FeedbackItem
       item={item()}
       mediaURL={(id) => reviewMediaURL(props.changeID, id)}
+      currentUserID={props.userID}
       readOnly={review.readOnly()}
       canResolve={props.canDevelop || props.userID === item().authorId}
       busy={review.action.busy()}
@@ -239,7 +240,7 @@ export function ReviewPanel(props: {
         const a = item().annotation;
         if (a?.source === "evidence") jumpToEvidence(a.scenarioId, a.phase);
       }}
-      onAction={(act, reply) => review.updateFeedback(item(), act, reply)}
+      onAction={(act, body, messageId) => review.updateFeedback(item(), act, body, messageId)}
     />
   );
 
