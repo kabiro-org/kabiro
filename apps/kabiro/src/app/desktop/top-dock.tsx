@@ -8,6 +8,7 @@ import { Button } from "../ui/button";
 import { createClipboardFeedback, signOutSession } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon, IconBox } from "../ui/icon";
+import { Input } from "../ui/input";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
@@ -68,7 +69,7 @@ export const readDockSplitPayload = (e: DragEvent): DockSplitPayload | undefined
 };
 
 const ACCOUNT_ITEM_CLASS =
-  "dock-account-item flex min-h-[34px] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
+  "dock-account-item flex min-h-[30px] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
 const DOCK_FLAT_BTN =
   "relative border border-transparent bg-transparent shadow-none transition-[background-color,color,scale,box-shadow] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] active:not-disabled:scale-[var(--glass-press-scale)]";
 const DOCK_ITEM_CLASS = (compact: boolean) =>
@@ -110,14 +111,30 @@ const bindMenuPopover = (menu: "project-menu" | "profile-menu") => {
 function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
   const s = useDesktopShell();
   const pop = bindMenuPopover("project-menu");
+  const [query, setQuery] = createSignal("");
+  let filterRef: HTMLInputElement | undefined;
   const otherWaiting = () =>
     s.selectedProjectID()
       ? s.inbox.allNeedsYou().filter((i) => i.projectId !== s.selectedProjectID()).length
       : 0;
   const projects = () => s.planning.projects() ?? [];
+  const filteredProjects = createMemo(() => {
+    const needle = query().trim().toLowerCase();
+    if (!needle) return projects();
+    return projects().filter(
+      (project) =>
+        project.name.toLowerCase().includes(needle) || project.slug.toLowerCase().includes(needle),
+    );
+  });
   return (
     <div class="top-dock-project relative max-w-full min-w-0 max-[640px]:static">
-      <Popover open={pop.open()} onOpenChange={pop.onOpenChange}>
+      <Popover
+        open={pop.open()}
+        onOpenChange={(next) => {
+          if (!next) setQuery("");
+          pop.onOpenChange(next);
+        }}
+      >
         <PopoverTrigger
           class={[
             "dock-project-trigger group inline-grid min-h-0 min-w-0 flex-none place-items-center rounded-full p-0 text-xs font-semibold text-ink data-[active=true]:border-line-accent data-[active=true]:text-river-deep",
@@ -147,25 +164,43 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
           />
         )}
         <PopoverContent
-          class="floating-menu dock-project-menu grid max-h-[calc(100dvh-72px)] w-[min(22rem,calc(100vw-24px))] gap-2"
+          class="floating-menu dock-project-menu flex max-h-[calc(100dvh-72px)] w-[min(22rem,calc(100vw-24px))] flex-col overflow-hidden p-0"
           id="project-popover"
           side={p.side}
           align="start"
           sideOffset={10}
+          initialFocus="input"
           aria-label={t("common.projects")}
           onKeyDown={(e) =>
             navigatePopoverList(
               e.currentTarget as HTMLElement,
               "button[data-popover-option]:not(:disabled)",
               e,
+              {
+                allowFromInput: true,
+                searchInput: filterRef,
+                selectFirstOnEnter: true,
+              },
             )
           }
         >
-          <div class="menu-heading flex items-center justify-between gap-4 border-b border-line-subtle px-1 pt-0.5 pb-2.5">
-            <strong class="font-medium">{t("common.projects")}</strong>
+          <div class="menu-heading flex flex-none items-center gap-2 border-b border-line-subtle/80 px-2.5 py-2">
+            <IconBox name="search" class="size-3.5 text-ink-faint [&_svg]:size-3.5" />
+            <Input
+              ref={(el) => {
+                filterRef = el;
+              }}
+              type="search"
+              class="h-6 min-h-6 min-w-0 flex-1 border-0 bg-transparent px-0 py-0 text-[13px] text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none"
+              aria-label={t("desktop.filterProjectsAria")}
+              placeholder={t("desktop.filterProjectsPlaceholder")}
+              value={query()}
+              onValueChange={setQuery}
+            />
             {Boolean(s.bootstrap.session.systemManager && s.projectSetup) && (
               <Button
                 variant="quiet"
+                size="xs"
                 onClick={() => {
                   s.windowState.closeMenus();
                   s.setError("");
@@ -176,13 +211,18 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
               </Button>
             )}
           </div>
-          <div class="project-list grid gap-1">
+          <div class="project-list flex min-h-0 max-h-[min(50vh,320px)] flex-1 flex-col gap-0.5 overflow-y-auto p-1.5">
             {!projects().length && (
               <p class="project-list-empty m-0 p-2 text-sm text-ink-muted" role="status">
                 {t("desktop.noProjectsYet")}
               </p>
             )}
-            <For each={projects()} keyed={(item) => item.id}>
+            {projects().length > 0 && !filteredProjects().length && (
+              <p class="project-list-empty m-0 p-2 text-sm text-ink-muted" role="status">
+                {t("desktop.noMatchingProjects")}
+              </p>
+            )}
+            <For each={filteredProjects()} keyed={(item) => item.id}>
               {(project) => (
                 <button
                   type="button"
@@ -202,7 +242,7 @@ function DockProjectMenu(p: { side: "bottom" | "right"; horizontal: boolean }) {
                   }}
                 >
                   <span class="grid min-w-0 gap-0.5">
-                    <strong class="text-sm font-medium text-ink">{project().name}</strong>
+                    <strong class="truncate text-sm font-medium text-ink">{project().name}</strong>
                     <small class="truncate text-xs font-normal text-ink-faint normal-case">
                       {project().slug}
                     </small>
@@ -282,23 +322,22 @@ function DockProfileMenu(p: {
           </span>
         </PopoverTrigger>
         <PopoverContent
-          class="floating-menu dock-account-menu grid max-h-[calc(100dvh-72px)] w-[min(17.5rem,calc(100vw-24px))] gap-2.5"
+          class="floating-menu dock-account-menu grid max-h-[calc(100dvh-72px)] w-[min(17.5rem,calc(100vw-24px))] gap-2 overflow-y-auto"
           id="profile-popover"
           side={p.side}
           align="end"
           sideOffset={10}
           aria-label={t("common.account")}
         >
-          <div class="settings-identity grid gap-1 px-1.5 py-0.5">
-            <small class="font-mono text-xs font-medium tracking-[var(--tracking-label)] text-ink-muted uppercase">
-              {t("desktop.signedInAs")}
-            </small>
-            <strong class="font-medium [overflow-wrap:anywhere]">{currentUser().name}</strong>
-            <span class="text-xs leading-[1.35] text-ink-muted [overflow-wrap:anywhere]">
+          <div class="settings-identity grid min-w-0 gap-0.5 px-1.5 py-0.5">
+            <strong class="truncate text-sm font-medium text-ink" title={currentUser().name}>
+              {currentUser().name}
+            </strong>
+            <span class="truncate text-xs leading-tight text-ink-muted" title={currentUser().email}>
               {currentUser().email}
             </span>
           </div>
-          <div class="dock-account-links grid gap-0.5 border-t border-line-subtle pt-2">
+          <div class="dock-account-links grid gap-0.5 border-t border-line-subtle pt-1.5">
             <button
               type="button"
               class={ACCOUNT_ITEM_CLASS}
@@ -326,7 +365,7 @@ function DockProfileMenu(p: {
               </button>
             )}
           </div>
-          <div class="dock-mcp-section grid min-w-0 gap-1.5 border-t border-line-subtle pt-2">
+          <div class="dock-mcp-section grid min-w-0 gap-1 border-t border-line-subtle pt-1.5">
             <span class={SECTION_LABEL_CLASS}>{t("workspace.localAgentMcpUrlLabel")}</span>
             <div class="flex min-w-0 items-center gap-1.5 rounded-md border border-line-subtle bg-subpane px-2 py-1">
               <code class="min-w-0 flex-1 truncate font-mono text-[11px] text-ink" title={mcpURL()}>
@@ -334,17 +373,28 @@ function DockProfileMenu(p: {
               </code>
               <button
                 type="button"
-                class="flex-none cursor-pointer rounded-pill border border-line-default bg-chrome px-2 py-0.5 text-[11px] font-medium text-ink transition-colors hover:bg-chrome-hover"
+                class="min-h-0 flex-none cursor-pointer rounded-pill border border-line-default bg-chrome px-2 py-0.5 text-[11px] font-medium text-ink transition-colors hover:bg-chrome-hover"
                 onClick={() => void mcpClipboard.copy(mcpURL())}
               >
                 {mcpClipboard.state() === "success" ? t("common.copied") : t("common.copyUrl")}
               </button>
             </div>
           </div>
-          <div class="dock-appearance-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 pt-2 pb-0">
-            <span class={SECTION_LABEL_CLASS}>{t("common.appearance")}</span>
+          <div class="dock-appearance-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 pt-1.5 pb-0">
+            <div class="flex items-center justify-between gap-2">
+              <span class={SECTION_LABEL_CLASS}>{t("common.appearance")}</span>
+              {s.board.selectedProject() &&
+                (s.windowState.savingBackground() || !s.permissions.canManageProject()) && (
+                  <small
+                    class="dock-wallpaper-lock text-[11px] text-ink-muted"
+                    role={s.windowState.savingBackground() ? "status" : undefined}
+                  >
+                    {t(s.windowState.savingBackground() ? "common.saving" : "desktop.managersOnly")}
+                  </small>
+                )}
+            </div>
             <ToggleGroup
-              class="dock-appearance-segmented grid grid-cols-3 gap-0.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] p-1"
+              class="dock-appearance-segmented grid grid-cols-3 gap-0.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] p-0.5"
               aria-label={t("common.appearance")}
               deselectable={false}
               value={[themePreference()]}
@@ -359,79 +409,68 @@ function DockProfileMenu(p: {
                     aria-label={t(o.label)}
                     data-tip={t(o.label)}
                     data-tip-speed="quick"
-                    class="dock-appearance-option inline-flex h-7 min-h-7 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-2 text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-150 ease-standard hover:not-aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-aria-pressed:text-ink aria-pressed:bg-segment-active aria-pressed:text-ink aria-pressed:shadow-segment-active [&_svg]:size-3.5"
+                    class="dock-appearance-option inline-flex h-6 min-h-6 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-2 text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-150 ease-standard hover:not-aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-aria-pressed:text-ink aria-pressed:bg-segment-active aria-pressed:text-ink aria-pressed:shadow-segment-active [&_svg]:size-3.5"
                   >
                     <Icon name={o.icon} />
                   </Toggle>
                 )}
               </For>
             </ToggleGroup>
-          </div>
-          {s.board.selectedProject() && (
-            <fieldset
-              class="dock-wallpaper-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 py-2.5"
-              aria-label={t("desktop.projectBackground")}
-              aria-busy={s.windowState.savingBackground() ? "true" : "false"}
-            >
-              <div class="dock-wallpaper-header flex items-center justify-between gap-2">
-                <legend class={SECTION_LABEL_CLASS}>{t("desktop.wallpaper")}</legend>
-                {(s.windowState.savingBackground() || !s.permissions.canManageProject()) && (
-                  <small
-                    class="dock-wallpaper-lock text-[11px] text-ink-muted"
-                    role={s.windowState.savingBackground() ? "status" : undefined}
-                  >
-                    {t(s.windowState.savingBackground() ? "common.saving" : "desktop.managersOnly")}
-                  </small>
+            {s.board.selectedProject() && (
+              <fieldset
+                class="dock-wallpaper-section m-0 grid min-w-0 gap-1 border-0 p-0"
+                aria-label={t("desktop.projectBackground")}
+                aria-busy={s.windowState.savingBackground() ? "true" : "false"}
+              >
+                <div class="dock-wallpaper-grid grid grid-cols-3 gap-1.5">
+                  <For each={desktopBackgrounds}>
+                    {(bg) => {
+                      const selected = () => s.windowState.desktopBackgroundKey() === bg.key;
+                      return (
+                        <button
+                          type="button"
+                          class="dock-wallpaper-swatch relative block aspect-[16/10] min-h-0 w-full cursor-pointer overflow-hidden rounded-xs border-[1.5px] border-line-subtle bg-code p-0 shadow-none transition-[transform,border-color,box-shadow] duration-150 ease-standard hover:not-disabled:-translate-y-px hover:not-disabled:border-line-strong data-[selected=true]:border-river-deep data-[selected=true]:shadow-[0_0_0_2px_color-mix(in_srgb,var(--color-river-deep)_24%,transparent)]"
+                          aria-label={t("desktop.wallpaperByArtist", {
+                            title: bg.title,
+                            artist: bg.artist,
+                          })}
+                          aria-pressed={selected() ? "true" : "false"}
+                          data-selected={selected() ? "true" : "false"}
+                          data-tip={t("desktop.wallpaperTitleWithDate", bg)}
+                          disabled={!s.permissions.canManageProject()}
+                          onClick={() => void s.windowState.chooseDesktopBackground(bg.key)}
+                        >
+                          <img
+                            src={`/art/${bg.key}-thumb.webp`}
+                            alt=""
+                            loading="lazy"
+                            class="pointer-events-none block size-full object-cover"
+                          />
+                          {selected() && (
+                            <span
+                              class="dock-wallpaper-check absolute right-1 bottom-1 grid size-4 place-items-center rounded-full bg-river-deep text-[10px] font-semibold leading-none text-ink-inverse"
+                              aria-hidden="true"
+                            >
+                              ✓
+                            </span>
+                          )}
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+                {activeBg() && (
+                  <p class="dock-wallpaper-caption m-0 truncate text-[11px] text-ink-muted">
+                    <strong class="font-medium text-ink">{activeBg()?.title}</strong> ·{" "}
+                    {activeBg()?.artist}
+                  </p>
                 )}
-              </div>
-              <div class="dock-wallpaper-grid grid grid-cols-3 gap-1.5">
-                <For each={desktopBackgrounds}>
-                  {(bg) => {
-                    const selected = () => s.windowState.desktopBackgroundKey() === bg.key;
-                    return (
-                      <button
-                        type="button"
-                        class="dock-wallpaper-swatch relative block aspect-[16/10] min-h-0 w-full cursor-pointer overflow-hidden rounded-xs border-[1.5px] border-line-subtle bg-code p-0 shadow-none transition-[transform,border-color,box-shadow] duration-150 ease-standard hover:not-disabled:-translate-y-px hover:not-disabled:border-line-strong data-[selected=true]:border-river-deep data-[selected=true]:shadow-[0_0_0_2px_color-mix(in_srgb,var(--color-river-deep)_24%,transparent)]"
-                        aria-label={t("desktop.wallpaperByArtist", {
-                          title: bg.title,
-                          artist: bg.artist,
-                        })}
-                        aria-pressed={selected() ? "true" : "false"}
-                        data-selected={selected() ? "true" : "false"}
-                        data-tip={t("desktop.wallpaperTitleWithDate", bg)}
-                        disabled={!s.permissions.canManageProject()}
-                        onClick={() => void s.windowState.chooseDesktopBackground(bg.key)}
-                      >
-                        <img
-                          src={`/art/${bg.key}-thumb.webp`}
-                          alt=""
-                          loading="lazy"
-                          class="pointer-events-none block size-full object-cover"
-                        />
-                        {selected() && (
-                          <span
-                            class="dock-wallpaper-check absolute right-1 bottom-1 grid size-4 place-items-center rounded-full bg-river-deep text-[10px] font-semibold leading-none text-ink-inverse"
-                            aria-hidden="true"
-                          >
-                            ✓
-                          </span>
-                        )}
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
-              {activeBg() && (
-                <p class="dock-wallpaper-caption m-0 truncate text-[11px] text-ink-muted">
-                  <strong class="font-medium text-ink">{activeBg()?.title}</strong> ·{" "}
-                  {activeBg()?.artist}
-                </p>
-              )}
-            </fieldset>
-          )}
+              </fieldset>
+            )}
+          </div>
           <button
             type="button"
-            class="dock-signout-button min-h-[34px] w-full rounded-popover-item border border-line-danger bg-danger-surface px-3 py-1.5 text-sm font-medium text-danger shadow-none transition-[background-color,border-color] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-danger)_14%,transparent)]"
+            class="dock-signout-button min-h-[30px] w-full rounded-popover-item border border-line-danger bg-danger-surface px-3 py-1 text-sm font-medium text-danger shadow-none transition-[background-color,border-color] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-danger)_14%,transparent)]"
             disabled={signingOut()}
             onClick={async () => {
               if (signingOut()) return;

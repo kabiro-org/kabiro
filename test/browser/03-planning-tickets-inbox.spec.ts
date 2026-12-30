@@ -317,6 +317,18 @@ test("Board Ticket creation, People assignment, and Personal Inbox navigation pe
     await expect(avatarTrigger).toHaveAttribute("data-active", "true");
     await page.keyboard.press("Escape");
 
+    // Project switcher filters projects cleanly by query via the search input.
+    await page.locator(".dock-project-trigger").click();
+    const projectSearch = page
+      .locator("#project-popover")
+      .getByRole("searchbox", { name: "Filter projects", exact: true });
+    await expect(projectSearch).toBeVisible();
+    await projectSearch.fill("no-such-project-xyz");
+    await expect(page.locator("#project-popover .project-list-empty")).toBeVisible();
+    await projectSearch.fill(projectSlug);
+    await expect(page.locator("#project-popover .project-row")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+
     // Verify an unknown /inbox route falls back cleanly inside the retained desktop shell.
     await page.goto("/inbox");
     await expect(page.getByRole("button", { name: "Home", exact: true }).first()).toBeVisible();
