@@ -249,7 +249,10 @@ export function ProjectSetupPanel(props: {
     );
 
   return (
-    <section class="project-setup-panel flex-1 overflow-auto" aria-label={t("common.projectSetup")}>
+    <section
+      class="project-setup-panel -mx-1 flex-1 overflow-auto px-1 py-0.5"
+      aria-label={t("common.projectSetup")}
+    >
       <Show when={props.setup.error()}>
         <p class="form-error mb-3" role="alert">
           {props.setup.error()}
@@ -401,7 +404,7 @@ export function ProjectSetupPanel(props: {
                         href={tokenURL()}
                         target="_blank"
                         rel="noopener noreferrer"
-                        class="inline-flex items-center gap-1 text-xs font-medium text-river-deep hover:underline [&_svg]:size-3"
+                        class="inline-flex min-h-7 items-center gap-1.5 rounded-pill border border-line-default bg-input px-3 py-1 text-xs font-medium text-ink transition-colors hover:border-river-deep hover:text-river-deep [&_svg]:size-3.5"
                       >
                         {t("settingsCore.setupCreateTokenOn", {
                           provider: PROVIDER_LABELS[provider()],
