@@ -606,7 +606,7 @@ function TicketDocument(props: { current: TicketDetail }) {
     activeTab() === "code"
       ? " has-review w-[min(82rem,100%)]"
       : activeTab() === "review"
-        ? " has-review w-[min(68rem,100%)]"
+        ? " has-review w-[min(58rem,100%)]"
         : " w-[min(var(--document-width),100%)]";
 
   return (

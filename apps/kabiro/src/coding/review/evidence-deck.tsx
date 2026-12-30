@@ -29,6 +29,9 @@ const MARKS = {
 const PHASE_TAB =
   "inline-flex min-h-6 cursor-pointer items-center rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] aria-pressed:text-ink";
 
+const STAGE_ACTION_BTN =
+  "inline-flex h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-row-hover hover:text-ink disabled:opacity-40 [&>svg]:size-3";
+
 const isTypingTarget = (target: EventTarget | null) => {
   const el = target as HTMLElement | null;
   if (!el) return false;
@@ -147,6 +150,26 @@ export function EvidenceScenarioFilmstrip(props: {
   onStep?(delta: -1 | 1): void;
 }) {
   let stripEl: HTMLDivElement | undefined;
+  const [overflows, setOverflows] = createSignal(false);
+
+  const measureOverflow = () => {
+    if (!stripEl) return;
+    setOverflows(stripEl.scrollWidth - stripEl.clientWidth > 4);
+  };
+
+  onSettled(() => {
+    measureOverflow();
+    if (!stripEl || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measureOverflow);
+    ro.observe(stripEl);
+    return () => ro.disconnect();
+  });
+
+  createChangeEffect(
+    () => props.scenarios.length,
+    () => queueMicrotask(measureOverflow),
+  );
+
   createChangeEffect(
     () => props.selectedScenario,
     (id) => {
@@ -157,13 +180,14 @@ export function EvidenceScenarioFilmstrip(props: {
     },
     { defer: true },
   );
+
   return (
     <Show when={props.scenarios.length > 0}>
       <div class="flex min-w-0 items-center gap-1.5">
-        <Show when={props.scenarios.length > 1 && props.onStep}>
+        <Show when={overflows() && props.onStep}>
           <button
             type="button"
-            class="grid size-7 flex-none cursor-pointer place-items-center rounded-pill border border-line-subtle bg-subpane text-xs font-medium text-ink-muted transition-colors hover:border-line-default hover:text-ink"
+            class="grid size-6 flex-none cursor-pointer place-items-center rounded-pill border border-line-subtle bg-subpane text-xs font-medium text-ink-muted transition-colors hover:border-line-default hover:text-ink"
             aria-label={t("workspace.evidencePrevAria")}
             onClick={() => props.onStep?.(-1)}
           >
@@ -172,7 +196,7 @@ export function EvidenceScenarioFilmstrip(props: {
         </Show>
         <div
           ref={stripEl}
-          class="review-filmstrip flex min-w-0 flex-1 snap-x snap-mandatory flex-nowrap items-stretch gap-2 overflow-x-auto scroll-px-1 py-1 [scrollbar-width:thin]"
+          class="review-filmstrip flex min-w-0 max-w-full flex-nowrap items-stretch gap-2 overflow-x-auto scroll-px-1 py-0.5 snap-x snap-mandatory [scrollbar-width:none]"
           role="listbox"
           aria-label={t("workspace.evidenceFilmstripAria")}
         >
@@ -195,10 +219,10 @@ export function EvidenceScenarioFilmstrip(props: {
                   data-scenario-id={sc().id}
                   data-active={selected() ? "true" : "false"}
                   class={[
-                    "group/card relative flex w-60 flex-none snap-start cursor-pointer items-center gap-2.5 overflow-hidden rounded-sm border px-2.5 py-2 text-left transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)]",
+                    "group/card relative flex w-56 flex-none snap-start cursor-pointer items-center gap-2 overflow-hidden rounded-sm border px-2 py-1.5 text-left transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)]",
                     selected()
-                      ? "border-river-deep bg-chrome text-ink shadow-xs ring-1 ring-river-deep/35"
-                      : "border-line-subtle bg-subpane/80 text-ink-muted hover:border-line-default hover:bg-subpane hover:text-ink",
+                      ? "border-river-deep bg-chrome text-ink shadow-xs ring-1 ring-river-deep/30"
+                      : "border-line-subtle bg-subpane/65 text-ink-muted hover:border-line-default hover:bg-subpane hover:text-ink",
                   ]}
                   onClick={() => props.onSelectScenario(sc())}
                 >
@@ -210,7 +234,7 @@ export function EvidenceScenarioFilmstrip(props: {
                   </Show>
                   <Show when={thumbID()}>
                     {(mediaID) => (
-                      <div class="h-10 w-16 flex-none overflow-hidden rounded-xs border border-line-subtle/80 bg-subpane">
+                      <div class="h-8 w-14 flex-none overflow-hidden rounded-xs border border-line-subtle/70 bg-subpane">
                         <img
                           src={reviewMediaURL(props.changeID, mediaID(), true)}
                           alt=""
@@ -222,7 +246,7 @@ export function EvidenceScenarioFilmstrip(props: {
                     )}
                   </Show>
                   <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <div class="flex items-center gap-1.5 text-[11px]">
+                    <div class="flex items-center gap-1.5 text-[10.5px]">
                       <span class="font-mono font-semibold tabular-nums text-ink-faint">
                         {idx() + 1}
                       </span>
@@ -242,10 +266,10 @@ export function EvidenceScenarioFilmstrip(props: {
             }}
           </For>
         </div>
-        <Show when={props.scenarios.length > 1 && props.onStep}>
+        <Show when={overflows() && props.onStep}>
           <button
             type="button"
-            class="grid size-7 flex-none cursor-pointer place-items-center rounded-pill border border-line-subtle bg-subpane text-xs font-medium text-ink-muted transition-colors hover:border-line-default hover:text-ink"
+            class="grid size-6 flex-none cursor-pointer place-items-center rounded-pill border border-line-subtle bg-subpane text-xs font-medium text-ink-muted transition-colors hover:border-line-default hover:text-ink"
             aria-label={t("workspace.evidenceNextAria")}
             onClick={() => props.onStep?.(1)}
           >
@@ -271,6 +295,7 @@ export function EvidenceDeckStage(props: {
   onSubmitFeedback(body: string, capture: PanelReviewCapture): Promise<boolean>;
   onFocusFeedback(item: ReviewFeedback): void;
   onRequestComment?: (() => void) | undefined;
+  onOpenPreview?: (() => void) | undefined;
 }) {
   const [pin, setPin] = createSignal<PinState>({ kind: "idle" });
   const [pinBody, setPinBody] = createSignal("");
@@ -399,7 +424,7 @@ export function EvidenceDeckStage(props: {
   });
 
   return (
-    <div class="evidence-deck flex min-w-0 flex-col gap-2.5">
+    <div class="evidence-deck flex min-w-0 flex-col gap-3">
       <EvidenceScenarioFilmstrip
         changeID={props.changeID}
         scenarios={props.view.scenarios}
@@ -407,6 +432,7 @@ export function EvidenceDeckStage(props: {
         onSelectScenario={(sc) => props.onSelectScenario(sc.id)}
         onStep={stepScenario}
       />
+
       <Show when={activeScenario()}>
         {(sc) => {
           const mark = () => MARKS[sc().status ?? "unfinished"].split(" ");
@@ -419,7 +445,7 @@ export function EvidenceDeckStage(props: {
                   ? t("workspace.evidenceStatusUnverified")
                   : t("workspace.evidenceStatusRunning");
           return (
-            <div class="flex min-w-0 flex-col gap-3 rounded-md border border-line-subtle bg-subpane/60 p-3.5">
+            <div class="flex min-w-0 flex-col gap-2">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                   <span class="font-mono text-[11px] tabular-nums text-ink-faint">
@@ -433,10 +459,10 @@ export function EvidenceDeckStage(props: {
                     {statusLabel()}
                   </span>
                 </div>
-                <div class="flex flex-none items-center gap-1.5">
+                <div class="flex flex-none items-center gap-1">
                   <Show when={hasBeforeAfter()}>
                     <ToggleGroup
-                      class="inline-flex items-center gap-0.5 rounded-xs border border-line-subtle bg-chrome p-0.5"
+                      class="inline-flex items-center gap-0.5 rounded-xs border border-line-subtle bg-subpane p-0.5"
                       deselectable={false}
                       value={[effectiveMode()]}
                       onValueChange={(v) => {
@@ -459,7 +485,7 @@ export function EvidenceDeckStage(props: {
                   <Show when={!props.readOnly && activeMediaID()}>
                     <button
                       type="button"
-                      class="review-comment-fab inline-flex h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink hover:bg-row-hover aria-pressed:bg-ink aria-pressed:text-ink-inverse disabled:opacity-40 [&>svg]:size-3"
+                      class={`review-comment-fab ${STAGE_ACTION_BTN} text-ink aria-pressed:bg-ink aria-pressed:text-ink-inverse`}
                       disabled={props.busy}
                       aria-pressed={pin().kind === "pinning" ? "true" : "false"}
                       onClick={startPinning}
@@ -468,34 +494,22 @@ export function EvidenceDeckStage(props: {
                       {t(pin().kind === "pinning" ? "common.cancel" : "workspace.recordingComment")}
                     </button>
                   </Show>
-                </div>
-              </div>
-
-              <div class="grid gap-3 rounded-sm border border-line-subtle/75 bg-chrome/60 px-3 py-2.5 text-xs sm:grid-cols-2">
-                <div class="grid gap-0.5">
-                  <span class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] text-ink-faint">
-                    {t("workspace.evidenceExpected")}
-                  </span>
-                  <p class="m-0 leading-relaxed text-ink">{sc().expected || "—"}</p>
-                </div>
-                <div class="grid gap-0.5">
-                  <span class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] text-ink-faint">
-                    {t("workspace.evidenceObserved")}
-                  </span>
-                  <p
-                    class={`m-0 leading-relaxed ${sc().status === "failed" ? "text-danger" : "text-ink-muted"}`}
-                  >
-                    {sc().observed ||
-                      (sc().status === "unverified"
-                        ? t("workspace.recordingCheckFlowManually")
-                        : "—")}
-                  </p>
+                  <Show when={props.onOpenPreview}>
+                    <button
+                      type="button"
+                      class={STAGE_ACTION_BTN}
+                      onClick={() => props.onOpenPreview?.()}
+                    >
+                      <Icon name="preview" />
+                      {t("workspace.feedbackLivePreview")}
+                    </button>
+                  </Show>
                 </div>
               </div>
 
               <Show when={activeMediaID()}>
                 {(mediaID) => (
-                  <div class="evidence-screenshot-frame relative mx-auto flex aspect-video w-full max-w-[46rem] items-center justify-center overflow-hidden rounded-sm border border-line-subtle bg-chrome">
+                  <div class="evidence-screenshot-frame relative aspect-video w-full overflow-hidden rounded-md border border-line-subtle bg-chrome">
                     <Show
                       when={
                         effectiveMode() === "compare" && sc().beforeMediaId && sc().afterMediaId
@@ -582,6 +596,28 @@ export function EvidenceDeckStage(props: {
                   </div>
                 )}
               </Show>
+
+              <div class="grid gap-4 pt-1 text-xs sm:grid-cols-2">
+                <div class="grid gap-0.5">
+                  <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
+                    {t("workspace.evidenceExpected")}
+                  </span>
+                  <p class="m-0 leading-relaxed text-ink">{sc().expected || "—"}</p>
+                </div>
+                <div class="grid gap-0.5">
+                  <span class="font-mono text-[10px] font-semibold uppercase tracking-[0.05em] text-ink-faint">
+                    {t("workspace.evidenceObserved")}
+                  </span>
+                  <p
+                    class={`m-0 leading-relaxed ${sc().status === "failed" ? "text-danger" : "text-ink-muted"}`}
+                  >
+                    {sc().observed ||
+                      (sc().status === "unverified"
+                        ? t("workspace.recordingCheckFlowManually")
+                        : "—")}
+                  </p>
+                </div>
+              </div>
             </div>
           );
         }}

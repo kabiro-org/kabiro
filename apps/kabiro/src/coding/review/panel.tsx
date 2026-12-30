@@ -3,8 +3,6 @@ import { type Accessor, createContext, createMemo, createSignal, For, Show } fro
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
-import { Icon } from "../../app/ui/icon";
-import { Toggle, ToggleGroup } from "../../app/ui/tabs";
 import { createChangeEffect } from "../../shared/change-effect";
 import {
   EvidenceDeckStage,
@@ -35,9 +33,6 @@ export type ReviewActions = {
     | undefined;
   reload(): void;
 };
-
-const TAB =
-  "inline-flex items-center gap-1.5 min-h-[1.65rem] px-2 border-0 rounded-xs bg-transparent text-ink-muted text-xs font-medium cursor-pointer hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink [&>svg]:size-3";
 
 type PreviewFeedbackDraft = { body: string; capture: PanelReviewCapture | undefined };
 
@@ -127,6 +122,11 @@ export function ReviewPanel(props: {
       ? props.livePreview
       : undefined;
 
+  const openPreview = () => {
+    if (props.livePreview) setChosenTab("preview");
+    else props.onOpenPreview?.();
+  };
+
   const jumpToEvidence = (scenarioId: string, phase?: "before" | "after") => {
     setChosenTab("evidence");
     setSelectedScenario(scenarioId);
@@ -173,6 +173,7 @@ export function ReviewPanel(props: {
       onSubmitFeedback={(text, capture) => review.createFeedback({ body: text, capture })}
       onFocusFeedback={(item) => void focusFeedback(item)}
       onRequestComment={focusGeneralComposer}
+      onOpenPreview={props.livePreview || props.onOpenPreview ? openPreview : undefined}
     />
   );
 
@@ -270,10 +271,8 @@ export function ReviewPanel(props: {
       >
         {(cur) => {
           const isPreview = () => stageMode() === "preview";
-          const showTabs = () =>
-            presentation() !== "collapsed" &&
-            presentation() !== "preview" &&
-            Boolean(props.livePreview || props.onOpenPreview);
+          const canReturnToEvidence = () =>
+            presentation() !== "collapsed" && presentation() !== "preview";
           return (
             <div class="flex flex-col gap-4">
               {presentation() === "collapsed" && !props.livePreview ? (
@@ -284,40 +283,24 @@ export function ReviewPanel(props: {
                 </div>
               ) : (
                 <div ref={stageShell} class="review-stage-shell relative flex min-w-0 flex-col">
-                  {showTabs() && (
-                    <div
-                      class="pb-2"
-                      role="toolbar"
-                      aria-label={t("workspace.reviewStageModeAria")}
-                    >
-                      <ToggleGroup
-                        class="inline-flex items-center gap-1"
-                        deselectable={false}
-                        value={[isPreview() ? "preview" : "evidence"]}
-                        onValueChange={(v) => {
-                          if (v[0] === "evidence") setChosenTab("evidence");
-                          else if (v[0] === "preview")
-                            props.livePreview ? setChosenTab("preview") : props.onOpenPreview?.();
-                        }}
-                      >
-                        <Toggle value="evidence" class={TAB}>
-                          <Icon name="check" />
-                          {t("workspace.reviewStageEvidence")}
-                        </Toggle>
-                        <Toggle value="preview" class={TAB}>
-                          <Icon name="preview" />
-                          {t("workspace.feedbackLivePreview")}
-                        </Toggle>
-                      </ToggleGroup>
-                    </div>
-                  )}
                   <div hidden={isPreview() && Boolean(props.livePreview)}>
                     {evidenceBody(cur, isPreview)}
                   </div>
                   <Show when={visibleLivePreview()}>
                     {(renderPreview) => (
                       <div class="flex flex-col gap-2">
-                        <div class="relative h-[min(64vh,36rem)] min-h-[22rem] w-full overflow-hidden rounded-sm border border-line-subtle bg-subpane [&>.runtime-workspace-tab]:h-full [&>.runtime-workspace]:h-full">
+                        <Show when={canReturnToEvidence()}>
+                          <div class="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              class="inline-flex h-6 cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-1.5 text-xs font-medium text-ink-muted hover:bg-row-hover hover:text-ink"
+                              onClick={() => setChosenTab("evidence")}
+                            >
+                              ← {t("workspace.evidenceBackToEvidence")}
+                            </button>
+                          </div>
+                        </Show>
+                        <div class="relative h-[min(64vh,36rem)] min-h-[22rem] w-full overflow-hidden rounded-md border border-line-subtle bg-subpane [&>.runtime-workspace-tab]:h-full [&>.runtime-workspace]:h-full">
                           <PreviewFeedbackDraftContext value={previewDraft}>
                             {renderPreview()()}
                           </PreviewFeedbackDraftContext>
@@ -327,7 +310,7 @@ export function ReviewPanel(props: {
                   </Show>
                 </div>
               )}
-              <div class="review-general-composer mt-2 grid min-w-0 gap-3 border-t border-line-subtle pt-5">
+              <div class="review-general-composer mt-1 grid min-w-0 gap-3 border-t border-line-subtle pt-4">
                 <header class="flex flex-wrap items-center justify-between gap-2">
                   <div class="inline-flex items-center gap-2">
                     <h3 class="m-0 text-xs font-semibold text-ink">{t("common.feedback")}</h3>
