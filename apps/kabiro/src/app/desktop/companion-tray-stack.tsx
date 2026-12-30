@@ -1,6 +1,7 @@
 import { createMemo, createRoot, createSignal, For, Show } from "solid-js";
 import type { ProjectReadinessView } from "#domain/project";
 import { stageEnvironmentSecretPrefill } from "../../coding/environments/settings-state";
+import { ticketReference } from "../../planning/projects/contracts";
 import { rpc } from "../../platform/rpc/client";
 import { t } from "../i18n/client";
 import { createAsyncRead } from "../realtime/reads";
@@ -18,11 +19,12 @@ type CompanionTrayStep = {
 
 export type CompanionTrayItem = {
   readonly id: string;
-  readonly kind: "question" | "live" | "readiness" | "onboarding";
+  readonly kind: "attention" | "live" | "readiness" | "onboarding";
   readonly priority: 10 | 20 | 30 | 40;
   readonly tone: "info" | "success" | "warning" | "danger";
   readonly badge?: string | undefined;
   readonly label: string;
+  readonly shortLabel?: string | undefined;
   readonly actionLabel?: string | undefined;
   readonly pulse?: boolean | undefined;
   readonly onOpen?: (() => void) | undefined;
@@ -34,19 +36,12 @@ const TONE_DOT = {
   danger: "bg-danger",
   warning: "bg-warning",
   success: "bg-success",
-  info: "bg-river-deep/80",
-} as const;
-
-const FLOATING_TONE_BORDER = {
-  danger: "border-line-danger/70",
-  warning: "border-[color-mix(in_srgb,var(--color-warning)_32%,var(--glass-border))]",
-  success: "border-[color-mix(in_srgb,var(--color-success)_28%,var(--glass-border))]",
-  info: "border-glass-border/75",
+  info: "bg-river-deep",
 } as const;
 
 const DOCKED_TONE_BG = {
-  danger: "bg-danger-surface/70 text-danger",
-  warning: "bg-warning-soft/45 text-ink",
+  danger: "bg-danger-surface/75 text-danger",
+  warning: "bg-warning-soft/50 text-ink",
   success: "bg-[color-mix(in_srgb,var(--color-ink)_2.5%,transparent)] text-ink",
   info: "bg-[color-mix(in_srgb,var(--color-ink)_2.5%,transparent)] text-ink",
 } as const;
@@ -74,12 +69,6 @@ function writeStorageFlag(key: string): void {
   try {
     if (typeof localStorage !== "undefined") localStorage.setItem(key, "1");
   } catch {}
-}
-
-function ticketTitleFor(s: DesktopShellContextValue, ticketID: string) {
-  return s.detail()?.ticket.id === ticketID
-    ? s.detail()?.ticket.title
-    : s.board.ticketIndex().byID.get(ticketID)?.title;
 }
 
 function buildReadinessTrayItem(
@@ -419,7 +408,35 @@ function useOnboardingTrayItem(s: DesktopShellContextValue, active: () => boolea
   };
 }
 
-/** Deterministic, state-driven Tray Stack items sorted P1 (question) -> P2 (live) -> P3 (readiness) -> P4 (onboarding). */
+function buildAttentionTrayItems(s: DesktopShellContextValue): CompanionTrayItem[] {
+  const currentPid = s.selectedProjectID();
+  const sorted = [...s.inbox.allNeedsYou()].sort(
+    (a, b) => Number(b.projectId === currentPid) - Number(a.projectId === currentPid),
+  );
+  return sorted.slice(0, 6).map((item) => {
+    const isReview = item.target === "review";
+    const ref = item.ticketId ? ticketReference(item.ticketId) : undefined;
+    const crossProject = Boolean(currentPid && item.projectId !== currentPid);
+    const badge = crossProject ? (ref ? `${item.projectName} · ${ref}` : item.projectName) : ref;
+    return {
+      id: `attention:${item.id}`,
+      kind: "attention" as const,
+      priority: 10 as const,
+      tone: isReview ? ("success" as const) : ("warning" as const),
+      badge,
+      label: item.title.trim() || item.ticketTitle.trim(),
+      actionLabel: isReview
+        ? t("desktop.openNotificationAction")
+        : t("desktop.islandAnswerQuestion"),
+      onOpen: () => void s.inbox.openCrossProject(item),
+    };
+  });
+}
+
+/**
+ * Deterministic, state-driven Companion Attention & Live-Activity list (Schnitt 2):
+ * P1 Needs You (all waiting Interviews & Reviews) -> P2 Live Execution -> P3 Readiness -> P4 Onboarding.
+ */
 export function useCompanionTrayItems(
   s: DesktopShellContextValue,
   onOpenChat: () => void,
@@ -429,36 +446,9 @@ export function useCompanionTrayItems(
   const onboardingItem = useOnboardingTrayItem(s, active);
 
   return createMemo<readonly CompanionTrayItem[]>(() => {
-    const items: CompanionTrayItem[] = [];
-    const contextualTicketID =
-      s.windowState.desktopSpace() === "ticket" ? s.selectedTicketID() : s.assistantTicketID();
-    const tid =
-      contextualTicketID && !s.studio.isPassiveDismissed(`ticket:${contextualTicketID}`)
-        ? contextualTicketID
-        : undefined;
-    const waiting = tid
-      ? s.inbox
-          .allNeedsYou()
-          .find(
-            (item) =>
-              item.projectId === s.selectedProjectID() &&
-              item.ticketId === tid &&
-              item.target === "conversation",
-          )
-      : undefined;
-    if (waiting && tid) {
-      items.push({
-        id: `question:${waiting.id}`,
-        kind: "question",
-        priority: 10,
-        tone: "warning",
-        label: t("desktop.islandQuestionWaiting", {
-          ref: ticketTitleFor(s, tid)?.trim() || t("desktop.ticket"),
-        }),
-        actionLabel: t("desktop.islandAnswerQuestion"),
-        onOpen: () => void s.inbox.open(waiting),
-      });
-    }
+    const items: CompanionTrayItem[] = buildAttentionTrayItems(s);
+
+    // P2: Active AI turn in the current project.
     if (s.assistantPending()) {
       const progress =
         s.conversationState.liveProgress() ?? s.conversationState.current()?.turn?.progress;
@@ -472,8 +462,12 @@ export function useCompanionTrayItems(
         onOpen: onOpenChat,
       });
     }
+
+    // P2/P3: Factory Readiness, Auto-Setup, Kaniko Work-Image, Missing Secrets.
     const readiness = readinessItem();
     if (readiness) items.push(readiness);
+
+    // P4: Role-based Getting Started checklist.
     const onboarding = onboardingItem();
     if (onboarding) items.push(onboarding);
 
@@ -481,46 +475,34 @@ export function useCompanionTrayItems(
   });
 }
 
-function TrayCardBody(props: {
+function SheetRow(props: {
   item: CompanionTrayItem;
-  variant: "floating" | "docked";
-  totalCount: number;
-  activeIndex: number;
-  showStackControls: boolean;
-  stackExpanded: boolean;
-  onToggleStack: () => void;
-  onCycleNext: () => void;
+  docked: boolean;
   checklistOpen: boolean;
   onToggleChecklist: () => void;
 }) {
   const hasChecklist = () => Boolean(props.item.checklist?.length);
-  const handlePrimaryClick = () => {
+  const handlePrimary = () => {
     if (hasChecklist()) props.onToggleChecklist();
     else props.item.onOpen?.();
   };
   return (
     <div
       class={[
-        "flex flex-col overflow-hidden text-[11px] leading-[1.35] transition-[background-color,border-color,box-shadow] duration-150 ease-standard",
-        props.variant === "floating"
-          ? [
-              props.checklistOpen
-                ? "glass-sheet shadow-float"
-                : "border bg-[color-mix(in_srgb,var(--color-chrome)_74%,transparent)] backdrop-blur-md shadow-[0_2px_10px_color-mix(in_srgb,var(--color-ink)_7%,transparent)] hover:bg-[color-mix(in_srgb,var(--color-chrome)_88%,transparent)]",
-              "rounded-[11px] text-ink",
-              FLOATING_TONE_BORDER[props.item.tone],
-            ]
-          : ["border-b border-line-subtle/60", DOCKED_TONE_BG[props.item.tone]],
+        "flex flex-col overflow-hidden text-xs",
+        props.docked
+          ? ["border-b border-line-subtle/60", DOCKED_TONE_BG[props.item.tone]]
+          : "rounded-[14px] transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_4.5%,transparent)]",
       ]}
       data-tray-kind={props.item.kind}
       role={props.item.tone === "danger" ? "alert" : "status"}
     >
-      <div class="flex min-h-[28px] items-center justify-between gap-2 px-2.5 py-1">
+      <div class="flex min-h-8 items-center justify-between gap-2 px-3 py-1.5">
         <button
           type="button"
-          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-[11px] text-inherit"
+          class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs text-inherit"
           aria-expanded={hasChecklist() ? (props.checklistOpen ? "true" : "false") : undefined}
-          onClick={handlePrimaryClick}
+          onClick={handlePrimary}
         >
           <span
             class={[
@@ -532,25 +514,20 @@ function TrayCardBody(props: {
           />
           <Show when={props.item.badge}>
             {(badge) => (
-              <span class="flex-none font-mono text-[10.5px] font-medium text-ink-muted">
+              <span class="flex-none font-mono text-[11px] font-semibold text-ink-soft">
                 {badge()}
               </span>
             )}
           </Show>
-          <span
-            class={[
-              "min-w-0 truncate font-normal text-ink-soft",
-              props.item.pulse ? "text-shimmer" : "",
-            ]}
-          >
+          <span class={["min-w-0 truncate text-ink", props.item.pulse ? "text-shimmer" : ""]}>
             {props.item.label}
           </span>
         </button>
-        <div class="flex flex-none items-center gap-0.5">
+        <div class="flex flex-none items-center gap-1">
           <Show when={props.item.actionLabel && props.item.onOpen}>
             <button
               type="button"
-              class="cursor-pointer rounded-pill border-0 bg-transparent px-1.5 py-0.5 text-[11px] font-medium text-river-deep transition-colors hover:bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)]"
+              class="cursor-pointer rounded-pill border-0 bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] px-2.5 py-0.5 text-[11px] font-medium text-ink transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_13%,transparent)]"
               onClick={() => props.item.onOpen?.()}
             >
               {props.item.actionLabel}
@@ -560,7 +537,7 @@ function TrayCardBody(props: {
             <button
               type="button"
               class={[
-                "inline-grid size-5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-[color,transform] duration-150 hover:text-ink [&_svg]:size-2.5",
+                "inline-grid size-6 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted transition-[color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] hover:text-ink [&_svg]:size-3",
                 props.checklistOpen ? "rotate-180" : "",
               ]}
               aria-label={
@@ -573,35 +550,10 @@ function TrayCardBody(props: {
               <Icon name="chevron" />
             </button>
           </Show>
-          <Show when={props.showStackControls && props.totalCount > 1}>
-            <button
-              type="button"
-              class="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-pill border-0 bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 font-mono text-[10px] font-medium text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_11%,transparent)] hover:text-ink"
-              aria-expanded={props.stackExpanded ? "true" : "false"}
-              aria-label={
-                props.stackExpanded
-                  ? t("onboarding.checklistCollapse")
-                  : t("onboarding.checklistExpand")
-              }
-              onClick={() => props.onToggleStack()}
-            >
-              {props.stackExpanded ? "−" : `${props.activeIndex + 1}/${props.totalCount}`}
-            </button>
-            <Show when={!props.stackExpanded}>
-              <button
-                type="button"
-                class="inline-grid size-5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-colors hover:text-ink [&_svg]:size-2.5 [&_svg]:-rotate-90"
-                aria-label={t("onboarding.checklistCycleNext")}
-                onClick={() => props.onCycleNext()}
-              >
-                <Icon name="chevron" />
-              </button>
-            </Show>
-          </Show>
           <Show when={props.item.onDismiss}>
             <button
               type="button"
-              class="inline-grid size-5 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint transition-colors hover:text-ink [&_svg]:size-2.5"
+              class="inline-grid size-6 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] hover:text-ink [&_svg]:size-3"
               aria-label={t("common.dismiss")}
               onClick={() => props.item.onDismiss?.()}
             >
@@ -612,10 +564,10 @@ function TrayCardBody(props: {
       </div>
 
       <Show when={hasChecklist() && props.checklistOpen}>
-        <ol class="m-0 grid list-none gap-0.5 border-t border-line-subtle/50 px-2.5 py-1.5 text-[11.5px]">
+        <ol class="m-0 grid list-none gap-0.5 border-t border-line-subtle/50 px-3 py-2 text-xs">
           <For each={props.item.checklist ?? []} keyed={(step) => step.id}>
             {(step) => (
-              <li class="flex items-center justify-between gap-2 rounded-xs px-1 py-0.5 transition-colors hover:bg-row-hover/60">
+              <li class="flex items-center justify-between gap-2 rounded-pill px-1.5 py-0.5 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)]">
                 <span
                   class={[
                     "inline-flex min-w-0 flex-1 items-center gap-2",
@@ -624,7 +576,7 @@ function TrayCardBody(props: {
                 >
                   <span
                     class={[
-                      "inline-grid size-3.5 flex-none place-items-center rounded-pill border text-[9px] [&_svg]:size-2",
+                      "inline-grid size-4 flex-none place-items-center rounded-pill border text-[10px] [&_svg]:size-2.5",
                       step().done
                         ? "border-line-accent bg-accent text-river-deep"
                         : "border-line-default text-transparent",
@@ -638,7 +590,7 @@ function TrayCardBody(props: {
                 <Show when={!step().done && step().actionLabel && step().onAction}>
                   <button
                     type="button"
-                    class="flex-none cursor-pointer rounded-pill border-0 bg-transparent px-1.5 py-0.5 text-[11px] font-medium text-river-deep transition-colors hover:bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)]"
+                    class="flex-none cursor-pointer rounded-pill border-0 bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2.5 py-0.5 text-[11px] font-medium text-ink transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_12%,transparent)]"
                     onClick={() => step().onAction?.()}
                   >
                     {step().actionLabel}
@@ -653,93 +605,219 @@ function TrayCardBody(props: {
   );
 }
 
-/** Quiet, subordinate Sonner-style Tray Stack shared between Floating Island and Docked Sidebar. */
+/**
+ * Apple Liquid Glass Option A:
+ * - Floating collapsed: concise w-fit full-pill + 6px detached circular glass counter bubble (zero glass-on-glass).
+ * - Floating expanded: morphs symmetrically to Composer width (540px / 640px) with concentric corners.
+ * - Docked Sidebar: renders the same deterministic items cleanly at the top of the Sidebar.
+ */
 export function CompanionTrayStack(props: {
   items: readonly CompanionTrayItem[];
   variant: "floating" | "docked";
   compact?: boolean | undefined;
+  sheetWidthClass?: string | undefined;
   class?: string | undefined;
 }) {
-  const [pinnedOpen, setPinnedOpen] = createSignal(false);
-  const [frontId, setFrontId] = createSignal<string | undefined>(undefined);
+  const [expanded, setExpanded] = createSignal(false);
   const [openChecklistID, setOpenChecklistID] = createSignal<string | undefined>(undefined);
 
-  const activeIndex = createMemo(() => {
-    const id = frontId();
-    if (!id) return 0;
-    const found = props.items.findIndex((item) => item.id === id);
-    return Math.max(found, 0);
-  });
+  const front = () => props.items[0];
+  const isSheetOpen = () =>
+    props.variant === "floating" &&
+    !props.compact &&
+    (expanded() || (props.items.length === 1 && openChecklistID() === front()?.id));
 
-  const orderedItems = createMemo(() => {
-    const idx = activeIndex();
-    if (idx <= 0 || idx >= props.items.length) return props.items;
-    const front = props.items[idx];
-    if (!front) return props.items;
-    return [front, ...props.items.slice(0, idx), ...props.items.slice(idx + 1)];
-  });
+  const toggleChecklist = (id: string) =>
+    setOpenChecklistID((prev) => (prev === id ? undefined : id));
 
-  const isExpanded = () => !props.compact && props.items.length > 1 && pinnedOpen();
-  const visibleItems = () => (isExpanded() ? orderedItems() : orderedItems().slice(0, 1));
-  const ghostCount = () =>
-    props.variant === "floating" && !isExpanded() && !props.compact
-      ? Math.min(2, Math.max(0, props.items.length - 1))
-      : 0;
-
-  const cycleNext = () => {
-    if (props.items.length < 2) return;
-    const next = props.items[(activeIndex() + 1) % props.items.length];
-    if (next) setFrontId(next.id);
+  const handlePillPrimary = (item: CompanionTrayItem) => {
+    if (item.checklist?.length) {
+      setOpenChecklistID(item.id);
+      setExpanded(true);
+    } else if (item.onOpen) {
+      item.onOpen();
+    } else if (props.items.length > 1) {
+      setExpanded(true);
+    }
   };
 
   return (
     <Show when={props.items.length > 0}>
-      <section
-        aria-label={t("onboarding.readinessTitle")}
-        class={[
-          "companion-tray-stack relative",
-          props.variant === "floating" ? "pointer-events-auto" : "w-full flex-none",
-          props.class,
-        ]}
-        data-stack-variant={props.variant}
-        data-stack-expanded={isExpanded() ? "true" : "false"}
-        data-stack-count={String(props.items.length)}
-      >
-        <Show when={ghostCount() > 0}>
-          <div class="pointer-events-none absolute inset-x-0 top-0" aria-hidden="true">
-            <Show when={ghostCount() >= 2}>
-              <div class="mx-auto h-5 w-[88%] -translate-y-2 rounded-[11px] border border-glass-border/50 bg-[color-mix(in_srgb,var(--color-chrome)_45%,transparent)] backdrop-blur-sm transition-transform duration-200 ease-enter motion-reduce:transition-none" />
+      <Show
+        when={props.variant === "floating"}
+        fallback={
+          <section
+            aria-label={t("onboarding.readinessTitle")}
+            class={["companion-tray-stack w-full flex-none", props.class]}
+            data-stack-variant="docked"
+            data-stack-expanded={expanded() ? "true" : "false"}
+            data-stack-count={String(props.items.length)}
+          >
+            <Show when={front()}>
+              {(top) => (
+                <div class="flex flex-col">
+                  <div class="flex items-stretch">
+                    <div class="min-w-0 flex-1">
+                      <SheetRow
+                        item={top()}
+                        docked
+                        checklistOpen={openChecklistID() === top().id}
+                        onToggleChecklist={() => toggleChecklist(top().id)}
+                      />
+                    </div>
+                    <Show when={props.items.length > 1}>
+                      <button
+                        type="button"
+                        class="flex flex-none cursor-pointer items-center border-0 border-b border-line-subtle/60 bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] px-2.5 font-mono text-[11px] font-semibold text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] hover:text-ink"
+                        aria-expanded={expanded() ? "true" : "false"}
+                        aria-label={
+                          expanded()
+                            ? t("onboarding.checklistCollapse")
+                            : t("onboarding.checklistExpand")
+                        }
+                        onClick={() => setExpanded((prev) => !prev)}
+                      >
+                        {expanded() ? "−" : String(props.items.length)}
+                      </button>
+                    </Show>
+                  </div>
+                  <Show when={expanded()}>
+                    <For each={props.items.slice(1)} keyed={(item) => item.id}>
+                      {(item) => (
+                        <SheetRow
+                          item={item()}
+                          docked
+                          checklistOpen={openChecklistID() === item().id}
+                          onToggleChecklist={() => toggleChecklist(item().id)}
+                        />
+                      )}
+                    </For>
+                  </Show>
+                </div>
+              )}
             </Show>
-            <div class="absolute inset-x-0 top-0 mx-auto h-6 w-[94%] -translate-y-1 rounded-[11px] border border-glass-border/60 bg-[color-mix(in_srgb,var(--color-chrome)_58%,transparent)] backdrop-blur-sm transition-transform duration-200 ease-enter motion-reduce:transition-none" />
-          </div>
-        </Show>
-
-        <div
+          </section>
+        }
+      >
+        <section
+          aria-label={t("onboarding.readinessTitle")}
           class={[
-            "relative z-10 flex transition-all duration-200 ease-enter",
-            props.variant === "floating" ? "flex-col-reverse gap-1" : "flex-col",
+            "companion-tray-stack pointer-events-auto flex justify-center",
+            isSheetOpen() ? (props.sheetWidthClass ?? "w-[min(540px,100%)]") : "max-w-full",
+            props.class,
           ]}
+          data-stack-variant="floating"
+          data-stack-expanded={isSheetOpen() ? "true" : "false"}
+          data-stack-count={String(props.items.length)}
         >
-          <For each={visibleItems()} keyed={(item) => item.id}>
-            {(item, idx) => (
-              <TrayCardBody
-                item={item()}
-                variant={props.variant}
-                totalCount={props.items.length}
-                activeIndex={activeIndex()}
-                showStackControls={idx() === 0}
-                stackExpanded={isExpanded()}
-                onToggleStack={() => setPinnedOpen((prev) => !prev)}
-                onCycleNext={cycleNext}
-                checklistOpen={openChecklistID() === item().id && !props.compact}
-                onToggleChecklist={() =>
-                  setOpenChecklistID((prev) => (prev === item().id ? undefined : item().id))
-                }
-              />
-            )}
-          </For>
-        </div>
-      </section>
+          <Show
+            when={isSheetOpen()}
+            fallback={
+              <Show when={front()}>
+                {(top) => (
+                  <div class="flex max-w-full items-center justify-center gap-1.5 animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)]">
+                    <div
+                      class="glass-chrome flex h-7 max-w-[min(360px,calc(100vw-80px))] items-center gap-1.5 rounded-pill px-2.5 text-[11.5px] text-ink transition-[background-color,transform] duration-150 ease-standard hover:bg-chrome-hover"
+                      data-tray-kind={top().kind}
+                      role={top().tone === "danger" ? "alert" : "status"}
+                    >
+                      <button
+                        type="button"
+                        class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-[11.5px] text-inherit"
+                        onClick={() => handlePillPrimary(top())}
+                      >
+                        <span
+                          class={[
+                            "size-1.5 flex-none rounded-full",
+                            TONE_DOT[top().tone],
+                            top().pulse ? "animate-pulse motion-reduce:animate-none" : "",
+                          ]}
+                          aria-hidden="true"
+                        />
+                        <Show when={top().badge}>
+                          {(badge) => (
+                            <span class="flex-none font-mono text-[10.5px] font-semibold text-ink-soft">
+                              {badge()}
+                            </span>
+                          )}
+                        </Show>
+                        <span
+                          class={[
+                            "min-w-0 truncate font-medium text-ink",
+                            top().pulse ? "text-shimmer" : "",
+                          ]}
+                        >
+                          {top().shortLabel ?? top().label}
+                        </span>
+                      </button>
+                      <Show when={top().actionLabel && top().onOpen}>
+                        <button
+                          type="button"
+                          class="flex-none cursor-pointer rounded-pill border-0 bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] px-2 py-0.5 text-[10.5px] font-medium text-ink transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_13%,transparent)]"
+                          onClick={() => top().onOpen?.()}
+                        >
+                          {top().actionLabel}
+                        </button>
+                      </Show>
+                      <Show when={top().onDismiss && props.items.length === 1}>
+                        <button
+                          type="button"
+                          class="inline-grid size-5 flex-none cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink [&_svg]:size-2.5"
+                          aria-label={t("common.dismiss")}
+                          onClick={() => top().onDismiss?.()}
+                        >
+                          <Icon name="close" />
+                        </button>
+                      </Show>
+                    </div>
+
+                    <Show when={props.items.length > 1}>
+                      <button
+                        type="button"
+                        class="glass-chrome inline-grid size-7 flex-none cursor-pointer place-items-center rounded-pill font-mono text-[11px] font-semibold text-ink tabular-nums transition-[background-color,scale] duration-150 ease-standard hover:bg-chrome-hover active:scale-95"
+                        aria-expanded="false"
+                        aria-label={t("onboarding.checklistExpand")}
+                        onClick={() => setExpanded(true)}
+                      >
+                        {props.items.length}
+                      </button>
+                    </Show>
+                  </div>
+                )}
+              </Show>
+            }
+          >
+            <div class="glass-sheet flex w-full flex-col gap-0.5 rounded-[20px] p-1.5 shadow-float animate-[island-bloom-in_var(--duration-fast)_var(--ease-spring)]">
+              <div class="flex items-center justify-between px-2.5 pt-0.5 pb-1">
+                <span class="font-mono text-[10.5px] font-semibold tracking-[0.04em] text-ink-muted uppercase">
+                  {t("onboarding.readinessTitle")} · {props.items.length}
+                </span>
+                <button
+                  type="button"
+                  class="inline-grid size-6 cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink [&_svg]:size-3"
+                  aria-label={t("onboarding.checklistCollapse")}
+                  onClick={() => {
+                    setExpanded(false);
+                    setOpenChecklistID(undefined);
+                  }}
+                >
+                  <Icon name="close" />
+                </button>
+              </div>
+              <For each={props.items} keyed={(item) => item.id}>
+                {(item) => (
+                  <SheetRow
+                    item={item()}
+                    docked={false}
+                    checklistOpen={openChecklistID() === item().id}
+                    onToggleChecklist={() => toggleChecklist(item().id)}
+                  />
+                )}
+              </For>
+            </div>
+          </Show>
+        </section>
+      </Show>
     </Show>
   );
 }

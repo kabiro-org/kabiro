@@ -200,17 +200,23 @@ export function KabiroDesktopShell(props: {
       top.preview.trim() ||
       t(isReview ? "desktop.notificationReadyForReview" : "desktop.notificationNeedsInput");
     playNotificationSound("attention");
-    (isReview ? notify.success : notify.info)(title, {
-      id: `kabiro:inbox:${top.id}`,
-      description: subtitle,
-      duration: 6_000,
-      dismissible: true,
-      action: {
-        label: t("desktop.openNotificationAction"),
-        onAction: () => void s.inbox.openCrossProject(top),
-      },
-      meta: { icon: isReview ? "check" : "agent", badge, role: "status" },
-    });
+    // When the Companion (Island or Sidebar) is visible, the Satellite Pill surfaces Needs You live without duplicating a toast.
+    if (
+      !untrack(s.windowState.agentOpen) &&
+      ["settings", "trash", "ide"].includes(untrack(s.windowState.desktopSpace))
+    ) {
+      (isReview ? notify.success : notify.info)(title, {
+        id: `kabiro:inbox:${top.id}`,
+        description: subtitle,
+        duration: 6_000,
+        dismissible: true,
+        action: {
+          label: t("desktop.openNotificationAction"),
+          onAction: () => void s.inbox.openCrossProject(top),
+        },
+        meta: { icon: isReview ? "check" : "agent", badge, role: "status" },
+      });
+    }
   };
 
   createChangeEffect(s.inbox.client.view, (inboxView) => {

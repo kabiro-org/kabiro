@@ -46,10 +46,10 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await selectProjectFromMenu(page, slug);
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
 
-  // 1. Slim Left Glass Rail + Floating Dynamic Island: single AI body, attention badge [✦ 1] on Island
+  // 1. Slim Left Glass Rail + Floating Dynamic Island: Needs You surfaces directly in Satellite Pill above calm Thread Switcher
   await expect(page.locator(".top-dock-right .dock-needs-you-trigger")).toHaveCount(0);
   await expect(page.locator(".top-dock-right .dock-avatar-trigger")).toBeVisible();
-  await expect(page.locator(".kabiro-island-trigger")).toContainText("1");
+  await expect(page.locator(".kabiro-island-live-activity")).toContainText("Clarify billing flow");
   await expect(page.locator(".kabiro-island-capsule")).toBeVisible();
   // Focusing the Island stays calm: no starter chips pop in and width does not jump
   const idleBox = await page.locator(".kabiro-island-shell").boundingBox();

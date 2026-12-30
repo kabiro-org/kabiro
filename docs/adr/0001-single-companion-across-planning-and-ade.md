@@ -8,16 +8,15 @@ Kabiro runs two distinct AI execution engines — Kabiro's Orchestrator (for pro
 
 Both modes of the single Companion — the floating **Island** (on planning spaces) and the left-docked **Sidebar** (in planning spaces and the ADE) — share the exact same three-layer anatomy and state primitives:
 
-1. **Composer + compact inline Context-Chips**: The input capsule owns prompt composition and renders active prompt attachments (pinned/passive Tickets, files, Wiki pages, images) as a single compact inline strip directly inside the Composer so the Island never jumps vertically when context changes and both modes stay visually identical.
+1. **Composer + borderless inline Context-Chips**: The input capsule owns prompt composition, keeps a calm Thread Switcher trigger (`💬`) without duplicate attention badges, and renders active prompt attachments (pinned/passive Tickets, files, Wiki pages, images) as a compact, divider-free top strip inside the Composer so 1..N chips never shrink the text input or cause vertical jumping.
 2. **Thread Surface (Peek Drawer / Sidebar Thread)**: Displays the active Orchestrator, Ticket, or Coding thread, interview questions, and Thread Switcher. In floating mode it expands smoothly upward inside the Island (`peek`); in docked mode it occupies the Sidebar body.
-3. **Deterministic Companion Tray Stack (state-driven Live Activities, P1–P4)**: A single typed `CompanionTrayItem[]` list shared by both modes renders as a floating Sonner-style stacked deck above the Island (and compactly above the Sidebar Composer when docked) with strict deterministic priority:
-   - **P1 · Action Required (`question`)**: Active agent clarification waiting on the user.
+3. **Apple Liquid Glass Satellite Pill + Deterministic Attention & Live-Activity Stack (P1–P4)**: A single typed `CompanionTrayItem[]` list shared by both modes renders floating above the Island as a concise `w-fit` full-pill (`rounded-full`) paired with a `6px` detached circular glass counter bubble when `>1` items are active (zero glass-on-glass overlap), morphing symmetrically to the exact Composer width (`540px` / `640px`) when opened — and compactly at the top of the Sidebar when docked — with strict deterministic priority:
+   - **P1 · Needs You (`attention`)**: All waiting Interviews/Questions and Reviews across projects so actionable work gets cleared immediately.
    - **P2 · Live Execution (`live`)**: Running AI turn, active Factory auto-setup, or Kaniko work-image build.
    - **P3 · Attention / Readiness (`readiness`)**: Missing `.env` secrets, setup errors, or unconfigured Factory files.
    - **P4 · Ambient Guide (`onboarding`)**: Role-specific, auto-detecting, permanently dismissible Getting Started checklist (Admin, Developer incl. MCP/SSH quick-connect, Product Contributor).
-   - When multiple items are active, the stack shows the highest-priority front card with subtle scaled card edges behind it and expands upward on click/hover; while the Peek Drawer is open, it stays compact.
 
-**Strict Ephemeral Toast Boundary**: Transient action confirmations, errors (such as incomplete spec warnings), and cross-project inbox pings belong exclusively in `KabiroToastHost` (top-right auto-dismissing toast stack). The Companion Tray Stack carries zero timer-driven notifications (`islandNotification` is removed) so transient alerts never fight or overwrite live state.
+**Strict Ephemeral Toast Boundary**: Transient action confirmations and errors (such as saved/copied feedback or incomplete spec warnings) belong in `KabiroToastHost` (top-right auto-dismissing toast stack). When the Companion is visible, new `Needs You` items surface directly in the Satellite Pill without firing a duplicate toast; toasts only bridge new inbox events when the Companion is hidden (e.g. inside Settings or standalone ADE).
 
 ## Considered Options
 

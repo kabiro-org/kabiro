@@ -441,8 +441,8 @@ export function KabiroComposer(p: {
       >
         {renderContextBubbles(
           isSidebar()
-            ? "flex items-center gap-1 overflow-x-auto flex-nowrap border-b border-line-subtle/55 px-2 py-1 [scrollbar-width:none]"
-            : "kabiro-island-context-bubbles flex items-center gap-1 overflow-x-auto flex-nowrap border-b border-line-subtle/50 px-2.5 py-1 [scrollbar-width:none]",
+            ? "flex items-center gap-1 overflow-x-auto flex-nowrap px-2 pt-1.5 pb-0 [scrollbar-width:none]"
+            : "kabiro-island-context-bubbles flex items-center gap-1 overflow-x-auto flex-nowrap px-3 pt-1.5 pb-0 [scrollbar-width:none]",
         )}
         <Show when={p.topBanner}>
           {(banner) => <div class="flex w-full flex-col [&:not(:has(>*))]:hidden">{banner()}</div>}

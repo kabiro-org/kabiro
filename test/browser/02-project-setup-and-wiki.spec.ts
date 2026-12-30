@@ -311,12 +311,10 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
       await expect(island).toBeVisible();
       await expect(island.getByText("Connect an AI model key before setup can run.")).toBeVisible();
       await expect(island.getByRole("button", { name: "Retry setup", exact: true })).toBeVisible();
-      // Quiet Sonner-style Tray Stack shows 1/2 switcher + cycle-next arrow for P4 Onboarding behind Readiness.
-      await expect(island.getByRole("button", { name: "Expand stack", exact: true })).toBeVisible();
-      await island.getByRole("button", { name: "Next item in stack", exact: true }).click();
-      await expect(island.getByText("Getting started")).toBeVisible();
-      await island.getByRole("button", { name: "Next item in stack", exact: true }).click();
-      await expect(island.getByText("Connect an AI model key before setup can run.")).toBeVisible();
+      // Apple Liquid Glass Satellite Pill + detached circular glass counter bubble (2) -> morphs symmetrically to 540px sheet.
+      await expect(island.getByRole("button", { name: "Expand stack", exact: true })).toHaveText(
+        "2",
+      );
       await island.getByRole("button", { name: "Expand stack", exact: true }).click();
       await expect(island.getByText("Getting started")).toBeVisible();
       await island.getByText("Getting started").click();

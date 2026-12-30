@@ -19,13 +19,11 @@ import {
 import { CompanionTrayStack, useCompanionTrayItems } from "./companion-tray-stack";
 import { useDesktopShell } from "./desktop-space-state";
 
-const islandTriggerClass = (open: boolean, needsCount: number) =>
+const islandTriggerClass = (open: boolean) =>
   `kabiro-island-trigger relative inline-flex h-7 min-h-7 flex-none cursor-pointer items-center justify-center gap-1.5 rounded-pill border px-2 text-xs font-semibold transition-[background-color,border-color,color,scale] duration-150 ease-standard active:scale-[var(--glass-press-scale)] [&_svg]:size-3.5 ${
     open
       ? "border-line-accent bg-accent-strong text-river-deep"
-      : needsCount > 0
-        ? "border-warning/45 bg-warning-soft text-warning"
-        : "border-transparent bg-transparent text-ink-muted hover:border-line-subtle hover:bg-row-hover hover:text-ink"
+      : "border-transparent bg-transparent text-ink-muted hover:border-line-subtle hover:bg-row-hover hover:text-ink"
   }`;
 
 const hasBoardCardDrag = (e: DragEvent) =>
@@ -78,7 +76,6 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
     return tid && !s.studio.isPassiveDismissed(`ticket:${tid}`) ? tid : undefined;
   });
   const activeReply = createMemo(() => surface.activeReply(mode() === "peek"));
-  const needsYouItems = () => s.inbox.allNeedsYou();
 
   const trayItems = useCompanionTrayItems(
     s,
@@ -161,10 +158,8 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
           items={trayItems()}
           variant="floating"
           compact={mode() === "peek"}
-          class={[
-            "kabiro-island-live-activity transition-[width] duration-[220ms] ease-sheet",
-            mode() === "idle" ? "w-[min(436px,calc(100%-32px))]" : "w-[min(520px,calc(100%-32px))]",
-          ].join(" ")}
+          sheetWidthClass={mode() === "idle" ? "w-[min(540px,100%)]" : "w-[min(640px,100%)]"}
+          class="kabiro-island-live-activity transition-[width] duration-[220ms] ease-sheet"
         />
 
         <section
@@ -323,17 +318,8 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
                   triggerAriaLabel={t("desktop.companionSwitcherAria")}
                   triggerTip={t("desktop.companionSwitcherTip")}
                   triggerTipKbd={formatShortcut("mod+j")}
-                  triggerClass={islandTriggerClass(switcherOpen(), needsYouItems().length)}
-                  trigger={
-                    <>
-                      <Icon name="comment" />
-                      {needsYouItems().length > 0 && (
-                        <span class="font-mono text-xs font-semibold tabular-nums">
-                          {needsYouItems().length}
-                        </span>
-                      )}
-                    </>
-                  }
+                  triggerClass={islandTriggerClass(switcherOpen())}
+                  trigger={<Icon name="comment" />}
                 />
                 <Show when={mode() === "idle" && hasHistory()}>
                   <Button

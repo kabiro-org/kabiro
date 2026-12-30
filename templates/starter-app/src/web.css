@@ -8,14 +8,7 @@
 
 body {
   margin: 0;
-  background: #faf9f7;
-  color: #1c1917;
+  background: #ffffff;
+  color: #09090b;
   -webkit-font-smoothing: antialiased;
-}
-
-.hub-canvas {
-  background-color: #faf9f7;
-  background-image:
-    radial-gradient(60% 38% at 50% 0%, rgb(99 102 241 / 7%) 0%, transparent 72%),
-    radial-gradient(40% 26% at 88% 8%, rgb(245 158 11 / 6%) 0%, transparent 70%);
 }

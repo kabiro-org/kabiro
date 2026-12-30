@@ -32,7 +32,7 @@ function suggestTitleFromUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl);
     const seg = u.pathname.split("/").filter(Boolean).at(-1);
-    const base = (seg ?? u.hostname.replace(/^www\./, "").split(".")[0] ?? "Resource")
+    const base = (seg ?? u.hostname.replace(/^www\./, "").split(".")[0] ?? "Link")
       .replace(/[-_]+/g, " ")
       .trim();
     return base ? base.charAt(0).toUpperCase() + base.slice(1) : "Team link";
@@ -105,7 +105,7 @@ export function TeamHub(props: {
       setQuery("");
       setComposeOpen(false);
       props.onRefreshResources();
-      showToast("Saved to Team Hub");
+      showToast("Saved");
     },
     "Could not save link.",
   );
@@ -138,9 +138,9 @@ export function TeamHub(props: {
   const copyLink = async (url: string) => {
     try {
       await navigator.clipboard.writeText(url);
-      showToast("Link copied");
+      showToast("Copied");
     } catch {
-      showToast("Could not copy link");
+      showToast("Could not copy");
     }
   };
 
@@ -222,26 +222,19 @@ export function TeamHub(props: {
   };
 
   return (
-    <div class="hub-canvas min-h-screen text-stone-950">
-      <header class="mx-auto flex max-w-2xl items-center justify-between gap-4 px-5 pt-7 pb-3">
+    <div class="min-h-screen bg-white text-zinc-950">
+      <header class="mx-auto flex max-w-2xl items-center justify-between gap-4 px-6 pt-8 pb-4">
         <div class="flex items-center gap-2.5">
           <span
-            class="inline-flex size-7 items-center justify-center rounded-lg bg-stone-950 text-white"
+            class="inline-grid size-6 place-items-center rounded-md bg-zinc-950 text-[11px] font-semibold text-white"
             aria-hidden="true"
           >
-            <svg viewBox="0 0 16 16" fill="none" class="size-3.5" aria-hidden="true">
-              <circle cx="5" cy="5" r="2.2" fill="currentColor" />
-              <circle cx="11" cy="5" r="2.2" fill="currentColor" opacity="0.38" />
-              <circle cx="5" cy="11" r="2.2" fill="currentColor" opacity="0.38" />
-              <circle cx="11" cy="11" r="2.2" fill="currentColor" />
-            </svg>
+            T
           </span>
-          <span class="text-[14.5px] font-semibold tracking-[-0.025em] text-stone-950">
-            Team Hub
-          </span>
+          <h1 class="m-0 text-[14px] font-semibold tracking-[-0.02em] text-zinc-950">Team Hub</h1>
           <span
             title="PostgreSQL & Better Auth connected"
-            class="size-1.5 rounded-full bg-emerald-500 ring-4 ring-emerald-500/15"
+            class="size-1.5 rounded-full bg-emerald-500"
             aria-hidden="true"
           />
         </div>
@@ -252,7 +245,7 @@ export function TeamHub(props: {
             fallback={
               <button
                 type="button"
-                class="inline-flex h-8 cursor-pointer items-center justify-center rounded-full bg-stone-950 px-3.5 text-xs font-medium text-white transition-colors hover:bg-stone-800"
+                class="inline-flex h-8 cursor-pointer items-center justify-center rounded-full border border-zinc-200 bg-white px-3.5 text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100"
                 onClick={() => setAuthOpen(true)}
               >
                 Sign in
@@ -263,16 +256,16 @@ export function TeamHub(props: {
               <>
                 <button
                   type="button"
-                  class="inline-flex h-8 cursor-pointer items-center justify-center rounded-full bg-stone-950 px-3.5 text-xs font-medium text-white transition-colors hover:bg-stone-800"
+                  class="inline-flex h-8 cursor-pointer items-center justify-center rounded-full bg-zinc-950 px-3.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800"
                   onClick={() => openInlineCompose(pastedUrl() ?? undefined)}
                 >
                   Add resource
                 </button>
-                <span class="hidden pl-1 text-xs text-stone-500 sm:inline">{user().name}</span>
+                <span class="hidden pl-1 text-xs text-zinc-500 sm:inline">{user().name}</span>
                 <button
                   type="button"
                   disabled={signOut.pending()}
-                  class="inline-flex h-8 cursor-pointer items-center justify-center rounded-full px-3 text-xs font-medium text-stone-600 transition-colors hover:bg-stone-900/[0.06] hover:text-stone-950 disabled:opacity-60"
+                  class="inline-flex h-8 cursor-pointer items-center justify-center rounded-full px-3 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-60"
                   onClick={() => void signOut.submit()}
                 >
                   {signOut.pending() ? "Signing out…" : "Sign out"}
@@ -283,35 +276,12 @@ export function TeamHub(props: {
         </div>
       </header>
 
-      <main class="mx-auto max-w-2xl px-5 pt-10 pb-20">
-        <div>
-          <h1 class="text-[32px] leading-[1.12] font-semibold tracking-[-0.035em] text-stone-950 sm:text-[36px]">
-            Team Hub
-          </h1>
-          <p class="mt-2 text-[15px] leading-relaxed text-stone-500">
-            Search your team&apos;s links, or paste any URL to save it.
-          </p>
-        </div>
-
-        {/* Unified Raycast-style Omnibar: Search OR Paste-URL-to-Save */}
-        <div class="relative mt-7">
+      <main class="mx-auto max-w-2xl px-6 pt-10 pb-20">
+        {/* Monochrome Hairline Omnibar: Search OR Paste URL to save */}
+        <div class="relative">
           <label class="sr-only" for="team-hub-omnibar">
             Search links or paste a URL
           </label>
-          <svg
-            viewBox="0 0 20 20"
-            fill="none"
-            class="pointer-events-none absolute top-1/2 left-4 size-[17px] -translate-y-1/2 text-stone-400"
-            aria-hidden="true"
-          >
-            <circle cx="9" cy="9" r="5.75" stroke="currentColor" stroke-width="1.6" />
-            <path
-              d="m13.5 13.5 3.25 3.25"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linecap="round"
-            />
-          </svg>
           <input
             ref={searchEl}
             id="team-hub-omnibar"
@@ -327,8 +297,8 @@ export function TeamHub(props: {
                 openInlineCompose(pastedUrl() ?? undefined);
               }
             }}
-            placeholder="Search links, or paste https://… to add"
-            class="h-12 w-full rounded-full bg-white pr-28 pl-11 text-[14.5px] text-stone-950 shadow-[0_8px_30px_-12px_rgba(24,24,27,0.16)] ring-1 ring-stone-900/[0.08] outline-none transition placeholder:text-stone-400 focus:ring-2 focus:ring-stone-950/20"
+            placeholder="Search links, or paste https://… to save"
+            class="h-11 w-full border-0 border-b border-zinc-200 bg-transparent pr-28 text-[15px] text-zinc-950 outline-none transition-colors placeholder:text-zinc-400 focus:border-zinc-950"
           />
 
           <Show
@@ -337,7 +307,7 @@ export function TeamHub(props: {
               <Show
                 when={query().trim()}
                 fallback={
-                  <kbd class="pointer-events-none absolute top-1/2 right-4 hidden -translate-y-1/2 rounded-md bg-stone-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-stone-400 sm:inline-block">
+                  <kbd class="pointer-events-none absolute top-1/2 right-0 hidden -translate-y-1/2 rounded border border-zinc-200 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400 sm:inline-block">
                     /
                   </kbd>
                 }
@@ -345,7 +315,7 @@ export function TeamHub(props: {
                 <button
                   type="button"
                   aria-label="Clear search"
-                  class="absolute top-1/2 right-3 inline-flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-800"
+                  class="absolute top-1/2 right-0 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
                   onClick={() => setQuery("")}
                 >
                   ×
@@ -356,26 +326,26 @@ export function TeamHub(props: {
             {(url) => (
               <button
                 type="button"
-                class="absolute top-1/2 right-2 inline-flex h-8 -translate-y-1/2 cursor-pointer items-center rounded-full bg-stone-950 px-3 text-xs font-medium text-white transition-colors hover:bg-stone-800"
+                class="absolute top-1/2 right-0 inline-flex h-7 -translate-y-1/2 cursor-pointer items-center rounded-full bg-zinc-950 px-3 text-xs font-medium text-white transition-colors hover:bg-zinc-800"
                 onClick={() => openInlineCompose(url())}
               >
-                {props.session ? "Save link ↵" : "Sign in to save"}
+                {props.session ? "Save ↵" : "Sign in to save"}
               </button>
             )}
           </Show>
         </div>
 
-        {/* Inline Quick-Add Drawer (zero modal bloat) */}
+        {/* Inline Quick-Add (zero modal bloat) */}
         <Show when={composeOpen() && props.session}>
           <form
-            class="mt-3 grid gap-3 rounded-2xl bg-white p-4 shadow-[0_12px_36px_-14px_rgba(24,24,27,0.14)] ring-1 ring-stone-900/[0.08]"
+            class="mt-4 grid gap-2.5 border-b border-zinc-200 pb-4"
             aria-busy={saveDraft.pending() ? "true" : "false"}
             onSubmit={(e) => {
               e.preventDefault();
               void saveDraft.submit();
             }}
           >
-            <div class="grid gap-2.5 sm:grid-cols-2">
+            <div class="grid gap-2 sm:grid-cols-2">
               <input
                 aria-label="Title"
                 required
@@ -383,8 +353,8 @@ export function TeamHub(props: {
                 maxlength={100}
                 value={draftTitle()}
                 onInput={(e) => setDraftTitle(e.currentTarget.value)}
-                placeholder="Title (e.g. Design System)"
-                class="h-9 rounded-lg bg-stone-50 px-3 text-sm text-stone-950 ring-1 ring-stone-200/90 outline-none focus:bg-white focus:ring-2 focus:ring-stone-900/20"
+                placeholder="Title"
+                class="h-9 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm text-zinc-950 outline-none focus:border-zinc-950 focus:bg-white"
               />
               <input
                 aria-label="URL"
@@ -399,7 +369,7 @@ export function TeamHub(props: {
                   }
                 }}
                 placeholder="https://…"
-                class="h-9 rounded-lg bg-stone-50 px-3 text-sm text-stone-950 ring-1 ring-stone-200/90 outline-none focus:bg-white focus:ring-2 focus:ring-stone-900/20"
+                class="h-9 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm text-zinc-950 outline-none focus:border-zinc-950 focus:bg-white"
               />
             </div>
 
@@ -409,7 +379,7 @@ export function TeamHub(props: {
               value={draftDescription()}
               onInput={(e) => setDraftDescription(e.currentTarget.value)}
               placeholder="Short note (optional)"
-              class="h-9 rounded-lg bg-stone-50 px-3 text-sm text-stone-950 ring-1 ring-stone-200/90 outline-none focus:bg-white focus:ring-2 focus:ring-stone-900/20"
+              class="h-9 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm text-zinc-950 outline-none focus:border-zinc-950 focus:bg-white"
             />
 
             <Show when={saveDraft.error()}>
@@ -428,13 +398,13 @@ export function TeamHub(props: {
                     setDraftCategory(next as ResourceCategory);
                   }
                 }}
-                class="inline-flex flex-wrap gap-1"
+                class="inline-flex flex-wrap gap-3"
               >
                 <For each={RESOURCE_CATEGORIES} keyed={(c) => c}>
                   {(cat) => (
                     <Toggle
                       value={cat()}
-                      class="cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium capitalize text-stone-500 transition-colors hover:text-stone-900 aria-pressed:bg-stone-900 aria-pressed:text-white"
+                      class="cursor-pointer border-b-2 border-transparent pb-0.5 text-xs font-medium capitalize text-zinc-400 transition-colors hover:text-zinc-900 aria-pressed:border-zinc-950 aria-pressed:text-zinc-950"
                     >
                       {cat()}
                     </Toggle>
@@ -445,7 +415,7 @@ export function TeamHub(props: {
               <div class="flex items-center gap-1.5">
                 <button
                   type="button"
-                  class="inline-flex h-8 cursor-pointer items-center rounded-full px-3 text-xs font-medium text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-900"
+                  class="inline-flex h-7 cursor-pointer items-center rounded-full px-3 text-xs font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
                   onClick={() => setComposeOpen(false)}
                 >
                   Cancel
@@ -453,7 +423,7 @@ export function TeamHub(props: {
                 <button
                   type="submit"
                   disabled={saveDraft.pending()}
-                  class="inline-flex h-8 cursor-pointer items-center rounded-full bg-stone-950 px-3.5 text-xs font-medium text-white transition-colors hover:bg-stone-800 disabled:opacity-60"
+                  class="inline-flex h-7 cursor-pointer items-center rounded-full bg-zinc-950 px-3.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-60"
                 >
                   {saveDraft.pending() ? "Saving…" : "Save"}
                 </button>
@@ -462,8 +432,8 @@ export function TeamHub(props: {
           </form>
         </Show>
 
-        {/* Flat Category Filter Bar directly on the canvas */}
-        <div class="mt-8 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200/75 pb-2.5">
+        {/* Monochrome Underline Tabs */}
+        <div class="mt-6 flex items-center justify-between gap-3">
           <ToggleGroup
             aria-label="Filter by category"
             deselectable={false}
@@ -477,13 +447,13 @@ export function TeamHub(props: {
                 setActiveIndex(0);
               }
             }}
-            class="inline-flex flex-wrap items-center gap-1"
+            class="inline-flex flex-wrap items-center gap-4"
           >
             <For each={FILTER_OPTIONS} keyed={(opt) => opt.value}>
               {(opt) => (
                 <Toggle
                   value={opt().value}
-                  class="cursor-pointer rounded-full px-2.5 py-1 text-xs font-medium text-stone-500 transition-colors hover:text-stone-950 aria-pressed:bg-stone-950 aria-pressed:text-white"
+                  class="cursor-pointer border-b-[1.5px] border-transparent pb-1 text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-950 aria-pressed:border-zinc-950 aria-pressed:text-zinc-950"
                 >
                   {opt().label}
                 </Toggle>
@@ -491,9 +461,7 @@ export function TeamHub(props: {
             </For>
           </ToggleGroup>
 
-          <span class="font-mono text-[11px] text-stone-400 tabular-nums">
-            {filtered().length} {filtered().length === 1 ? "link" : "links"}
-          </span>
+          <span class="font-mono text-[11px] text-zinc-400 tabular-nums">{filtered().length}</span>
         </div>
 
         <Show when={actionError() || signOut.error()}>
@@ -502,26 +470,26 @@ export function TeamHub(props: {
           </p>
         </Show>
 
-        {/* Borderless Editorial Link List directly on the open canvas — ZERO cards-in-cards */}
+        {/* Pure Monochrome Link List — ZERO cards, ZERO rainbow icons */}
         <Show
           when={filtered().length > 0}
           fallback={
-            <div class="py-14 text-center">
-              <p class="text-sm font-medium text-stone-700">No links match your search</p>
+            <div class="py-16 text-center">
+              <p class="text-sm text-zinc-500">No links match your search.</p>
               <button
                 type="button"
-                class="mt-3 inline-flex h-8 cursor-pointer items-center rounded-full bg-stone-900/[0.06] px-3.5 text-xs font-medium text-stone-700 transition-colors hover:bg-stone-900/[0.1]"
+                class="mt-3 inline-flex h-8 cursor-pointer items-center rounded-full border border-zinc-200 px-3.5 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-100"
                 onClick={() => {
                   setQuery("");
                   setFilter("all");
                 }}
               >
-                Clear filters
+                Reset
               </button>
             </div>
           }
         >
-          <ul class="m-0 mt-2 list-none divide-y divide-stone-200/55 p-0" aria-label="Team links">
+          <ul class="m-0 mt-3 list-none p-0" aria-label="Team links">
             <For each={filtered()} keyed={(item) => item.id}>
               {(item, idx) => (
                 <ResourceRow
@@ -539,12 +507,12 @@ export function TeamHub(props: {
           </ul>
         </Show>
 
-        <footer class="mt-10 hidden items-center justify-between border-t border-stone-200/60 pt-4 text-[11.5px] text-stone-400 sm:flex">
+        <footer class="mt-12 hidden items-center justify-between border-t border-zinc-100 pt-4 text-[11.5px] text-zinc-400 sm:flex">
           <span>
-            <kbd class="font-mono text-stone-500">↑↓</kbd> navigate ·{" "}
-            <kbd class="font-mono text-stone-500">↵</kbd> open ·{" "}
-            <kbd class="font-mono text-stone-500">c</kbd> copy ·{" "}
-            <kbd class="font-mono text-stone-500">/</kbd> search
+            <kbd class="font-mono text-zinc-500">↑↓</kbd> navigate ·{" "}
+            <kbd class="font-mono text-zinc-500">↵</kbd> open ·{" "}
+            <kbd class="font-mono text-zinc-500">c</kbd> copy ·{" "}
+            <kbd class="font-mono text-zinc-500">/</kbd> search
           </span>
           <span class="font-mono text-[11px]">Solid 2 · TanStack Start · PostgreSQL</span>
         </footer>
@@ -554,7 +522,7 @@ export function TeamHub(props: {
         {(msg) => (
           <div
             role="status"
-            class="fixed bottom-6 left-1/2 z-40 -translate-x-1/2 rounded-full bg-stone-950 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg"
+            class="fixed bottom-6 left-1/2 z-40 -translate-x-1/2 rounded-full bg-zinc-950 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg"
           >
             {msg()}
           </div>
