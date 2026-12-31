@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, sql as expression } from "drizzle-orm";
+import { and, asc, desc, eq, sql as expression, inArray } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { DbExecutor } from "#db/client";
@@ -174,14 +174,26 @@ export async function moveKnowledgePage(
     );
   if (updates.length) {
     const now = new Date();
-    await Promise.all(
-      updates.map((u) =>
-        db
-          .update(knowledgePage)
-          .set({ parentId: args.parentId, sortOrder: u.sortOrder, updatedAt: now })
-          .where(and(eq(knowledgePage.id, u.id), eq(knowledgePage.projectId, args.projectId))),
-      ),
+    const cases = expression.join(
+      updates.map((u) => expression`WHEN ${knowledgePage.id} = ${u.id} THEN ${u.sortOrder}`),
+      expression` `,
     );
+    await db
+      .update(knowledgePage)
+      .set({
+        parentId: args.parentId,
+        sortOrder: expression<number>`CASE ${cases} ELSE ${knowledgePage.sortOrder} END`,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(knowledgePage.projectId, args.projectId),
+          inArray(
+            knowledgePage.id,
+            updates.map((u) => u.id),
+          ),
+        ),
+      );
     await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
   }
   return { pageId: args.pageId, parentId: args.parentId };

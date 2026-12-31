@@ -377,6 +377,7 @@ export type ConversationView = {
   settledAt?: string | null | undefined;
   mode: ConversationMode;
   entries: ConversationEntry[];
+  incremental?: true | undefined;
   turn?: TurnObservation | undefined;
 };
 export type ConversationSessionSummary = {

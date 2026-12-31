@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, index, integer, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { bigint, index, integer, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import type { UsagePurpose } from "#domain/usage";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
@@ -34,4 +34,16 @@ export const usageOperation = kabiroSchema.table(
       .on(t.projectId, t.ticketId)
       .where(sql`${t.ticketId} IS NOT NULL`),
   ],
+);
+
+export const usagePeriodTotal = kabiroSchema.table(
+  "usage_period_total",
+  {
+    scopeKey: text("scope_key").notNull(),
+    periodKey: text("period_key").notNull(),
+    tokens: bigint("tokens", { mode: "bigint" }).default(sql`0`).notNull(),
+    costMicroUsd: bigint("cost_micro_usd", { mode: "bigint" }).default(sql`0`).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.scopeKey, t.periodKey] })],
 );

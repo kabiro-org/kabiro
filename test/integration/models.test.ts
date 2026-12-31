@@ -156,6 +156,10 @@ test(
         async ({ url }) => {
           prepared.run.attemptId = owned.attemptID;
           await db.db
+            .update(workspace)
+            .set({ actorUid: crypto.randomUUID() })
+            .where(eq(workspace.id, owned.attemptID));
+          await db.db
             .update(ticket)
             .set({
               codingAdmission: codingAdmissionInput.parse({
@@ -247,6 +251,7 @@ test(
               branch: "main",
               revision: "a".repeat(40),
               actorName: "personal-relay",
+              actorUid: uid(),
               createdBy: owned.userID,
             });
             const first = {
@@ -284,6 +289,24 @@ test(
               await result.text();
             }
             expect(relayedModels.slice(-2)).toEqual(["personal-one", "personal-two"]);
+            await db.db
+              .update(workspace)
+              .set({ actorUid: null })
+              .where(eq(workspace.id, personalID));
+            const revoked = await relay(
+              new Request("http://kabiro.invalid/internal/model", {
+                method: "POST",
+                headers: {
+                  authorization: `Bearer ${runtimeModelToken(secret, personalID, 1)}`,
+                  "x-opencode-session-id": first.opencodeSessionId,
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify({ model: "wrong-model", stream: true }),
+              }),
+              personalID,
+              "responses",
+            );
+            expect(revoked.status).toBe(403);
           } finally {
             activeRuns.finish(prepared.run.id);
             activeRuns.clearProject(owned.projectID);

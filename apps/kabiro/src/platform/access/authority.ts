@@ -131,11 +131,23 @@ export const canDevelopIn = async (sql: AuthorityDb, userID: string, projectID: 
 
 export async function requireChangeAccessIn(sql: AuthorityDb, userID: string, changeID: string) {
   const [row] = await sql
-    .select({ projectID: ticket.projectId })
+    .select({
+      ...authFields,
+      accountID: authUser.id,
+      projectID: ticket.projectId,
+    })
     .from(ticket)
+    .leftJoin(authUser, eq(authUser.id, userID))
+    .leftJoin(
+      projectMembership,
+      and(
+        eq(projectMembership.projectId, ticket.projectId),
+        eq(projectMembership.userId, authUser.id),
+      ),
+    )
     .where(and(eq(ticket.id, changeID), isNotNull(ticket.branchName)));
   if (!row) throw new CommandError("not-found", "Change not found");
-  return { projectID: row.projectID, access: await projectAccessIn(sql, userID, row.projectID) };
+  return { projectID: row.projectID, access: assertProjectAccess(row, true).access };
 }
 
 export async function requireRuntimeIn(

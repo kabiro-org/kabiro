@@ -417,7 +417,7 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
       const native = client(attemptID);
       const data: Awaited<ReturnType<OpenCodeClient["session"]["list"]>>["data"] = [];
       const cursors = new Set<string>();
-      for (let cursor: string | undefined; ; ) {
+      for (let cursor: string | undefined, pages = 0; pages < 2; pages++) {
         const page = await native.session.list({ limit: 100, ...(cursor ? { cursor } : {}) }, t());
         data.push(...page.data);
         cursor = page.cursor?.next ?? undefined;
@@ -425,6 +425,7 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
         if (cursors.has(cursor)) throw new Error("Coding agent repeated a session cursor");
         cursors.add(cursor);
       }
+      return data;
     },
     async rename(attemptID: string, sessionID: string, title: string) {
       try {

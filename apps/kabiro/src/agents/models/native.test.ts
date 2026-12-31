@@ -7,13 +7,15 @@ import { knownModelRejection } from "../orchestrator/turn-publication";
 import { createModelsController, modelEnvironment } from "./controller";
 import {
   authUser,
+  installationSetting,
   modelConnection,
   modelPreference,
+  ticket,
+  usagePeriodTotal,
   workspace,
   workspaceCodingSession,
-  ticket,
-  installationSetting,
 } from "#db/schema";
+import { usageMonthPeriodKey } from "../../platform/usage/journal";
 import { modelRoleConnectionInput } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
 import { createModelRelay } from "./relay";
@@ -241,6 +243,13 @@ test.each([
               return [{ disabledAt: null, administratorSince: null, role: "developer" }];
             if (table === installationSetting)
               return [{ payload: { policy: { monthlyTokens: blocked ? 1 : null } } }];
+            if (table === usagePeriodTotal) {
+              const monthKey = usageMonthPeriodKey("UTC");
+              return [
+                { scopeKey: "global", periodKey: monthKey, tokens: "1", costMicroUsd: "0" },
+                { scopeKey: `project:${id}`, periodKey: monthKey, tokens: "1", costMicroUsd: "0" },
+              ];
+            }
             if ("tokens" in columns) return [{ tokens: "1" }];
             return [];
           };

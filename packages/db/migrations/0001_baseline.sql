@@ -317,7 +317,14 @@ CREATE TABLE "kabiro"."review_feedback" (
 	"commit_sha" text NOT NULL,
 	"annotation" jsonb,
 	"media_id" uuid,
-	"messages" jsonb DEFAULT '[]' NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE "kabiro"."review_feedback_message" (
+	"id" uuid PRIMARY KEY,
+	"feedback_id" uuid NOT NULL,
+	"author_id" uuid NOT NULL,
+	"body" text NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -430,6 +437,15 @@ CREATE TABLE "kabiro"."usage_operation" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
+CREATE TABLE "kabiro"."usage_period_total" (
+	"scope_key" text,
+	"period_key" text,
+	"tokens" bigint DEFAULT 0 NOT NULL,
+	"cost_micro_usd" bigint DEFAULT 0 NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "usage_period_total_pkey" PRIMARY KEY("scope_key","period_key")
+);
+
 CREATE TABLE "kabiro"."user_ssh_key" (
 	"id" uuid PRIMARY KEY,
 	"user_id" uuid NOT NULL,
@@ -529,6 +545,7 @@ CREATE INDEX "push_subscription_user_idx" ON "kabiro"."push_subscription" ("user
 CREATE INDEX "review_feedback_ticket_idx" ON "kabiro"."review_feedback" ("ticket_id","created_at");
 CREATE INDEX "review_feedback_open_ticket_idx" ON "kabiro"."review_feedback" ("ticket_id") WHERE "state" <> 'resolved'::text;
 CREATE INDEX "review_feedback_media_idx" ON "kabiro"."review_feedback" ("media_id") WHERE "media_id" IS NOT NULL;
+CREATE INDEX "review_feedback_message_thread_idx" ON "kabiro"."review_feedback_message" ("feedback_id","created_at","id");
 CREATE INDEX "review_media_created_at_idx" ON "kabiro"."review_media" ("created_at");
 CREATE INDEX "review_media_workspace_idx" ON "kabiro"."review_media" ("workspace_id") WHERE "workspace_id" IS NOT NULL;
 CREATE INDEX "review_media_evidence_idx" ON "kabiro"."review_media" ("ticket_id","commit_sha","created_at","id") WHERE "review_id" IS NOT NULL;
@@ -536,6 +553,7 @@ CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" ("project_id","epic_id");
 CREATE INDEX "ticket_source_ticket_idx" ON "kabiro"."ticket" ("source_ticket_id") WHERE "source_ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" ("project_id","updated_at","id");
 CREATE INDEX "ticket_board_active_idx" ON "kabiro"."ticket" ("project_id","updated_at","id") WHERE "trashed_at" IS NULL AND "state" NOT IN ('done','cancelled');
+CREATE INDEX "ticket_board_history_idx" ON "kabiro"."ticket" ("project_id","updated_at","id") WHERE "trashed_at" IS NULL AND "state" IN ('done','cancelled');
 CREATE INDEX "ticket_project_pr_idx" ON "kabiro"."ticket" ("project_id","pr_number") WHERE "pr_number" IS NOT NULL;
 CREATE UNIQUE INDEX "ticket_project_branch_uidx" ON "kabiro"."ticket" ("project_id","branch_name") WHERE "branch_name" IS NOT NULL;
 CREATE INDEX "ticket_merge_queue_idx" ON "kabiro"."ticket" ("project_id","delivery_queued_at","created_at","id") WHERE "delivery_approval" IS NOT NULL AND "delivery_queued_at" IS NOT NULL AND "merge_sha" IS NULL;
@@ -604,6 +622,8 @@ ALTER TABLE "kabiro"."push_subscription" ADD CONSTRAINT "push_subscription_user_
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id");
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_author_id_user_id_fkey" FOREIGN KEY ("author_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_media_id_review_media_id_fkey" FOREIGN KEY ("media_id") REFERENCES "kabiro"."review_media"("id");
+ALTER TABLE "kabiro"."review_feedback_message" ADD CONSTRAINT "review_feedback_message_feedback_id_review_feedback_id_fkey" FOREIGN KEY ("feedback_id") REFERENCES "kabiro"."review_feedback"("id") ON DELETE CASCADE;
+ALTER TABLE "kabiro"."review_feedback_message" ADD CONSTRAINT "review_feedback_message_author_id_user_id_fkey" FOREIGN KEY ("author_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."review_media" ADD CONSTRAINT "review_media_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id");
 ALTER TABLE "kabiro"."review_media" ADD CONSTRAINT "review_media_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."review_media" ADD CONSTRAINT "review_media_workspace_id_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."workspace"("id");

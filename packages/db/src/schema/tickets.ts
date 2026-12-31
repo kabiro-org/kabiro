@@ -119,6 +119,9 @@ export const ticket = kabiroSchema.table(
     index("ticket_board_active_idx")
       .on(t.projectId, t.updatedAt, t.id)
       .where(sql`${t.trashedAt} IS NULL AND ${t.state} NOT IN ('done','cancelled')`),
+    index("ticket_board_history_idx")
+      .on(t.projectId, t.updatedAt, t.id)
+      .where(sql`${t.trashedAt} IS NULL AND ${t.state} IN ('done','cancelled')`),
     index("ticket_project_pr_idx")
       .on(t.projectId, t.prNumber)
       .where(sql`${t.prNumber} IS NOT NULL`),

@@ -239,6 +239,18 @@ export async function readResearch(
   await projectAuthorityIn(database.db, userID, projectID);
   const db = database.db;
   const ticketScope = activeTicketWhere(projectID);
+  const bodyExpr =
+    source === "ticket"
+      ? sql`${ticket.description} || E'\n' || coalesce(${ticket.currentContent}, '')`
+      : source === "epic"
+        ? sql`${epic.description}`
+        : sql`${knowledgePage.currentBody}`;
+  const sliceStart = offset + 1;
+  const slicedFields = {
+    excerpt: sql<string>`substring(${bodyExpr} from 1 for 1200)`,
+    body: sql<string>`substring(${bodyExpr} from ${sliceStart} for 16000)`,
+    bodyLength: sql<number>`char_length(${bodyExpr})::int`,
+  };
   const [row] =
     source === "ticket"
       ? await db
@@ -246,7 +258,7 @@ export async function readResearch(
             id: ticket.id,
             label: ticket.title,
             version: ticket.version,
-            body: sql<string>`${ticket.description} || E'\n' || coalesce(${ticket.currentContent}, '')`,
+            ...slicedFields,
           })
           .from(ticket)
           .where(and(eq(ticket.id, id), ticketScope))
@@ -256,7 +268,7 @@ export async function readResearch(
               id: epic.id,
               label: epic.title,
               version: sql<number | null>`NULL::integer`,
-              body: epic.description,
+              ...slicedFields,
             })
             .from(epic)
             .where(and(eq(epic.id, id), eq(epic.projectId, projectID)))
@@ -265,7 +277,7 @@ export async function readResearch(
               id: knowledgePage.id,
               label: knowledgePage.title,
               version: knowledgePage.version,
-              body: knowledgePage.currentBody,
+              ...slicedFields,
             })
             .from(knowledgePage)
             .where(and(eq(knowledgePage.id, id), eq(knowledgePage.projectId, projectID)));
@@ -316,13 +328,15 @@ export async function readResearch(
             )
             .limit(40);
   return researchDocument.parse({
-    ...row,
+    id: row.id,
+    label: row.label,
+    version: row.version,
     source,
-    excerpt: row.body.slice(0, 1200),
-    body: row.body.slice(offset, offset + 16000),
+    excerpt: row.excerpt,
+    body: row.body,
     attachments: attachmentIDs(row.body),
-    truncated: row.body.length > offset + 16000,
-    nextOffset: row.body.length > offset + 16000 ? offset + 16000 : null,
+    truncated: row.bodyLength > offset + 16000,
+    nextOffset: row.bodyLength > offset + 16000 ? offset + 16000 : null,
     relationships: relations,
   });
 }

@@ -11,6 +11,7 @@ export {
 export const conversationReadInput = z.strictObject({
   ticketId: z.uuid().optional(),
   conversationId: z.uuid().optional(),
+  afterOrdinal: z.int().min(0).optional(),
 });
 
 export const conversationObserveInput = z.strictObject({

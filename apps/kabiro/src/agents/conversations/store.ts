@@ -411,12 +411,19 @@ export const readConversation = async (
 export async function readConversationEntries(
   database: Database,
   conversationID: string,
-  options?: { readonly limit?: number },
+  options?: { readonly limit?: number; readonly afterOrdinal?: number | undefined },
 ): Promise<ConversationEntry[]> {
   const rows = await database.db
     .select(entryFields)
     .from(conversationEntry)
-    .where(eq(conversationEntry.conversationId, conversationID))
+    .where(
+      options?.afterOrdinal !== undefined
+        ? and(
+            eq(conversationEntry.conversationId, conversationID),
+            sql`${conversationEntry.ordinal} > ${options.afterOrdinal}`,
+          )
+        : eq(conversationEntry.conversationId, conversationID),
+    )
     .orderBy(sql`${conversationEntry.ordinal} DESC`)
     .limit(options?.limit ?? 200);
   return rows.toReversed().map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));

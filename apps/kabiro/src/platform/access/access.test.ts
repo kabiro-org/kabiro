@@ -16,18 +16,17 @@ describe("access profile and runtime grant lifecycle", () => {
       const database = {
         db: {
           select: () => {
-            const rows =
-              ++selects === 1
-                ? [{ projectID: PROJECT_ID }]
-                : [
-                    {
-                      projectId: PROJECT_ID,
-                      disabledAt: null,
-                      administratorSince: null,
-                      role,
-                      manageProject: false,
-                    },
-                  ];
+            const rows = [
+              {
+                accountID: USER_A,
+                projectID: PROJECT_ID,
+                disabledAt: null,
+                administratorSince: null,
+                role,
+                manageProject: false,
+              },
+            ];
+            selects++;
             const query = { from: () => query, leftJoin: () => query, where: async () => rows };
             return query;
           },
@@ -46,6 +45,7 @@ describe("access profile and runtime grant lifecycle", () => {
       if (role === "product-contributor")
         await expect(service.stop(USER_A, ATTEMPT_ID)).rejects.toMatchObject({ code: "forbidden" });
       else await service.stop(USER_A, ATTEMPT_ID);
+      expect(selects).toBe(1);
       expect(stopped).toEqual(role === "developer" ? [[ATTEMPT_ID, true]] : []);
     },
   );

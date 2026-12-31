@@ -94,6 +94,8 @@ export function createConversationRead(input: {
   conversationActive: () => boolean;
   onSuccess: (v: ConversationView | undefined) => void;
 }) {
+  let lastKey: string | undefined;
+  let lastView: ConversationView | undefined;
   return createAsyncRead<
     ConversationView | undefined,
     { projectId: string; ticketId: string | undefined; conversationId: string | undefined }
@@ -116,14 +118,39 @@ export function createConversationRead(input: {
       scope: "conversation",
       resourceId: ticketId || projectId,
     }),
-    fetch: async (scope, signal) =>
-      (await rpc.getConversation(
-        {
-          projectId: scope.projectId,
-          input: conversationScopePayload(scope.ticketId, scope.conversationId),
-        },
-        signal,
-      )) ?? undefined,
+    fetch: async (scope, signal) => {
+      const key = `conversation:${scope.projectId}:${scope.ticketId ?? ""}:${scope.conversationId ?? "latest"}`;
+      const prev = lastKey === key ? lastView : undefined;
+      const lastEntry = prev?.entries[prev.entries.length - 1];
+      const afterOrdinal = prev && lastEntry ? lastEntry.ordinal : undefined;
+      const next =
+        (await rpc.getConversation(
+          {
+            projectId: scope.projectId,
+            input: {
+              ...conversationScopePayload(scope.ticketId, scope.conversationId),
+              ...(afterOrdinal !== undefined ? { afterOrdinal } : {}),
+            },
+          },
+          signal,
+        )) ?? undefined;
+      if (!next) {
+        lastKey = key;
+        lastView = undefined;
+        return undefined;
+      }
+      const merged: ConversationView =
+        next.incremental && prev && prev.id === next.id
+          ? {
+              ...next,
+              incremental: undefined,
+              entries: [...prev.entries, ...next.entries].slice(-200),
+            }
+          : { ...next, incremental: undefined };
+      lastKey = key;
+      lastView = merged;
+      return merged;
+    },
     onSuccess: input.onSuccess,
   });
 }

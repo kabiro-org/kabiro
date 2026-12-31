@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, isNotNull, lt, sql as query } from "drizzle-orm";
+import { and, asc, eq, gte, isNotNull, lt, or, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
@@ -7,6 +7,7 @@ import {
   project as projectTable,
   ticket as ticketTable,
   usageOperation,
+  usagePeriodTotal,
   verification as verificationTable,
   workspace,
 } from "#db/schema";
@@ -32,6 +33,7 @@ import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
+import { usageMonthPeriodKey } from "./journal";
 import { liveModelPriceCatalog } from "./pricing";
 
 const EXECUTION_POLICY_KEY = "execution_policy";
@@ -135,6 +137,104 @@ async function queryRunTotalsIn(sql: DbExecutor, runID: string): Promise<QuotaTo
     tokens: BigInt(row?.tokens ?? "0"),
     costMicroUsd: BigInt(row?.costMicroUsd ?? "0"),
   };
+}
+
+async function seedUsagePeriodTotalIn(
+  sql: DbExecutor,
+  scopeKey: string,
+  periodKey: string,
+  totals: QuotaTotals,
+): Promise<QuotaTotals> {
+  if (typeof sql.insert === "function") {
+    await sql
+      .insert(usagePeriodTotal)
+      .values({
+        scopeKey,
+        periodKey,
+        tokens: totals.tokens,
+        costMicroUsd: totals.costMicroUsd,
+      })
+      .onConflictDoNothing();
+  }
+  return totals;
+}
+
+async function queryQuotaTotalsIn(
+  sql: DbExecutor,
+  input: {
+    timezone: string;
+    projectID: string | null;
+    runID?: string | null | undefined;
+    needGlobal: boolean;
+    needProject: boolean;
+    needRun: boolean;
+  },
+): Promise<{ globalUsed: QuotaTotals; projectUsed: QuotaTotals; runUsed: QuotaTotals }> {
+  const monthKey = usageMonthPeriodKey(input.timezone);
+  const targets: Array<{
+    kind: "global" | "project" | "run";
+    scopeKey: string;
+    periodKey: string;
+  }> = [];
+  if (input.needGlobal) targets.push({ kind: "global", scopeKey: "global", periodKey: monthKey });
+  if (input.needProject && input.projectID)
+    targets.push({ kind: "project", scopeKey: `project:${input.projectID}`, periodKey: monthKey });
+  if (input.needRun && input.runID)
+    targets.push({ kind: "run", scopeKey: `run:${input.runID}`, periodKey: "run" });
+
+  const cached = new Map<string, QuotaTotals>();
+  if (targets.length) {
+    const rows = await sql
+      .select({
+        scopeKey: usagePeriodTotal.scopeKey,
+        periodKey: usagePeriodTotal.periodKey,
+        tokens: query<string>`${usagePeriodTotal.tokens}::text`,
+        costMicroUsd: query<string>`${usagePeriodTotal.costMicroUsd}::text`,
+      })
+      .from(usagePeriodTotal)
+      .where(
+        or(
+          ...targets.map((t) =>
+            and(
+              eq(usagePeriodTotal.scopeKey, t.scopeKey),
+              eq(usagePeriodTotal.periodKey, t.periodKey),
+            ),
+          ),
+        ),
+      );
+    for (const row of rows) {
+      if (typeof row.scopeKey === "string" && typeof row.periodKey === "string") {
+        cached.set(`${row.scopeKey}|${row.periodKey}`, {
+          tokens: BigInt(row.tokens ?? "0"),
+          costMicroUsd: BigInt(row.costMicroUsd ?? "0"),
+        });
+      }
+    }
+  }
+
+  const resolve = async (
+    t: { kind: "global" | "project" | "run"; scopeKey: string; periodKey: string } | undefined,
+  ): Promise<QuotaTotals> => {
+    if (!t) return ZERO_QUOTA;
+    const hit = cached.get(`${t.scopeKey}|${t.periodKey}`);
+    if (hit) return hit;
+    const computed =
+      t.kind === "run"
+        ? await queryRunTotalsIn(sql, input.runID as string)
+        : await queryMonthlyTotalsIn(
+            sql,
+            input.timezone,
+            t.kind === "project" ? input.projectID : null,
+          );
+    return seedUsagePeriodTotalIn(sql, t.scopeKey, t.periodKey, computed);
+  };
+
+  const [globalUsed, projectUsed, runUsed] = await Promise.all([
+    resolve(targets.find((t) => t.kind === "global")),
+    resolve(targets.find((t) => t.kind === "project")),
+    resolve(targets.find((t) => t.kind === "run")),
+  ]);
+  return { globalUsed, projectUsed, runUsed };
 }
 
 function assertBudgetLimits(input: {
@@ -273,13 +373,14 @@ async function checkTokenUsageIn(
   );
   if (!needGlobal && !needProject && !needRun) return floor;
 
-  const [globalUsed, projectUsed, runUsed] = await Promise.all([
-    needGlobal ? queryMonthlyTotalsIn(sql, policy.timezone, null) : Promise.resolve(ZERO_QUOTA),
-    needProject && projectID
-      ? queryMonthlyTotalsIn(sql, policy.timezone, projectID)
-      : Promise.resolve(ZERO_QUOTA),
-    needRun && options?.runID ? queryRunTotalsIn(sql, options.runID) : Promise.resolve(ZERO_QUOTA),
-  ]);
+  const { globalUsed, projectUsed, runUsed } = await queryQuotaTotalsIn(sql, {
+    timezone: policy.timezone,
+    projectID,
+    runID: options?.runID,
+    needGlobal,
+    needProject,
+    needRun,
+  });
   assertBudgetLimits({
     globalTokensCap,
     projectTokensCap,

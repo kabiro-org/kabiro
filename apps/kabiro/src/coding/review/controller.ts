@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { type createDatabase, type DbExecutor, runSerializableTransaction } from "#db/client";
@@ -6,6 +6,7 @@ import { notifyChangeById } from "#db/invalidation";
 import {
   authUser,
   reviewFeedback as RF,
+  reviewFeedbackMessage as RFM,
   reviewMedia as RM,
   ticket as T,
   verification as V,
@@ -31,6 +32,9 @@ type Database = ReturnType<typeof createDatabase>;
 type FeedbackAnnotation = NonNullable<z.output<typeof feedbackCreateInput>["annotation"]>;
 type Scenario = VisualReview["scenarios"][number];
 
+const MAX_FEEDBACK_THREADS = 200;
+const MAX_FEEDBACK_MESSAGES = 2_000;
+
 async function feedbackIn(db: DbExecutor, ticketID: string): Promise<ReviewFeedback[]> {
   const rows = await db
     .select({
@@ -41,16 +45,48 @@ async function feedbackIn(db: DbExecutor, ticketID: string): Promise<ReviewFeedb
       commitSha: RF.commitSha,
       annotation: RF.annotation,
       createdAt: query<string>`${RF.createdAt}::text`,
-      messages: RF.messages,
     })
     .from(RF)
     .innerJoin(authUser, eq(authUser.id, RF.authorId))
     .where(eq(RF.ticketId, ticketID))
-    .orderBy(RF.createdAt, RF.id);
+    .orderBy(asc(RF.createdAt), asc(RF.id))
+    .limit(MAX_FEEDBACK_THREADS);
+  if (!rows.length) return [];
+  const messages = await db
+    .select({
+      id: RFM.id,
+      feedbackId: RFM.feedbackId,
+      authorId: RFM.authorId,
+      author: authUser.name,
+      body: RFM.body,
+      createdAt: query<string>`${RFM.createdAt}::text`,
+    })
+    .from(RFM)
+    .innerJoin(authUser, eq(authUser.id, RFM.authorId))
+    .where(
+      inArray(
+        RFM.feedbackId,
+        rows.map((r) => r.id),
+      ),
+    )
+    .orderBy(asc(RFM.createdAt), asc(RFM.id))
+    .limit(MAX_FEEDBACK_MESSAGES);
+  const byThread = new Map<string, ReviewFeedback["messages"]>();
+  for (const m of messages) {
+    const list = byThread.get(m.feedbackId) ?? [];
+    list.push({
+      id: m.id,
+      authorId: m.authorId,
+      author: m.author,
+      body: m.body,
+      createdAt: m.createdAt,
+    });
+    byThread.set(m.feedbackId, list);
+  }
   return rows.map((r) => ({
     ...r,
     annotation: (r.annotation ?? null) as ReviewFeedback["annotation"],
-    messages: Array.isArray(r.messages) ? r.messages : [],
+    messages: byThread.get(r.id) ?? [],
   }));
 }
 
@@ -92,7 +128,27 @@ export async function reviewChangeIn(
   };
 }
 
-type FeedbackMessageRecord = (typeof RF.$inferSelect)["messages"][number];
+async function resolveTargetFeedbackMessageIn(
+  tx: DbExecutor,
+  feedbackId: string,
+  messageId?: string | undefined,
+) {
+  const [first] = await tx
+    .select({ id: RFM.id, authorId: RFM.authorId })
+    .from(RFM)
+    .where(eq(RFM.feedbackId, feedbackId))
+    .orderBy(asc(RFM.createdAt), asc(RFM.id))
+    .limit(1);
+  if (!first) throw new CommandError("not-found", "Comment not found");
+  if (!messageId || messageId === first.id) return { target: first, isRoot: true };
+  const [target] = await tx
+    .select({ id: RFM.id, authorId: RFM.authorId })
+    .from(RFM)
+    .where(and(eq(RFM.feedbackId, feedbackId), eq(RFM.id, messageId)))
+    .limit(1);
+  if (!target) throw new CommandError("not-found", "Comment not found");
+  return { target, isRoot: false };
+}
 
 async function editFeedbackMessageIn(
   tx: DbExecutor,
@@ -101,24 +157,16 @@ async function editFeedbackMessageIn(
     feedbackId: string;
     fbAuthorID: string;
     userID: string;
-    msgs: readonly FeedbackMessageRecord[];
     messageId?: string | undefined;
     body?: string | undefined;
   },
 ) {
   if (!params.body) throw new CommandError("conflict", "Comment cannot be empty");
-  const idx = params.messageId ? params.msgs.findIndex((m) => m.id === params.messageId) : 0;
-  const target = params.msgs[idx];
-  if (idx < 0 || !target) throw new CommandError("not-found", "Comment not found");
+  const { target } = await resolveTargetFeedbackMessageIn(tx, params.feedbackId, params.messageId);
   if ((target.authorId || params.fbAuthorID) !== params.userID)
     await projectDevelopmentAuthorityIn(tx, params.userID, params.projectID);
   await assertMessageAttachmentsIn(tx, params.projectID, params.userID, params.body);
-  await tx
-    .update(RF)
-    .set({
-      messages: query`COALESCE((SELECT jsonb_agg(CASE WHEN elem->>'id' = ${target.id} THEN jsonb_set(elem, '{body}', to_jsonb(${params.body}::text)) ELSE elem END) FROM jsonb_array_elements(${RF.messages}) AS elem), '[]'::jsonb)`,
-    })
-    .where(eq(RF.id, params.feedbackId));
+  await tx.update(RFM).set({ body: params.body }).where(eq(RFM.id, target.id));
   await bindAttachmentReferencesIn(tx, {
     projectId: params.projectID,
     actorId: params.userID,
@@ -134,14 +182,15 @@ async function deleteFeedbackMessageIn(
     feedbackId: string;
     fbAuthorID: string;
     userID: string;
-    msgs: readonly FeedbackMessageRecord[];
     messageId?: string | undefined;
   },
 ) {
-  const idx = params.messageId ? params.msgs.findIndex((m) => m.id === params.messageId) : 0;
-  const target = params.msgs[idx];
-  if (idx < 0 || !target) throw new CommandError("not-found", "Comment not found");
-  if (idx === 0) {
+  const { target, isRoot } = await resolveTargetFeedbackMessageIn(
+    tx,
+    params.feedbackId,
+    params.messageId,
+  );
+  if (isRoot) {
     if (params.fbAuthorID !== params.userID)
       await projectDevelopmentAuthorityIn(tx, params.userID, params.projectID);
     await tx.delete(RF).where(eq(RF.id, params.feedbackId));
@@ -149,12 +198,7 @@ async function deleteFeedbackMessageIn(
   }
   if ((target.authorId || params.fbAuthorID) !== params.userID)
     await projectDevelopmentAuthorityIn(tx, params.userID, params.projectID);
-  await tx
-    .update(RF)
-    .set({
-      messages: query`COALESCE((SELECT jsonb_agg(elem) FROM jsonb_array_elements(${RF.messages}) AS elem WHERE elem->>'id' <> ${target.id}), '[]'::jsonb)`,
-    })
-    .where(eq(RF.id, params.feedbackId));
+  await tx.delete(RFM).where(eq(RFM.id, target.id));
 }
 
 async function appendMsg(
@@ -165,22 +209,12 @@ async function appendMsg(
   userID: string,
   body: string,
 ) {
-  const [user] = await tx
-    .select({ name: authUser.name })
-    .from(authUser)
-    .where(eq(authUser.id, userID))
-    .limit(1);
-  const entry = {
+  await tx.insert(RFM).values({
     id: crypto.randomUUID(),
+    feedbackId,
     authorId: userID,
-    author: user?.name ?? "",
     body,
-    createdAt: new Date().toISOString(),
-  };
-  await tx
-    .update(RF)
-    .set({ messages: query`${RF.messages} || ${JSON.stringify([entry])}::text::jsonb` })
-    .where(eq(RF.id, feedbackId));
+  });
   await bindAttachmentReferencesIn(tx, {
     projectId: projectID,
     actorId: userID,
@@ -393,13 +427,10 @@ export function createVisualReviewController(database: Database) {
       return runSerializableTransaction(db, async (tx) => {
         const cur = await reviewChangeIn(tx, ticketID, userID, true);
         const [fb] = await tx
-          .select({ authorID: RF.authorId, messages: RF.messages })
+          .select({ authorID: RF.authorId })
           .from(RF)
           .where(and(eq(RF.id, input.feedbackId), eq(RF.ticketId, ticketID)));
         if (!fb) throw new CommandError("not-found", "Feedback not found");
-        const msgs: readonly FeedbackMessageRecord[] = Array.isArray(fb.messages)
-          ? fb.messages
-          : [];
         if (input.action === "reply") {
           if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
           await assertMessageAttachmentsIn(tx, cur.projectID, userID, input.body);
@@ -416,7 +447,6 @@ export function createVisualReviewController(database: Database) {
             feedbackId: input.feedbackId,
             fbAuthorID: fb.authorID,
             userID,
-            msgs,
             messageId: input.messageId,
             body: input.body,
           });
@@ -433,7 +463,6 @@ export function createVisualReviewController(database: Database) {
             feedbackId: input.feedbackId,
             fbAuthorID: fb.authorID,
             userID,
-            msgs,
             messageId: input.messageId,
           });
           await tx

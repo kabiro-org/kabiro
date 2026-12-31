@@ -14,6 +14,7 @@ import {
 } from "#domain/conversation";
 import {
   canDevelopIn,
+  projectAccessIn,
   projectAuthorityIn,
   projectDevelopmentAuthorityIn,
 } from "../../platform/access/authority";
@@ -298,11 +299,17 @@ export function createProjectAgentController(
   async function view(
     current: ConversationRow | undefined,
     userID: string,
+    options?: {
+      readonly developer?: boolean | undefined;
+      readonly afterOrdinal?: number | undefined;
+    },
   ): Promise<ConversationView | null> {
     if (!current) return null;
     const [developer, history] = await Promise.all([
-      canDevelopIn(database.db, userID, current.projectId),
-      readConversationEntries(database, current.id),
+      options?.developer !== undefined
+        ? Promise.resolve(options.developer)
+        : canDevelopIn(database.db, userID, current.projectId),
+      readConversationEntries(database, current.id, { afterOrdinal: options?.afterOrdinal }),
     ]);
     const live = activeRuns.byConversation(current.id);
     const meta = live ? turnMeta.get(live.id) : undefined;
@@ -328,6 +335,7 @@ export function createProjectAgentController(
         ordinal: Number(entry.ordinal),
         inReplyToEntryId: entry.inReplyToEntryId ?? undefined,
       })),
+      ...(options?.afterOrdinal !== undefined ? { incremental: true as const } : {}),
       turn,
     };
   }
@@ -514,10 +522,11 @@ export function createProjectAgentController(
       ticketID: string | undefined,
       userID: string,
       conversationID?: string,
+      afterOrdinal?: number,
     ) {
-      await projectAuthorityIn(database.db, userID, projectID);
+      const access = await projectAccessIn(database.db, userID, projectID);
       const root = await findConversation(database, projectID, ticketID, userID, conversationID);
-      return root ? view(root, userID) : null;
+      return root ? view(root, userID, { developer: access.develop, afterOrdinal }) : null;
     },
     listSessions: (projectID: string, userID: string) =>
       listProjectConversations(database, projectID, userID, (id) =>

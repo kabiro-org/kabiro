@@ -1,7 +1,7 @@
 import { eq, sql as expression, inArray, lt } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
-import { modelConnection, usageOperation } from "#db/schema";
+import { installationSetting, modelConnection, usageOperation, usagePeriodTotal } from "#db/schema";
 import { estimateCostMicroUsd, type ModelPriceMap } from "#domain/pricing";
 import { type UsageCounters, type UsagePurpose, unknownCounters } from "#domain/usage";
 import { readModelEnv } from "../../agents/models/api";
@@ -45,6 +45,89 @@ const notifyUsage = (db: Database["db"], projectId: string | null | undefined) =
     ...(projectId ? [{ projectId, scope: "usage" as const }] : []),
   ]);
 
+export function usageMonthPeriodKey(timezone: string, date = new Date()): string {
+  const tz = timezone || "UTC";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(date);
+  const year = parts.find((p) => p.type === "year")?.value ?? String(date.getUTCFullYear());
+  const month =
+    parts.find((p) => p.type === "month")?.value ?? String(date.getUTCMonth() + 1).padStart(2, "0");
+  return `month:${tz}:${year}-${month}`;
+}
+
+async function loadBillingTimezoneIn(db: Database["db"]): Promise<string> {
+  if (typeof db.select !== "function") return "UTC";
+  const [row] = await db
+    .select({ payload: installationSetting.payload })
+    .from(installationSetting)
+    .where(eq(installationSetting.key, "execution_policy"));
+  const tz =
+    row?.payload &&
+    typeof row.payload === "object" &&
+    typeof (row.payload as Record<string, unknown>)["timezone"] === "string"
+      ? ((row.payload as Record<string, unknown>)["timezone"] as string)
+      : "UTC";
+  return tz || "UTC";
+}
+
+async function bumpUsagePeriodTotalsIn(
+  db: Database["db"],
+  input: {
+    projectID: string | null;
+    runID?: string | null | undefined;
+    createdAt?: Date | undefined;
+    deltaTokens: bigint;
+    deltaCostMicroUsd: bigint;
+  },
+) {
+  if (input.deltaTokens <= 0n && input.deltaCostMicroUsd <= 0n) return;
+  const tz = await loadBillingTimezoneIn(db);
+  const monthKey = usageMonthPeriodKey(tz, input.createdAt ?? new Date());
+  const rows: Array<{
+    scopeKey: string;
+    periodKey: string;
+    tokens: bigint;
+    costMicroUsd: bigint;
+  }> = [
+    {
+      scopeKey: "global",
+      periodKey: monthKey,
+      tokens: input.deltaTokens,
+      costMicroUsd: input.deltaCostMicroUsd,
+    },
+  ];
+  if (input.projectID) {
+    rows.push({
+      scopeKey: `project:${input.projectID}`,
+      periodKey: monthKey,
+      tokens: input.deltaTokens,
+      costMicroUsd: input.deltaCostMicroUsd,
+    });
+  }
+  if (input.runID) {
+    rows.push({
+      scopeKey: `run:${input.runID}`,
+      periodKey: "run",
+      tokens: input.deltaTokens,
+      costMicroUsd: input.deltaCostMicroUsd,
+    });
+  }
+  await db
+    .insert(usagePeriodTotal)
+    .values(rows)
+    .onConflictDoUpdate({
+      target: [usagePeriodTotal.scopeKey, usagePeriodTotal.periodKey],
+      set: {
+        tokens: expression`${usagePeriodTotal.tokens} + EXCLUDED.tokens`,
+        costMicroUsd: expression`${usagePeriodTotal.costMicroUsd} + EXCLUDED.cost_micro_usd`,
+        updatedAt: expression`now()`,
+      },
+    });
+}
+
 async function upsertUsage(
   db: Database["db"],
   op: UsageOperation,
@@ -55,6 +138,22 @@ async function upsertUsage(
   const costMicroUsd = totals
     ? estimateCostMicroUsd(op.provider, op.model, totals, overrides, liveModelPriceCatalog())
     : null;
+  const nextInput = toBigInt(totals?.input);
+  const nextOutput = toBigInt(totals?.output);
+  const prev =
+    typeof db.select === "function"
+      ? (
+          await db
+            .select({
+              inputTokens: usageOperation.inputTokens,
+              outputTokens: usageOperation.outputTokens,
+              costMicroUsd: usageOperation.costMicroUsd,
+              createdAt: usageOperation.createdAt,
+            })
+            .from(usageOperation)
+            .where(eq(usageOperation.id, op.id))
+        )[0]
+      : undefined;
   const [row] = await db
     .insert(usageOperation)
     .values({
@@ -66,8 +165,8 @@ async function upsertUsage(
       purpose: op.purpose,
       provider: op.provider,
       model: op.model,
-      inputTokens: toBigInt(totals?.input),
-      outputTokens: toBigInt(totals?.output),
+      inputTokens: nextInput,
+      outputTokens: nextOutput,
       cacheReadTokens: toBigInt(totals?.cacheRead),
       costMicroUsd,
     })
@@ -84,7 +183,20 @@ async function upsertUsage(
           : {}),
       },
     })
-    .returning({ projectId: usageOperation.projectId });
+    .returning({ projectId: usageOperation.projectId, createdAt: usageOperation.createdAt });
+  const prevInput = prev?.inputTokens ?? 0n;
+  const prevOutput = prev?.outputTokens ?? 0n;
+  const prevCost = prev?.costMicroUsd ?? 0n;
+  const effInput = nextInput > prevInput ? nextInput : prevInput;
+  const effOutput = nextOutput > prevOutput ? nextOutput : prevOutput;
+  const effCost = costMicroUsd !== null && costMicroUsd > prevCost ? costMicroUsd : prevCost;
+  await bumpUsagePeriodTotalsIn(db, {
+    projectID: op.projectID,
+    runID: op.runID,
+    createdAt: row?.createdAt ?? prev?.createdAt,
+    deltaTokens: effInput + effOutput - (prevInput + prevOutput),
+    deltaCostMicroUsd: effCost - prevCost,
+  });
   if (notify && row) await notifyUsage(db, row.projectId);
 }
 
@@ -315,6 +427,8 @@ export async function recordRelayUsage(
     overrides,
     liveModelPriceCatalog(),
   );
+  const inputTokens = toBigInt(counters.input ?? undefined);
+  const outputTokens = toBigInt(counters.output ?? undefined);
   await db.insert(usageOperation).values({
     id: op.id,
     projectId: op.projectID,
@@ -325,10 +439,17 @@ export async function recordRelayUsage(
     provider: op.provider,
     model: op.model,
     createdAt: op.createdAt,
-    inputTokens: toBigInt(counters.input ?? undefined),
-    outputTokens: toBigInt(counters.output ?? undefined),
+    inputTokens,
+    outputTokens,
     cacheReadTokens: toBigInt(counters.cacheRead ?? undefined),
     costMicroUsd,
+  });
+  await bumpUsagePeriodTotalsIn(db, {
+    projectID: op.projectID,
+    runID: op.runID,
+    createdAt: op.createdAt,
+    deltaTokens: inputTokens + outputTokens,
+    deltaCostMicroUsd: costMicroUsd ?? 0n,
   });
   await notifyUsage(db, op.projectID);
 }

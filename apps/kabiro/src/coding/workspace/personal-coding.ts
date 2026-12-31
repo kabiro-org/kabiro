@@ -340,7 +340,8 @@ export function createPersonalCoding(
           ? and(eq(sess.workspaceId, wsID), eq(sess.id, exactId))
           : eq(sess.workspaceId, wsID),
       )
-      .orderBy(desc(sess.updatedAt));
+      .orderBy(desc(sess.updatedAt))
+      .limit(exactId ? 1 : 50);
   const requireSession = async (wsID: string, id?: string) => {
     const s = (await loadSessions(wsID, id))[0];
     if (!s) throw new CommandError("not-found", "Coding session not found.");
@@ -524,7 +525,7 @@ export function createPersonalCoding(
         snapshot?.work.session.model?.id ??
         modelMeta.personalModelId ??
         null,
-      availableModels: modelMeta.availableModels,
+      availableModels: sliced.incremental ? [] : modelMeta.availableModels,
       sessions: sessions.map((s) => ({
         id: s.id,
         title: nativeTitles.get(s.opencodeSessionId) ?? (s.offlineTitle || "New session"),

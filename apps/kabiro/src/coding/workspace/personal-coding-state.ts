@@ -170,6 +170,12 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
             ...next,
             incremental: undefined,
             afterMessageId: undefined,
+            availableModels:
+              next.availableModels.length > 0
+                ? next.availableModels
+                : sameTarget
+                  ? prev.availableModels
+                  : [],
             messages: mergeIncrementalMessages(
               sameTarget ? prev.messages : undefined,
               next.messages,

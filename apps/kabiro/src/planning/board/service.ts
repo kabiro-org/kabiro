@@ -324,7 +324,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
             .from(ticket)
             .leftJoin(authUser, eq(authUser.id, ticket.responsibleUserId))
             .where(cond)
-            .orderBy(desc(ticket.updatedAt))
+            .orderBy(desc(ticket.updatedAt), desc(ticket.id))
             .limit(limit)
             .then((r) => r.map(mapTicket));
         const [activeTickets, historyTickets, epicRows] = await Promise.all([
@@ -334,7 +334,8 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
             .select(epicFields)
             .from(epic)
             .where(eq(epic.projectId, projectID))
-            .orderBy(asc(epic.title)),
+            .orderBy(asc(epic.title))
+            .limit(200),
         ]);
         const boardIds = [...activeTickets.map((t) => t.id), ...historyTickets.map((t) => t.id)];
         const seen = new Set(boardIds);
@@ -351,16 +352,19 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
                   ),
                 ),
               )
+              .orderBy(desc(ticketDependency.createdAt))
+              .limit(1000)
           : [];
         const missingPrereqIds = [
           ...new Set(depRows.map((d) => d.prerequisiteId).filter((id) => !seen.has(id))),
-        ];
+        ].slice(0, 200);
         const prereqRows = missingPrereqIds.length
           ? await db
               .select(boardTicketFields)
               .from(ticket)
               .leftJoin(authUser, eq(authUser.id, ticket.responsibleUserId))
               .where(and(eq(ticket.projectId, projectID), inArray(ticket.id, missingPrereqIds)))
+              .limit(200)
           : [];
         return {
           activeTickets,

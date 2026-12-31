@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { createModelUsage, extractRelayUsage, recordRelayUsage, type UsageEntry } from "./journal";
+import { usagePeriodTotal } from "#db/schema";
+import {
+  createModelUsage,
+  extractRelayUsage,
+  recordRelayUsage,
+  type UsageEntry,
+  usageMonthPeriodKey,
+} from "./journal";
 import {
   admitTokenUsageIn,
   ComputeCapacityError,
@@ -227,27 +234,38 @@ test.each(["tokens", "priced USD"])(
 
 test.each([
   [null, null, "0", "0", false, 0],
-  [100, null, "99", "10", false, 2],
-  [100, null, "100", "10", true, 2],
+  [100, null, "99", "10", false, 1],
+  [100, null, "100", "10", true, 1],
   [null, 50, "0", "50", true, 1],
-  [100, 50, "90", "49", false, 2],
-  [100, 50, "90", "51", true, 2],
+  [100, 50, "90", "49", false, 1],
+  [100, 50, "90", "51", true, 1],
 ] as const)(
   "token admission global %s project %s",
   async (globalCap, projectCap, globalUsed, projectUsed, blocked, extra) => {
     let selects = 0;
-    let totals = 0;
+    const monthKey = usageMonthPeriodKey("Europe/Berlin");
     const db = {
       select: (columns: Record<string, unknown>) => {
         selects++;
-        const isTotal = "tokens" in columns;
         const isGlobal = "payload" in columns;
         return {
-          from: () => ({
+          from: (table: unknown) => ({
             where: async () => {
-              if (isTotal) {
-                totals++;
-                return [{ tokens: globalCap !== null && totals === 1 ? globalUsed : projectUsed }];
+              if (table === usagePeriodTotal) {
+                return [
+                  {
+                    scopeKey: "global",
+                    periodKey: monthKey,
+                    tokens: globalUsed,
+                    costMicroUsd: "0",
+                  },
+                  {
+                    scopeKey: "project:project",
+                    periodKey: monthKey,
+                    tokens: projectUsed,
+                    costMicroUsd: "0",
+                  },
+                ];
               }
               return isGlobal
                 ? [{ payload: { policy: { monthlyTokens: globalCap }, timezone: "Europe/Berlin" } }]
@@ -423,11 +441,12 @@ describe("Relay usage extraction & recording", () => {
   test.each(["2026-12-31T23:59:00Z", "2027-01-01T00:01:00Z"])(
     "relay request records its own model and billing timestamp %s",
     async (timestamp) => {
-      const values: Record<string, unknown>[] = [];
+      const values: unknown[] = [];
       const db = {
         insert: () => ({
-          values: async (value: Record<string, unknown>) => {
+          values: (value: unknown) => {
             values.push(value);
+            return { onConflictDoUpdate: async () => [] };
           },
         }),
         execute: async () => [],

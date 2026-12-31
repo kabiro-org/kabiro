@@ -128,7 +128,14 @@ export const kabiroProcedures = {
   // Conversations
   getConversation: p(
     v(z.strictObject({ projectId: z.uuid(), input: conversationReadInput.default({}) })),
-    (k, a, d) => k.conversations.get(d.projectId, d.input.ticketId, a, d.input.conversationId),
+    (k, a, d) =>
+      k.conversations.get(
+        d.projectId,
+        d.input.ticketId,
+        a,
+        d.input.conversationId,
+        d.input.afterOrdinal,
+      ),
   ),
   listConversations: byId((k, a, i) => k.conversations.listSessions(i, a)),
   settleConversation: byIdIn(conversationSettleInput, (k, a, i, x) =>

@@ -9,10 +9,11 @@ import {
   libraryChoice,
   libraryItem,
   type ticket,
-  usageOperation,
+  usagePeriodTotal,
   workspace,
   workspaceCodingSession,
 } from "#db/schema";
+import { usageMonthPeriodKey } from "../../platform/usage/journal";
 import type { CodingAdmission } from "#domain/agent-execution";
 import { requirementContentInput } from "#domain/requirement";
 import { runtimeBuildBrowserToken } from "#domain/runtime";
@@ -510,7 +511,18 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
           const results = () => {
             if (table === installationSetting)
               return [{ payload: { policy: { monthlyTokens: quotaReached ? 1 : null } } }];
-            if (table === usageOperation) return [{ tokens: "1" }];
+            if (table === usagePeriodTotal) {
+              const monthKey = usageMonthPeriodKey("UTC");
+              return [
+                { scopeKey: "global", periodKey: monthKey, tokens: "1", costMicroUsd: "0" },
+                {
+                  scopeKey: `project:${PROJECT_ID}`,
+                  periodKey: monthKey,
+                  tokens: "1",
+                  costMicroUsd: "0",
+                },
+              ];
+            }
             if (table === workspace)
               return [
                 {
