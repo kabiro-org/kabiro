@@ -47,7 +47,10 @@ try {
       request,
     });
     const code = `
-      const sock = "/tmp/kabiro-reset-" + crypto.randomUUID() + ".sock";
+      const fs = await import("node:fs/promises");
+      const dir = await fs.mkdtemp("/tmp/kabiro-reset-");
+      await fs.chmod(dir, 0o700);
+      const sock = dir + "/bridge.sock";
       const child = Bun.spawn([${JSON.stringify(CTRL.bridge)}, sock], {
         stdin: "pipe", stdout: "pipe", stderr: "inherit"
       });
@@ -74,7 +77,7 @@ try {
         child.stdin.end();
         child.kill();
         await child.exited;
-        await (await import("node:fs/promises")).rm(sock, { force: true });
+        await fs.rm(dir, { recursive: true, force: true });
       }
     `;
     const response = await kubectlBun(code, { captureStderr: true });
