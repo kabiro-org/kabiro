@@ -173,6 +173,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(
     page.locator('.stage-pane-chat [data-testid="thread-visibility-badge"]'),
   ).toHaveAttribute("data-visibility", "shared");
+  await expect(page.locator('.stage-pane-chat [data-tray-kind="attention"]')).toHaveCount(0);
 
   // 6. Return to Kabiro Assistant and drill into Build Ticket from Home
   await page.locator(".chat-header-back").click();
@@ -180,6 +181,9 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(
     page.locator('.stage-pane-chat [data-testid="thread-visibility-badge"]'),
   ).toHaveAttribute("data-visibility", "private");
+  await expect(page.locator('.stage-pane-chat [data-tray-kind="attention"]')).toContainText(
+    "Clarify billing flow",
+  );
   await page.getByRole("button", { name: /^Home/ }).click();
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
   await page.locator(".chat-header-switcher-trigger").click();

@@ -404,7 +404,16 @@ function useOnboardingTrayItem(s: DesktopShellContextValue, active: () => boolea
 
 function buildAttentionTrayItems(s: DesktopShellContextValue): CompanionTrayItem[] {
   const currentPid = s.selectedProjectID();
-  const sorted = [...s.inbox.allNeedsYou()].sort(
+  const chatOpen = s.windowState.agentOpen();
+  const activeTicketID = chatOpen ? s.assistantTicketID() : undefined;
+  const activeConvID = chatOpen ? s.conversationState.current()?.id : undefined;
+  const visible = s.inbox.allNeedsYou().filter((item) => {
+    if (!chatOpen || item.target === "review") return true;
+    if (activeTicketID && item.ticketId === activeTicketID) return false;
+    if (!item.ticketId && activeConvID && item.targetId === activeConvID) return false;
+    return true;
+  });
+  const sorted = [...visible].sort(
     (a, b) => Number(b.projectId === currentPid) - Number(a.projectId === currentPid),
   );
   return sorted.map((item) => {

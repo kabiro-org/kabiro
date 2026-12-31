@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import { Avatar, AvatarFallback, AvatarImage } from "@ui-sdk/solid/avatar";
 import {
   type Accessor,
   type ComponentProps,
@@ -567,30 +568,34 @@ function avatarInitials(name: string): string {
   return (parts[0]?.slice(0, 2) ?? "?").toUpperCase();
 }
 
+const AVATAR_SURFACE_CLASS =
+  "bg-[color-mix(in_srgb,var(--color-ink)_8%,var(--material-window))] text-ink-soft";
+
 function MiniParticipantAvatar(p: {
   person: ConversationParticipant;
   compact?: boolean | undefined;
-  ringClass: string;
+  stacked: boolean;
 }) {
-  const [failed, setFailed] = createSignal(false);
   const src = () => {
     const raw = p.person.image?.trim();
     return raw && (/^https?:\/\//i.test(raw) || raw.startsWith("/")) ? raw : undefined;
   };
   return (
-    <span
+    <Avatar
       class={[
-        "inline-flex flex-none items-center justify-center overflow-hidden rounded-full border border-line-subtle/80 bg-subpane font-semibold leading-none tracking-tight text-ink-soft select-none",
+        "inline-flex flex-none items-center justify-center overflow-hidden rounded-full font-semibold leading-none tracking-tight select-none",
+        AVATAR_SURFACE_CLASS,
         p.compact ? "size-4 text-[8px]" : "size-[18px] text-[9px]",
-        p.ringClass,
+        p.stacked ? "ring-[1.5px] ring-window" : "",
       ]}
     >
-      <Show when={!failed() && src()} fallback={<span>{avatarInitials(p.person.name)}</span>}>
-        {(url) => (
-          <img src={url()} alt="" class="size-full object-cover" onError={() => setFailed(true)} />
-        )}
+      <Show when={src()}>
+        {(url) => <AvatarImage src={url()} alt="" class="size-full object-cover" />}
       </Show>
-    </span>
+      <AvatarFallback class="inline-flex size-full items-center justify-center">
+        {avatarInitials(p.person.name)}
+      </AvatarFallback>
+    </Avatar>
   );
 }
 
@@ -629,7 +634,6 @@ export function ThreadVisibilityBadge(p: {
       ? t("desktop.threadVisibilitySharedProjectCount", { count: p.memberCount })
       : t("desktop.threadVisibilitySharedProject");
   });
-  const ring = () => (p.shared ? "ring-[1.5px] ring-pane" : "ring-1 ring-line-subtle");
 
   return (
     <span
@@ -646,13 +650,14 @@ export function ThreadVisibilityBadge(p: {
     >
       <For each={visible()} keyed={(person) => person.id}>
         {(person) => (
-          <MiniParticipantAvatar person={person()} compact={p.compact} ringClass={ring()} />
+          <MiniParticipantAvatar person={person()} compact={p.compact} stacked={p.shared} />
         )}
       </For>
       <Show when={showTeamGlyph()}>
         <span
           class={[
-            "inline-flex flex-none items-center justify-center rounded-full border border-line-subtle/80 bg-subpane text-ink-muted ring-[1.5px] ring-pane",
+            "inline-flex flex-none items-center justify-center rounded-full text-ink-muted ring-[1.5px] ring-window",
+            AVATAR_SURFACE_CLASS,
             p.compact ? "size-4 [&_svg]:size-2.5" : "size-[18px] [&_svg]:size-2.5",
           ]}
           aria-hidden="true"
@@ -663,7 +668,8 @@ export function ThreadVisibilityBadge(p: {
       <Show when={overflow() > 0}>
         <span
           class={[
-            "inline-flex flex-none items-center justify-center rounded-full border border-line-subtle/80 bg-subpane font-mono font-semibold leading-none text-ink-muted ring-[1.5px] ring-pane",
+            "inline-flex flex-none items-center justify-center rounded-full font-mono font-semibold leading-none text-ink-muted ring-[1.5px] ring-window",
+            AVATAR_SURFACE_CLASS,
             p.compact ? "h-4 min-w-4 px-1 text-[8px]" : "h-[18px] min-w-[18px] px-1 text-[9px]",
           ]}
         >
