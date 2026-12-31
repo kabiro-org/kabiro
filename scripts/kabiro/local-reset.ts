@@ -80,10 +80,11 @@ try {
             let current;
             try { current = await rpc("GetActor", ref); }
             catch (e) { if (e && e.code === "NotFound") continue; throw e; }
-            const uid = current?.actor?.metadata?.uid ?? current?.metadata?.uid;
-            if (!uid) throw new Error("Substrate returned no usable Actor metadata for cleanup");
-            if (uid !== t.uid) continue;
-            try { await rpc("DeleteActor", ref); }
+            const meta = current?.actor?.metadata ?? current?.metadata;
+            if (typeof meta?.uid !== "string" || typeof meta?.version !== "string")
+              throw new Error("Substrate returned no usable Actor metadata for cleanup");
+            if (meta.uid !== t.uid) continue;
+            try { await rpc("DeleteActor", { ...ref, options: { uid: meta.uid, version: meta.version } }); }
             catch (e) { if (!e || e.code !== "NotFound") throw e; }
           } catch (cause) {
             failures.push(t.atespace + "/" + t.name + ": " + (cause instanceof Error ? cause.message : String(cause)));
