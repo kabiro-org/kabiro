@@ -562,7 +562,7 @@ describe("deterministic setup configuration and starter templates", () => {
       registryPassword: "wi-password",
     });
     expect(actor.containers[0]?.command?.join(" ")).toContain(`--destination="${dest.taggedRef}"`);
-    expect(actor.containers[0]?.command?.join(" ")).toContain("--cache-dir=/tmp/kaniko-cache");
+    expect(actor.containers[0]?.command?.join(" ")).toContain("--cache-dir=/kaniko/.work/cache");
     expect(kanikoBuildEgressHosts(["npm.corp.example"])).toContain("npm.corp.example");
 
     const digest = `sha256:${dB}`;
@@ -685,8 +685,8 @@ describe("deterministic setup configuration and starter templates", () => {
       callbackURL: "https://kabiro-edge/internal/work-image-result/id",
       callbackToken: "tok",
     });
-    expect(Number(tpl.resources.limits.cpuMillicores)).toBeGreaterThanOrEqual(4_000);
-    expect(Number(tpl.resources.limits.memoryBytes)).toBeGreaterThanOrEqual(4_096 * 1024 ** 2);
+    expect(Number(tpl.resources.limits.cpuMillicores)).toBeGreaterThanOrEqual(2_000);
+    expect(Number(tpl.resources.limits.memoryBytes)).toBeGreaterThanOrEqual(3_072 * 1024 ** 2);
     const cmd = tpl.containers[0]?.command?.join(" ") ?? "";
     expect(cmd).toContain("--compressed-caching=false");
     expect(cmd).toContain("unset KABIRO_KANIKO_DOCKER_CONFIG");

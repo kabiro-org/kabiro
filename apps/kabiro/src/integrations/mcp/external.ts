@@ -30,6 +30,7 @@ import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/a
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { json } from "../../platform/server/http";
 import { createScopedMcpHandler } from "../../platform/server/mcp-http";
+import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { createMonitoringController } from "../monitoring/controller";
@@ -202,13 +203,15 @@ function formatToolError(cause: unknown): { code: string; message: string } {
     };
   }
   const status = cause && typeof cause === "object" && "status" in cause ? cause.status : undefined;
-  return status === "UNAUTHORIZED" || status === 401
-    ? { code: "forbidden", message: "MCP authentication expired or revoked" }
-    : {
-        code: "unavailable",
-        message:
-          "Kabiro could not confirm this operation. Observe its existing identity; do not replay it.",
-      };
+  if (status === "UNAUTHORIZED" || status === 401) {
+    return { code: "forbidden", message: "MCP authentication expired or revoked" };
+  }
+  reportFailure("MCP tool execution failed")(cause);
+  return {
+    code: "unavailable",
+    message:
+      "Kabiro could not confirm this operation. Observe its existing identity; do not replay it.",
+  };
 }
 
 const unwrapDefault = (field: z.ZodType): z.ZodType =>

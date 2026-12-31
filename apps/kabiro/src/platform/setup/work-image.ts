@@ -40,6 +40,7 @@ const DEFAULT_KANIKO_EGRESS_HOSTS = [
   "archive.ubuntu.com",
   "security.ubuntu.com",
   "dl-cdn.alpinelinux.org",
+  "cdn.alpinelinux.org",
   "api.nuget.org",
   "repo1.maven.org",
   "rubygems.org",
@@ -195,11 +196,12 @@ export function renderKanikoBuildActorTemplate(input: {
     throw new Error("KABIRO_KANIKO_IMAGE must be an immutable @sha256 digest-pinned image.");
   const dockerfilePath = input.dockerfilePath ?? WORK_IMAGE_DOCKERFILE_PATH;
   const baseResources = input.resources ?? computeTierResources("medium", "workspace");
-  // Kaniko unpacks and snapshots full container rootfs trees; grant generous burst
-  // resources (at least 4 vCPU / 4 GiB RAM, scaling up with larger ComputeSize tiers).
+  // Kaniko unpacks and snapshots container rootfs trees (--compressed-caching=false keeps RAM
+  // lean). Grant at least 2 vCPU / 3 GiB RAM so builds run fast alongside active workspaces on
+  // compact dev workers while scaling up automatically with larger ComputeSize tiers.
   const resources = {
-    cpuMilli: Math.max(baseResources.cpuMilli, 4_000),
-    memoryMiB: Math.max(baseResources.memoryMiB, 4_096),
+    cpuMilli: Math.max(baseResources.cpuMilli, 2_000),
+    memoryMiB: Math.max(baseResources.memoryMiB, 3_072),
   };
   const auth = Buffer.from(`${input.registryUsername}:${input.registryPassword}`).toString(
     "base64",
@@ -210,7 +212,7 @@ export function renderKanikoBuildActorTemplate(input: {
   });
   const script = [
     "set -u",
-    "mkdir -p /kaniko/.docker /tmp/ctx /tmp/kaniko-cache",
+    "mkdir -p /kaniko/.docker /kaniko/.work/ctx /kaniko/.work/cache",
     'printf "%s" "$KABIRO_KANIKO_DOCKER_CONFIG" > /kaniko/.docker/config.json',
     "chmod 0600 /kaniko/.docker/config.json",
     ...(input.caPem
@@ -219,19 +221,19 @@ export function renderKanikoBuildActorTemplate(input: {
     "rc=0",
     "(",
     "  set -eu",
-    '  wget -q --header="Authorization: Basic $KABIRO_ARCHIVE_BASIC" -O /tmp/context.tar.gz "$KABIRO_ARCHIVE_URL"',
-    "  tar -xzf /tmp/context.tar.gz --strip-components=1 -C /tmp/ctx",
-    "  rm -f /tmp/context.tar.gz",
+    '  wget -q --header="Authorization: Basic $KABIRO_ARCHIVE_BASIC" -O /kaniko/.work/context.tar.gz "$KABIRO_ARCHIVE_URL"',
+    "  tar -xzf /kaniko/.work/context.tar.gz --strip-components=1 -C /kaniko/.work/ctx",
+    "  rm -f /kaniko/.work/context.tar.gz",
     "  unset KABIRO_KANIKO_DOCKER_CONFIG KABIRO_ARCHIVE_BASIC KABIRO_ARCHIVE_URL KABIRO_CA_PEM KABIRO_CALLBACK_URL KABIRO_CALLBACK_TOKEN",
-    `  /kaniko/executor --context=dir:///tmp/ctx --dockerfile="/tmp/ctx/${dockerfilePath}" --destination="${input.destination.taggedRef}" --digest-file=/tmp/kaniko-digest --cache=true --cache-dir=/tmp/kaniko-cache --compressed-caching=false --snapshot-mode=redo --use-new-run --cleanup`,
-    ") > /tmp/kaniko.log 2>&1 || rc=$?",
-    "cat /tmp/kaniko.log >&2 || true",
+    `  /kaniko/executor --context=dir:///kaniko/.work/ctx --dockerfile="/kaniko/.work/ctx/${dockerfilePath}" --destination="${input.destination.taggedRef}" --digest-file=/kaniko/.work/digest --cache=true --cache-dir=/kaniko/.work/cache --compressed-caching=false --snapshot-mode=redo --use-new-run --cleanup`,
+    ") > /kaniko/.work/kaniko.log 2>&1 || rc=$?",
+    "cat /kaniko/.work/kaniko.log >&2 || true",
     'digest=""',
-    '[ -f /tmp/kaniko-digest ] && digest="$(tr -d "\\r\\n" < /tmp/kaniko-digest)"',
-    "tail -c 8192 /tmp/kaniko.log > /tmp/kaniko-tail.log 2>/dev/null || : > /tmp/kaniko-tail.log",
+    '[ -f /kaniko/.work/digest ] && digest="$(tr -d "\\r\\n" < /kaniko/.work/digest)"',
+    "tail -c 8192 /kaniko/.work/kaniko.log > /kaniko/.work/tail.log 2>/dev/null || : > /kaniko/.work/tail.log",
     ...(input.callbackURL && input.callbackToken
       ? [
-          'wget -q -O /dev/null --header="Authorization: Bearer $KABIRO_CALLBACK_TOKEN" --header="X-Kabiro-Exit-Code: $rc" --header="X-Kabiro-Digest: $digest" --header="Content-Type: text/plain; charset=utf-8" --post-file=/tmp/kaniko-tail.log "$KABIRO_CALLBACK_URL" || true',
+          'wget -q -O /dev/null --header="Authorization: Bearer $KABIRO_CALLBACK_TOKEN" --header="X-Kabiro-Exit-Code: $rc" --header="X-Kabiro-Digest: $digest" --header="Content-Type: text/plain; charset=utf-8" --post-file=/kaniko/.work/tail.log "$KABIRO_CALLBACK_URL" || true',
         ]
       : []),
     'exit "$rc"',

@@ -144,6 +144,24 @@ async function awaitKanikoBuildOutcome(input: {
   return undefined;
 }
 
+async function resumeKanikoActor(
+  editor: ReturnType<typeof cachedPersistentControl>,
+  ref: { atespace: string; name: string },
+  signal?: AbortSignal,
+) {
+  try {
+    await editor.resumeActor(ref, { signal });
+  } catch (cause) {
+    if (cause instanceof SubstrateRPCError && cause.code === "ResourceExhausted") {
+      throw new CommandError(
+        "unavailable",
+        "No runtime worker currently has enough free CPU or memory for the work-image build. Pause an idle workspace and try again.",
+      );
+    }
+    throw cause;
+  }
+}
+
 function readOptionalPem(filePath: string | undefined): string | undefined {
   if (!filePath) return undefined;
   try {
@@ -312,7 +330,7 @@ export function createWorkImageExecutor(runtimeSecret?: string) {
         // The policy RPC targets an existing Actor; apply immediately after CreateActor,
         // then resume because Substrate CreateActor always provisions Actors suspended.
         await editor.ensureActorEgressPolicy(ref, egressRules, { signal });
-        await editor.resumeActor(ref, { signal });
+        await resumeKanikoActor(editor, ref, signal);
 
         return await awaitKanikoBuildOutcome({
           buildID: ctx.buildID,

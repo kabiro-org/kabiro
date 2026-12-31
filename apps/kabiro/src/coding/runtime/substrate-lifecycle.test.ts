@@ -134,7 +134,7 @@ test.each([
       trackNativeOperation: p => { tracked++; return p; },
     }));
     mock.module(${JSON.stringify(new URL("./actor-lifecycle.ts", import.meta.url).pathname)}, () => ({
-      createNativeActorLifecycle: () => ({ async create(_ref, template) { calls.push("create"); assert.equal(template.resources.limits.cpuMillicores, "4000"); assert.equal(template.resources.limits.memoryBytes, String(4096 * 1024 ** 2)); if (${JSON.stringify(state)} === "aborted") abort.abort(); return actor; } }),
+      createNativeActorLifecycle: () => ({ async create(_ref, template) { calls.push("create"); assert.equal(template.resources.limits.cpuMillicores, "2000"); assert.equal(template.resources.limits.memoryBytes, String(3072 * 1024 ** 2)); if (${JSON.stringify(state)} === "aborted") abort.abort(); return actor; } }),
     }));
     mock.module(${JSON.stringify(new URL("../../platform/usage/policy.ts", import.meta.url).pathname)}, () => ({
       async reserveComputeSlot() { calls.push("reserve"); let done = false; return { effective: { computeTier: "small", egressHosts: [] }, release() { if (!done) { done = true; released++; calls.push("release"); } } }; },
