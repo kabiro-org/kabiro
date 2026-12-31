@@ -1231,14 +1231,19 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
   );
 
   test.each([
-    ["service-added", true, ["postgres"], true],
-    ["no-drift", false, [], false],
+    ["service-added", true, ["postgres"], false, true],
+    ["app-added", true, [], true, true],
+    ["no-drift", false, [], false, false],
   ] as const)(
-    "post-turn workspace rebuild triggers only on runtime drift (%s)",
-    (_label, drifted, addedServices, expectRebuild) =>
+    "post-turn workspace rebuild triggers after admission clear on runtime/app drift (%s)",
+    (_label, drifted, addedServices, appsChanged, expectRebuild) =>
       withOwnedResource(fixture, async (owned) => {
-        const rebuilds: Array<{ userID: string; workspaceID: string; force: boolean | undefined }> =
-          [];
+        const rebuilds: Array<{
+          userID: string;
+          workspaceID: string;
+          force: boolean | undefined;
+          admissionCleared: boolean;
+        }> = [];
         const ctl = createAgentController(owned.database, owned.hub, {
           startPersisted: async () => null,
           get: async (id) =>
@@ -1262,11 +1267,18 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
             addedServices,
             removedServices: [],
             changedImages: [],
-            appsChanged: false,
+            appsChanged,
             targetBranch: "kabiro/change",
           }),
           rebuildWorkspace: async (userID, workspaceID, opts) => {
-            rebuilds.push({ userID, workspaceID, force: opts?.force });
+            const [tk] = await owned.database
+              .client`SELECT coding_admission FROM kabiro.ticket WHERE id = ${owned.changeID}`;
+            rebuilds.push({
+              userID,
+              workspaceID,
+              force: opts?.force,
+              admissionCleared: tk?.["coding_admission"] === null,
+            });
             return {
               id: workspaceID,
               workspaceId: workspaceID,
@@ -1283,7 +1295,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           },
         });
         try {
-          await ctl.prompt(owned.changeID, "Add postgres to system.json", owned.userID, uid());
+          await ctl.prompt(owned.changeID, "Add service to system.json", owned.userID, uid());
           await owned.requested;
           owned.acceptResponse();
           owned.finish("Updated .kabiro/system.json.");
@@ -1296,7 +1308,14 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           await ctl.shutdown();
           expect(rebuilds).toEqual(
             expectRebuild
-              ? [{ userID: owned.userID, workspaceID: owned.attemptID, force: true }]
+              ? [
+                  {
+                    userID: owned.userID,
+                    workspaceID: owned.attemptID,
+                    force: true,
+                    admissionCleared: true,
+                  },
+                ]
               : [],
           );
         } finally {

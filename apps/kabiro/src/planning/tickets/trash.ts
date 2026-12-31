@@ -41,12 +41,20 @@ export function createTicketTrashController(
       if (planningRun && planningRun.changeId === null)
         planningRun.abort.abort("Ticket moved to Trash.");
       await agent.stop(ticketID);
-      await verification.stopForTrash(ticketID);
-      if (onRetireTicketWorkspace) await onRetireTicketWorkspace(ticketID);
-      else
-        await runBounded(await ticketWorkspaces(ticketID), 6, async (w) => {
-          await runtime.retireTicketWorkspace(w.id);
-        });
+      const retireTicket = () =>
+        onRetireTicketWorkspace
+          ? onRetireTicketWorkspace(ticketID)
+          : ticketWorkspaces(ticketID).then((rows) =>
+              runBounded(rows, 6, async (w) => {
+                await runtime.retireTicketWorkspace(w.id);
+              }),
+            );
+      const results = await Promise.allSettled([
+        verification.stopForTrash(ticketID),
+        retireTicket(),
+      ]);
+      const rejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (rejected) throw rejected.reason;
       if (closed) return;
       const [row] = await database.db
         .select({ projectId: ticket.projectId })

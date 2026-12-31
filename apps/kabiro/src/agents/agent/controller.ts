@@ -423,9 +423,14 @@ export function createAgentController(
         : String(result.input.metadata?.["kabiroUserText"] ?? result.input.text);
       run.promptText = intent.userText ?? undefined;
     }
-    if (result.state === "stopped") return void (await stop.persist(ticketID, "user"));
-    if (result.state === "failed")
-      return void (await failRun(run, ticketID, intent.isReview, result.error));
+    if (result.state === "stopped") {
+      await stop.persist(ticketID, "user");
+      return undefined;
+    }
+    if (result.state === "failed") {
+      await failRun(run, ticketID, intent.isReview, result.error);
+      return undefined;
+    }
     const summary = intent.isReview
       ? await settleReviewSuccess(run)
       : ((await commitRun(run, workspaceID)).summary ??
@@ -434,40 +439,18 @@ export function createAgentController(
       scope: changeOutcomeScope(ticketID),
       observation: buildTurnObservation(run, "completed", summary),
     });
-    trackBg(
-      archives
-        .snapshotTurn({
-          changeID: ticketID,
-          turnID: run.id,
-          runtimeAttemptID: workspaceID,
-          sessionID: intent.sessionID,
-          promptInputs: new Map([
-            [intent.promptID, intent.bootstrap ? null : intent.userText],
-            ...(run.pendingSteers ?? []).map((s): [string, string | null] => [s.id, s.text]),
-          ]),
-        })
-        .then(async () => {
-          if (
-            closed ||
-            intent.isReview ||
-            !runtime.detectEnvironmentDrift ||
-            !runtime.rebuildWorkspace
-          )
-            return;
-          const drift = await runtime.detectEnvironmentDrift(workspaceID).catch(() => null);
-          if (
-            !drift?.drifted ||
-            (!drift.addedServices.length &&
-              !drift.removedServices.length &&
-              !drift.changedImages.length &&
-              !drift.environmentChanged)
-          )
-            return;
-          await runtime
-            .rebuildWorkspace(run.userId, workspaceID, { force: true })
-            .catch(reportFailure("Post-turn workspace environment rebuild"));
-        }),
-    );
+    const snapshot = archives.snapshotTurn({
+      changeID: ticketID,
+      turnID: run.id,
+      runtimeAttemptID: workspaceID,
+      sessionID: intent.sessionID,
+      promptInputs: new Map([
+        [intent.promptID, intent.bootstrap ? null : intent.userText],
+        ...(run.pendingSteers ?? []).map((s): [string, string | null] => [s.id, s.text]),
+      ]),
+    });
+    trackBg(snapshot);
+    return { snapshot };
   }
 
   async function finishObservation(
@@ -479,6 +462,7 @@ export function createAgentController(
   ) {
     const ticketID = run.changeId as string;
     const startedAt = Date.now();
+    let settledSnapshot: Promise<void> | undefined;
     const execution = await nativeSessions.execute(workspaceID, intent.sessionID, intent.promptID, {
       signal,
       ...(dispatch && { dispatch }),
@@ -488,11 +472,39 @@ export function createAgentController(
       onError: (cause) => failRun(run, ticketID, intent.isReview, cause),
       onObservationError: reportFailure("Coding observation is unavailable"),
       onSettled: (result) =>
-        ticketOperationQueue.run(ticketID, () =>
-          settleObservationResult(run, intent, workspaceID, startedAt, result),
-        ),
+        ticketOperationQueue.run(ticketID, async () => {
+          const settled = await settleObservationResult(
+            run,
+            intent,
+            workspaceID,
+            startedAt,
+            result,
+          );
+          settledSnapshot = settled?.snapshot;
+        }),
     });
     await execution.done;
+    // Wait for transcript archive + admission clear (release) before checking drift and rebuilding
+    // so rebuildWorkspace never races with ticket.codingAdmission still set.
+    if (
+      settledSnapshot &&
+      !closed &&
+      !intent.isReview &&
+      runtime.detectEnvironmentDrift &&
+      runtime.rebuildWorkspace
+    ) {
+      const snap = settledSnapshot;
+      trackBg(
+        snap.then(async () => {
+          if (closed) return;
+          const drift = await runtime.detectEnvironmentDrift?.(workspaceID).catch(() => null);
+          if (!drift?.drifted) return;
+          await runtime
+            .rebuildWorkspace?.(run.userId, workspaceID, { force: true })
+            .catch(reportFailure("Post-turn workspace environment rebuild"));
+        }),
+      );
+    }
   }
 
   async function endUnavailableWorkspace(
