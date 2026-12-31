@@ -320,7 +320,7 @@ test(
           policy: () => policy,
         });
         try {
-          const authSsh = (fingerprint: string, wsID = f.workspaceID) =>
+          const authSsh = (fingerprint: string, wsID = f.workspaceID, verifyOnly?: boolean) =>
             sshGateway.authorize(
               new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
                 method: "POST",
@@ -328,12 +328,32 @@ test(
                 body: JSON.stringify({
                   username: workspaceSSHUsername(wsID),
                   fingerprint,
+                  ...(verifyOnly ? { verifyOnly: true } : {}),
                 }),
               }),
             );
           expect((await authSsh("SHA256:reg")).status).toBe(401);
-          await sql`UPDATE auth.session SET login_method='sso', authenticated_at=now()-interval '1 hour' WHERE id=${sessionID}`;
-          expect((await authSsh("SHA256:reg")).status).toBe(200);
+          await sql`UPDATE auth.session SET login_method='sso', authenticated_at=now()-interval '23 hours' WHERE id=${sessionID}`;
+          const probeRes = await authSsh("SHA256:reg", f.workspaceID, true);
+          expect(probeRes.status).toBe(200);
+          expect(await probeRes.json()).toEqual({ ok: true });
+          const fullRes = await authSsh("SHA256:reg");
+          expect(fullRes.status).toBe(200);
+          const { streamToken } = (await fullRes.json()) as { streamToken: string };
+          const grant = sshGateway.authorizeStream(
+            new Request("http://127.0.0.1/internal/ssh-gateway/exec", {
+              headers: {
+                "x-kabiro-ssh-gateway-secret": sshGateway.secret,
+                "x-kabiro-ssh-stream-token": streamToken,
+              },
+            }),
+            "/exec",
+          );
+          expect(grant).not.toBeInstanceOf(Response);
+          const ownerExpiry = (grant as { owner?: { expiresAtMs?: number } }).owner?.expiresAtMs;
+          // SSO session authenticated 23h ago has ~1h left, well under the 8h default SSH grant TTL.
+          expect(ownerExpiry).toBeDefined();
+          expect((ownerExpiry ?? 0) - Date.now()).toBeLessThan(2 * 60 * 60 * 1_000);
           await sql`INSERT INTO auth.session(id,token,user_id,login_method,authenticated_at,expires_at) VALUES(${uid()},${uid()},${emergencyAdministratorID},'password',now(),now()+interval '1 hour')`;
           expect((await authSsh("SHA256:em", emWorkspaceID)).status).toBe(200);
         } finally {

@@ -1205,26 +1205,33 @@ function WorkspaceIDESession(
   ) {
     const path = normalizePath(rawPath);
     if (!path) return;
-    const showAt = (p: string, ref: string) =>
-      ref
-        ? c
-            .gitShow(p, ref)
-            .then((r) => r.content)
-            .catch(() => "")
-        : Promise.resolve("");
-    const [original, modified] = await Promise.all([
-      status === "A"
-        ? Promise.resolve("")
-        : showAt(oldPath ? normalizePath(oldPath) : path, parentSha),
-      status === "D" ? Promise.resolve("") : showAt(path, commitSha),
-    ]);
-    if (!rt.disposed)
-      upsertReadOnlyDiff(`diff:commit:${commitSha}:${path}`, path, {
-        original,
-        modified,
-        readOnly: true,
-        label: commitSha.slice(0, 7),
-      });
+    const showAt = async (p: string, ref: string) => {
+      if (!ref) return "";
+      const r = await c.gitShow(p, ref);
+      if (!r.exists) throw new Error(`Could not read ${p} at ${ref.slice(0, 7)}.`);
+      return r.content;
+    };
+    try {
+      const [original, modified] = await Promise.all([
+        status === "A"
+          ? Promise.resolve("")
+          : showAt(oldPath ? normalizePath(oldPath) : path, parentSha),
+        status === "D" ? Promise.resolve("") : showAt(path, commitSha),
+      ]);
+      if (!rt.disposed)
+        upsertReadOnlyDiff(`diff:commit:${commitSha}:${path}`, path, {
+          original,
+          modified,
+          readOnly: true,
+          label: commitSha.slice(0, 7),
+        });
+    } catch (cause) {
+      if (!rt.disposed)
+        showNotice(
+          cause instanceof Error ? cause.message : "Could not load historical commit diff.",
+          "error",
+        );
+    }
   }
 
   function applyFileContent(path: string, file: Awaited<ReturnType<typeof c.readFile>>) {

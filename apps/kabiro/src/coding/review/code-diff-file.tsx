@@ -9,10 +9,12 @@ import { ReviewComposer } from "./feedback-item";
 import { codeLanguageForPath, type DiffLine, parseUnifiedPatch } from "./panel-state";
 
 export type ReviewFinding = CandidateReviewResult["findings"][number];
+export type CodeCommentSide = "old" | "new";
 export type PostedCodeComment = {
   readonly id: string;
   readonly filename: string;
   readonly line?: number | undefined;
+  readonly side?: CodeCommentSide | undefined;
   readonly body: string;
   readonly author?: string | undefined;
   readonly resolved?: boolean | undefined;
@@ -48,6 +50,19 @@ export const pushGrouped = <K, V>(map: Map<K, V[]>, key: K, item: V) => {
   else map.set(key, [item]);
 };
 
+function resolveCommentAnchor(
+  comment: PostedCodeComment,
+  visibleNew: ReadonlySet<number>,
+  visibleOld: ReadonlySet<number>,
+): string | null {
+  const { line, side } = comment;
+  if (line === undefined) return null;
+  if (side === "old") return visibleOld.has(line) ? `old:${line}` : null;
+  if (side === "new") return visibleNew.has(line) ? `new:${line}` : null;
+  if (visibleNew.has(line)) return `new:${line}`;
+  return visibleOld.has(line) ? `old:${line}` : null;
+}
+
 export function CodeDiffFileBlock(props: {
   file: ChangeCodeDiffFile;
   open: boolean;
@@ -56,9 +71,18 @@ export function CodeDiffFileBlock(props: {
   readOnly: boolean;
   onToggleOpen?: ((open: boolean) => void) | undefined;
   onOpenReview?: (() => void) | undefined;
-  onComment(filename: string, body: string, line?: number): Promise<boolean>;
+  onComment(
+    filename: string,
+    body: string,
+    line?: number,
+    side?: CodeCommentSide,
+  ): Promise<boolean>;
 }) {
-  const [target, setTarget] = createSignal<{ key: string; line?: number } | null>(null);
+  const [target, setTarget] = createSignal<{
+    key: string;
+    line?: number;
+    side?: CodeCommentSide;
+  } | null>(null);
   const [draft, setDraft] = createSignal("");
   const [saving, setSaving] = createSignal(false);
   const [err, setErr] = createSignal("");
@@ -93,32 +117,39 @@ export function CodeDiffFileBlock(props: {
   });
 
   const anchored = createMemo(() => {
-    const [findByLine, unanchored, commByLine, fileComments] = [
+    const [findByLine, unanchored, commByAnchor, fileComments] = [
       new Map<number, ReviewFinding[]>(),
       [] as ReviewFinding[],
-      new Map<number, PostedCodeComment[]>(),
+      new Map<string, PostedCodeComment[]>(),
       [] as PostedCodeComment[],
     ];
-    const visible = new Set(
-      hunks().flatMap((h) => h.lines.flatMap((l) => (l.newLine !== undefined ? [l.newLine] : []))),
-    );
+    const visibleNew = new Set<number>();
+    const visibleOld = new Set<number>();
+    for (const h of hunks()) {
+      for (const l of h.lines) {
+        if (l.newLine !== undefined) visibleNew.add(l.newLine);
+        if (l.kind === "del" && l.oldLine !== undefined) visibleOld.add(l.oldLine);
+      }
+    }
     for (const f of props.findings)
-      if (f.line && visible.has(f.line)) pushGrouped(findByLine, f.line, f);
+      if (f.line && visibleNew.has(f.line)) pushGrouped(findByLine, f.line, f);
       else unanchored.push(f);
-    for (const c of props.postedComments)
-      if (c.line !== undefined) pushGrouped(commByLine, c.line, c);
+    for (const c of props.postedComments) {
+      const anchor = resolveCommentAnchor(c, visibleNew, visibleOld);
+      if (anchor) pushGrouped(commByAnchor, anchor, c);
       else fileComments.push(c);
-    return { findByLine, unanchored, commByLine, fileComments };
+    }
+    return { findByLine, unanchored, commByAnchor, fileComments };
   });
 
-  const submitComment = async (e: SubmitEvent, line?: number) => {
+  const submitComment = async (e: SubmitEvent, line?: number, side?: CodeCommentSide) => {
     e.preventDefault();
     const text = draft().trim();
     if (!text || saving()) return;
     setSaving(true);
     setErr("");
     try {
-      if (await props.onComment(props.file.filename, text, line)) {
+      if (await props.onComment(props.file.filename, text, line, side)) {
         setDraft("");
         setTarget(null);
       }
@@ -241,7 +272,8 @@ export function CodeDiffFileBlock(props: {
                     )}
                     <For each={hunk().lines} keyed={(l) => l.key}>
                       {(line) => {
-                        const ln = () => line().newLine ?? line().oldLine;
+                        const side = (): CodeCommentSide => (line().kind === "del" ? "old" : "new");
+                        const ln = () => (side() === "old" ? line().oldLine : line().newLine);
                         const style = () => LINE[line().kind];
                         return (
                           <>
@@ -266,6 +298,7 @@ export function CodeDiffFileBlock(props: {
                                           ? null
                                           : {
                                               key: line().key,
+                                              side: side(),
                                               ...(ln() !== undefined
                                                 ? { line: ln() as number }
                                                 : {}),
@@ -300,7 +333,7 @@ export function CodeDiffFileBlock(props: {
                             )}
                             {renderComments(
                               ln() !== undefined
-                                ? (anchored().commByLine.get(ln() as number) ?? [])
+                                ? (anchored().commByAnchor.get(`${side()}:${ln()}`) ?? [])
                                 : [],
                               ANNEX,
                             )}
@@ -317,7 +350,7 @@ export function CodeDiffFileBlock(props: {
                                     line: ln() ?? 0,
                                   })}
                                   onBody={setDraft}
-                                  onSubmit={(e) => void submitComment(e, ln())}
+                                  onSubmit={(e) => void submitComment(e, ln(), side())}
                                   onClose={() => {
                                     setTarget(null);
                                     setErr("");

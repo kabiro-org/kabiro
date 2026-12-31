@@ -54,6 +54,7 @@ type authorizeRequest struct {
 	Username    string `json:"username"`
 	Fingerprint string `json:"fingerprint"`
 	KeyType     string `json:"keyType"`
+	VerifyOnly  bool   `json:"verifyOnly,omitempty"`
 }
 
 type authorizeResponse struct {
@@ -180,8 +181,13 @@ func (g *Gateway) Serve(ctx context.Context) error {
 	}
 }
 
-func (g *Gateway) authorizePublicKey(ctx context.Context, username string, key ssh.PublicKey) (*authorizeResponse, error) {
-	payload, err := json.Marshal(authorizeRequest{Username: username, Fingerprint: ssh.FingerprintSHA256(key), KeyType: key.Type()})
+func (g *Gateway) authorizePublicKey(ctx context.Context, username string, key ssh.PublicKey, verifyOnly bool) (*authorizeResponse, error) {
+	payload, err := json.Marshal(authorizeRequest{
+		Username:    username,
+		Fingerprint: ssh.FingerprintSHA256(key),
+		KeyType:     key.Type(),
+		VerifyOnly:  verifyOnly,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +206,7 @@ func (g *Gateway) authorizePublicKey(ctx context.Context, username string, key s
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAuthBodyBytes))
 	var parsed authorizeResponse
-	if err != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(body, &parsed) != nil || strings.TrimSpace(parsed.StreamToken) == "" {
+	if err != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(body, &parsed) != nil || (!verifyOnly && strings.TrimSpace(parsed.StreamToken) == "") {
 		return nil, errors.New("public key authorization rejected")
 	}
 	return &parsed, nil
@@ -245,7 +251,13 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 	serverConfig := &ssh.ServerConfig{
 		ServerVersion: "SSH-2.0-KabiroGateway",
 		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			auth, err := g.authorizePublicKey(handshakeCtx, meta.User(), key)
+			if _, err := g.authorizePublicKey(handshakeCtx, meta.User(), key, true); err != nil {
+				return nil, err
+			}
+			return &ssh.Permissions{}, nil
+		},
+		VerifiedPublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey, _ *ssh.Permissions, _ string) (*ssh.Permissions, error) {
+			auth, err := g.authorizePublicKey(handshakeCtx, meta.User(), key, false)
 			if err != nil {
 				return nil, err
 			}

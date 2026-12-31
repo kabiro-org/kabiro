@@ -138,7 +138,7 @@ const toTokenSummary = (row: {
   expiresAt: row.expiresAt?.toISOString() ?? null,
 });
 
-export async function hasActivePolicySession(
+export async function findActivePolicySession(
   db: AuthDatabase["db"],
   input: {
     userId: string;
@@ -146,7 +146,7 @@ export async function hasActivePolicySession(
     policy?: SessionPolicyInput | undefined;
     requireAccountActive?: boolean;
   },
-): Promise<boolean> {
+): Promise<{ id: string; expiresAtMs: number } | null> {
   const restricted =
     Boolean(input.policy?.companySignIn || input.policy?.provider) &&
     input.userId !== emergencyAdministratorID;
@@ -160,15 +160,35 @@ export async function hasActivePolicySession(
       gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
     ),
   );
-  const [row] = input.requireAccountActive
+  const cols = {
+    id: authSession.id,
+    expiresAt: authSession.expiresAt,
+    loginMethod: authSession.loginMethod,
+    authenticatedAt: authSession.authenticatedAt,
+  };
+  const limit = input.sessionId !== undefined ? 1 : 20;
+  const rows = input.requireAccountActive
     ? await db
-        .select({ id: authSession.id })
+        .select(cols)
         .from(authSession)
         .innerJoin(authUser, eq(authUser.id, authSession.userId))
         .where(and(baseWhere, isNull(authUser.disabledAt)))
-        .limit(1)
-    : await db.select({ id: authSession.id }).from(authSession).where(baseWhere).limit(1);
-  return Boolean(row);
+        .orderBy(desc(authSession.expiresAt))
+        .limit(limit)
+    : await db
+        .select(cols)
+        .from(authSession)
+        .where(baseWhere)
+        .orderBy(desc(authSession.expiresAt))
+        .limit(limit);
+  const nowMs = Date.now();
+  let best: { id: string; expiresAtMs: number } | null = null;
+  for (const row of rows) {
+    const expiresAtMs = effectiveSessionExpiryMs(row);
+    if (expiresAtMs <= nowMs) continue;
+    if (!best || expiresAtMs > best.expiresAtMs) best = { id: row.id, expiresAtMs };
+  }
+  return best;
 }
 
 const authWriteFailure = (cause: unknown): never => {
@@ -417,7 +437,7 @@ export function createSessionAccessHelpers(deps: {
       if (
         policy.provider &&
         row.userId !== emergencyAdministratorID &&
-        !(await hasActivePolicySession(db, { userId: row.userId, policy }))
+        !(await findActivePolicySession(db, { userId: row.userId, policy }))
       )
         throw new Error("Active company sign-in session required for MCP access");
       void db

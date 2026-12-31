@@ -18,6 +18,7 @@ import {
   resizeComposer,
 } from "../ui/client";
 import { Icon, type IconName } from "../ui/icon";
+import { createChangeEffect } from "../../shared/change-effect";
 import {
   ChatInput,
   dictateIntoTextarea,
@@ -54,7 +55,9 @@ const extractAtQuery = (text: string, caret: number) => {
 function readPastedImages(
   files: readonly File[],
   existing: readonly PastedComposerImage[],
-  onAdd: (img: PastedComposerImage) => void,
+  activeReaders: Set<FileReader>,
+  isCurrent: () => boolean,
+  onAdd: (img: PastedComposerImage) => boolean,
   onError: (msg: string) => void,
 ) {
   let [count, totalChars] = [
@@ -73,7 +76,13 @@ function readPastedImages(
     }
     count += 1;
     const reader = new FileReader();
+    activeReaders.add(reader);
+    const finish = () => activeReaders.delete(reader);
+    reader.onerror = finish;
+    reader.onabort = finish;
     reader.onload = () => {
+      finish();
+      if (!isCurrent()) return;
       if (
         typeof reader.result !== "string" ||
         reader.result.length > 420_000 ||
@@ -82,7 +91,12 @@ function readPastedImages(
         return void onError(t("desktop.composerImageTooLargeError"));
       totalChars += reader.result.length;
       const name = file.name.trim().slice(0, 120);
-      onAdd({ id: crypto.randomUUID(), dataUrl: reader.result, ...(name ? { name } : {}) });
+      const added = onAdd({
+        id: crypto.randomUUID(),
+        dataUrl: reader.result,
+        ...(name ? { name } : {}),
+      });
+      if (added === false) onError(t("desktop.composerImageTooLargeError"));
     };
     reader.readAsDataURL(file);
   }
@@ -115,8 +129,9 @@ export function KabiroComposer(p: {
   peopleMentions?: Opt<boolean>;
   attachments?: Opt<{ readonly scopeKey: string; readonly privacy?: "send" | "personal" }>;
   images?: Opt<{
+    readonly scopeKey?: Opt<string>;
     readonly items: readonly PastedComposerImage[];
-    readonly onAdd?: Opt<(img: PastedComposerImage) => void>;
+    readonly onAdd?: Opt<(img: PastedComposerImage) => boolean>;
     readonly onRemove?: Opt<(id: string) => void>;
   }>;
   slashActions?: Opt<readonly SlashQuickAction[]>;
@@ -151,6 +166,27 @@ export function KabiroComposer(p: {
   const [textareaEl, setTextareaEl] = createSignal<HTMLTextAreaElement | undefined>();
   const [interim, setInterim] = createSignal("");
   const [pasteError, setPasteError] = createSignal("");
+  const activeReaders = new Set<FileReader>();
+  let composerDisposed = false;
+  const abortPasteReaders = () => {
+    for (const reader of activeReaders) {
+      try {
+        reader.abort();
+      } catch {}
+    }
+    activeReaders.clear();
+  };
+  createChangeEffect(
+    () => p.images?.scopeKey,
+    () => {
+      abortPasteReaders();
+      setPasteError("");
+    },
+  );
+  onCleanup(() => {
+    composerDisposed = true;
+    abortPasteReaders();
+  });
   const [atQuery, setAtQuery] = createSignal<{ start: number; end: number; query: string }>();
   const [atIndex, setAtIndex] = createSignal(0);
   const [editBuffer, setEditBuffer] = createSignal("");
@@ -601,7 +637,15 @@ export function KabiroComposer(p: {
             if (files.some((f) => f.type.startsWith("image/"))) {
               e.preventDefault();
               setPasteError("");
-              readPastedImages(files, p.images.items, p.images.onAdd, setPasteError);
+              const pasteScope = p.images.scopeKey;
+              readPastedImages(
+                files,
+                p.images.items,
+                activeReaders,
+                () => !composerDisposed && p.images?.scopeKey === pasteScope,
+                p.images.onAdd,
+                setPasteError,
+              );
             }
           }}
         >

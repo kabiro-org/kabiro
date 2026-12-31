@@ -1,11 +1,12 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { emergencyAdministratorID } from "#auth/policy";
-import { hasActivePolicySession } from "#auth/session-access";
+import { findActivePolicySession } from "#auth/session-access";
 import type { createDatabase } from "#db/client";
 import { DEFAULT_SSH_PORT, parseWorkspaceSSHUsername } from "#domain/workspace";
 import { timingSafeEqualString } from "../../agents/active-runs";
 import type { RuntimeIdentityPolicyReader } from "../../platform/access/runtime";
+import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
 import { logFailure } from "../../platform/server/failure-log";
 import { json, readBoundedJSON } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
@@ -85,14 +86,24 @@ export function createWorkspaceSSHGateway(services: {
       attemptID: string;
       channel: "app" | "ide";
       userID: string;
+      sessionID?: string;
+      sessionExpiresAtMs?: number;
       sshKeyID: string;
       ownerToken?: string;
       expires: number;
       mode: "embedded" | "top-level";
     }) => Promise<string>;
-    get: (
-      token: string,
-    ) => { attemptID: string; channel: "app" | "ide"; ownerToken?: string | undefined } | undefined;
+    get: (token: string) =>
+      | {
+          attemptID: string;
+          projectID: string;
+          userID: string;
+          sessionID?: string | undefined;
+          expires: number;
+          channel: "app" | "ide";
+          ownerToken?: string | undefined;
+        }
+      | undefined;
     revoke: (token: string) => void;
     revokeOwner: (ownerToken: string) => void;
   };
@@ -127,6 +138,37 @@ export function createWorkspaceSSHGateway(services: {
   const validSecret = (req: Request) =>
     gatewaySecret.length > 0 &&
     timingSafeEqualString(req.headers.get(GATEWAY_SECRET_HEADER), gatewaySecret);
+  const resolvePolicySession = async (userID: string) => {
+    const policy = services.policy?.();
+    if (!policy?.companySignIn || userID === emergencyAdministratorID)
+      return { ok: true as const, session: null };
+    const session = await findActivePolicySession(services.database.db, { userId: userID, policy });
+    return session ? { ok: true as const, session } : { ok: false as const };
+  };
+  const issueSSHGrant = async (
+    workspaceID: string,
+    keyOwner: { userID: string; keyID: string },
+    activeSession: { id: string; expiresAtMs: number } | null,
+  ) => {
+    const attemptID = await ensureReady(workspaceID, keyOwner.userID, { write: true });
+    if (!services.runtimeHub.ready(attemptID))
+      throw new CommandError("unavailable", "Workspace SSH runtime is not connected");
+    const expires = activeSession
+      ? Math.min(Date.now() + SSH_GRANT_TTL_MS, activeSession.expiresAtMs)
+      : Date.now() + SSH_GRANT_TTL_MS;
+    return services.runtimeAccess.issue({
+      attemptID,
+      channel: "ide",
+      userID: keyOwner.userID,
+      ...(activeSession
+        ? { sessionID: activeSession.id, sessionExpiresAtMs: activeSession.expiresAtMs }
+        : {}),
+      sshKeyID: keyOwner.keyID,
+      ownerToken: SSH_GRANT_OWNER,
+      expires,
+      mode: "top-level",
+    });
+  };
 
   return {
     secret: gatewaySecret,
@@ -136,7 +178,10 @@ export function createWorkspaceSSHGateway(services: {
       try {
         const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
         if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
-        const { username, fingerprint } = (parsed.value ?? {}) as Record<string, unknown>;
+        const { username, fingerprint, verifyOnly } = (parsed.value ?? {}) as Record<
+          string,
+          unknown
+        >;
         const workspaceID =
           typeof username === "string" ? parseWorkspaceSSHUsername(username) : null;
         const keyOwner =
@@ -144,12 +189,8 @@ export function createWorkspaceSSHGateway(services: {
             ? await services.sshKeys.resolveUserByFingerprint(fingerprint)
             : null;
         if (!workspaceID || !keyOwner) return json({ error: "Unauthorized" }, 401);
-        const policy = services.policy?.();
-        if (
-          policy?.companySignIn &&
-          keyOwner.userID !== emergencyAdministratorID &&
-          !(await hasActivePolicySession(services.database.db, { userId: keyOwner.userID, policy }))
-        )
+        const policyCheck = await resolvePolicySession(keyOwner.userID);
+        if (!policyCheck.ok)
           return json(
             {
               error:
@@ -157,19 +198,18 @@ export function createWorkspaceSSHGateway(services: {
             },
             401,
           );
-        const attemptID = await ensureReady(workspaceID, keyOwner.userID, { write: true });
-        if (!services.runtimeHub.ready(attemptID))
-          throw new CommandError("unavailable", "Workspace SSH runtime is not connected");
-        const streamToken = await services.runtimeAccess.issue({
-          attemptID,
-          channel: "ide",
-          userID: keyOwner.userID,
-          sshKeyID: keyOwner.keyID,
-          ownerToken: SSH_GRANT_OWNER,
-          expires: Date.now() + SSH_GRANT_TTL_MS,
-          mode: "top-level",
-        });
-        return json({ streamToken }, 200);
+        if (verifyOnly === true) {
+          await resolveAuthorizedWorkspaceIn(
+            services.database.db,
+            { workspaceID, userID: keyOwner.userID },
+            { write: true },
+          );
+          return json({ ok: true }, 200);
+        }
+        return json(
+          { streamToken: await issueSSHGrant(workspaceID, keyOwner, policyCheck.session) },
+          200,
+        );
       } catch (cause) {
         return cause instanceof CommandError
           ? json({ error: cause.message }, cause.status)
@@ -189,6 +229,12 @@ export function createWorkspaceSSHGateway(services: {
         channel: "ssh",
         path: `${subPath}${subPath === "/tcp" ? new URL(request.url).search : ""}`,
         accessToken: token,
+        owner: {
+          userID: entry.userID,
+          projectID: entry.projectID,
+          ...(entry.sessionID ? { sessionID: entry.sessionID } : {}),
+          expiresAtMs: entry.expires,
+        },
       };
     },
     revoke(request: Request): Response {

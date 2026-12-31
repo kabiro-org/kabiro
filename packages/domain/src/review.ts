@@ -357,6 +357,7 @@ const annotationInput = z.discriminatedUnion("source", [
     source: z.literal("code"),
     path: reviewPath,
     line: posInt.optional(),
+    side: z.enum(["old", "new"]).optional(),
   }),
 ]);
 

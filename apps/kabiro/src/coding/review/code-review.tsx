@@ -8,6 +8,7 @@ import { createChangeEffect } from "../../shared/change-effect";
 import type { ChangeCodeDiff } from "../delivery/contracts";
 import { type ChangeGuideDelivery, type CodeChecksDrawerTab, CodeChecksStrip } from "./code-checks";
 import {
+  type CodeCommentSide,
   CodeDiffFileBlock,
   type PostedCodeComment,
   pushGrouped,
@@ -84,6 +85,7 @@ export function CodeReviewPanel(props: {
           id: item.id,
           filename: a.path,
           line: a.line,
+          side: a.side,
           body: item.messages[0]?.body ?? "",
           author: item.author || undefined,
           resolved: item.state === "resolved",
@@ -92,10 +94,15 @@ export function CodeReviewPanel(props: {
     return map;
   });
 
-  const handleComment = (filename: string, text: string, line?: number) =>
+  const handleComment = (filename: string, text: string, line?: number, side?: CodeCommentSide) =>
     props.review.createFeedback({
       body: text,
-      annotation: { source: "code", path: filename, ...(line !== undefined ? { line } : {}) },
+      annotation: {
+        source: "code",
+        path: filename,
+        ...(line !== undefined ? { line } : {}),
+        ...(side ? { side } : {}),
+      },
     });
 
   return (

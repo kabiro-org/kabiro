@@ -22,6 +22,13 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
+type probeOnlySigner struct{ pub ssh.PublicKey }
+
+func (p probeOnlySigner) PublicKey() ssh.PublicKey { return p.pub }
+func (p probeOnlySigner) Sign(io.Reader, []byte) (*ssh.Signature, error) {
+	return nil, errors.New("no private key")
+}
+
 func genClientKey(t *testing.T) (ssh.Signer, string) {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -71,6 +78,7 @@ func TestGatewaySingleSSHEndToEndExecPTYAndDirectTCPIP(t *testing.T) {
 	actorHandler, closeActor := connector.NewActorHandler(ctx, a, actorToken)
 	defer closeActor()
 
+	var verifyOnlyCount, verifiedCount int
 	mux := http.NewServeMux()
 	mux.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(GatewaySecretHeader) != secret {
@@ -82,6 +90,12 @@ func TestGatewaySingleSSHEndToEndExecPTYAndDirectTCPIP(t *testing.T) {
 			http.Error(w, "denied", http.StatusForbidden)
 			return
 		}
+		if req.VerifyOnly {
+			verifyOnlyCount++
+			_ = json.NewEncoder(w).Encode(authorizeResponse{})
+			return
+		}
+		verifiedCount++
 		_ = json.NewEncoder(w).Encode(authorizeResponse{WorkspaceID: "ws-1", StreamToken: issuedToken})
 	})
 	mux.HandleFunc("/exec", func(w http.ResponseWriter, r *http.Request) {
@@ -129,6 +143,17 @@ func TestGatewaySingleSSHEndToEndExecPTYAndDirectTCPIP(t *testing.T) {
 	})
 	testutil.Check(t, err != nil, "blocked key should fail")
 
+	// Unsigned public-key probe (no valid private-key signature) must NOT invoke full compute authorization.
+	probeOnly := probeOnlySigner{pub: allowedSigner.PublicKey()}
+	_, probeErr := ssh.Dial("tcp", gw.Addr().String(), &ssh.ClientConfig{
+		User:            expectedUser,
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(probeOnly)},
+		HostKeyCallback: ssh.FixedHostKey(s1.PublicKey()),
+		Timeout:         3 * time.Second,
+	})
+	testutil.Check(t, probeErr != nil, "unsigned probe must fail auth")
+	testutil.Check(t, verifyOnlyCount > 0 && verifiedCount == 0, verifyOnlyCount, verifiedCount)
+
 	// Allowed key connects once (Single-SSH termination).
 	client, err := ssh.Dial("tcp", gw.Addr().String(), &ssh.ClientConfig{
 		User:            expectedUser,
@@ -137,6 +162,7 @@ func TestGatewaySingleSSHEndToEndExecPTYAndDirectTCPIP(t *testing.T) {
 		Timeout:         5 * time.Second,
 	})
 	testutil.Must(t, err)
+	testutil.Check(t, verifiedCount == 1, verifiedCount)
 	defer client.Close()
 
 	// 1. Non-PTY exec (Remote IDE bootstrap + exit code + stderr).

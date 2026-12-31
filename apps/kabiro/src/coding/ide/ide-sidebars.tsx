@@ -126,13 +126,21 @@ export function IDESearchSidebar() {
     }
   };
 
-  async function replaceOne(path: string, re: RegExp, rep: string, useRegex: boolean) {
+  async function replaceOne(
+    path: string,
+    re: RegExp,
+    rep: string,
+    useRegex: boolean,
+  ): Promise<number | "skipped"> {
+    if (ide.dirtyPaths().has(path)) return "skipped";
     const file = await ide.client.readFile(path);
+    if (ide.dirtyPaths().has(path)) return "skipped";
     if (file.binary) return 0;
     const count = Array.from(file.content.matchAll(re)).length;
     if (!count) return 0;
     const next = useRegex ? file.content.replace(re, rep) : file.content.replace(re, () => rep);
     if (next === file.content) return 0;
+    if (ide.dirtyPaths().has(path)) return "skipped";
     await ide.client.writeFile(path, next, file.version);
     return count;
   }
@@ -143,34 +151,50 @@ export function IDESearchSidebar() {
     const re = buildReplaceRegex(q);
     if (!re) return;
     const clean = targetPaths.filter((p) => !ide.dirtyPaths().has(p));
-    const skipped = targetPaths.length - clean.length;
+    let skipped = targetPaths.length - clean.length;
     if (!clean.length)
       return ide.showNotice("Save open files before running workspace replace.", "info");
     setReplacing(true);
     const updated: string[] = [];
     let replacements = 0;
+    let failed = 0;
+    let firstError = "";
     const [rep, useRegex] = [replaceText(), regex()];
     try {
       await runBounded(clean, 4, async (path) => {
-        const count = await replaceOne(path, re, rep, useRegex);
-        if (count) {
-          replacements += count;
-          updated.push(path);
+        try {
+          const result = await replaceOne(path, re, rep, useRegex);
+          if (result === "skipped") skipped += 1;
+          else if (result > 0) {
+            replacements += result;
+            updated.push(path);
+          }
+        } catch (cause) {
+          failed += 1;
+          if (!firstError) firstError = cause instanceof Error ? cause.message : "Replace failed.";
         }
       });
-    } catch (c) {
-      ide.showNotice(c instanceof Error ? c.message : "Replace failed.", "error");
     } finally {
       setReplacing(false);
       if (updated.length) {
         ide.onFilesReplaced(updated);
+        void runSearch();
+      }
+      if (failed > 0) {
+        ide.showNotice(
+          updated.length
+            ? `Replaced ${replacements} match(es) across ${updated.length} file(s), but ${failed} file(s) failed: ${firstError}`
+            : firstError || "Replace failed.",
+          "error",
+        );
+      } else if (updated.length) {
         ide.showNotice(
           `Replaced ${replacements} match(es) across ${updated.length} file(s)${skipped ? ` (skipped ${skipped} unsaved)` : ""}.`,
           "success",
         );
-        void runSearch();
-      } else if (skipped)
+      } else if (skipped) {
         ide.showNotice(`Skipped ${skipped} file(s) with unsaved editor changes.`, "info");
+      }
     }
   }
 

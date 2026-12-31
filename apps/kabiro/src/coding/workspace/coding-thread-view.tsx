@@ -564,14 +564,18 @@ export function CodingThreadView(props: {
         mentionItems={mentionItems()}
         peopleMentions={false}
         images={{
+          scopeKey: props.coding.sessionKey(),
           items: pastedImages(),
           onAdd: (img) => {
-            const scope = props.coding.sessionKey();
+            let added = false;
             setPastedImages((prev) => {
-              if (props.coding.sessionKey() !== scope || prev.length >= 4) return prev;
+              if (prev.length >= 4) return prev;
               const total = prev.reduce((sum, cur) => sum + cur.dataUrl.length, 0);
-              return total + img.dataUrl.length > 1_600_000 ? prev : [...prev, img];
+              if (total + img.dataUrl.length > 1_600_000) return prev;
+              added = true;
+              return [...prev, img];
             });
+            return added;
           },
           onRemove: (id) => setPastedImages((prev) => prev.filter((img) => img.id !== id)),
         }}

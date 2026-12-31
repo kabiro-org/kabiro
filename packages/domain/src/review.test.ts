@@ -91,9 +91,12 @@ test("visual feedback bounds, evidence annotations, dispatch carryApproval, and 
     }),
     aOk({ source: "evidence", scenarioId: "empty-form", page: "/f" }),
     aOk({ source: "code", path: "src/app.ts", line: 42 }),
+    aOk({ source: "code", path: "src/app.ts", line: 42, side: "old" }),
+    aOk({ source: "code", path: "src/app.ts", line: 42, side: "new" }),
+    aOk({ source: "code", path: "src/app.ts", line: 42, side: "both" }),
     aOk({ source: "code", path: "src/app.ts" }),
     aOk({ source: "code", path: "../secrets" }),
-  ]).toEqual([true, false, false, true, false, true, true, false]);
+  ]).toEqual([true, false, false, true, false, true, true, true, false, true, false]);
 
   expect(
     R.feedbackDispatchInput.safeParse({ feedback: [{ id: uid() }], carryApproval: true }).success,

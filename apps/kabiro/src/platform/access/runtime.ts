@@ -9,6 +9,7 @@ type Grant = {
   appChannel?: string;
   userID: string;
   sessionID?: string;
+  sessionExpiresAtMs?: number;
   sshKeyID?: string;
   ownerToken?: string;
   authorizedProjectID?: string;
@@ -18,6 +19,8 @@ type Grant = {
 type StoredGrant = Pick<Grant, "attemptID" | "channel" | "userID" | "mode" | "expires"> & {
   readonly projectID: string;
   readonly appChannel: string | undefined;
+  readonly sessionID: string | undefined;
+  readonly sessionExpiresAtMs: number | undefined;
   readonly ownerToken: string | undefined;
   readonly sshKeyID: string | undefined;
   readonly cookieName?: string;
@@ -26,6 +29,7 @@ export type RuntimeIdentityPolicyReader = () => { readonly companySignIn: boolea
 
 const DEFAULT_COOKIE_TTL_MS = 15 * 60 * 1_000;
 const MAX_GRANTS = 8_192;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const COOKIE_NAME = "kabiro_runtime_access";
 const HOST_COOKIE_NAME = "__Host-kabiro_runtime_access";
 
@@ -33,6 +37,17 @@ const cookieAttributes = (mode: Grant["mode"], secure: boolean) =>
   mode === "embedded"
     ? "HttpOnly; SameSite=None; Secure; Partitioned"
     : `HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
+const capExpiry = (targetMs: number, sessionExpiresAtMs: number | undefined) =>
+  sessionExpiresAtMs !== undefined && Number.isFinite(sessionExpiresAtMs)
+    ? Math.min(targetMs, sessionExpiresAtMs)
+    : targetMs;
+const stripRootAppPrefix = (url: URL, attemptID: string, appChannel: string) => {
+  const hit = [
+    `/runtime/${attemptID}/preview/${appChannel}`,
+    ...(appChannel === "app" ? [`/runtime/${attemptID}/app`] : []),
+  ].find((p) => url.pathname === p || url.pathname.startsWith(`${p}/`));
+  if (hit) url.pathname = url.pathname.slice(hit.length) || "/";
+};
 
 export function createRuntimeAccess(
   database: ReturnType<typeof createDatabase>,
@@ -42,11 +57,39 @@ export function createRuntimeAccess(
   const now = options?.now ?? Date.now;
   const cookieTtlMs = options?.cookieTtlMs ?? DEFAULT_COOKIE_TTL_MS;
   const map = new Map<string, StoredGrant>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  const clearTimer = (token: string) => {
+    const timer = timers.get(token);
+    if (!timer) return;
+    clearTimeout(timer);
+    timers.delete(token);
+  };
   const drop = (token: string) => {
+    clearTimer(token);
     if (!map.delete(token)) return false;
     onRevoke(token);
     return true;
+  };
+  const scheduleExpiry = (token: string, expiresAtMs: number) => {
+    clearTimer(token);
+    const remaining = expiresAtMs - now();
+    if (remaining <= 0) {
+      drop(token);
+      return;
+    }
+    const timer = setTimeout(
+      () => {
+        timers.delete(token);
+        const current = map.get(token);
+        if (!current) return;
+        if (current.expires <= now()) drop(token);
+        else scheduleExpiry(token, current.expires);
+      },
+      Math.min(remaining, MAX_TIMER_DELAY_MS),
+    );
+    timer.unref();
+    timers.set(token, timer);
   };
   const get = (token: string): StoredGrant | undefined => {
     const entry = map.get(token);
@@ -69,6 +112,7 @@ export function createRuntimeAccess(
     }
     const token = randomBytes(24).toString("base64url");
     map.set(token, entry);
+    scheduleExpiry(token, entry.expires);
     return token;
   };
   const matches = (
@@ -89,7 +133,8 @@ export function createRuntimeAccess(
 
   return {
     async issue(grant: Grant) {
-      if (grant.expires <= now() || (!grant.sshKeyID && !grant.sessionID))
+      const expires = capExpiry(grant.expires, grant.sessionExpiresAtMs);
+      if (expires <= now() || (!grant.sshKeyID && !grant.sessionID))
         throw new CommandError("forbidden", "Runtime access required");
       let projectID = grant.authorizedProjectID;
       if (!projectID) {
@@ -111,11 +156,13 @@ export function createRuntimeAccess(
         projectID,
         channel: grant.channel,
         appChannel: grant.appChannel,
+        sessionID: grant.sessionID,
+        sessionExpiresAtMs: grant.sessionExpiresAtMs,
         ownerToken: grant.ownerToken,
         sshKeyID: grant.sshKeyID,
         userID: grant.userID,
         mode: grant.mode,
-        expires: grant.expires,
+        expires,
       });
     },
     get,
@@ -152,22 +199,19 @@ export function createRuntimeAccess(
       const entry = token ? get(token) : undefined;
       if (!token || !matches(entry, attemptID, channel, appChannel) || entry.cookieName)
         return undefined;
+      clearTimer(token);
       map.delete(token);
       const t = now();
-      // Bootstrap grants expire quickly; redemption starts the normal session lifetime.
-      const cookieExp = t + cookieTtlMs;
+      // Bootstrap grants expire quickly; redemption starts the normal session lifetime,
+      // capped by the authorizing identity session's effective deadline when present.
+      const cookieExp = capExpiry(t + cookieTtlMs, entry.sessionExpiresAtMs);
+      if (cookieExp <= t) return undefined;
       const cookieName =
         url.protocol === "https:" && cookiePath === "/" ? HOST_COOKIE_NAME : COOKIE_NAME;
       const accessToken = mint({ ...entry, expires: cookieExp, cookieName });
       url.searchParams.delete("kabiro-grant");
       const isRootApp = channel === "app" && cookiePath === "/";
-      if (isRootApp) {
-        const hit = [
-          `/runtime/${attemptID}/preview/${appChannel}`,
-          ...(appChannel === "app" ? [`/runtime/${attemptID}/app`] : []),
-        ].find((p) => url.pathname === p || url.pathname.startsWith(`${p}/`));
-        if (hit) url.pathname = url.pathname.slice(hit.length) || "/";
-      }
+      if (isRootApp) stripRootAppPrefix(url, attemptID, appChannel);
       const attrs = cookieAttributes(entry.mode, url.protocol === "https:");
       const maxAge = Math.max(1, Math.floor((cookieExp - t) / 1_000));
       const headers = new Headers({
@@ -193,6 +237,7 @@ export function createRuntimeAccess(
     },
     revoke: (token: string) => void (drop(token) || onRevoke(token)),
     revokeOwner: (ownerToken: string) => revokeWhere((g) => g.ownerToken === ownerToken),
+    revokeSession: (sessionID: string) => revokeWhere((g) => g.sessionID === sessionID),
     revokeSSHKey: (sshKeyID: string) => revokeWhere((g) => g.sshKeyID === sshKeyID),
     revokeWorkspaceSSH: (attemptID: string, allowedUserID?: string) =>
       revokeWhere(
@@ -205,6 +250,8 @@ export function createRuntimeAccess(
     revokeMember: async (projectID: string, userID: string) =>
       revokeWhere((g) => g.projectID === projectID && g.userID === userID),
     revokeAll() {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
       map.clear();
       onRevoke(() => true);
     },

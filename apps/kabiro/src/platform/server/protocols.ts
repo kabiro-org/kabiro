@@ -76,6 +76,11 @@ async function handleRuntimeAccess(
   if (previewChannel && !app.runtimeHub.hasAppChannel(attemptID, previewChannel))
     return json({ error: "Declared App is not available" }, 404);
   const appChannel = previewChannel ?? "app";
+  const bootstrapExpiry = Date.now() + 60_000;
+  const sessionExpiry =
+    typeof session.expiresAtMs === "number" && Number.isFinite(session.expiresAtMs)
+      ? session.expiresAtMs
+      : undefined;
   const token = await app.runtimeAccess.issue({
     attemptID,
     authorizedProjectID: projectID,
@@ -83,7 +88,9 @@ async function handleRuntimeAccess(
     appChannel,
     userID: session.user.id,
     sessionID: session.session.id,
-    expires: Date.now() + 60_000,
+    ...(sessionExpiry !== undefined ? { sessionExpiresAtMs: sessionExpiry } : {}),
+    expires:
+      sessionExpiry !== undefined ? Math.min(bootstrapExpiry, sessionExpiry) : bootstrapExpiry,
     mode: url.searchParams.get("embed") === "1" ? "embedded" : "top-level",
   });
   const dest = new URL(path, app.kabiroOrigin);

@@ -176,6 +176,18 @@ function createUpgradeDispatcher(app: KabiroApplication) {
       : json({ error: "Editor socket is unavailable" }, 404);
   }
 
+  const appSocketOwner = (grant: {
+    userID: string;
+    projectID: string;
+    sessionID?: string | undefined;
+    expires: number;
+  }) => ({
+    userID: grant.userID,
+    projectID: grant.projectID,
+    ...(grant.sessionID ? { sessionID: grant.sessionID } : {}),
+    expiresAtMs: grant.expires,
+  });
+
   async function upgradeApp(req: UpgradeReq, match: RegExpMatchArray) {
     const [, attemptID, directCh, previewCh, suffix] = match;
     const channel = previewCh ?? directCh;
@@ -188,12 +200,9 @@ function createUpgradeDispatcher(app: KabiroApplication) {
       !isSameAttemptAppOrigin(origin, req.url, attemptID)
     )
       return new Response("Forbidden", { status: 403 });
-    const accessToken =
-      attemptID && channel
-        ? await runtimeAccess.authorize(req.request, attemptID, "app", channel)
-        : undefined;
-    if (!attemptID || !channel || !accessToken)
-      return new Response("Runtime access required", { status: 401 });
+    const accessToken = await runtimeAccess.authorize(req.request, attemptID, "app", channel);
+    const grant = accessToken ? runtimeAccess.get(accessToken) : undefined;
+    if (!accessToken || !grant) return new Response("Runtime access required", { status: 401 });
     if (!(await isRuntimeReady(database, attemptID)))
       return new Response("Runtime is not ready", { status: 409 });
     if (previewCh && !runtimeHub.hasAppChannel(attemptID, channel))
@@ -206,7 +215,7 @@ function createUpgradeDispatcher(app: KabiroApplication) {
         ...(socketCtx.protocol
           ? { headers: { "sec-websocket-protocol": socketCtx.protocol } }
           : {}),
-        data: { attemptID, channel, path, ...socketCtx, accessToken },
+        data: { attemptID, channel, path, ...socketCtx, accessToken, owner: appSocketOwner(grant) },
       },
       new Response("Upgrade failed", { status: 500 }),
     );

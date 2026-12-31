@@ -177,7 +177,7 @@ export function createReviewMedia(
       );
       const headers = new Headers({
         "content-type": target.contentType,
-        "cache-control": "private, max-age=31536000, immutable",
+        "cache-control": "private, no-store",
         etag: target.etag,
         "x-content-type-options": "nosniff",
         "accept-ranges": "bytes",

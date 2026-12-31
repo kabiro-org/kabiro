@@ -177,6 +177,50 @@ describe("access profile and runtime grant lifecycle", () => {
     expect(access.has(cookieTok)).toBe(false);
     await expect(access.user(cookieTok)).rejects.toThrow("Runtime access revoked");
 
+    // Session expiry bounds redeemed cookie TTL even when cookieTtlMs is longer.
+    const sessionDeadline = nowMs + 5_000;
+    const boundedBootstrap = await access.issue({
+      attemptID: ATTEMPT_ID,
+      channel: "app",
+      userID: USER_A,
+      sessionID: "s-bounded",
+      sessionExpiresAtMs: sessionDeadline,
+      authorizedProjectID: PROJECT_ID,
+      expires: nowMs + 60_000,
+      mode: "top-level",
+    });
+    const boundedRes = await access.redeem(
+      new URL(`https://runtime.test/?kabiro-grant=${encodeURIComponent(boundedBootstrap)}`),
+      ATTEMPT_ID,
+      "app",
+      "/",
+    );
+    const boundedCookie =
+      (boundedRes?.headers.get("set-cookie") ?? "").match(/kabiro_runtime_access=([^;]+)/)?.[1] ??
+      "";
+    expect(boundedRes?.headers.get("set-cookie")).toContain("Max-Age=5");
+    expect(access.get(boundedCookie)?.expires).toBe(sessionDeadline);
+    nowMs = sessionDeadline;
+    expect(access.has(boundedCookie)).toBe(false);
+
+    // Active expiry timer proactively revokes grants without any client traffic.
+    const proactivelyRevoked: string[] = [];
+    const liveAccess = createRuntimeAccess({} as never, (match) => {
+      if (typeof match === "string") proactivelyRevoked.push(match);
+    });
+    const shortToken = await liveAccess.issue({
+      attemptID: ATTEMPT_ID,
+      channel: "ide",
+      userID: USER_A,
+      sessionID: "s-live",
+      authorizedProjectID: PROJECT_ID,
+      expires: Date.now() + 25,
+      mode: "top-level",
+    });
+    await Bun.sleep(60);
+    expect(proactivelyRevoked).toContain(shortToken);
+    expect(liveAccess.has(shortToken)).toBe(false);
+
     for (const fn of [
       () => access.revokeMember(PROJECT_ID, USER_A),
       () => access.revokeUser(USER_A),

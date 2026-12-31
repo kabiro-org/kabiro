@@ -66,6 +66,12 @@ export function createSettingsDraftStore<Draft extends object, Source, Scope = u
     patch: (partial: Partial<Draft>) => setStore((s) => void Object.assign(s.draft, partial)),
     sync: (next: Source | undefined, targetScope: Scope = untrack(readScope)) =>
       apply(next, targetScope),
+    rebase: (next: Source | undefined, targetScope: Scope = untrack(readScope)) => {
+      [syncedScope, hasSynced] = [targetScope, next !== undefined];
+      setStore((s) => {
+        s.baseline = next;
+      });
+    },
     snapshot: () => snapshot(store.draft) as Draft,
   };
 }

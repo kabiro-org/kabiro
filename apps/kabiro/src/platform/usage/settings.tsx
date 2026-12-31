@@ -897,7 +897,7 @@ export function LimitsPoliciesSettings(props: {
             ) {
               await policies.reload();
               if (!saveState.disposed() && scope() === target && !policies.error())
-                form.sync(policies.data(), target);
+                form.rebase(policies.data(), target);
             }
             throw cause;
           });

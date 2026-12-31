@@ -375,7 +375,7 @@ function formatThread(item: ReviewFeedback, i: number): { text: string; truncate
   const a = item.annotation;
   const loc =
     a?.source === "code"
-      ? ` (${a.path}${a.line ? `:L${a.line}` : ""})`
+      ? ` (${a.path}${a.line ? `:L${a.line}${a.side === "old" ? " (old)" : ""}` : ""})`
       : a?.source === "evidence"
         ? ` (evidence scenario ${a.scenarioId}${a.phase ? `, ${a.phase}` : ""}, ${a.page})`
         : a?.source === "preview"
