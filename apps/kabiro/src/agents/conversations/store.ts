@@ -4,9 +4,18 @@ import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { resolveInboxItemsIn, upsertInboxItemsIn } from "#db/inbox";
 import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
-import { conversationEntry, ticket, ticketConversation } from "#db/schema";
+import {
+  authUser,
+  conversationEntry,
+  projectMembership,
+  reviewFeedback,
+  reviewFeedbackMessage,
+  ticket,
+  ticketConversation,
+} from "#db/schema";
 import {
   type ConversationMode,
+  type ConversationParticipant,
   type ConversationSessionSummary,
   type sourceCitationInput,
   unansweredClarification,
@@ -447,6 +456,64 @@ export async function settleStaleConversations(
     )
     .returning({ id: ticketConversation.id });
   return settled.length;
+}
+
+export async function readTicketParticipants(
+  database: Database,
+  projectID: string,
+  ticketID: string,
+): Promise<{ participants: ConversationParticipant[]; memberCount: number }> {
+  const [[tk], fbRows, msgRows, [countRow]] = await Promise.all([
+    database.db
+      .select({
+        createdBy: ticket.createdBy,
+        responsibleUserId: ticket.responsibleUserId,
+        requirementApprovedBy: ticket.requirementApprovedBy,
+        deliveryApproval: ticket.deliveryApproval,
+      })
+      .from(ticket)
+      .where(and(eq(ticket.id, ticketID), eq(ticket.projectId, projectID)))
+      .limit(1),
+    database.db
+      .select({ authorId: reviewFeedback.authorId })
+      .from(reviewFeedback)
+      .where(eq(reviewFeedback.ticketId, ticketID))
+      .limit(20),
+    database.db
+      .select({ authorId: reviewFeedbackMessage.authorId })
+      .from(reviewFeedbackMessage)
+      .innerJoin(reviewFeedback, eq(reviewFeedback.id, reviewFeedbackMessage.feedbackId))
+      .where(eq(reviewFeedback.ticketId, ticketID))
+      .limit(30),
+    database.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(projectMembership)
+      .where(eq(projectMembership.projectId, projectID)),
+  ]);
+  const ids = [
+    ...new Set(
+      [
+        tk?.responsibleUserId,
+        tk?.createdBy,
+        tk?.requirementApprovedBy,
+        tk?.deliveryApproval?.approvedBy,
+        ...fbRows.map((r) => r.authorId),
+        ...msgRows.map((r) => r.authorId),
+      ].filter((id): id is string => Boolean(id)),
+    ),
+  ].slice(0, 8);
+  const users = ids.length
+    ? await database.db
+        .select({ id: authUser.id, name: authUser.name, image: authUser.image })
+        .from(authUser)
+        .where(inArray(authUser.id, ids))
+    : [];
+  const byId = new Map(users.map((u) => [u.id, u]));
+  const participants = ids.flatMap((id) => {
+    const u = byId.get(id);
+    return u ? [{ id: u.id, name: u.name, ...(u.image ? { image: u.image } : {}) }] : [];
+  });
+  return { participants, memberCount: Number(countRow?.count ?? participants.length) };
 }
 
 export const readConversation = async (

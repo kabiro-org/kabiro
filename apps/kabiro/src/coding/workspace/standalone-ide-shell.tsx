@@ -4,6 +4,7 @@ import {
   CompanionSwitcherTrigger,
   StandaloneConversationPane,
   type StandaloneConversationTarget,
+  ThreadVisibilityBadge,
 } from "../../app/desktop/companion-shared";
 import { CompanionCollapsedPill, ThreadSwitcher } from "../../app/desktop/thread-switcher";
 import { createConversationListRead } from "../../app/desktop/reads";
@@ -56,6 +57,7 @@ const openTicketUrl = (pid: string, tid: string) =>
 export function StandaloneIDEShell(props: {
   projectID: string;
   userID?: string | undefined;
+  userName?: string | undefined;
   project?: ProjectSummary | undefined;
   initialWorkspaceID?: string | undefined;
   initialFile?: string | undefined;
@@ -360,17 +362,27 @@ export function StandaloneIDEShell(props: {
               </div>
             }
             actions={
-              <IDEIconBtn
-                size="sm"
-                icon="plus"
-                label={t(
-                  target().kind === "coding"
-                    ? "desktop.workspaceNewSession"
-                    : "desktop.islandNewSession",
-                )}
-                class="rounded-pill text-ink-muted hover:text-ink"
-                onClick={() => (target().kind === "coding" ? void coding.newSession() : newOrch())}
-              />
+              <div class="flex flex-none items-center gap-1">
+                <ThreadVisibilityBadge
+                  shared={target().kind === "ticket"}
+                  currentUser={
+                    props.userID ? { id: props.userID, name: props.userName ?? "You" } : undefined
+                  }
+                />
+                <IDEIconBtn
+                  size="sm"
+                  icon="plus"
+                  label={t(
+                    target().kind === "coding"
+                      ? "desktop.workspaceNewSession"
+                      : "desktop.islandNewSession",
+                  )}
+                  class="rounded-pill text-ink-muted hover:text-ink"
+                  onClick={() =>
+                    target().kind === "coding" ? void coding.newSession() : newOrch()
+                  }
+                />
+              </div>
             }
             windowControls={
               <WindowControlCluster

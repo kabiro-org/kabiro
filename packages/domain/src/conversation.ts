@@ -369,6 +369,11 @@ export type ConversationEntry = {
   inReplyToEntryId?: string | undefined;
   createdAt: string;
 };
+export type ConversationParticipant = {
+  readonly id: string;
+  readonly name: string;
+  readonly image?: string | null | undefined;
+};
 export type ConversationView = {
   id: string;
   projectId: string;
@@ -377,6 +382,8 @@ export type ConversationView = {
   settledAt?: string | null | undefined;
   mode: ConversationMode;
   entries: ConversationEntry[];
+  participants?: ConversationParticipant[] | undefined;
+  memberCount?: number | undefined;
   hasMore?: boolean | undefined;
   olderOrdinal?: number | undefined;
   latestOrdinal?: number | undefined;

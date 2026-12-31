@@ -8,6 +8,7 @@ export {
   listProjectConversations,
   readConversation,
   readConversationEntries,
+  readTicketParticipants,
   settleConversation,
   settleStaleConversations,
   shortTicketRef,

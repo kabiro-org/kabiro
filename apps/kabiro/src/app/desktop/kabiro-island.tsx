@@ -13,6 +13,7 @@ import { buildOrchestratorSlashActions, companionDraftScope } from "./companion-
 import {
   CompanionComposer,
   CompanionThreadSwitcher,
+  ThreadVisibilityBadge,
   ticketTitleFor,
   useCompanionSurface,
 } from "./companion-shared";
@@ -253,7 +254,28 @@ function KabiroIslandBody() {
                       <span class="truncate">{currentPeekTitle()}</span>
                       <Icon name="chevron" />
                     </button>
-                    <div class="flex flex-none items-center gap-0.5">
+                    <div class="flex flex-none items-center gap-1">
+                      <ThreadVisibilityBadge
+                        compact
+                        shared={Boolean(s.assistantTicketID())}
+                        participants={
+                          s.assistantTicketID()
+                            ? s.conversationState.current()?.participants
+                            : undefined
+                        }
+                        memberCount={
+                          s.assistantTicketID()
+                            ? s.conversationState.current()?.memberCount
+                            : undefined
+                        }
+                        currentUser={{
+                          id: s.bootstrap.session.user.id,
+                          name: s.bootstrap.session.user.name,
+                          image:
+                            (s.bootstrap.session.user as { image?: string | null | undefined })
+                              .image ?? null,
+                        }}
+                      />
                       <Show when={activeReply() && priorEntryCount() > 0}>
                         <Button
                           variant="ghost"

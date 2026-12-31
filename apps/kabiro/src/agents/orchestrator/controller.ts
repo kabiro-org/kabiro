@@ -30,6 +30,7 @@ import {
   listProjectConversations,
   readConversation,
   readConversationEntries,
+  readTicketParticipants,
   settleConversation,
 } from "../conversations/api";
 import { createModelsController } from "../models/api";
@@ -296,6 +297,17 @@ export function createProjectAgentController(
     };
   }
 
+  const loadSharedAudience = (
+    current: ConversationRow,
+    options?: {
+      readonly afterOrdinal?: number | undefined;
+      readonly beforeOrdinal?: number | undefined;
+    },
+  ) =>
+    current.ticketId && options?.afterOrdinal === undefined && options?.beforeOrdinal === undefined
+      ? readTicketParticipants(database, current.projectId, current.ticketId).catch(() => undefined)
+      : Promise.resolve(undefined);
+
   async function view(
     current: ConversationRow | undefined,
     userID: string,
@@ -306,7 +318,7 @@ export function createProjectAgentController(
     },
   ): Promise<ConversationView | null> {
     if (!current) return null;
-    const [developer, history] = await Promise.all([
+    const [developer, history, audience] = await Promise.all([
       options?.developer !== undefined
         ? Promise.resolve(options.developer)
         : canDevelopIn(database.db, userID, current.projectId),
@@ -315,6 +327,7 @@ export function createProjectAgentController(
         afterOrdinal: options?.afterOrdinal,
         beforeOrdinal: options?.beforeOrdinal,
       }),
+      loadSharedAudience(current, options),
     ]);
     const live = activeRuns.byConversation(current.id);
     const incremental = options?.afterOrdinal !== undefined;
@@ -337,6 +350,9 @@ export function createProjectAgentController(
       ticketId: current.ticketId ?? undefined,
       title: current.title || undefined,
       settledAt: current.settledAt ? current.settledAt.toISOString() : null,
+      ...(audience
+        ? { participants: audience.participants, memberCount: audience.memberCount }
+        : {}),
       hasMore: !incremental && history.length > 200,
       olderOrdinal: pageEntries[0]?.ordinal,
       latestOrdinal: pageEntries.at(-1)?.ordinal,

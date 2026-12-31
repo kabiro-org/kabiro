@@ -31,6 +31,7 @@ function StandaloneIdeRouteView() {
               <StandaloneIDEShell
                 projectID={pid()}
                 userID={auth().session?.user.id ?? ""}
+                userName={auth().session?.user.name}
                 project={auth().initialProjects?.projects.find((p) => p.id === pid())}
                 initialWorkspaceID={search().workspace}
                 initialFile={search().file}

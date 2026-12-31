@@ -200,6 +200,8 @@ function mergeConversationRead(
     return {
       ...next,
       incremental: undefined,
+      participants: next.participants ?? previous.participants,
+      memberCount: next.memberCount ?? previous.memberCount,
       hasMore: previous.hasMore,
       olderOrdinal: previous.olderOrdinal,
       latestOrdinal: next.latestOrdinal ?? previous.latestOrdinal,
@@ -214,6 +216,8 @@ function mergeConversationRead(
   return prefix.length
     ? {
         ...next,
+        participants: next.participants ?? previous.participants,
+        memberCount: next.memberCount ?? previous.memberCount,
         hasMore: previous.hasMore,
         olderOrdinal: previous.olderOrdinal,
         entries: [...prefix, ...next.entries],

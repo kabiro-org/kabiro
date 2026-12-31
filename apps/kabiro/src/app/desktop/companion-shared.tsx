@@ -14,6 +14,7 @@ import {
 import {
   type ContextItem,
   type ConversationEntry,
+  type ConversationParticipant,
   type InterviewQuestion,
   interviewQuestionInput,
   unansweredClarification,
@@ -556,6 +557,120 @@ export function CompanionThreadSwitcher(
       onRenameCoding={(id, title) => void coding().renameSession(id, title)}
       onDeleteCoding={(id) => void coding().deleteSession(id)}
     />
+  );
+}
+
+function avatarInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2)
+    return `${parts[0]?.[0] ?? ""}${parts[parts.length - 1]?.[0] ?? ""}`.toUpperCase();
+  return (parts[0]?.slice(0, 2) ?? "?").toUpperCase();
+}
+
+function MiniParticipantAvatar(p: {
+  person: ConversationParticipant;
+  compact?: boolean | undefined;
+  ringClass: string;
+}) {
+  const [failed, setFailed] = createSignal(false);
+  const src = () => {
+    const raw = p.person.image?.trim();
+    return raw && (/^https?:\/\//i.test(raw) || raw.startsWith("/")) ? raw : undefined;
+  };
+  return (
+    <span
+      class={[
+        "inline-flex flex-none items-center justify-center overflow-hidden rounded-full border border-line-subtle/80 bg-subpane font-semibold leading-none tracking-tight text-ink-soft select-none",
+        p.compact ? "size-4 text-[8px]" : "size-[18px] text-[9px]",
+        p.ringClass,
+      ]}
+    >
+      <Show when={!failed() && src()} fallback={<span>{avatarInitials(p.person.name)}</span>}>
+        {(url) => (
+          <img src={url()} alt="" class="size-full object-cover" onError={() => setFailed(true)} />
+        )}
+      </Show>
+    </span>
+  );
+}
+
+export function ThreadVisibilityBadge(p: {
+  shared: boolean;
+  participants?: readonly ConversationParticipant[] | undefined;
+  memberCount?: number | undefined;
+  currentUser?: ConversationParticipant | undefined;
+  compact?: boolean | undefined;
+}) {
+  const people = createMemo((): ConversationParticipant[] => {
+    if (!p.shared) return p.currentUser ? [p.currentUser] : [];
+    const list = p.participants?.length ? [...p.participants] : [];
+    if (!list.length && p.currentUser) list.push(p.currentUser);
+    return list;
+  });
+  const visible = createMemo(() => people().slice(0, 3));
+  const overflow = createMemo(() => Math.max(0, people().length - 3));
+  const showTeamGlyph = createMemo(() => p.shared && people().length <= 1);
+  const tooltip = createMemo(() => {
+    if (!p.shared) return t("desktop.threadVisibilityPrivate");
+    const names = people()
+      .map((x) => x.name.trim())
+      .filter(Boolean)
+      .slice(0, 4)
+      .join(", ");
+    if (people().length >= 2 && names) {
+      return p.memberCount && p.memberCount > 1
+        ? t("desktop.threadVisibilitySharedParticipantsCount", {
+            count: p.memberCount,
+            names,
+          })
+        : t("desktop.threadVisibilitySharedParticipants", { names });
+    }
+    return p.memberCount && p.memberCount > 1
+      ? t("desktop.threadVisibilitySharedProjectCount", { count: p.memberCount })
+      : t("desktop.threadVisibilitySharedProject");
+  });
+  const ring = () => (p.shared ? "ring-[1.5px] ring-pane" : "ring-1 ring-line-subtle");
+
+  return (
+    <span
+      role="img"
+      data-testid="thread-visibility-badge"
+      data-visibility={p.shared ? "shared" : "private"}
+      aria-label={tooltip()}
+      data-tip={tooltip()}
+      data-tip-speed="quick"
+      class={[
+        "inline-flex flex-none items-center rounded-pill px-0.5",
+        p.shared ? "-space-x-1.5" : "",
+      ]}
+    >
+      <For each={visible()} keyed={(person) => person.id}>
+        {(person) => (
+          <MiniParticipantAvatar person={person()} compact={p.compact} ringClass={ring()} />
+        )}
+      </For>
+      <Show when={showTeamGlyph()}>
+        <span
+          class={[
+            "inline-flex flex-none items-center justify-center rounded-full border border-line-subtle/80 bg-subpane text-ink-muted ring-[1.5px] ring-pane",
+            p.compact ? "size-4 [&_svg]:size-2.5" : "size-[18px] [&_svg]:size-2.5",
+          ]}
+          aria-hidden="true"
+        >
+          <Icon name="users" />
+        </span>
+      </Show>
+      <Show when={overflow() > 0}>
+        <span
+          class={[
+            "inline-flex flex-none items-center justify-center rounded-full border border-line-subtle/80 bg-subpane font-mono font-semibold leading-none text-ink-muted ring-[1.5px] ring-pane",
+            p.compact ? "h-4 min-w-4 px-1 text-[8px]" : "h-[18px] min-w-[18px] px-1 text-[9px]",
+          ]}
+        >
+          +{overflow()}
+        </span>
+      </Show>
+    </span>
   );
 }
 

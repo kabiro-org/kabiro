@@ -17,6 +17,7 @@ import {
   CompanionSwitcherTrigger,
   CompanionThreadSwitcher,
   formatIDEContextDraft,
+  ThreadVisibilityBadge,
   TicketHandoverBar,
   ticketTitleFor,
   useCompanionSurface,
@@ -243,7 +244,22 @@ function CompanionSidebarHeader(p: {
         </div>
       }
       actions={
-        <div class="chat-header-actions flex flex-none items-center gap-0.5">
+        <div class="chat-header-actions flex flex-none items-center gap-1">
+          <ThreadVisibilityBadge
+            shared={target().kind === "ticket"}
+            participants={
+              target().kind === "ticket" ? s.conversationState.current()?.participants : undefined
+            }
+            memberCount={
+              target().kind === "ticket" ? s.conversationState.current()?.memberCount : undefined
+            }
+            currentUser={{
+              id: s.bootstrap.session.user.id,
+              name: s.bootstrap.session.user.name,
+              image:
+                (s.bootstrap.session.user as { image?: string | null | undefined }).image ?? null,
+            }}
+          />
           {reviewInbox() && (
             <Button
               variant="primary"

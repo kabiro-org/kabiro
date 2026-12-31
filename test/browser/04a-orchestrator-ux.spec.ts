@@ -170,10 +170,16 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(page.locator(".agent-message.assistant.conversation-question")).toContainText(
     "When should invoices generate?",
   );
+  await expect(
+    page.locator('.stage-pane-chat [data-testid="thread-visibility-badge"]'),
+  ).toHaveAttribute("data-visibility", "shared");
 
   // 6. Return to Kabiro Assistant and drill into Build Ticket from Home
   await page.locator(".chat-header-back").click();
   await expect(page.locator(".chat-header-switcher-trigger")).toContainText("Kabiro Assistant");
+  await expect(
+    page.locator('.stage-pane-chat [data-testid="thread-visibility-badge"]'),
+  ).toHaveAttribute("data-visibility", "private");
   await page.getByRole("button", { name: /^Home/ }).click();
   await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
   await page.locator(".chat-header-switcher-trigger").click();
