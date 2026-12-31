@@ -22,7 +22,6 @@ import { WORK_IMAGE_DOCKERFILE_PATH } from "./work-image";
 
 const GIT_IMPORT_HOSTS_KEY = "git_import_hosts";
 const PROJECT_SETUP_TICKET_PREFIX = "project_setup_ticket:";
-const PROJECT_READINESS_CACHE_PREFIX = "project_readiness_cache:";
 const FACTORY_SETUP_TICKET_TITLE = "Configure Kabiro Factory Readiness";
 const MAX_PROBE_BYTES = 4_096;
 
@@ -357,107 +356,50 @@ function collectEnvTemplateNames(contents: readonly string[]): string[] {
   return [...names].sort().slice(0, 200);
 }
 
-type CachedReadinessSnapshot = {
-  headSha: string;
-  present: string[];
-  missing: string[];
-  configErrors: Array<{ path: string; message: string }>;
-  envTemplates: string[];
-  templateVarNames: string[];
-  hasWorkDockerfile?: boolean | undefined;
-  runtimes: string[];
-  detectedLanguages: string[];
-  recommendations: string[];
+export type InspectedReadiness = {
+  readonly report: RepositoryAdoptionReport;
+  readonly configErrors: Array<{ path: string; message: string }>;
+  readonly templateVarNames: string[];
+  readonly hasWorkDockerfile: boolean;
 };
 
-export async function loadCachedReadinessSnapshot(
-  db: DbExecutor,
-  projectID: string,
-  headSha: string,
-): Promise<CachedReadinessSnapshot | null> {
-  const [row] = await db
-    .select({ payload: installationSetting.payload })
-    .from(installationSetting)
-    .where(eq(installationSetting.key, `${PROJECT_READINESS_CACHE_PREFIX}${projectID}`))
-    .limit(1);
-  const p = row?.payload;
-  if (!p || p["headSha"] !== headSha || !Array.isArray(p["present"])) return null;
-  return p as unknown as CachedReadinessSnapshot;
-}
-
-export async function saveCachedReadinessSnapshot(
-  db: DbExecutor,
-  projectID: string,
-  userID: string,
-  snapshot: CachedReadinessSnapshot,
-) {
-  const now = new Date();
-  await db
-    .insert(installationSetting)
-    .values({
-      key: `${PROJECT_READINESS_CACHE_PREFIX}${projectID}`,
-      payload: snapshot,
-      updatedBy: userID,
-      updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: installationSetting.key,
-      set: { payload: snapshot, updatedBy: userID, updatedAt: now },
-    });
-}
-
-export async function inspectDirectFactoryFiles(
-  headSha: string,
-  readOptionalFile: (path: string) => Promise<string | null>,
-): Promise<CachedReadinessSnapshot> {
-  const [sysContent, wfContent, envExample, workDockerfile] = await Promise.all([
-    readOptionalFile(".kabiro/system.json").catch(() => null),
-    readOptionalFile(".forgejo/workflows/kabiro-verification.yml").catch(() => null),
-    readOptionalFile(".env.example").catch(() => null),
-    readOptionalFile(WORK_IMAGE_DOCKERFILE_PATH).catch(() => null),
+export async function inspectRepositoryReadiness(
+  report: RepositoryAdoptionReport,
+  paths: readonly string[],
+  readOptionalFile?: (path: string) => Promise<string | null>,
+): Promise<InspectedReadiness> {
+  const [factoryFileContents, envTemplateContents] = await Promise.all([
+    readOptionalFile
+      ? Promise.all(
+          report.factoryFiles.present
+            .filter((p) => requiredConfiguration.includes(p))
+            .map(async (path) => ({ path, content: await readOptionalFile(path) })),
+        )
+      : Promise.resolve([]),
+    readOptionalFile
+      ? Promise.all(
+          report.envTemplates.slice(0, 3).map((path) => readOptionalFile(path).catch(() => null)),
+        )
+      : Promise.resolve([]),
   ]);
-  const present: string[] = [];
-  const missing: string[] = [];
-  const toValidate: Array<{ path: string; content: string }> = [];
-  for (const [path, content] of [
-    [".kabiro/system.json", sysContent],
-    [".forgejo/workflows/kabiro-verification.yml", wfContent],
-  ] as const) {
-    if (content !== null) {
-      present.push(path);
-      toValidate.push({ path, content });
-    } else {
-      missing.push(path);
-    }
-  }
-  const configErrors = toValidate.length ? validateAdoptionFiles(toValidate).errors : [];
-  const envTemplates = envExample !== null ? [".env.example"] : [];
-  const templateVarNames = envExample !== null ? collectEnvTemplateNames([envExample]) : [];
+  const filesToValidate = factoryFileContents.filter(
+    (item): item is { path: string; content: string } => typeof item.content === "string",
+  );
   return {
-    headSha,
-    present,
-    missing,
-    configErrors,
-    envTemplates,
-    templateVarNames,
-    hasWorkDockerfile: workDockerfile !== null,
-    runtimes: [],
-    detectedLanguages: [],
-    recommendations: [],
+    report,
+    configErrors: filesToValidate.length ? validateAdoptionFiles(filesToValidate).errors : [],
+    templateVarNames: collectEnvTemplateNames(
+      envTemplateContents.filter((c): c is string => typeof c === "string"),
+    ),
+    hasWorkDockerfile: paths.includes(WORK_IMAGE_DOCKERFILE_PATH),
   };
 }
 
-async function assembleReadinessView(
+export async function buildProjectReadinessView(
   db: DbExecutor,
   projectID: string,
-  input: {
-    report: RepositoryAdoptionReport;
-    configErrors: readonly { path: string; message: string }[];
-    templateVarNames: readonly string[];
-    hasWorkDockerfile?: boolean | undefined;
-    workImageBuildAvailable?: boolean | undefined;
-    workImageBuilding?: boolean | undefined;
-  },
+  inspected: InspectedReadiness,
+  workImage?: { readonly available?: boolean; readonly building?: boolean },
 ): Promise<ProjectReadinessView> {
   const [[projRow], storedSetup] = await Promise.all([
     db
@@ -493,21 +435,23 @@ async function assembleReadinessView(
   const configuredNames = new Set(
     manifestVars.map((v) => (typeof v?.name === "string" ? v.name : "")).filter(Boolean),
   );
-  const missingSecretNames = input.templateVarNames.filter((name) => !configuredNames.has(name));
-  const stage = readinessStageFor(input.report, input.configErrors);
+  const missingSecretNames = inspected.templateVarNames.filter(
+    (name) => !configuredNames.has(name),
+  );
+  const stage = readinessStageFor(inspected.report, inspected.configErrors);
   const active = Boolean(setupRow?.branchName);
   return {
     ready: stage === "factory-native",
     stage,
-    detectedLanguages: input.report.detectedLanguages,
-    runtimes: input.report.runtimes,
-    factoryFiles: input.report.factoryFiles,
-    configErrors: [...input.configErrors],
-    envTemplates: input.report.envTemplates,
+    detectedLanguages: inspected.report.detectedLanguages,
+    runtimes: inspected.report.runtimes,
+    factoryFiles: inspected.report.factoryFiles,
+    configErrors: [...inspected.configErrors],
+    envTemplates: inspected.report.envTemplates,
     missingSecretNames,
-    ...(input.hasWorkDockerfile ? { hasWorkDockerfile: true } : {}),
-    ...(input.workImageBuildAvailable ? { workImageBuildAvailable: true } : {}),
-    ...(input.workImageBuilding ? { workImageBuilding: true } : {}),
+    ...(inspected.hasWorkDockerfile ? { hasWorkDockerfile: true } : {}),
+    ...(workImage?.available ? { workImageBuildAvailable: true } : {}),
+    ...(workImage?.building ? { workImageBuilding: true } : {}),
     setupTicket:
       setupRow && !setupRow.mergeSha
         ? {
@@ -518,66 +462,8 @@ async function assembleReadinessView(
             ...(!active && storedSetup?.startError ? { startError: storedSetup.startError } : {}),
           }
         : null,
-    recommendations: input.report.recommendations,
+    recommendations: inspected.report.recommendations,
   };
-}
-
-export async function buildReadinessViewFromSnapshot(
-  db: DbExecutor,
-  projectID: string,
-  snapshot: CachedReadinessSnapshot,
-  workImageBuildAvailable = false,
-  workImageBuilding = false,
-): Promise<ProjectReadinessView> {
-  return assembleReadinessView(db, projectID, {
-    report: {
-      detectedLanguages: snapshot.detectedLanguages,
-      recommendedLanguageServers: [],
-      ready: snapshot.missing.length === 0,
-      factoryFiles: { present: snapshot.present, missing: snapshot.missing },
-      runtimes: snapshot.runtimes,
-      deliveryArtifacts: [],
-      envTemplates: snapshot.envTemplates,
-      recommendations: snapshot.recommendations,
-    },
-    configErrors: snapshot.configErrors,
-    templateVarNames: snapshot.templateVarNames,
-    hasWorkDockerfile: snapshot.hasWorkDockerfile,
-    workImageBuildAvailable,
-    workImageBuilding,
-  });
-}
-
-export async function buildProjectReadinessView(
-  db: DbExecutor,
-  projectID: string,
-  report: RepositoryAdoptionReport,
-  readOptionalFile?: (path: string) => Promise<string | null>,
-): Promise<ProjectReadinessView> {
-  const [factoryFileContents, envTemplateContents] = await Promise.all([
-    readOptionalFile
-      ? Promise.all(
-          report.factoryFiles.present
-            .filter((p) => requiredConfiguration.includes(p))
-            .map(async (path) => ({ path, content: await readOptionalFile(path) })),
-        )
-      : Promise.resolve([]),
-    readOptionalFile
-      ? Promise.all(
-          report.envTemplates.slice(0, 3).map((path) => readOptionalFile(path).catch(() => null)),
-        )
-      : Promise.resolve([]),
-  ]);
-  const filesToValidate = factoryFileContents.filter(
-    (item): item is { path: string; content: string } => typeof item.content === "string",
-  );
-  return assembleReadinessView(db, projectID, {
-    report,
-    configErrors: filesToValidate.length ? validateAdoptionFiles(filesToValidate).errors : [],
-    templateVarNames: collectEnvTemplateNames(
-      envTemplateContents.filter((c): c is string => typeof c === "string"),
-    ),
-  });
 }
 
 export async function ensureFactorySetupTicket(

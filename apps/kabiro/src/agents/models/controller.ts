@@ -676,8 +676,36 @@ export function createModelsController(
     return effective;
   };
 
+  async function nativeModelCatalog(tx: DbExecutor = database.db): Promise<{
+    readonly models: Array<{ id: string; provider: ModelProvider }>;
+    readonly connectionProviders: ReadonlyMap<string, ModelProvider>;
+  }> {
+    const snapshot = await loadModelSnapshot(tx);
+    const { settings } = buildSystemFromSnapshot(snapshot);
+    const catalogue = providerCatalogue();
+    const connectionProviders = new Map(snapshot.rows.map((r) => [r.id, r.provider]));
+    const fallbackProvider = readModelEnv().provider;
+    const allModelIds = [
+      ...new Set([
+        ...settings.models,
+        ...snapshot.rows.flatMap((row) => [
+          ...(catalogue.find((e) => e.provider === row.provider)?.models ?? []),
+          ...row.discoveredModels,
+        ]),
+      ]),
+    ];
+    const models = allModelIds.map((id) => {
+      const owner = selectConnectionFromSnapshot(snapshot, id);
+      const provider =
+        (owner ? connectionProviders.get(owner.connectionID) : undefined) ?? fallbackProvider;
+      return { id, provider };
+    });
+    return { models, connectionProviders };
+  }
+
   return {
     get,
+    nativeModelCatalog,
     resolveConnection,
     resolveConnectionForModel,
     getForManager: (userID: string) =>

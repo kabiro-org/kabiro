@@ -316,7 +316,6 @@ async function finishDeliveredTicket(
     const deliveredAt = new Date();
     const deliveryReceipt = await buildDeliveryRecordIn(tx, {
       ticketId: state.id,
-      source: "frozen",
       commitSha: state.commitSHA ?? mergedHeadSha,
       mergeSha: mergedHeadSha,
       deliveredAt,

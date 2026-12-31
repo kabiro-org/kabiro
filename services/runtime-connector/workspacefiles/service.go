@@ -222,11 +222,17 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "list":
 		value, err = s.source.List(in.Path)
 	case "files":
-		if in.Path != "" || in.Search != nil {
+		if in.Search != nil {
 			sourceError(w, http.StatusBadRequest, "Invalid source file listing")
 			return
 		}
-		value, err = s.source.Files(r.Context())
+		if in.Path != "" {
+			if _, err = s.source.Stat(in.Path); err == nil {
+				value, err = s.source.FilesAt(r.Context(), in.Path)
+			}
+		} else {
+			value, err = s.source.Files(r.Context())
+		}
 	case "mkdir":
 		err = s.source.Mkdir(in.Path)
 	case "rename":
@@ -234,11 +240,17 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "delete":
 		err = s.source.Delete(in.Path, in.Recursive)
 	case "search":
-		if in.Search == nil || in.Path != "" {
+		if in.Search == nil {
 			sourceError(w, http.StatusBadRequest, "Invalid source search")
 			return
 		}
-		value, err = s.source.Search(r.Context(), *in.Search)
+		if in.Path != "" {
+			if _, err = s.source.Stat(in.Path); err == nil {
+				value, err = s.source.SearchAt(r.Context(), in.Path, *in.Search)
+			}
+		} else {
+			value, err = s.source.Search(r.Context(), *in.Search)
+		}
 	default:
 		sourceError(w, http.StatusNotFound, "Source operation is unavailable")
 		return
@@ -267,6 +279,8 @@ func (s *Service) error(w http.ResponseWriter, err error) {
 		sourceError(w, http.StatusRequestEntityTooLarge, ErrTooLarge.Error())
 	case errors.Is(err, unix.ENOENT):
 		sourceError(w, http.StatusNotFound, "Source entry was not found")
+	case errors.Is(err, ErrReadOnly):
+		sourceError(w, http.StatusForbidden, ErrReadOnly.Error())
 	case errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM), errors.Is(err, unix.ELOOP), errors.Is(err, unix.EXDEV), errors.Is(err, ErrPath):
 		sourceError(w, http.StatusForbidden, ErrPath.Error())
 	default:

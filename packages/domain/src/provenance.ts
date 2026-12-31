@@ -1,4 +1,3 @@
-import type { ReleaseArtifact } from "./project";
 import type { DeliveryPolicy } from "./usage";
 
 export type ExecutionProvenance = {
@@ -17,7 +16,7 @@ export type ExecutionProvenance = {
 
 export type DeliveryRecord = {
   schemaVersion: "kabiro.delivery-record/v1";
-  source: "frozen" | "reconstructed";
+  source: "frozen";
   ticketId: string;
   projectId: string;
   title: string;
@@ -68,7 +67,6 @@ export type ProvenanceBundle = {
     publishedAt: string;
     releaseUrl: string | null;
     runUrl: string | null;
-    artifacts: ReleaseArtifact[];
   };
   deliveries: DeliveryRecord[];
 };

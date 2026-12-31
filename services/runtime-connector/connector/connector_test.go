@@ -37,7 +37,6 @@ func TestCompanionSourceServiceRevocation(t *testing.T) {
 	defer src.Close()
 	svc, err := workspacefiles.NewService(src, "w")
 	testutil.Must(t, err)
-	handler := companionSourceHandler(src, svc, "w")
 	for _, revoked := range []bool{false, true} {
 		if revoked {
 			svc.Revoke()
@@ -49,7 +48,7 @@ func TestCompanionSourceServiceRevocation(t *testing.T) {
 					body = `{"path":"@repos/lib","search":{"query":"marker"}}`
 				}
 				r := httptest.NewRecorder()
-				handler.ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/v1/workspaces/w/"+op, strings.NewReader(body)))
+				svc.ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/v1/workspaces/w/"+op, strings.NewReader(body)))
 				want := http.StatusOK
 				if revoked {
 					want = http.StatusForbidden
@@ -256,7 +255,7 @@ func TestActorServerHTTPChannelsSourceSSEOperationsAndTerminal(t *testing.T) {
 	a.Channels = []protocol.Channel{
 		{Name: "app", Kind: "app", Target: appSrv.URL},
 	}
-	a.SetNativeSource(companionSourceHandler(src, svc, wsID))
+	a.SetNativeSource(svc)
 
 	const tok = "actor-secret-token"
 	handler, cleanup := NewActorHandler(ctx, a, tok)

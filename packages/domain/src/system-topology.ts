@@ -75,7 +75,6 @@ type ReleaseSummary = {
   version: string;
   commitSha: string;
   publishedAt: string;
-  artifactCount: number;
 };
 
 export type SystemTopologySnapshot = {

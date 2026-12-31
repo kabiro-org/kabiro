@@ -93,7 +93,6 @@ export function createSystemTopologyController(deps: {
             version: projectRelease.version,
             commitSha: projectRelease.commitSha,
             publishedAt: projectRelease.publishedAt,
-            artifactCount: sql<number>`coalesce(jsonb_array_length(${projectRelease.artifacts}), 0)`,
           })
           .from(projectRelease)
           .where(
@@ -120,7 +119,6 @@ export function createSystemTopologyController(deps: {
                   version: r.version,
                   commitSha: r.commitSha,
                   publishedAt: r.publishedAt.toISOString(),
-                  artifactCount: Number(r.artifactCount) || 0,
                 },
               ]
             : [],

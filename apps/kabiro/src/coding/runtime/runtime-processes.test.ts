@@ -124,6 +124,10 @@ test.each([
             "secret",
             { connectorURL: "https://kabiro.test" } as never,
             {
+              nativeModelCatalog: async () => ({
+                models: [],
+                connectionProviders: new Map(),
+              }),
               resolveRole: async () => ({
                 provider: "openai",
                 modelConnection: null,
@@ -670,6 +674,10 @@ describe("native Verification, Publication, and Agent processes", () => {
         }),
       };
       const models = {
+        nativeModelCatalog: async () => ({
+          models: [{ id: modelID, provider: "anthropic" as const }],
+          connectionProviders: new Map([["connection", "anthropic" as const]]),
+        }),
         resolveRole: async (selected: string) => ({
           modelId: selected === "subagent" && role === "subagent" ? modelID : "primary",
           modelConnection: { connectionID: "connection" },

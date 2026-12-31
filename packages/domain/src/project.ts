@@ -158,13 +158,6 @@ export const publishRelease = z.strictObject({
   version: releaseVersion,
   notes: trimmedOpt(10_000),
 });
-export const releaseArtifact = z.strictObject({
-  kind: z.enum(["image", "chart", "file"]),
-  name: packageName,
-  digest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
-  filename: fileName.optional(),
-});
-export type ReleaseArtifact = z.output<typeof releaseArtifact>;
 
 export type ReleaseSettingsView = {
   canPublish: boolean;
@@ -189,7 +182,6 @@ export type ReleaseSettingsView = {
     runURL: string | null;
     releaseURL: string | null;
     failure: string | null;
-    artifacts: ReleaseArtifact[];
   }>;
 };
 

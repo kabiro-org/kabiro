@@ -127,48 +127,6 @@ describe("IDE tab document lifetime", () => {
     expect(parse(raw)).toEqual({ mode, query });
   });
 
-  test.each(["write", "mkdir", "rename", "delete", "rename-destination"])(
-    "source controller rejects companion %s before forwarding",
-    async (operation) => {
-      const source = await Bun.file(`${import.meta.dir}/source-controller.ts`).text();
-      const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
-        source.slice(
-          source.indexOf("const companionSourcePath"),
-          source.indexOf("export function createWorkspaceSourceController"),
-        ),
-      );
-      const build = new Function(
-        "SOURCE_MUTATIONS",
-        "boundedSourceBody",
-        "readBoundedRequestBody",
-        `${code}; return buildAdmittedSourceRequest;`,
-      )(
-        new Set(["write", "mkdir", "rename", "delete"]),
-        async () =>
-          new TextEncoder().encode(
-            JSON.stringify(
-              operation === "rename-destination"
-                ? { path: "main.ts", destination: "@repos/lib/main.ts" }
-                : { path: "@repos/lib/main.ts" },
-            ),
-          ),
-        () => {
-          throw new Error("read-only writes must not consume the body");
-        },
-      );
-      const response = await build(
-        new Request("http://kabiro/source", {
-          method: "POST",
-          headers: { "x-kabiro-source-path": encodeURIComponent("@repos/lib/main.ts") },
-        }),
-        operation === "rename-destination" ? "rename" : operation,
-        new AbortController().signal,
-      );
-      expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ error: "companion repository is read-only" });
-    },
-  );
-
   test.each([0, 79, 100])("workspace symbols cap %s results", (count) => {
     const raw = Array.from({ length: count }, (_, index) => ({
       name: `symbol${index}`,

@@ -39,14 +39,12 @@ import { logFailure, reportFailure } from "../server/failure-log";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "./configuration";
 import {
   buildProjectReadinessView,
-  buildReadinessViewFromSnapshot,
   ensureFactorySetupTicket,
   gitImportAuthUsername,
-  inspectDirectFactoryFiles,
-  loadCachedReadinessSnapshot,
+  type InspectedReadiness,
+  inspectRepositoryReadiness,
   loadGitImportHosts,
   probeSmartHttpRepository,
-  saveCachedReadinessSnapshot,
   saveCustomGitImportHosts,
   saveStoredSetupTicket,
   seedSandboxStarterTickets,
@@ -285,6 +283,52 @@ export function createProjectSetupController(options: {
     if (taken) throw new CommandError("conflict", "A Project with that slug already exists.");
   }
 
+  const readinessCache = new Map<string, { headSha: string; inspected: InspectedReadiness }>();
+
+  async function inspectProjectReadiness(projectID: string): Promise<InspectedReadiness> {
+    const [row] = await db
+      .select({ url: project.repositoryUrl })
+      .from(project)
+      .where(eq(project.id, projectID))
+      .limit(1);
+    let repository: ReturnType<typeof forgeRepositoryFromURL> | null = null;
+    if (row?.url) {
+      try {
+        repository = forgeRepositoryFromURL(row.url);
+      } catch {
+        repository = null;
+      }
+    }
+    if (!repository) {
+      return {
+        report: scanRepositoryAdoption([]),
+        configErrors: [
+          {
+            path: ".kabiro/system.json",
+            message: "Project repository is not hosted in Kabiro Forge.",
+          },
+        ],
+        templateVarNames: [],
+        hasWorkDockerfile: false,
+      };
+    }
+    const branch = await options.forge.getDefaultBranch(repository);
+    const cached = readinessCache.get(projectID);
+    if (cached && cached.headSha === branch.headSha) return cached.inspected;
+    const paths = (await options.forge.listFiles(repository, branch.headSha)).map((e) => e.path);
+    const inspected = await inspectRepositoryReadiness(
+      scanRepositoryAdoption(paths),
+      paths,
+      (path) => options.forge.getOptionalFile(repository, path, branch.headSha),
+    );
+    if (readinessCache.size >= 200) {
+      const oldest = readinessCache.keys().next().value;
+      if (oldest) readinessCache.delete(oldest);
+    }
+    readinessCache.set(projectID, { headSha: branch.headSha, inspected });
+    return inspected;
+  }
+
   async function readRepoSnapshot(projectID: string): Promise<{
     paths: string[];
     readOptionalFile?: (path: string) => Promise<string | null>;
@@ -319,14 +363,8 @@ export function createProjectSetupController(options: {
     readiness: ProjectReadinessView;
   }> {
     return setupQueue.run(projectID, async () => {
-      const { paths, readOptionalFile } = await readRepoSnapshot(projectID);
-      const report = scanRepositoryAdoption(paths);
-      const currentReadiness = await buildProjectReadinessView(
-        db,
-        projectID,
-        report,
-        readOptionalFile,
-      );
+      const inspected = await inspectProjectReadiness(projectID);
+      const currentReadiness = await buildProjectReadinessView(db, projectID, inspected);
       if (currentReadiness.ready) {
         return { started: false, readiness: currentReadiness };
       }
@@ -334,7 +372,7 @@ export function createProjectSetupController(options: {
         db,
         projectID,
         userID,
-        report,
+        inspected.report,
         currentReadiness.configErrors,
       );
       const deferredForSecrets =
@@ -361,7 +399,7 @@ export function createProjectSetupController(options: {
         started,
         ticketID,
         ...(startError ? { startError } : {}),
-        readiness: await buildProjectReadinessView(db, projectID, report, readOptionalFile),
+        readiness: await buildProjectReadinessView(db, projectID, inspected),
       };
     });
   }
@@ -720,52 +758,11 @@ export function createProjectSetupController(options: {
     },
     async readiness(uid: string, projectID: string): Promise<ProjectReadinessView> {
       await projectDevelopmentAuthorityIn(db, uid, projectID);
-      const [row] = await db
-        .select({ url: project.repositoryUrl })
-        .from(project)
-        .where(eq(project.id, projectID))
-        .limit(1);
-      let repository: ReturnType<typeof forgeRepositoryFromURL> | null = null;
-      if (row?.url) {
-        try {
-          repository = forgeRepositoryFromURL(row.url);
-        } catch {
-          repository = null;
-        }
-      }
-      if (!repository) {
-        return buildReadinessViewFromSnapshot(db, projectID, {
-          headSha: "",
-          present: [],
-          missing: [".kabiro/system.json", ".forgejo/workflows/kabiro-verification.yml"],
-          configErrors: [
-            {
-              path: ".kabiro/system.json",
-              message: "Project repository is not hosted in Kabiro Forge.",
-            },
-          ],
-          envTemplates: [],
-          templateVarNames: [],
-          runtimes: [],
-          detectedLanguages: [],
-          recommendations: [],
-        });
-      }
-      const branch = await options.forge.getDefaultBranch(repository);
-      let snapshot = await loadCachedReadinessSnapshot(db, projectID, branch.headSha);
-      if (!snapshot) {
-        snapshot = await inspectDirectFactoryFiles(branch.headSha, (path) =>
-          options.forge.getOptionalFile(repository, path, branch.headSha),
-        );
-        await saveCachedReadinessSnapshot(db, projectID, uid, snapshot).catch(() => undefined);
-      }
-      return buildReadinessViewFromSnapshot(
-        db,
-        projectID,
-        snapshot,
-        workImageBuildAvailable(),
-        buildingWorkImages.has(projectID),
-      );
+      const inspected = await inspectProjectReadiness(projectID);
+      return buildProjectReadinessView(db, projectID, inspected, {
+        available: workImageBuildAvailable(),
+        building: buildingWorkImages.has(projectID),
+      });
     },
     reconcileWorkImage,
     async buildWorkImage(

@@ -1,16 +1,15 @@
-import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
   modelConnection,
-  modelPreference,
   project,
   projectRelease,
   verification,
   type WorkspaceSpec,
   workspace,
 } from "#db/schema";
-import { type ModelProvider, modelRoles } from "#domain/models";
+import type { ModelProvider } from "#domain/models";
 import type { EnvironmentBundle } from "#domain/project";
 import {
   runtimeBuildBrowserToken,
@@ -21,7 +20,6 @@ import {
 } from "#domain/runtime";
 import { activeRuns, timingSafeEqualString } from "../../agents/active-runs";
 import { createModelsController, modelEnvironment, readModelEnv } from "../../agents/models/api";
-import { providerCatalogue } from "../../agents/models/native";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
@@ -142,53 +140,22 @@ export async function workspaceAgentConfigIn(
         }));
   const modelID = activeRun?.modelId ?? fallback?.modelID ?? readModelEnv().buildModelId;
   const reasoningEffort = activeRun?.codingReasoning ?? fallback?.reasoningEffort;
-  // Model-specific packages keep Personal selections native even when the installation
-  // default uses another provider. These are identities only; credentials stay in the relay.
-  const [connections, roleModels, subagent] = await Promise.all([
-    tx
-      .select({
-        id: modelConnection.id,
-        provider: modelConnection.provider,
-        models: modelConnection.discoveredModels,
-      })
-      .from(modelConnection),
-    tx
-      .select({
-        modelID: expression<string>`${modelPreference.settings}->>'modelId'`,
-        provider: modelConnection.provider,
-      })
-      .from(modelPreference)
-      .innerJoin(modelConnection, eq(modelConnection.id, modelPreference.connectionId))
-      .where(
-        and(
-          eq(modelPreference.scopeType, "role_connection"),
-          inArray(modelPreference.scopeKey, modelRoles),
-        ),
-      ),
+  // Single authoritative model catalog + provider ownership owned by the models domain.
+  const [catalog, subagent] = await Promise.all([
+    models.nativeModelCatalog(tx),
     models.resolveRole("subagent", tx),
   ]);
-  const catalogue = providerCatalogue();
   const provider = admittedProvider ?? fallback?.provider ?? "openai";
-  const nativeModels = new Map(
-    modelEnvironment().models.map((id) => [id, { id, provider: readModelEnv().provider }]),
-  );
-  for (const connection of connections)
-    for (const id of [
-      ...(catalogue.find((entry) => entry.provider === connection.provider)?.models ?? []),
-      ...connection.models,
-    ])
-      nativeModels.set(id, { id, provider: connection.provider });
-  for (const role of roleModels)
-    if (role.modelID) nativeModels.set(role.modelID, { id: role.modelID, provider: role.provider });
+  const nativeModels = new Map(catalog.models.map((entry) => [entry.id, entry]));
   nativeModels.set(modelID, { id: modelID, provider });
   const subagentModelID = activeRun?.subagentModelId ?? subagent.modelId;
   if (subagentModelID)
     nativeModels.set(subagentModelID, {
       id: subagentModelID,
       provider:
-        connections.find(
-          (connection) => connection.id === activeRun?.subagentModelConnection?.connectionID,
-        )?.provider ?? subagent.provider,
+        (activeRun?.subagentModelConnection
+          ? catalog.connectionProviders.get(activeRun.subagentModelConnection.connectionID)
+          : undefined) ?? subagent.provider,
     });
   const contract = parseSpecSystemContract(row.spec.systemContract);
   return runtimeAgentProcess({

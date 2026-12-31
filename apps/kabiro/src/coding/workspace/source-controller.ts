@@ -49,32 +49,6 @@ interface SourceWorkspaceView {
   readonly ticketID?: string | undefined;
 }
 
-const companionSourcePath = (value: unknown) =>
-  typeof value === "string" && (value === "@repos" || value.startsWith("@repos/"));
-const readOnlySourceResponse = () =>
-  Response.json({ error: "companion repository is read-only" }, { status: 403 });
-
-function companionSourceMutation(request: Request, operation: string, body?: Uint8Array): boolean {
-  if (!SOURCE_MUTATIONS.has(operation)) return false;
-  try {
-    if (operation === "write")
-      return companionSourcePath(
-        decodeURIComponent(request.headers.get("x-kabiro-source-path") ?? ""),
-      );
-    if (!body) return false;
-    const input = JSON.parse(new TextDecoder().decode(body)) as {
-      path?: unknown;
-      destination?: unknown;
-    };
-    return (
-      companionSourcePath(input.path) ||
-      (operation === "rename" && companionSourcePath(input.destination))
-    );
-  } catch {
-    return false;
-  }
-}
-
 async function buildAdmittedSourceRequest(
   request: Request,
   operation: string,
@@ -82,7 +56,6 @@ async function buildAdmittedSourceRequest(
 ): Promise<Request | Response> {
   const isEvents = operation === "events";
   const isRaw = operation === "read" || operation === "write";
-  if (companionSourceMutation(request, operation)) return readOnlySourceResponse();
   let body: Uint8Array<ArrayBuffer> | undefined;
   if (operation === "write") {
     const raw = await readBoundedRequestBody(request, {
@@ -99,7 +72,6 @@ async function buildAdmittedSourceRequest(
     } else body = raw.bytes;
   } else if (!isEvents && !isRaw) {
     body = await boundedSourceBody(request, signal);
-    if (companionSourceMutation(request, operation, body)) return readOnlySourceResponse();
   }
   const headers = new Headers();
   if (isRaw) {

@@ -93,14 +93,12 @@ function assembleDeliveryRecord(
   ver: DeliveryVerificationInput | undefined,
   reviewedVer: DeliveryVerificationInput | undefined,
   input: {
-    source: "frozen" | "reconstructed";
     commitSha: string;
     mergeSha: string;
     deliveredAt: Date;
-    policy: DeliveryPolicy | null;
+    policy: DeliveryPolicy;
   },
 ): DeliveryRecord {
-  const isFrozen = input.source === "frozen";
   const matchingExecution =
     row.lastExecutionReceipt &&
     (row.lastExecutionReceipt.commitSha === null ||
@@ -110,7 +108,7 @@ function assembleDeliveryRecord(
   const reviewSource = ver?.reviewId ? ver : reviewedVer;
   return {
     schemaVersion: "kabiro.delivery-record/v1",
-    source: input.source,
+    source: "frozen",
     ticketId: row.id,
     projectId: row.projectId,
     title: row.title,
@@ -118,8 +116,7 @@ function assembleDeliveryRecord(
       approvedBy: row.requirementApprovedBy ?? null,
       approvedAt: row.requirementApprovedAt?.toISOString() ?? null,
       digestSha256:
-        row.requirementDigest ??
-        (isFrozen && row.currentContent ? sha256Hex(row.currentContent) : null),
+        row.requirementDigest ?? (row.currentContent ? sha256Hex(row.currentContent) : null),
     },
     execution: matchingExecution,
     verification: ver
@@ -141,7 +138,7 @@ function assembleDeliveryRecord(
       approvedBy: row.deliveryApproval?.approvedBy ?? null,
       approvedAt: row.deliveryApproval?.approvedAt ?? null,
       deliveredAt: input.deliveredAt.toISOString(),
-      policy: isFrozen ? input.policy : null,
+      policy: input.policy,
     },
   };
 }
@@ -150,7 +147,6 @@ export async function buildDeliveryRecordIn(
   tx: DbExecutor,
   input: {
     ticketId: string;
-    source: "frozen" | "reconstructed";
     commitSha: string;
     mergeSha: string;
     deliveredAt: Date;
@@ -195,9 +191,7 @@ export async function buildDeliveryRecordIn(
       .from(V)
       .where(and(eq(V.ticketId, row.id), inArray(V.commitSha, candidateShas)))
       .orderBy(desc(V.createdAt)),
-    input.source === "frozen" && !input.policy
-      ? policyIn(tx, row.projectId)
-      : Promise.resolve(null),
+    !input.policy ? policyIn(tx, row.projectId) : Promise.resolve(null),
   ]);
   const ver = verRows.find((v) => v.commitSha === input.commitSha);
   const reviewedVer =
@@ -206,66 +200,9 @@ export async function buildDeliveryRecordIn(
       ? verRows.find((v) => v.commitSha === sourceCommitSha && v.reviewId)
       : undefined);
   return assembleDeliveryRecord(row, ver, reviewedVer, {
-    source: input.source,
     commitSha: input.commitSha,
     mergeSha: input.mergeSha,
     deliveredAt: input.deliveredAt,
-    policy:
-      input.source === "frozen"
-        ? (input.policy ?? pol?.effective.deliveryPolicy ?? "standard")
-        : null,
+    policy: input.policy ?? pol?.effective.deliveryPolicy ?? "standard",
   });
-}
-
-export async function reconstructDeliveryRecordsBatchIn(
-  tx: DbExecutor,
-  rows: ReadonlyArray<
-    DeliveryTicketInput & {
-      headSha: string | null;
-      mergeSha: string;
-      deliveredAt: Date;
-    }
-  >,
-): Promise<Map<string, DeliveryRecord>> {
-  const out = new Map<string, DeliveryRecord>();
-  if (!rows.length) return out;
-  const ticketIds = rows.map((r) => r.id);
-  const verRows = await tx
-    .select({
-      id: V.id,
-      ticketId: V.ticketId,
-      commitSha: V.commitSha,
-      actionRunId: V.actionRunId,
-      reviewId: V.reviewId,
-      reviewState: V.reviewState,
-      reviewResult: V.reviewResult,
-      completedAt: V.completedAt,
-    })
-    .from(V)
-    .where(inArray(V.ticketId, ticketIds))
-    .orderBy(desc(V.createdAt));
-  const verByKey = new Map<string, DeliveryVerificationInput>();
-  for (const v of verRows) {
-    const key = `${v.ticketId}:${v.commitSha}`;
-    if (!verByKey.has(key)) verByKey.set(key, v);
-  }
-  for (const row of rows) {
-    const commitSha = row.headSha ?? row.mergeSha;
-    const ver = verByKey.get(`${row.id}:${commitSha}`);
-    const sourceSha = row.lastExecutionReceipt?.sourceCommitSha;
-    const reviewedVer =
-      (ver?.reviewId ? ver : undefined) ??
-      (sourceSha ? verByKey.get(`${row.id}:${sourceSha}`) : undefined);
-    out.set(
-      row.id,
-      assembleDeliveryRecord(row, ver, reviewedVer, {
-        source: "reconstructed",
-        commitSha,
-        mergeSha: row.mergeSha,
-        deliveredAt: row.deliveredAt,
-        policy: null,
-      }),
-    );
-  }
-  return out;
 }

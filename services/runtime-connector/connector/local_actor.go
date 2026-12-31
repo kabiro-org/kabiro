@@ -66,7 +66,7 @@ func RunLocalActor(ctx context.Context, cfg LocalActorConfig) error {
 	resp.Assignment.Interactive = true
 	resp.Assignment.Processes = nil
 	resp.Assignment.Channels = nil
-	resp.Assignment.SetNativeSource(companionSourceHandler(src, svc, sourceInit.WorkspaceID))
+	resp.Assignment.SetNativeSource(svc)
 	addr := cfg.ListenAddr
 	if addr == "" {
 		addr = "127.0.0.1:0"

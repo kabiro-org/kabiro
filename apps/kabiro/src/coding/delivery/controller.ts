@@ -42,7 +42,7 @@ import {
   type RetryDeliveryStep,
   retryDeliveryStep,
 } from "./promotion";
-import { buildDeliveryRecordIn, sha256Hex } from "./provenance";
+import { sha256Hex } from "./provenance";
 import {
   type AgentController,
   activeDeliveryWhere,
@@ -910,7 +910,6 @@ export function createDeliveryController(
         .select({
           id: T.id,
           projectId: T.projectId,
-          headSha: T.headSha,
           mergeSha: T.mergeSha,
           deliveredAt: T.deliveredAt,
           deliveryReceipt: T.deliveryReceipt,
@@ -920,21 +919,11 @@ export function createDeliveryController(
         .limit(1);
       if (!row) throw new CommandError("not-found", "Ticket not found");
       await projectAccessIn(db, userID, row.projectId);
-      if (!row.deliveredAt || !row.mergeSha)
+      if (!row.deliveredAt || !row.mergeSha || !row.deliveryReceipt)
         throw new CommandError("conflict", "Provenance is available after the Ticket is delivered");
-      const record =
-        row.deliveryReceipt ??
-        (await buildDeliveryRecordIn(db, {
-          ticketId: row.id,
-          source: "reconstructed",
-          commitSha: row.headSha ?? row.mergeSha,
-          mergeSha: row.mergeSha,
-          deliveredAt: row.deliveredAt,
-        }));
-      if (!record) throw new CommandError("not-found", "Ticket not found");
       return {
         filename: `delivery-provenance-${row.id.slice(0, 8)}.json`,
-        record,
+        record: row.deliveryReceipt,
       };
     },
     reconcile,

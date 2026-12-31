@@ -243,6 +243,6 @@ func RunSubstrateProject(ctx context.Context) error {
 	defer svc.Revoke()
 
 	resp.Assignment.RuntimeEnvironment = values
-	resp.Assignment.SetNativeSource(companionSourceHandler(src, svc, sourceInit.WorkspaceID))
+	resp.Assignment.SetNativeSource(svc)
 	return runConnector(ctx, resp.Assignment, resp.Token, nil, swap, entry.Preparation)
 }

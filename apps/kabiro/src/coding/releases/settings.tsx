@@ -73,7 +73,6 @@ function ReleaseRow(p: {
   onExportProvenance: () => void;
   ask: AskFn;
 }) {
-  const host = () => p.data.registryURL.replace(/^https?:\/\//, "");
   const ts = () => p.rel.publishedAt ?? p.rel.createdAt;
   return (
     <li class="grid min-w-0 gap-2 border-b border-line-subtle py-3">
@@ -97,18 +96,6 @@ function ReleaseRow(p: {
           <CopyRow value={p.rel.commitSHA} display={p.rel.commitSHA.slice(0, 8)} />
           <p class="m-0 whitespace-pre-wrap">{p.rel.notes || t("settingsOps.releaseNoNotes")}</p>
           {p.rel.failure && <p class={ERR}>{plainErrorMessage(p.rel.failure)}</p>}
-          <For each={p.rel.artifacts} keyed={(a) => `${a.kind}:${a.name}:${a.digest}`}>
-            {(a) => (
-              <CopyRow
-                value={
-                  a().kind === "file"
-                    ? `${p.data.registryURL}/api/packages/${p.data.packageOwner}/generic/${a().name}/${p.rel.version}/${a().filename}`
-                    : `${host()}/${p.data.packageOwner}/${a().name}@${a().digest}`
-                }
-                display={`${a().name} · ${a().digest.slice(0, 18)}`}
-              />
-            )}
-          </For>
           <div class="flex flex-wrap items-center gap-3">
             {p.rel.releaseURL && /^https?:\/\//i.test(p.rel.releaseURL) && (
               <a href={p.rel.releaseURL} target="_blank" rel="noopener noreferrer">

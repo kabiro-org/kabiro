@@ -19,9 +19,7 @@ import { notifyInvalidation } from "#db/invalidation";
 import { project as P, projectRelease as R, ticket as T, workspace as W } from "#db/schema";
 import {
   publishRelease,
-  type ReleaseArtifact,
   type ReleaseSettingsView,
-  releaseArtifact,
   type releaseContract,
   releasePackageOwner,
   versionSuggestions,
@@ -40,7 +38,6 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
-import { reconstructDeliveryRecordsBatchIn } from "../delivery/provenance";
 import {
   createActionsReconciler,
   reconcileEphemeralJob,
@@ -75,9 +72,8 @@ export const publicationWorkflow = ".forgejo/workflows/kabiro-release.yml";
 const { provenanceBundle: _provenanceBundleCol, ...releaseColumnsWithoutBundle } =
   getTableColumns(R);
 
-type ReleaseRow = Omit<typeof R.$inferSelect, "contract" | "artifacts" | "provenanceBundle"> & {
+type ReleaseRow = Omit<typeof R.$inferSelect, "contract" | "provenanceBundle"> & {
   contract: z.output<typeof releaseContract> | null;
-  artifacts: ReleaseArtifact[];
   actorName: string | null;
   actorState: string | null;
 };
@@ -103,19 +99,13 @@ const notify = (db: DbExecutor, projectId: string, system = true) =>
 
 function releaseBody(row: ReleaseRow, deliveryCount?: number) {
   const owner = releasePackageOwner(row.projectId);
-  const receipt = row.artifacts.length
-    ? row.artifacts.map((a) =>
-        a.kind === "file"
-          ? `- ${a.name}/${a.filename}: \`${a.digest}\``
-          : `- ${owner}/${a.name}@${a.digest}`,
-      )
-    : row.contract
-      ? [
-          ...row.contract.images.map((n) => `- ${owner}/${n}:${row.version}`),
-          ...(row.contract.chart ? [`- ${owner}/${row.contract.chart}:${row.version}`] : []),
-          ...row.contract.files.map((f) => `- ${f.name}/${f.filename}`),
-        ]
-      : [];
+  const receipt = row.contract
+    ? [
+        ...row.contract.images.map((n) => `- ${owner}/${n}:${row.version}`),
+        ...(row.contract.chart ? [`- ${owner}/${row.contract.chart}:${row.version}`] : []),
+        ...row.contract.files.map((f) => `- ${f.name}/${f.filename}`),
+      ]
+    : [];
   const list = receipt.length ? `\n\nArtifacts:\n${receipt.join("\n")}` : "";
   const provenanceLine =
     deliveryCount !== undefined ? `\nProvenance: ${deliveryCount} delivered change(s)` : "";
@@ -215,23 +205,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         ? and(eq(T.projectId, projectId), isNotNull(T.deliveredAt), inArray(T.mergeSha, rangeShas))
         : await fallbackReleaseRangeFilter(projectId, releaseCreatedAt, prev, endAnchor);
     return db
-      .select({
-        id: T.id,
-        projectId: T.projectId,
-        title: T.title,
-        currentContent: T.currentContent,
-        requirementApprovedAt: T.requirementApprovedAt,
-        requirementApprovedBy: T.requirementApprovedBy,
-        requirementDigest: T.requirementDigest,
-        lastExecutionReceipt: T.lastExecutionReceipt,
-        deliveryApproval: T.deliveryApproval,
-        baseSha: T.baseSha,
-        prNumber: T.prNumber,
-        headSha: T.headSha,
-        mergeSha: T.mergeSha,
-        deliveredAt: T.deliveredAt,
-        deliveryReceipt: T.deliveryReceipt,
-      })
+      .select({ deliveryReceipt: T.deliveryReceipt })
       .from(T)
       .where(rangeFilter)
       .orderBy(asc(T.deliveredAt), asc(T.id));
@@ -240,14 +214,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   async function buildProvenanceBundle(
     row: Pick<
       ReleaseRow,
-      | "id"
-      | "projectId"
-      | "version"
-      | "commitSha"
-      | "createdBy"
-      | "createdAt"
-      | "runUrl"
-      | "artifacts"
+      "id" | "projectId" | "version" | "commitSha" | "createdBy" | "createdAt" | "runUrl"
     >,
     publishedAt: Date,
     releaseUrl: string | null,
@@ -293,17 +260,9 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       endAnchor,
     );
 
-    const missingRows = deliveredRows.flatMap((tk) =>
-      !tk.deliveryReceipt && tk.deliveredAt && tk.mergeSha
-        ? [{ ...tk, deliveredAt: tk.deliveredAt, mergeSha: tk.mergeSha }]
-        : [],
+    const deliveries: DeliveryRecord[] = deliveredRows.flatMap((tk) =>
+      tk.deliveryReceipt ? [tk.deliveryReceipt] : [],
     );
-    const reconstructed = await reconstructDeliveryRecordsBatchIn(db, missingRows);
-    const deliveries: DeliveryRecord[] = [];
-    for (const tk of deliveredRows) {
-      const rec = tk.deliveryReceipt ?? reconstructed.get(tk.id);
-      if (rec) deliveries.push(rec);
-    }
     return {
       schemaVersion: "kabiro.provenance-bundle/v1",
       predicateType: "https://kabiro.dev/provenance/v1",
@@ -324,7 +283,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         publishedAt: publishedAt.toISOString(),
         releaseUrl,
         runUrl: row.runUrl ?? null,
-        artifacts: z.array(releaseArtifact).parse(row.artifacts),
       },
       deliveries,
     };
@@ -655,7 +613,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           runURL: r.runUrl,
           releaseURL: r.releaseUrl,
           failure: r.failure,
-          artifacts: z.array(releaseArtifact).parse(r.artifacts),
         })),
       };
     },
@@ -721,35 +678,20 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       await projectAccessIn(db, userID, projectID);
       const [row] = await db
         .select({
-          id: R.id,
-          projectId: R.projectId,
           version: R.version,
-          commitSha: R.commitSha,
           state: R.state,
-          createdBy: R.createdBy,
-          createdAt: R.createdAt,
           publishedAt: R.publishedAt,
-          runUrl: R.runUrl,
-          releaseUrl: R.releaseUrl,
-          artifacts: R.artifacts,
           provenanceBundle: R.provenanceBundle,
         })
         .from(R)
         .where(and(eq(R.id, id), eq(R.projectId, projectID)))
         .limit(1);
       if (!row) throw new CommandError("not-found", "Release not found");
-      if (row.state !== "published" || !row.publishedAt)
+      if (row.state !== "published" || !row.publishedAt || !row.provenanceBundle)
         throw new CommandError("conflict", "Provenance is available for published releases only");
-      const bundle =
-        row.provenanceBundle ??
-        (await buildProvenanceBundle(
-          { ...row, artifacts: z.array(releaseArtifact).parse(row.artifacts) },
-          row.publishedAt,
-          row.releaseUrl ?? null,
-        ));
       return {
         filename: `release-provenance-${row.version}.json`,
-        bundle,
+        bundle: row.provenanceBundle,
       };
     },
     async credentials(request: Request, attemptID: string) {

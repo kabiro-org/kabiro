@@ -287,7 +287,6 @@ CREATE TABLE "kabiro"."project_release" (
 	"run_id" bigint,
 	"run_url" text,
 	"release_url" text,
-	"artifacts" jsonb DEFAULT '[]' NOT NULL,
 	"provenance_bundle" jsonb,
 	"runner_id" bigint,
 	"runner_uuid" text,

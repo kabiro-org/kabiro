@@ -37,7 +37,6 @@ export const projectRelease = kabiroSchema.table(
     runId: bigint("run_id", { mode: "number" }),
     runUrl: text("run_url"),
     releaseUrl: text("release_url"),
-    artifacts: jsonb("artifacts").default([]).notNull(),
     provenanceBundle: jsonb("provenance_bundle").$type<ProvenanceBundle | null>(),
     runnerId: bigint("runner_id", { mode: "number" }),
     runnerUuid: text("runner_uuid"),
