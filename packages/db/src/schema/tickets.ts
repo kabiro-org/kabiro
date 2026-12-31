@@ -61,7 +61,7 @@ export const ticket = kabiroSchema.table(
     id: uuid("id").primaryKey().notNull(),
     projectId: uuid("project_id")
       .notNull()
-      .references(() => project.id),
+      .references(() => project.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
     description: text("description").default("").notNull(),
     currentContent: text("current_content"),
@@ -73,7 +73,7 @@ export const ticket = kabiroSchema.table(
       .references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    epicId: uuid("epic_id").references(() => epic.id),
+    epicId: uuid("epic_id").references(() => epic.id, { onDelete: "set null" }),
     sourceTicketId: uuid("source_ticket_id"),
     trashedAt: timestamp("trashed_at", { withTimezone: true }),
     responsibleUserId: uuid("responsible_user_id").references(() => authUser.id),

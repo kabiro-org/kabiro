@@ -368,9 +368,7 @@ export function createActorLifecycle(deps: {
       .where(and(eq(workspace.id, row.id), eq(workspace.actorName, row.actorName)));
     await notifyRuntimeAttemptById(db, row.id);
   }
-  async function destroyForRebuildIn(db: DbExecutor, row: WorkspaceActorRow) {
-    if (row.kind !== "ticket" && row.kind !== "personal") return;
-    if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
+  async function destroyAnyIn(db: DbExecutor, row: WorkspaceActorRow) {
     if (row.kind === "personal") {
       await db
         .update(workspaceCodingSession)
@@ -383,7 +381,7 @@ export function createActorLifecycle(deps: {
         );
     }
     try {
-      await native.destroy(refOfActor(row), true);
+      await native.destroy(refOfActor(row), row.kind === "ticket" || row.kind === "personal");
     } finally {
       hub.revoke(row.id);
     }
@@ -391,6 +389,11 @@ export function createActorLifecycle(deps: {
       .update(workspace)
       .set({ actorUid: null, updatedAt: expression`now()` })
       .where(and(eq(workspace.id, row.id), eq(workspace.actorName, row.actorName)));
+  }
+  async function destroyForRebuildIn(db: DbExecutor, row: WorkspaceActorRow) {
+    if (row.kind !== "ticket" && row.kind !== "personal") return;
+    if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
+    await destroyAnyIn(db, row);
     await notifyRuntimeAttemptById(db, row.id);
   }
   const single = <T>(id: string, op: () => Promise<T>) =>
@@ -509,6 +512,7 @@ export function createActorLifecycle(deps: {
     },
     stopIn,
     retireIn,
+    destroyAnyIn,
     destroyForRebuildIn,
     suspendIn,
     pause(id: string) {

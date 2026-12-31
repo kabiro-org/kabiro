@@ -386,7 +386,8 @@ test(
             },
           });
 
-          const environments = createEnvironmentController(db, createMemorySecrets(new Map()));
+          const sandboxEnvMem = new Map<string, StoredEnvironment>();
+          const environments = createEnvironmentController(db, createMemorySecrets(sandboxEnvMem));
           const controller = createProjectSetupController({
             database: db,
             forge,
@@ -467,6 +468,72 @@ test(
             policy: savedPolicy.policy,
           });
           await expect(controller.openPersonalSandbox(employeeID)).rejects.toThrow("disabled");
+
+          // deleteProject enforces Project Manager auth, destroys workspaces/secrets/repo, and cascades DB cleanly.
+          await expect(controller.deleteProject(employeeID, first.projectID)).rejects.toThrow(
+            "Project Manager",
+          );
+          const destroyedWorkspaces: string[] = [];
+          const removedSecrets: string[] = [];
+          const deletedRepos: string[] = [];
+          const stagingRefreshes: string[] = [];
+          const envSecrets = {
+            ...createMemorySecrets(sandboxEnvMem),
+            delete: async (key: string) => {
+              removedSecrets.push(key);
+              sandboxEnvMem.delete(key);
+            },
+          };
+          const envCtrl = createEnvironmentController(db, envSecrets, {
+            onMainPreviewUpdated: (pid) => {
+              stagingRefreshes.push(pid);
+            },
+          });
+          const curPreviewEnv = await envCtrl.get(first.projectID, adminID, "main-preview");
+          await envCtrl.save(first.projectID, adminID, "main-preview", {
+            version: curPreviewEnv.version,
+            variables: [{ name: "API_SECRET", value: "s1", runtime: true, verification: false }],
+          });
+          expect(stagingRefreshes).toEqual([first.projectID]);
+
+          const deleteForge = createForgejoClient({
+            apiURL: "https://forge.test/api/v1/",
+            token: "owned-token",
+            fetch: async (input, init) => {
+              const { pathname } = requestUrl(input);
+              if ((init?.method ?? "GET") === "DELETE" && pathname.includes("/repos/")) {
+                deletedRepos.push(pathname);
+                return new Response(null, { status: 204 });
+              }
+              return new Response("not found", { status: 404 });
+            },
+          });
+          const deleteCtrl = createProjectSetupController({
+            database: db,
+            forge: deleteForge,
+            forgeOwner: "kabiro",
+            forgeOrigin: "https://forge.test",
+            importOrigins: [],
+            environmentSecrets: envSecrets,
+            destroyProjectWorkspaces: async (pid, afterDestroy) => {
+              destroyedWorkspaces.push(pid);
+              await afterDestroy?.();
+            },
+          });
+          await expect(deleteCtrl.deleteProject(adminID, first.projectID)).resolves.toEqual({
+            deleted: true,
+          });
+          expect(destroyedWorkspaces).toEqual([first.projectID]);
+          expect(removedSecrets.length).toBe(2);
+          expect(deletedRepos.length).toBe(1);
+          const remaining = await db.client`
+            SELECT id FROM kabiro.project WHERE id = ${first.projectID}
+          `;
+          expect(remaining).toHaveLength(0);
+          const remainingTickets = await db.client`
+            SELECT id FROM kabiro.ticket WHERE project_id = ${first.projectID}
+          `;
+          expect(remainingTickets).toHaveLength(0);
         } finally {
           cleanupCatalog();
         }

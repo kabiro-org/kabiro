@@ -618,4 +618,24 @@ describe("Substrate configuration, tier clamping, egress, and idle defaults", ()
       });
     },
   );
+  test("compareSystemContractDrift flags environment secret version drift even without contract changes", () => {
+    expect(compareSystemContractDrift(baseContract, baseContract, "main", true)).toEqual({
+      drifted: true,
+      addedServices: [],
+      removedServices: [],
+      changedImages: [],
+      appsChanged: false,
+      environmentChanged: true,
+      targetBranch: "main",
+    });
+    expect(compareSystemContractDrift(null, null, "main", true)).toEqual({
+      drifted: true,
+      addedServices: [],
+      removedServices: [],
+      changedImages: [],
+      appsChanged: false,
+      environmentChanged: true,
+      targetBranch: "main",
+    });
+  });
 });

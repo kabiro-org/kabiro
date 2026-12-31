@@ -119,7 +119,14 @@ export function AccessSettings(props: {
   companySignIn: boolean;
   systemManager: boolean;
   project?: { id: string; name: string } | undefined;
+  onProjectDeleted?: (() => void) | undefined;
 }) {
+  const [deleteConfirm, setDeleteConfirm] = createSignal<{ projectId: string; text: string }>({
+    projectId: "",
+    text: "",
+  });
+  const deleteConfirmFor = (projectId: string) =>
+    deleteConfirm().projectId === projectId ? deleteConfirm().text : "";
   const scope = createMemo(() => ({
     projectID: props.project?.id,
     systemManager: props.systemManager,
@@ -487,6 +494,47 @@ export function AccessSettings(props: {
             </For>
           </ListBody>
         </SettingsCard>
+      </Show>
+
+      <Show when={props.project}>
+        {(proj) => (
+          <SettingsCard
+            title={t("settingsCore.deleteProjectTitle")}
+            description={t("settingsCore.deleteProjectDesc")}
+          >
+            <div class="grid max-w-md gap-2">
+              <label class="grid gap-1 text-xs text-ink-muted">
+                <span>{t("settingsCore.deleteProjectConfirmLabel", { name: proj().name })}</span>
+                <Input
+                  type="text"
+                  value={deleteConfirmFor(proj().id)}
+                  disabled={busy()}
+                  placeholder={proj().name}
+                  onValueChange={(text) => setDeleteConfirm({ projectId: proj().id, text })}
+                />
+              </label>
+              <div>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  class="text-danger"
+                  disabled={busy() || deleteConfirmFor(proj().id).trim() !== proj().name}
+                  onClick={() => {
+                    const target = proj();
+                    if (deleteConfirmFor(target.id).trim() !== target.name) return;
+                    void act(async () => {
+                      await rpc.deleteProject(target.id);
+                      setDeleteConfirm({ projectId: "", text: "" });
+                      props.onProjectDeleted?.();
+                    });
+                  }}
+                >
+                  {t("settingsCore.deleteProjectButton")}
+                </Button>
+              </div>
+            </div>
+          </SettingsCard>
+        )}
       </Show>
 
       <Show when={settingsAction.notice()}>

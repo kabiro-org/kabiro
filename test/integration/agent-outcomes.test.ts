@@ -1229,4 +1229,80 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
       }),
     30_000,
   );
+
+  test.each([
+    ["service-added", true, ["postgres"], true],
+    ["no-drift", false, [], false],
+  ] as const)(
+    "post-turn workspace rebuild triggers only on runtime drift (%s)",
+    (_label, drifted, addedServices, expectRebuild) =>
+      withOwnedResource(fixture, async (owned) => {
+        const rebuilds: Array<{ userID: string; workspaceID: string; force: boolean | undefined }> =
+          [];
+        const ctl = createAgentController(owned.database, owned.hub, {
+          startPersisted: async () => null,
+          get: async (id) =>
+            owned.hub.connected(id)
+              ? {
+                  id,
+                  workspaceId: id,
+                  projectId: owned.projectID,
+                  changeId: owned.changeID,
+                  workspaceKind: "ticket",
+                  runtimeKind: "ticket",
+                  revision: sha("a"),
+                  state: "ready",
+                  connected: true,
+                  createdAt: new Date(0).toISOString(),
+                  updatedAt: new Date(0).toISOString(),
+                }
+              : null,
+          detectEnvironmentDrift: async () => ({
+            drifted,
+            addedServices,
+            removedServices: [],
+            changedImages: [],
+            appsChanged: false,
+            targetBranch: "kabiro/change",
+          }),
+          rebuildWorkspace: async (userID, workspaceID, opts) => {
+            rebuilds.push({ userID, workspaceID, force: opts?.force });
+            return {
+              id: workspaceID,
+              workspaceId: workspaceID,
+              projectId: owned.projectID,
+              changeId: owned.changeID,
+              workspaceKind: "ticket",
+              runtimeKind: "ticket",
+              revision: sha("b"),
+              state: "ready",
+              connected: true,
+              createdAt: new Date(0).toISOString(),
+              updatedAt: new Date(0).toISOString(),
+            };
+          },
+        });
+        try {
+          await ctl.prompt(owned.changeID, "Add postgres to system.json", owned.userID, uid());
+          await owned.requested;
+          owned.acceptResponse();
+          owned.finish("Updated .kabiro/system.json.");
+          owned.release();
+          await eventually(
+            () => ctl.get(owned.changeID),
+            (v) => v.state === "committed",
+            "Build turn did not commit",
+          );
+          await ctl.shutdown();
+          expect(rebuilds).toEqual(
+            expectRebuild
+              ? [{ userID: owned.userID, workspaceID: owned.attemptID, force: true }]
+              : [],
+          );
+        } finally {
+          await ctl.shutdown();
+        }
+      }),
+    30_000,
+  );
 });

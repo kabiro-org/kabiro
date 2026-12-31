@@ -397,6 +397,7 @@ export function createRuntimeController(
     call?: SubstrateControl;
     provisionerCall?: SubstrateControl;
     stopCoding?: (changeID: string) => Promise<unknown>;
+    onBeforeRebuildWorkspace?: (workspaceID: string) => Promise<unknown>;
     forge?: ForgeClient;
     readConfiguration?: ProjectConfigurationReader;
     readContract?: (repository: string, revision: string) => Promise<SystemContract>;
@@ -520,7 +521,31 @@ export function createRuntimeController(
     };
   }
 
-  async function provisionActor(
+  const deletingProjects = new Set<string>();
+  const projectProvisions = new Map<string, Set<Promise<unknown>>>();
+  const trackProjectProvision = <T>(projectID: string, op: () => Promise<T>): Promise<T> => {
+    if (deletingProjects.has(projectID))
+      return Promise.reject(new CommandError("conflict", "Project is being deleted."));
+    const p = op();
+    const set = projectProvisions.get(projectID) ?? new Set();
+    set.add(p);
+    projectProvisions.set(projectID, set);
+    const cleanup = () => {
+      set.delete(p);
+      if (set.size === 0) projectProvisions.delete(projectID);
+    };
+    p.then(cleanup, cleanup);
+    return p;
+  };
+
+  function provisionActor(
+    db: DbExecutor,
+    p: Parameters<typeof provisionActorTracked>[1],
+  ): Promise<RuntimeAttempt> {
+    return trackProjectProvision(p.projectID, () => provisionActorTracked(db, p));
+  }
+
+  async function provisionActorTracked(
     db: DbExecutor,
     p: {
       id: string;
@@ -940,7 +965,12 @@ export function createRuntimeController(
         throw new CommandError("not-found", "Workspace not found.");
       await assertNoActiveCodingForRebuildIn(db, existing);
       await assertCleanOrForced(existing.actorUID);
-      if (existing.actorUID) await actors.destroyForRebuildIn(db, existing);
+      if (existing.actorUID) {
+        if (options.onBeforeRebuildWorkspace) {
+          await options.onBeforeRebuildWorkspace(existing.id).catch(() => {});
+        }
+        await actors.destroyForRebuildIn(db, existing);
+      }
       clearDriftCacheForProject(existing.projectID);
       return provisionDevelopmentRow(db, null, {
         projectID: existing.projectID,
@@ -949,6 +979,46 @@ export function createRuntimeController(
         ...(existing.ticketID ? { ticketID: existing.ticketID } : {}),
       });
     });
+  }
+
+  async function destroyProjectWorkspaces(
+    projectID: string,
+    afterDestroy?: () => Promise<void>,
+  ): Promise<void> {
+    if (deletingProjects.has(projectID))
+      throw new CommandError("conflict", "Project deletion is already in progress.");
+    deletingProjects.add(projectID);
+    try {
+      // Drain any in-flight Actor provisioning for this project before sweeping rows.
+      while (projectProvisions.get(projectID)?.size) {
+        await Promise.allSettled([...(projectProvisions.get(projectID) ?? [])]);
+      }
+      const rows = await database.db
+        .select(WORKSPACE_COLUMNS)
+        .from(workspace)
+        .where(eq(workspace.projectId, projectID));
+      await runBounded(rows, 4, async (row) => {
+        await actors.lockOwner(row.id, async (db) => {
+          const cur = await selectWorkspace(db, row.id);
+          if (cur?.actorUID) await actors.destroyAnyIn(db, cur);
+        });
+      });
+      clearDriftCacheForProject(projectID);
+      if (afterDestroy) await afterDestroy();
+    } finally {
+      deletingProjects.delete(projectID);
+    }
+  }
+
+  async function refreshActiveStaging(projectID: string, userID: string): Promise<void> {
+    const [row] = await database.db
+      .select({ stagingID: project.stagingWorkspaceId, actorUID: workspace.actorUid })
+      .from(project)
+      .leftJoin(workspace, eq(workspace.id, project.stagingWorkspaceId))
+      .where(eq(project.id, projectID))
+      .limit(1);
+    if (!row?.stagingID || !row.actorUID) return;
+    await api.ensureStaging(projectID, userID);
   }
 
   const isTerminalTicketState = (
@@ -1001,7 +1071,7 @@ export function createRuntimeController(
     });
   }
 
-  return {
+  const api = {
     async recover() {
       return () => {
         void (async () => {
@@ -1211,6 +1281,8 @@ export function createRuntimeController(
     pause: actors.pause,
     detectEnvironmentDrift,
     rebuildWorkspace,
+    destroyProjectWorkspaces,
+    refreshActiveStaging,
     retireTicketWorkspace,
     retireTicketWorkspaceByTicket: (ticketID: string) =>
       retireTicketWorkspace(ticketWorkspaceIdentity(ticketID).workspaceID),
@@ -1358,4 +1430,5 @@ export function createRuntimeController(
       await notifyRuntimeAttemptById(database.db, workspaceID);
     },
   };
+  return api;
 }

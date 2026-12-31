@@ -1276,4 +1276,19 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
       expect(records[0]?.baseSha).toBe("a".repeat(40));
     },
   );
+
+  test("compactPersonalTranscript bounds archived Personal Coding transcripts against DB bloat", async () => {
+    const { compactPersonalTranscript } = await import("./personal-coding");
+    const raw = Array.from({ length: 85 }, (_, i) => ({
+      id: `m-${i}`,
+      role: (i % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      text: `${i}: ${"x".repeat(3000)}`,
+      at: 1_700_000_000_000 + i * 1000,
+    }));
+    const archived = compactPersonalTranscript(raw);
+    expect(archived.messages).toHaveLength(40);
+    expect(archived.messages[0]?.id).toBe("m-45");
+    expect(archived.messages[39]?.id).toBe("m-84");
+    expect(archived.messages.every((m) => m.text.length <= 1_500)).toBe(true);
+  });
 });

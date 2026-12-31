@@ -223,6 +223,10 @@ export function SettingsWorkspace(p: {
               companySignIn={s.bootstrap.identity.companySignIn}
               project={selection().scope === "project" ? project() : undefined}
               systemManager={sysMgr()}
+              onProjectDeleted={() => {
+                void s.planning.projectsQuery.reload();
+                void navigate({ to: "/" });
+              }}
             />
           </Show>
         );

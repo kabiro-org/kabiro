@@ -56,6 +56,8 @@ export type RuntimeController = {
   startPersisted(changeID: string, userID: string): Promise<RuntimeAttempt | null>;
   get?(attemptID: string): Promise<RuntimeAttempt | null>;
   processAction?: ReturnType<typeof createRuntimeController>["processAction"];
+  detectEnvironmentDrift?: ReturnType<typeof createRuntimeController>["detectEnvironmentDrift"];
+  rebuildWorkspace?: ReturnType<typeof createRuntimeController>["rebuildWorkspace"];
 };
 export type BuildIntent = {
   sessionID: string;

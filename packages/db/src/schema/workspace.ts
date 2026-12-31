@@ -33,10 +33,10 @@ export const workspace = kabiroSchema.table(
     id: uuid("id").primaryKey().notNull(),
     projectId: uuid("project_id")
       .notNull()
-      .references(() => project.id),
+      .references(() => project.id, { onDelete: "cascade" }),
     kind: text("kind").$type<WorkspaceKind>().notNull(),
     ownerUserId: uuid("owner_user_id").references(() => authUser.id),
-    ticketId: uuid("ticket_id").references(() => ticket.id),
+    ticketId: uuid("ticket_id").references(() => ticket.id, { onDelete: "set null" }),
     branch: text("branch").notNull(),
     revision: text("revision").notNull(),
     atespace: text("atespace").notNull(),
@@ -62,6 +62,11 @@ export const workspace = kabiroSchema.table(
   ],
 );
 
+export type WorkspaceSessionTranscript = {
+  readonly messages: readonly Record<string, unknown>[];
+  readonly archivedAt: string;
+};
+
 export const workspaceCodingSession = kabiroSchema.table(
   "workspace_coding_session",
   {
@@ -73,6 +78,9 @@ export const workspaceCodingSession = kabiroSchema.table(
     offlineTitle: text("offline_title").default("").notNull(),
     opencodeSessionId: text("opencode_session_id").notNull(),
     admission: jsonb("admission").$type<CodingAdmission>(),
+    // Compact bounded snapshot (<=40 truncated messages, kept for newest 20 sessions) so
+    // Personal Coding chats stay readable offline and across Workspace rebuilds without DB bloat.
+    transcript: jsonb("transcript").$type<WorkspaceSessionTranscript | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },

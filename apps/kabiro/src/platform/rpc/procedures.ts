@@ -387,6 +387,7 @@ export const kabiroProcedures = {
     modelRelayConfigured: await k.bootstrap.modelAvailability(),
   })),
   createSetupProject: p(v(projectSetupCreate), (k, a, d) => k.setup.controller.create(a, d)),
+  deleteProject: byId((k, a, i) => k.setup.controller.deleteProject(a, i)),
   getGitImportHosts: p(empty, (k, a) => k.setup.controller.getImportHosts(a)),
   saveGitImportHosts: p(v(gitImportHostsSave), (k, a, d) =>
     k.setup.controller.saveImportHosts(a, d),

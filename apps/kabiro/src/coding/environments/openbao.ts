@@ -7,7 +7,7 @@ import {
 
 export type StoredEnvironment = { bundle: EnvironmentBundle };
 export type EnvironmentSecrets = Pick<TypedOpenBaoStore<StoredEnvironment>, "configured" | "read"> &
-  Partial<Pick<TypedOpenBaoStore<StoredEnvironment>, "put" | "create" | "renew">>;
+  Partial<Pick<TypedOpenBaoStore<StoredEnvironment>, "put" | "create" | "delete" | "renew">>;
 
 export const createOpenBaoEnvironmentSecrets = (input?: OpenBaoOptions): EnvironmentSecrets =>
   createTypedOpenBaoStore<StoredEnvironment>(undefined, input);

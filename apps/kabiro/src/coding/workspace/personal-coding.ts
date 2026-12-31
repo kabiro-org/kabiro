@@ -2,7 +2,7 @@ import { type personalCodingShipInput, shipWorkspaceToReview } from "./ship-to-r
 
 export { personalCodingShipInput } from "./ship-to-review";
 
-import { and, desc, eq, isNotNull, isNull, lt, or, sql as query } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, lt, notInArray, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
@@ -14,6 +14,7 @@ import {
   type createBuildBrowserController,
   createOpenCodeSessions,
   createWorkspaceDispatch,
+  parseRetainedMessages,
   projectOpenCodeSession,
 } from "../../agents/agent/api";
 import { createPersonalCodingBrowser } from "../../agents/agent/browser-controller";
@@ -181,6 +182,25 @@ export const offlineWorkspaceState = (state: string | null) =>
     : state === "failed"
       ? ("failed" as const)
       : ("stopped" as const);
+
+const MAX_PERSONAL_ARCHIVE_MESSAGES = 40;
+const MAX_PERSONAL_ARCHIVE_TEXT = 1_500;
+const MAX_ARCHIVED_SESSIONS_PER_WORKSPACE = 20;
+
+export function compactPersonalTranscript(messages: readonly AgentMessage[]) {
+  return {
+    messages: messages.slice(-MAX_PERSONAL_ARCHIVE_MESSAGES).map((m) => ({
+      id: m.id,
+      role: m.role,
+      text:
+        m.text.length > MAX_PERSONAL_ARCHIVE_TEXT
+          ? `${m.text.slice(0, MAX_PERSONAL_ARCHIVE_TEXT - 1)}…`
+          : m.text,
+      at: m.at,
+    })),
+    archivedAt: new Date().toISOString(),
+  };
+}
 
 export const parseDirtyFiles = (
   files: ReadonlyArray<{
@@ -546,6 +566,22 @@ export function createPersonalCoding(
     };
   }
 
+  async function resolveViewMessages(
+    older: Awaited<ReturnType<typeof readMessagePage>>,
+    liveMessages: readonly AgentMessage[],
+    activeId: string | undefined,
+  ) {
+    if (older) {
+      return projectOpenCodeSession(older, {
+        limit: older.data.length,
+        includeReasoning: true,
+        stripUserPrefix: stripInjectedContext,
+      }).messages;
+    }
+    if (liveMessages.length > 0) return [...liveMessages];
+    return activeId ? loadRetainedPersonalTranscript(activeId) : [];
+  }
+
   async function buildView(
     t: Target,
     sessionId?: string,
@@ -567,13 +603,7 @@ export function createPersonalCoding(
     const older = await readMessagePage(t, active, snapshot, options?.beforeCursor, afterMessageId);
     const r = active?.admission?.codingReasoning ?? snapshot?.work.session.model?.variant;
     const sliced = sliceIncrementalMessages(
-      older
-        ? projectOpenCodeSession(older, {
-            limit: older.data.length,
-            includeReasoning: true,
-            stripUserPrefix: stripInjectedContext,
-          }).messages
-        : live.messages,
+      await resolveViewMessages(older, live.messages, active?.id),
       afterMessageId,
     );
     return {
@@ -644,6 +674,64 @@ export function createPersonalCoding(
     return "idle" as const;
   }
 
+  async function loadRetainedPersonalTranscript(sessionRowID: string): Promise<AgentMessage[]> {
+    const [row] = await db
+      .select({ transcript: sess.transcript })
+      .from(sess)
+      .where(eq(sess.id, sessionRowID))
+      .limit(1);
+    return row?.transcript ? parseRetainedMessages(row.transcript) : [];
+  }
+
+  async function archiveSessionTranscript(wsID: string, rowID: string, opencodeSessionID: string) {
+    if (!hub.connected(wsID)) return;
+    try {
+      const page = await nativeSessions.messages(wsID, opencodeSessionID);
+      const { messages } = projectOpenCodeSession(page, {
+        includeReasoning: false,
+        stripUserPrefix: stripInjectedContext,
+      });
+      if (!messages.length) return;
+      await db
+        .update(sess)
+        .set({ transcript: compactPersonalTranscript(messages) })
+        .where(eq(sess.id, rowID));
+      // Enforce strict per-workspace retention cap (newest 20 sessions keep transcripts).
+      const keep = await db
+        .select({ id: sess.id })
+        .from(sess)
+        .where(eq(sess.workspaceId, wsID))
+        .orderBy(desc(sess.updatedAt), desc(sess.id))
+        .limit(MAX_ARCHIVED_SESSIONS_PER_WORKSPACE);
+      const keepIds = keep.map((r) => r.id);
+      if (keepIds.length) {
+        await db
+          .update(sess)
+          .set({ transcript: null })
+          .where(
+            and(
+              eq(sess.workspaceId, wsID),
+              isNotNull(sess.transcript),
+              notInArray(sess.id, keepIds),
+            ),
+          );
+      }
+    } catch {}
+  }
+
+  async function archiveWorkspace(wsID: string) {
+    if (!hub.connected(wsID)) return;
+    const recent = await db
+      .select({ id: sess.id, opencodeSessionId: sess.opencodeSessionId })
+      .from(sess)
+      .where(eq(sess.workspaceId, wsID))
+      .orderBy(desc(sess.updatedAt), desc(sess.id))
+      .limit(5);
+    for (const row of recent) {
+      await archiveSessionTranscript(wsID, row.id, row.opencodeSessionId);
+    }
+  }
+
   const notifyAndRead = async (t: Target, sessionId?: string, includeSystem = false) => {
     invalidateWorkspaceCaches(t.workspaceID, true);
     await notifyCoding(t, includeSystem);
@@ -667,6 +755,7 @@ export function createPersonalCoding(
       onObservationError: reportFailure("Personal Coding observation is unavailable"),
       release: async (rejected?: boolean) => {
         gitStatusCache.delete(t.workspaceID);
+        if (!rejected) await archiveSessionTranscript(t.workspaceID, rowID, sessionID);
         await db
           .update(sess)
           .set({ admission: rejected ? (previous ?? null) : null, updatedAt: query`now()` })
@@ -1047,5 +1136,6 @@ export function createPersonalCoding(
       onShipped?.(shipped.ticketId);
       return shipped;
     },
+    archiveWorkspace,
   };
 }

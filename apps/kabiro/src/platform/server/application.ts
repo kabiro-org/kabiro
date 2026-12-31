@@ -178,7 +178,12 @@ async function createKabiroCore() {
   };
   const models = createModelsController(database, { allowedOrigins: modelAllowedOrigins });
   const environmentSecrets = createOpenBaoEnvironmentSecrets();
-  const environmentController = createEnvironmentController(database, environmentSecrets);
+  const environmentController = createEnvironmentController(database, environmentSecrets, {
+    onMainPreviewUpdated: (pid, uid) =>
+      runtimeController
+        .refreshActiveStaging(pid, uid)
+        .catch(reportFailure("Staging environment refresh failed")),
+  });
   const reviewMedia = createReviewMedia(database);
   const attachmentStore = createAttachmentStore(database);
   const visualReview = createVisualReviewController(database);
@@ -196,6 +201,7 @@ async function createKabiroCore() {
   const runtimeController = createRuntimeController(database, runtimeHub, runtimeSecret, {
     configuration: nativeSetup,
     stopCoding: async (changeID) => void (await agentController.stop(changeID)),
+    onBeforeRebuildWorkspace: (wsID) => services.workspaces.personalCoding.archiveWorkspace(wsID),
     forge: forgeClient,
   });
 
@@ -363,6 +369,8 @@ async function createKabiroCore() {
     forgeActorURL: process.env["KABIRO_FORGEJO_ACTOR_URL"]?.trim() || undefined,
     importOrigins: config.gitImportOrigins,
     environments: environmentController,
+    environmentSecrets,
+    destroyProjectWorkspaces: runtimeController.destroyProjectWorkspaces,
     publication: forgePublication,
     kanikoImage: process.env["KABIRO_KANIKO_IMAGE"]?.trim() || undefined,
     executeWorkImageBuild: executeKanikoWorkImageBuild,

@@ -20,6 +20,9 @@ const CONFLICT = "Environment settings changed. Reload before saving.";
 export function createEnvironmentController(
   database: ReturnType<typeof createDatabase>,
   secrets: EnvironmentSecrets,
+  options?: {
+    readonly onMainPreviewUpdated?: (projectID: string, userID: string) => void | Promise<void>;
+  },
 ) {
   async function current(db: DbExecutor, projectID: string, environment: ProjectEnvironment) {
     const [row] = await db
@@ -140,15 +143,19 @@ export function createEnvironmentController(
         storeConfigured: secrets.configured,
       };
     },
-    save(
+    async save(
       projectID: string,
       userID: string,
       environment: ProjectEnvironment,
       value: EnvironmentWriteInput,
     ): Promise<EnvironmentSettingsView> {
-      return persistEnvironment(projectID, userID, environment, value, async (tx) => {
+      const saved = await persistEnvironment(projectID, userID, environment, value, async (tx) => {
         await projectAuthorityIn(tx, userID, projectID, true);
       });
+      if (environment === "main-preview" && options?.onMainPreviewUpdated) {
+        void Promise.resolve(options.onMainPreviewUpdated(projectID, userID)).catch(() => {});
+      }
+      return saved;
     },
     seedInitial(
       projectID: string,

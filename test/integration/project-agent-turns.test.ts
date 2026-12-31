@@ -304,6 +304,34 @@ test(
             );
             expect(seen.some((t) => t.includes("Hello"))).toBe(true);
             expect(view.entries.at(-1)?.body).toBe("Hello world");
+
+            // Auto-settle stale (>14d) project conversations while leaving recent & ticket threads untouched.
+            const { settleStaleConversations } = await import(
+              "../../apps/kabiro/src/agents/conversations/api"
+            );
+            const staleConvID = uid();
+            const ticketConvID = uid();
+            const ticketID = uid();
+            await db.client`
+              INSERT INTO kabiro.ticket (id, project_id, title, created_by)
+              VALUES (${ticketID}, ${pid}, 'Active ticket', ${u})
+            `;
+            await db.client`
+              INSERT INTO kabiro.ticket_conversation (id, project_id, ticket_id, mode, created_by, updated_at)
+              VALUES
+                (${staleConvID}, ${pid}, NULL, 'plan', ${u}, now() - interval '20 days'),
+                (${ticketConvID}, ${pid}, ${ticketID}, 'plan', ${u}, now() - interval '20 days')
+            `;
+            const settledCount = await settleStaleConversations(db, 14);
+            expect(settledCount).toBe(1);
+            const rows = await db.client<{ id: string; settled_at: Date | null }[]>`
+              SELECT id, settled_at FROM kabiro.ticket_conversation
+              WHERE id IN (${staleConvID}, ${ticketConvID}, ${view.id})
+            `;
+            const byId = new Map(rows.map((r) => [r.id, r.settled_at]));
+            expect(byId.get(staleConvID)).not.toBeNull();
+            expect(byId.get(ticketConvID)).toBeNull();
+            expect(byId.get(view.id)).toBeNull();
           },
         );
       } finally {

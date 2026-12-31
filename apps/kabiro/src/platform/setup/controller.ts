@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation, projectCreatedInvalidationEvents } from "#db/invalidation";
-import { project } from "#db/schema";
+import { project, projectMembership } from "#db/schema";
 import { desktopBackgroundKeys } from "#domain/interface";
 import {
   type GitImportHostsView,
@@ -25,12 +25,15 @@ import {
 } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
 import { forgeRepositoryFromURL } from "#forge/repository";
+import { activeRuns } from "../../agents/active-runs";
 import type { createEnvironmentController } from "../../coding/environments/controller";
+import type { EnvironmentSecrets } from "../../coding/environments/openbao";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { createTaskSupervisor } from "../../shared/supervisor";
 import {
   commitProjectRegistrationIn,
+  projectAuthorityIn,
   projectDevelopmentAuthorityIn,
   requireActiveAccountIn,
   requireSystemManagerIn,
@@ -111,6 +114,11 @@ export function createProjectSetupController(options: {
   forgeActorURL?: string | undefined;
   importOrigins: readonly string[];
   environments?: ReturnType<typeof createEnvironmentController>;
+  environmentSecrets?: EnvironmentSecrets;
+  destroyProjectWorkspaces?: (
+    projectID: string,
+    afterDestroy?: () => Promise<void>,
+  ) => Promise<void>;
   publication?: ReturnType<typeof createForgejoReleases>;
   kanikoImage?: string | undefined;
   executeWorkImageBuild?: (
@@ -776,6 +784,80 @@ export function createProjectSetupController(options: {
     async startFactorySetup(uid: string, projectID: string) {
       await projectDevelopmentAuthorityIn(db, uid, projectID);
       return runFactorySetup(uid, projectID);
+    },
+    async deleteProject(userID: string, projectID: string): Promise<{ deleted: true }> {
+      await projectAuthorityIn(db, userID, projectID, true);
+      const [row] = await db
+        .select({
+          id: project.id,
+          slug: project.slug,
+          repositoryUrl: project.repositoryUrl,
+          environments: project.environments,
+        })
+        .from(project)
+        .where(eq(project.id, projectID))
+        .limit(1);
+      if (!row) throw new CommandError("not-found", "Project not found");
+      const memberRows = await db
+        .select({ userId: projectMembership.userId })
+        .from(projectMembership)
+        .where(eq(projectMembership.projectId, projectID));
+      // Abort active runs and await graceful finalization rather than dropping entries prematurely.
+      const projectRuns = activeRuns.all().filter((r) => r.projectId === projectID);
+      for (const run of projectRuns) run.abort.abort();
+      if (projectRuns.length) {
+        await Promise.allSettled(projectRuns.flatMap((r) => (r.done ? [r.done] : [])));
+      }
+      const secretKeys = [
+        row.environments?.development?.secretKey,
+        row.environments?.["main-preview"]?.secretKey,
+      ].filter((k): k is string => Boolean(k));
+      const finalizeDeletion = async () => {
+        if (options.environmentSecrets?.configured && options.environmentSecrets.delete) {
+          for (const key of secretKeys) {
+            await options.environmentSecrets
+              .delete(key)
+              .catch(reportFailure("Project secret cleanup failed"));
+          }
+        }
+        await db.transaction(async (tx) => {
+          await projectAuthorityIn(tx, userID, projectID, true);
+          await tx.delete(project).where(eq(project.id, projectID));
+          await notifyInvalidation(tx, [
+            { projectId: projectID, scope: "projects", audience: "shared" },
+            ...memberRows.map((m) => ({
+              projectId: projectID,
+              scope: "projects" as const,
+              audience: m.userId,
+            })),
+          ]);
+        });
+      };
+      if (options.destroyProjectWorkspaces) {
+        await options.destroyProjectWorkspaces(projectID, finalizeDeletion);
+      } else {
+        await finalizeDeletion();
+      }
+      readinessCache.delete(projectID);
+      try {
+        const repoOrigin = new URL(row.repositoryUrl).origin;
+        const allowedOrigins = new Set(
+          [options.forgeOrigin, options.forgePublicURL]
+            .filter((u): u is string => Boolean(u))
+            .map((u) => new URL(u).origin),
+        );
+        const repo = forgeRepositoryFromURL(row.repositoryUrl);
+        if (
+          allowedOrigins.has(repoOrigin) &&
+          repo.owner === options.forgeOwner &&
+          repo.name === row.slug
+        ) {
+          await options.forge.deleteRepository(repo);
+        }
+      } catch (cause) {
+        reportFailure("Managed Forgejo repository cleanup failed")(cause);
+      }
+      return { deleted: true };
     },
     async isPersonalSandboxEnabled(): Promise<boolean> {
       return (await loadPersonalSandboxPolicy(db)).enabled;

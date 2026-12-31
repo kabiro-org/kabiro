@@ -19,11 +19,11 @@ export const reviewMedia = kabiroSchema.table(
     id: uuid("id").primaryKey().notNull(),
     ticketId: uuid("ticket_id")
       .notNull()
-      .references(() => ticket.id),
+      .references(() => ticket.id, { onDelete: "cascade" }),
     reviewId: uuid("review_id"),
     createdBy: uuid("created_by").references(() => authUser.id),
     commitSha: text("commit_sha").notNull(),
-    workspaceId: uuid("workspace_id").references(() => workspace.id),
+    workspaceId: uuid("workspace_id").references(() => workspace.id, { onDelete: "set null" }),
     sourceContext: jsonb("source_context"),
     byteLength: integer("byte_length"),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -45,14 +45,14 @@ export const reviewFeedback = kabiroSchema.table(
     id: uuid("id").primaryKey().notNull(),
     ticketId: uuid("ticket_id")
       .notNull()
-      .references(() => ticket.id),
+      .references(() => ticket.id, { onDelete: "cascade" }),
     authorId: uuid("author_id")
       .notNull()
       .references(() => authUser.id),
     state: text("state").$type<"open" | "resolved">().default("open").notNull(),
     commitSha: text("commit_sha").notNull(),
     annotation: jsonb("annotation"),
-    mediaId: uuid("media_id").references(() => reviewMedia.id),
+    mediaId: uuid("media_id").references(() => reviewMedia.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t): PgTableExtraConfigValue[] => [

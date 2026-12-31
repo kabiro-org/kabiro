@@ -11,7 +11,7 @@ export const libraryItem = kabiroSchema.table(
     kind: text("kind").$type<"skill" | "mcp">().notNull().default("skill"),
     scope: text("scope").$type<"system" | "project" | "personal">().notNull(),
     ownerId: uuid("owner_id").references(() => authUser.id),
-    projectId: uuid("project_id").references(() => project.id),
+    projectId: uuid("project_id").references(() => project.id, { onDelete: "cascade" }),
     latestRevision: bigint("latest_revision", { mode: "number" }).default(0).notNull(),
     currentContent: jsonb("current_content").$type<Record<string, unknown>>(),
   },

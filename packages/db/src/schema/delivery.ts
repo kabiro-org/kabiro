@@ -21,7 +21,7 @@ export const verification = kabiroSchema.table(
     id: uuid("id").primaryKey().notNull(),
     ticketId: uuid("ticket_id")
       .notNull()
-      .references(() => ticket.id),
+      .references(() => ticket.id, { onDelete: "cascade" }),
     commitSha: text("commit_sha").notNull(),
     actionRunId: bigint("action_run_id", { mode: "number" }),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
