@@ -297,8 +297,15 @@ async function ensureCompanionProject(client: KabiroClient): Promise<{ id: strin
   const projects = (
     await client.rpc<{ projects: Array<{ id: string; slug: string }> }>("getPlanningProjects")
   ).projects;
-  const companionTarget = projects.find((p) => p.slug === "smoke-app") ?? projects[0];
-  assert(companionTarget, "At least one project must exist on cluster to act as companionRepo");
+  let companionTarget = projects.find((p) => p.slug === "smoke-app") ?? projects[0];
+  if (!companionTarget) {
+    const created = await client.rpc<{ projectID: string; slug: string }>("createSetupProject", {
+      kind: "starter",
+      name: "Smoke App",
+      slug: "smoke-app",
+    });
+    companionTarget = { id: created.projectID, slug: created.slug };
+  }
 
   let proj =
     process.env["KABIRO_SMOKE_FRESH"] === "1"
@@ -395,35 +402,38 @@ async function verifyControlPlane(
         };
       }>("getModelSettings");
       const connID = ms.data.connections[0]?.connectionID;
-      assert(connID, "No model connection configured");
-      const prevSubagent = ms.data.roles.find((r) => r.role === "subagent");
-      assert(prevSubagent, "subagent role missing");
-      const prevActive = prevSubagent.active;
-      const chosen =
-        prevActive?.modelId ??
-        ms.data.roles.find((r) => r.role === "planning")?.active?.modelId ??
-        ms.data.roles.find((r) => r.role === "build")?.active?.modelId ??
-        ms.settings.models[0];
-      assert(chosen, "No approved models configured");
-      try {
-        await client.rpc("selectModelRole", {
-          role: "subagent",
-          connectionID: prevActive?.connectionID ?? connID,
-          modelId: chosen,
-          reasoningEffort: "low",
-        });
-      } finally {
-        if (prevActive?.connectionID && prevActive.modelId) {
-          await client
-            .rpc("selectModelRole", {
-              role: "subagent",
-              connectionID: prevActive.connectionID,
-              modelId: prevActive.modelId,
-              ...(prevActive.reasoningEffort
-                ? { reasoningEffort: prevActive.reasoningEffort }
-                : {}),
-            })
-            .catch(() => {});
+      if (!connID) {
+        if (!SKIP_LLM) assert(connID, "No model connection configured");
+      } else {
+        const prevSubagent = ms.data.roles.find((r) => r.role === "subagent");
+        assert(prevSubagent, "subagent role missing");
+        const prevActive = prevSubagent.active;
+        const chosen =
+          prevActive?.modelId ??
+          ms.data.roles.find((r) => r.role === "planning")?.active?.modelId ??
+          ms.data.roles.find((r) => r.role === "build")?.active?.modelId ??
+          ms.settings.models[0];
+        assert(chosen, "No approved models configured");
+        try {
+          await client.rpc("selectModelRole", {
+            role: "subagent",
+            connectionID: prevActive?.connectionID ?? connID,
+            modelId: chosen,
+            reasoningEffort: "low",
+          });
+        } finally {
+          if (prevActive?.connectionID && prevActive.modelId) {
+            await client
+              .rpc("selectModelRole", {
+                role: "subagent",
+                connectionID: prevActive.connectionID,
+                modelId: prevActive.modelId,
+                ...(prevActive.reasoningEffort
+                  ? { reasoningEffort: prevActive.reasoningEffort }
+                  : {}),
+              })
+              .catch(() => {});
+          }
         }
       }
 
