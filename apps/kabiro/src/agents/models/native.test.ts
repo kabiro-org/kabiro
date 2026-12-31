@@ -10,6 +10,7 @@ import {
   modelConnection,
   modelPreference,
   workspace,
+  workspaceCodingSession,
   ticket,
   installationSetting,
 } from "#db/schema";
@@ -229,16 +230,25 @@ test.each([
         },
       }),
       select: (columns: Record<string, unknown>) => ({
-        from: (table: unknown) => ({
-          where: async () => {
-            if (table === workspace) return [{ id, kind: "ticket", ticketId: id, projectId: id }];
+        from: (table: unknown) => {
+          const resolve = async () => {
+            if (table === workspace)
+              return [
+                { id, kind: "ticket", ticketId: id, projectId: id, ownerUserId: id, actorUid: id },
+              ];
             if (table === ticket) return [{ id, sessionID: "root", admission }];
+            if (table === authUser)
+              return [{ disabledAt: null, administratorSince: null, role: "developer" }];
             if (table === installationSetting)
               return [{ payload: { policy: { monthlyTokens: blocked ? 1 : null } } }];
             if ("tokens" in columns) return [{ tokens: "1" }];
             return [];
-          },
-        }),
+          };
+          return {
+            leftJoin: () => ({ where: resolve }),
+            where: resolve,
+          };
+        },
       }),
     };
     const connections: string[] = [];
@@ -317,15 +327,24 @@ test.each([
     };
     const db = {
       select: () => ({
-        from: (table: unknown) => ({
-          where: async () => {
-            if (table === workspace) return [{ id, kind: "ticket", ticketId: id, projectId: id }];
+        from: (table: unknown) => {
+          const resolve = async () => {
+            if (table === workspace)
+              return [
+                { id, kind: "ticket", ticketId: id, projectId: id, ownerUserId: id, actorUid: id },
+              ];
             if (table === ticket) return [{ id, sessionID: "root", admission }];
+            if (table === authUser)
+              return [{ disabledAt: null, administratorSince: null, role: "developer" }];
             if (table === modelPreference && allowedConnectionIds !== null)
               return [{ settings: { allowedConnectionIds } }];
             return [];
-          },
-        }),
+          };
+          return {
+            leftJoin: () => ({ where: resolve }),
+            where: resolve,
+          };
+        },
       }),
     };
     let upstreamHits = 0;
@@ -349,6 +368,125 @@ test.each([
           }),
         } as never,
         { root: async () => "root" },
+      );
+      const response = await relay(
+        new Request("http://kabiro.test/relay", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${runtimeModelToken("secret", id, 1)}`,
+            "x-opencode-session-id": "root",
+          },
+          body: JSON.stringify({ model: "primary" }),
+        }),
+        id,
+        "responses",
+      );
+      expect(response.status).toBe(expectedStatus);
+      expect(upstreamHits).toBe(expectedStatus === 200 ? 1 : 0);
+      await response.text();
+    } finally {
+      server.stop(true);
+    }
+  },
+);
+
+test.each([
+  [
+    "stopped personal workspace (actorUid null)",
+    "personal",
+    null,
+    true,
+    null,
+    "developer",
+    true,
+    403,
+  ],
+  ["revoked hub authority", "personal", "actor-1", false, null, "developer", true, 403],
+  ["disabled account", "personal", "actor-1", true, new Date(), "developer", true, 403],
+  ["revoked project membership", "personal", "actor-1", true, null, null, true, 403],
+  [
+    "demoted contributor on personal workspace",
+    "personal",
+    "actor-1",
+    true,
+    null,
+    "product-contributor",
+    true,
+    403,
+  ],
+  ["mismatched personal owner", "personal", "actor-1", true, null, "developer", false, 403],
+  [
+    "active developer personal workspace",
+    "personal",
+    "actor-1",
+    true,
+    null,
+    "developer",
+    true,
+    200,
+  ],
+] as const)(
+  "relay rejects revoked/inactive authority: %s",
+  async (_label, kind, actorUid, hubActive, disabledAt, role, ownerMatches, expectedStatus) => {
+    const id = "01994a7d-0000-7000-8000-000000000010";
+    const other = "01994a7d-0000-7000-8000-000000000099";
+    const admission = {
+      id,
+      commandId: id,
+      userId: id,
+      kind: "build",
+      modelId: "primary",
+      modelConnection: { connectionID: id },
+      skillRevisionIds: [],
+    };
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          const resolve = async () => {
+            if (table === workspace)
+              return [
+                {
+                  id,
+                  kind,
+                  ticketId: null,
+                  projectId: id,
+                  ownerUserId: ownerMatches ? id : other,
+                  actorUid,
+                },
+              ];
+            if (table === workspaceCodingSession) return [{ id, sessionID: "root", admission }];
+            if (table === authUser) return [{ disabledAt, administratorSince: null, role }];
+            return [];
+          };
+          return {
+            leftJoin: () => ({ where: resolve }),
+            where: resolve,
+          };
+        },
+      }),
+    };
+    let upstreamHits = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => {
+        upstreamHits++;
+        return Response.json({ ok: true });
+      },
+    });
+    try {
+      const relay = createModelRelay(
+        { db } as never,
+        "secret",
+        undefined,
+        {
+          resolveConnection: async () => ({
+            provider: "openai",
+            baseURL: server.url.origin,
+            apiKey: "key",
+          }),
+        } as never,
+        { root: async () => "root" },
+        () => hubActive,
       );
       const response = await relay(
         new Request("http://kabiro.test/relay", {

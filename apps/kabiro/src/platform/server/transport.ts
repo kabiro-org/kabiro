@@ -167,7 +167,10 @@ function createUpgradeDispatcher(app: KabiroApplication) {
     if (badOrigin) return badOrigin;
     const session = await app.kabiroAuth.session(req.request);
     if (!session) return json({ error: "Authentication required" }, 401);
-    const data = await app.developerIDERuntime.socketData(req.url.pathname, session.user.id);
+    const data = await app.developerIDERuntime.socketData(req.url.pathname, session.user.id, {
+      sessionID: session.session.id,
+      expiresAtMs: session.expiresAtMs,
+    });
     return data
       ? finish(req, { data }, json({ error: "Editor connection failed" }, 500))
       : json({ error: "Editor socket is unavailable" }, 404);
@@ -261,7 +264,8 @@ export function startKabiroTransport(app: KabiroApplication) {
     ["/hooks", protocols.hooks],
   ];
   const isRevoked = (d: RuntimeSocketData) =>
-    d.accessToken !== undefined && !runtimeAccess.has(d.accessToken);
+    (d.accessToken !== undefined && !runtimeAccess.has(d.accessToken)) ||
+    (d.owner?.expiresAtMs !== undefined && d.owner.expiresAtMs <= Date.now());
 
   const servers = serveKabiro<RuntimeSocketData>(kabiroHost, {
     port: Number(kabiroPort ?? process.env["KABIRO_PORT"] ?? 3000),

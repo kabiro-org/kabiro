@@ -368,22 +368,27 @@ export function SettingsWorkspace(p: {
               )}
             </header>
           )}
-          <Show when={active() ? category() : undefined} keyed>
-            {(activeCategory) => (
-              <div
-                class={HOST_PANELS.has(activeCategory) ? "settings-configuration-host" : undefined}
-              >
-                <PaneBoundary
-                  loading={
-                    <div class="mx-auto w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] px-[var(--settings-canvas-inline)] py-4 @max-[760px]/workspace:px-4">
-                      <SettingsCardSkeleton rows={3} label={t("settingsCore.openingSettings")} />
-                    </div>
+          <Show when={active() ? `${category()}:${p.projectId ?? ""}` : undefined} keyed>
+            {(_panelKey) => {
+              const activeCategory = category();
+              return (
+                <div
+                  class={
+                    HOST_PANELS.has(activeCategory) ? "settings-configuration-host" : undefined
                   }
                 >
-                  {renderPanel(activeCategory)}
-                </PaneBoundary>
-              </div>
-            )}
+                  <PaneBoundary
+                    loading={
+                      <div class="mx-auto w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] px-[var(--settings-canvas-inline)] py-4 @max-[760px]/workspace:px-4">
+                        <SettingsCardSkeleton rows={3} label={t("settingsCore.openingSettings")} />
+                      </div>
+                    }
+                  >
+                    {renderPanel(activeCategory)}
+                  </PaneBoundary>
+                </div>
+              );
+            }}
           </Show>
         </div>
       </div>

@@ -668,6 +668,7 @@ export function createChatCommands(deps: {
     questionEntryID: string,
     question: InterviewQuestion,
     answer: { selectedOptionIds: string[]; customText: string },
+    onBeforeAdmissionFailure?: () => void,
   ) {
     const [ticketID, projectID, contextKey] = [
       c.assistantTicketID(),
@@ -686,18 +687,21 @@ export function createChatCommands(deps: {
     c.setStore((s) => {
       s.pendingInterviewAnswer = pendingAnswer;
     });
+    let admitted = false;
     try {
-      await c.mutate(
+      const ok = await c.mutate(
         () =>
           owner.answer(conversationCommandTarget(c, ticketID), questionEntryID, answer, {
             isCurrent,
             onAdmitted: () => {
+              admitted = true;
               if (isCurrent()) void reads.refreshConversation().catch(() => undefined);
             },
           }),
         isCurrent,
         contextKey,
       );
+      if (!ok && !admitted) onBeforeAdmissionFailure?.();
     } finally {
       const cur = c.store.pendingInterviewAnswer;
       if (cur?.key === pendingAnswer.key && cur.questionID === pendingAnswer.questionID)

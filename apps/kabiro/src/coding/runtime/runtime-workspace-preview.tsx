@@ -360,19 +360,24 @@ export function RuntimePreviewPane(props: PreviewPaneProps) {
     Boolean(props.onRetryMainPreview && retryableMainPreview(attempt(), props.projectID));
 
   async function retryMain() {
-    if (retrying() || !canRetry() || !props.preview) return;
+    const targetPreview = props.preview;
+    if (retrying() || !canRetry() || !targetPreview) return;
+    const targetKey = `${props.projectID}:${targetPreview.id}:${workspaceID() ?? ""}`;
+    const isSameTarget = () =>
+      `${props.projectID}:${props.preview?.id ?? ""}:${workspaceID() ?? ""}` === targetKey;
     setRetrying(true);
     setRetryError("");
     try {
-      await props.onRetryMainPreview?.(props.preview);
+      await props.onRetryMainPreview?.(targetPreview);
     } catch (cause) {
-      setRetryError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("workspace.runtimeMainPreviewUnconfirmed"),
-      );
+      if (isSameTarget())
+        setRetryError(
+          cause instanceof Error
+            ? plainErrorMessage(cause.message)
+            : t("workspace.runtimeMainPreviewUnconfirmed"),
+        );
     } finally {
-      setRetrying(false);
+      if (isSameTarget()) setRetrying(false);
     }
   }
 

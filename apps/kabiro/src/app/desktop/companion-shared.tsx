@@ -181,18 +181,36 @@ export function useCompanionSurface(options: {
   };
   const queueScope = () => s.conversationScopeKey();
   const submitInterviewReply = (entryID: string, question: InterviewQuestion, rawText: string) => {
-    const selected = multiSelection()[entryID] ?? [];
+    const selected = [...(multiSelection()[entryID] ?? [])];
     if (!rawText && !selected.length) return;
+    const scopeAtSubmit = queueScope();
     clearInput();
     setMultiSelection((prev) => {
       if (!(entryID in prev)) return prev;
       const { [entryID]: _, ...rest } = prev;
       return rest;
     });
-    void s.commands.conversation.submitInterviewAnswer(entryID, question, {
-      selectedOptionIds: question.type === "single-select" && rawText ? [] : selected,
-      customText: rawText,
-    });
+    void s.commands.conversation.submitInterviewAnswer(
+      entryID,
+      question,
+      {
+        selectedOptionIds: question.type === "single-select" && rawText ? [] : selected,
+        customText: rawText,
+      },
+      () => {
+        if (queueScope() !== scopeAtSubmit) return;
+        if (rawText && !draft().trim()) {
+          setDraft(rawText);
+          const el = textareaEl();
+          if (el) setTextareaValue(el, rawText, { moveCaretToEnd: true });
+        }
+        if (selected.length) {
+          setMultiSelection((prev) =>
+            prev[entryID]?.length ? prev : { ...prev, [entryID]: selected },
+          );
+        }
+      },
+    );
   };
   const canSteerBuild = () => {
     const view = s.agentState.agent();
@@ -812,7 +830,7 @@ export function TicketHandoverBar(p: {
   const mode = () => {
     const view = p.agent;
     if (view.humanControl) {
-      const owned = !p.currentUserID || view.humanControl.userId === p.currentUserID;
+      const owned = Boolean(p.currentUserID && view.humanControl.userId === p.currentUserID);
       return {
         kind: "human" as const,
         owned,
@@ -907,6 +925,7 @@ export function formatIDEContextDraft(req: {
 
 export function StandaloneConversationPane(p: {
   projectID: string;
+  currentUserID?: string | undefined;
   target: StandaloneConversationTarget;
   draftRequest?:
     | {
@@ -1023,6 +1042,21 @@ export function StandaloneConversationPane(p: {
     },
   );
 
+  const mergeAgentResponse = (prev: AgentView | undefined, next: AgentView): AgentView =>
+    next.incremental
+      ? {
+          ...next,
+          incremental: undefined,
+          afterMessageId: undefined,
+          messages: mergeIncrementalMessages(
+            prev?.messages,
+            next.messages,
+            next.afterMessageId,
+            next.incremental,
+          ),
+        }
+      : next;
+
   const runBuildAction = async (
     work: () => Promise<AgentView | undefined>,
     options?: {
@@ -1031,44 +1065,37 @@ export function StandaloneConversationPane(p: {
       lockComposer?: boolean;
     },
   ) => {
+    const targetProjectID = p.projectID;
+    const targetTicketID = ticketID();
+    const isSameTarget = () => p.projectID === targetProjectID && ticketID() === targetTicketID;
+    const shouldLock = options?.lockComposer !== false;
     setAgentError("");
     const applyAgent = (next: AgentView) => {
-      lastAgentScope = ticketID();
+      if (!isSameTarget()) return;
+      lastAgentScope = targetTicketID;
       lastAgentView = next;
       agentQuery.mutate(next);
     };
     const prev = untrack(() => agentQuery.data());
     if (prev && options?.optimistic) applyAgent(options.optimistic(prev));
-    if (options?.lockComposer !== false) setAgentActionBusy(true);
+    if (shouldLock) setAgentActionBusy(true);
     try {
       const next = await work();
-      if (next)
-        applyAgent(
-          next.incremental
-            ? {
-                ...next,
-                incremental: undefined,
-                afterMessageId: undefined,
-                messages: mergeIncrementalMessages(
-                  prev?.messages,
-                  next.messages,
-                  next.afterMessageId,
-                  next.incremental,
-                ),
-              }
-            : next,
-        );
+      if (!isSameTarget()) return true;
+      if (next) applyAgent(mergeAgentResponse(prev, next));
       else await agentQuery.reload();
-      if (options?.refreshIDE) p.onAgentTurnComplete?.();
+      if (isSameTarget() && options?.refreshIDE) p.onAgentTurnComplete?.();
       return true;
     } catch (cause) {
-      if (prev && options?.optimistic) applyAgent(prev);
-      setAgentError(
-        cause instanceof Error ? plainErrorMessage(cause.message) : "Action could not complete.",
-      );
+      if (isSameTarget()) {
+        if (prev && options?.optimistic) applyAgent(prev);
+        setAgentError(
+          cause instanceof Error ? plainErrorMessage(cause.message) : "Action could not complete.",
+        );
+      }
       return false;
     } finally {
-      if (options?.lockComposer !== false) setAgentActionBusy(false);
+      if (isSameTarget() && shouldLock) setAgentActionBusy(false);
     }
   };
 
@@ -1201,6 +1228,7 @@ export function StandaloneConversationPane(p: {
         {(view) => (
           <TicketHandoverBar
             agent={view()}
+            currentUserID={p.currentUserID}
             busy={agentActionBusy()}
             onTakeOver={() =>
               void runBuildAction(() => rpc.takeOverCoding(ticketID() as string), {
@@ -1209,7 +1237,7 @@ export function StandaloneConversationPane(p: {
                   state: cur.commitSHA ? "committed" : "waiting",
                   canRewind: cur.messages.some((m) => m.role === "user"),
                   humanControl: {
-                    userId: "",
+                    userId: p.currentUserID ?? "",
                     userName: "You",
                     takenOverAt: new Date().toISOString(),
                   },

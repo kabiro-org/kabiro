@@ -384,4 +384,65 @@ describe("runtime Git HTTP and repository bindings", () => {
       }
     },
   );
+
+  test.each([
+    ["plain accepted", false, "refs/heads/feat/stream", 200],
+    ["plain rejected", false, "refs/heads/main", 403],
+    ["gzip accepted", true, "refs/heads/feat/stream", 200],
+    ["gzip rejected", true, "refs/heads/main", 403],
+  ] as const)(
+    "serveRuntimeRepository handles pull-driven streaming bodies without tee deadlock: %s",
+    async (_label, gzip, ref, expectedStatus) => {
+      let forwarded = 0;
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(req) {
+          forwarded++;
+          const buf = new Uint8Array(await req.arrayBuffer());
+          const decoded = gzip ? Bun.gunzipSync(buf) : buf;
+          expect(new TextDecoder().decode(decoded)).toContain("PACK-stream-payload");
+          return new Response("ok");
+        },
+      });
+      const pktLine = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+      const raw = new TextEncoder().encode(
+        `${pktLine(`${"a".repeat(40)} ${"b".repeat(40)} ${ref}\0report-status\n`)}0000PACK-stream-payload`,
+      );
+      const wire = gzip ? Bun.gzipSync(raw) : raw;
+      const chunkSize = 16;
+      let offset = 0;
+      const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+        pull(controller) {
+          if (offset >= wire.byteLength) return controller.close();
+          const slice = wire.slice(offset, offset + chunkSize);
+          offset += chunkSize;
+          controller.enqueue(new Uint8Array(slice));
+        },
+      });
+      try {
+        const res = await serveRuntimeRepository(
+          new Request("https://kabiro.test/source/git-receive-pack", {
+            method: "POST",
+            headers: {
+              "content-type": "application/x-git-receive-pack-request",
+              ...(gzip ? { "content-encoding": "gzip" } : {}),
+            },
+            body: stream,
+          }),
+          "https://git.kabiro.test/owned/demo.git",
+          "/source",
+          {
+            allowPush: true,
+            pushPolicy: { kind: "personal", defaultBranch: "main", allowDefaultBranch: false },
+            forgeConfig: { apiURL: `${server.url}api/v1/`, token: "tok", owner: "owned" },
+          },
+        );
+        expect(res.status).toBe(expectedStatus);
+        expect(forwarded).toBe(expectedStatus === 200 ? 1 : 0);
+      } finally {
+        await server.stop(true);
+      }
+    },
+  );
 });

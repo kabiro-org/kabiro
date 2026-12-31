@@ -9,7 +9,14 @@ import {
   notifyInvalidation,
   notifyUserInboxInvalidation,
 } from "#db/invalidation";
-import { authAccount, authSession, authUser, projectMembership, workspace } from "#db/schema";
+import {
+  authAccount,
+  authSession,
+  authUser,
+  projectMembership,
+  workspace,
+  workspaceCodingSession,
+} from "#db/schema";
 import type { ProjectRole } from "#domain/project";
 import { activeRuns } from "../../agents/active-runs";
 import { CommandError } from "../../shared/command-error";
@@ -50,6 +57,38 @@ export function createAccessRevocation(options: {
   stopAgent?: (changeID: string) => Promise<unknown>;
 }) {
   const { db } = options.database;
+  const revokeOwnedWorkspaces = async (
+    userID: string,
+    disabled: boolean,
+    devProjects: ReadonlySet<string>,
+  ) => {
+    const workspaces = await db
+      .select({ id: workspace.id, kind: workspace.kind, projectId: workspace.projectId })
+      .from(workspace)
+      .where(
+        and(
+          or(
+            and(eq(workspace.kind, "personal"), eq(workspace.ownerUserId, userID)),
+            and(eq(workspace.kind, "ticket"), eq(workspace.createdBy, userID)),
+          ),
+        ),
+      );
+    for (const w of workspaces) {
+      if (!disabled && devProjects.has(w.projectId)) continue;
+      if (w.kind === "personal") {
+        await db
+          .update(workspaceCodingSession)
+          .set({ admission: null, updatedAt: query`now()` })
+          .where(
+            and(
+              eq(workspaceCodingSession.workspaceId, w.id),
+              isNotNull(workspaceCodingSession.admission),
+            ),
+          );
+      }
+      await options.stopRuntime?.(w.id);
+    }
+  };
   return {
     async revokeAccount(userID: string, disabled: boolean): Promise<void> {
       await options.revokeRuntime?.(userID);
@@ -71,19 +110,7 @@ export function createAccessRevocation(options: {
       const devProjects = new Set(
         memberships.filter((m) => m.role === "developer").map((m) => m.projectId),
       );
-      const workspaces = await db
-        .select({ id: workspace.id, projectId: workspace.projectId })
-        .from(workspace)
-        .where(
-          and(
-            or(
-              and(eq(workspace.kind, "personal"), eq(workspace.ownerUserId, userID)),
-              and(eq(workspace.kind, "ticket"), eq(workspace.createdBy, userID)),
-            ),
-          ),
-        );
-      for (const w of workspaces)
-        if (disabled || !devProjects.has(w.projectId)) await options.stopRuntime?.(w.id);
+      await revokeOwnedWorkspaces(userID, disabled, devProjects);
       const activeChanges = new Map<string, string>();
       for (const run of activeRuns.all())
         if (run.userId === userID && run.changeId) activeChanges.set(run.changeId, run.projectId);

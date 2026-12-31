@@ -171,6 +171,16 @@ function isAllowedGitReceivePackCommands(
   return true;
 }
 
+function concatUint8Chunks(chunks: readonly Uint8Array[], total: number): Uint8Array {
+  const merged = new Uint8Array(total);
+  let pos = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, pos);
+    pos += chunk.byteLength;
+  }
+  return merged;
+}
+
 async function inspectReceivePackBody(
   body: ReadableStream<Uint8Array<ArrayBuffer>>,
   contentEncoding: string | null,
@@ -194,27 +204,24 @@ async function inspectReceivePackBody(
   const reader = decoded.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let accepted = false;
   try {
     while (total <= MAX_RECEIVE_PACK_HEADER_BYTES) {
       const { value, done } = await reader.read();
       if (value && value.byteLength > 0) {
         chunks.push(value);
         total += value.byteLength;
-        const merged = new Uint8Array(total);
-        let pos = 0;
-        for (const chunk of chunks) {
-          merged.set(chunk, pos);
-          pos += chunk.byteLength;
-        }
-        const parsed = parseGitReceivePackCommands(merged);
+        const parsed = parseGitReceivePackCommands(concatUint8Chunks(chunks, total));
         if (parsed === null) break;
         if (parsed.complete) {
-          await reader.cancel().catch(() => {});
-          if (!isAllowedGitReceivePackCommands(parsed.commands, policy)) {
-            await forwardBranch.cancel().catch(() => {});
-            return { allowed: false };
+          if (isAllowedGitReceivePackCommands(parsed.commands, policy)) {
+            accepted = true;
+            // Initiate inspection cancellation without awaiting so tee() does not
+            // deadlock waiting for forwardBranch before the caller starts consuming it.
+            void reader.cancel().catch(() => {});
+            return { allowed: true, body: forwardBranch };
           }
-          return { allowed: true, body: forwardBranch };
+          break;
         }
       }
       if (done) break;
@@ -222,9 +229,10 @@ async function inspectReceivePackBody(
   } catch {
     // Malformed gzip or stream error — deny push.
   } finally {
-    await reader.cancel().catch(() => {});
+    if (!accepted) {
+      await Promise.allSettled([reader.cancel(), forwardBranch.cancel()]);
+    }
   }
-  await forwardBranch.cancel().catch(() => {});
   return { allowed: false };
 }
 

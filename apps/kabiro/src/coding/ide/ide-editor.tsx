@@ -573,7 +573,23 @@ function MonacoEditorSurface(props: {
           />
         </Show>
       </Show>
-      <Show when={props.tab && props.tab.loadState !== "ready"}>
+      <Show when={props.tab && props.tab.loadState === "failed"}>
+        <div class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-subpane/90 px-4 text-center text-xs text-ink-muted">
+          <p class="m-0 max-w-md text-ink">{props.tab?.error ?? "Could not read file."}</p>
+          <Button
+            variant="quiet"
+            size="sm"
+            onClick={() => props.tab && void ide.reloadFile(props.tab.path)}
+          >
+            Retry
+          </Button>
+        </div>
+      </Show>
+      <Show
+        when={
+          props.tab && (props.tab.loadState === "unloaded" || props.tab.loadState === "loading")
+        }
+      >
         <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-subpane/60 text-xs text-ink-muted">
           Loading {baseName(props.tab?.path ?? "")}…
         </div>
@@ -731,6 +747,7 @@ export function IDEEditorPane(props: {
                     }
                   }}
                   onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       ide.selectPaneTab(props.pane, tab().id);

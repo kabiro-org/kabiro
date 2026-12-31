@@ -18,6 +18,7 @@ import {
   type AuthDatabase,
   checkPasswordChange,
   developmentAdministratorPassword,
+  effectiveSessionExpiryMs,
   emergencyAdministratorID,
   type IdentityPolicy,
   PasswordChangeError,
@@ -29,6 +30,81 @@ type SessionPolicyInput = { readonly companySignIn?: boolean; readonly provider?
 
 const PAT_PREFIX = "kabiro_pat_";
 const ALLOWED_SCOPES = new Set(["kabiro:read", "kabiro:work"]);
+const PASSWORD_VERIFY_WINDOW_MS = 15 * 60_000;
+const PASSWORD_VERIFY_MAX_FAILURES = 5;
+const PASSWORD_VERIFY_COOLDOWN_MS = [60_000, 300_000, 900_000] as const;
+const PASSWORD_VERIFY_MAX_CONCURRENT = 8;
+const PASSWORD_VERIFY_MAX_ENTRIES = 10_000;
+
+type PasswordAttemptBucket = { failures: number; windowStartedAt: number; lockedUntil: number };
+
+function createPasswordChangeThrottle() {
+  const buckets = new Map<string, PasswordAttemptBucket>();
+  let activeVerifies = 0;
+
+  const prune = (now: number) => {
+    if (buckets.size < PASSWORD_VERIFY_MAX_ENTRIES) return;
+    for (const [key, b] of buckets) {
+      if (now - b.windowStartedAt > PASSWORD_VERIFY_WINDOW_MS && b.lockedUntil <= now)
+        buckets.delete(key);
+    }
+    if (buckets.size >= PASSWORD_VERIFY_MAX_ENTRIES) {
+      const oldest = buckets.keys().next().value;
+      if (oldest) buckets.delete(oldest);
+    }
+  };
+
+  const keysFor = (userID: string, sessionID: string) => [`u:${userID}`, `s:${sessionID}`];
+
+  return {
+    assertAllowed(userID: string, sessionID: string, now = Date.now()) {
+      for (const key of keysFor(userID, sessionID)) {
+        const bucket = buckets.get(key);
+        if (bucket && bucket.lockedUntil > now) {
+          throw new PasswordChangeError(
+            "locked",
+            "Too many incorrect password attempts. Try again later.",
+          );
+        }
+      }
+      if (activeVerifies >= PASSWORD_VERIFY_MAX_CONCURRENT) {
+        throw new PasswordChangeError(
+          "locked",
+          "Too many password verification requests in progress. Try again shortly.",
+        );
+      }
+    },
+    recordFailure(userID: string, sessionID: string, now = Date.now()) {
+      prune(now);
+      for (const key of keysFor(userID, sessionID)) {
+        const existing = buckets.get(key);
+        const reset = !existing || now - existing.windowStartedAt > PASSWORD_VERIFY_WINDOW_MS;
+        const failures = reset ? 1 : existing.failures + 1;
+        const windowStartedAt = reset ? now : existing.windowStartedAt;
+        const cooldown =
+          PASSWORD_VERIFY_COOLDOWN_MS[
+            Math.min(
+              failures - PASSWORD_VERIFY_MAX_FAILURES,
+              PASSWORD_VERIFY_COOLDOWN_MS.length - 1,
+            )
+          ] ?? PASSWORD_VERIFY_COOLDOWN_MS[2];
+        const lockedUntil = failures >= PASSWORD_VERIFY_MAX_FAILURES ? now + cooldown : 0;
+        buckets.set(key, { failures, windowStartedAt, lockedUntil });
+      }
+    },
+    recordSuccess(userID: string, sessionID: string) {
+      for (const key of keysFor(userID, sessionID)) buckets.delete(key);
+    },
+    async runVerify<T>(fn: () => Promise<T>): Promise<T> {
+      activeVerifies += 1;
+      try {
+        return await fn();
+      } finally {
+        activeVerifies = Math.max(0, activeVerifies - 1);
+      }
+    },
+  };
+}
 
 export type PersonalAccessTokenSummary = {
   id: string;
@@ -110,6 +186,7 @@ export function createSessionAccessHelpers(deps: {
 }) {
   const { auth, policy, adminEmail, adminPassword } = deps;
   const { db } = deps.database;
+  const passwordThrottle = createPasswordChangeThrottle();
 
   return {
     async session(request: Request) {
@@ -119,6 +196,13 @@ export function createSessionAccessHelpers(deps: {
         ...resolved,
         systemManager: Boolean(
           (resolved.user as { administratorSince?: Date | null }).administratorSince,
+        ),
+        expiresAtMs: effectiveSessionExpiryMs(
+          resolved.session as {
+            expiresAt: Date | string;
+            loginMethod?: string | null;
+            authenticatedAt?: Date | string | null;
+          },
         ),
       };
     },
@@ -229,11 +313,16 @@ export function createSessionAccessHelpers(deps: {
           "refused",
           "This account signs in through company sign-in and has no Kabiro password.",
         );
+      passwordThrottle.assertAllowed(userID, sessionID);
       const context = await auth.$context;
-      if (
-        !(await context.password.verify({ hash: cred.password, password: input.currentPassword }))
-      )
+      const verified = await passwordThrottle.runVerify(() =>
+        context.password.verify({ hash: cred.password as string, password: input.currentPassword }),
+      );
+      if (!verified) {
+        passwordThrottle.recordFailure(userID, sessionID);
         throw new PasswordChangeError("wrong-password", "The current password is incorrect.");
+      }
+      passwordThrottle.recordSuccess(userID, sessionID);
       const hash = await context.password.hash(input.newPassword);
       await db
         .transaction(async (tx) => {

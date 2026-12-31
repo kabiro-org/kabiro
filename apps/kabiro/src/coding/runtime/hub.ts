@@ -19,7 +19,12 @@ import { SUBSTRATE_CONTROL_DEFAULTS } from "./substrate-control";
 
 export { appRuntimeSocketContext, RuntimeParentOperationError, scopeAppCookies };
 
-export type RuntimeSessionOwner = { readonly userID: string; readonly projectID: string };
+export type RuntimeSessionOwner = {
+  readonly userID: string;
+  readonly projectID: string;
+  readonly sessionID?: string;
+  readonly expiresAtMs?: number;
+};
 
 export type RuntimeSocketData = {
   attemptID: string;
@@ -101,6 +106,7 @@ type SocketEntry = {
   workspaceID: string;
   accessToken?: string | undefined;
   owner?: RuntimeSessionOwner | undefined;
+  cancelExpiry?: (() => void) | undefined;
   pending: Array<string | Uint8Array<ArrayBuffer>>;
   pendingBytes: number;
 };
@@ -108,6 +114,31 @@ type RuntimeConnectivityEvent = "connected" | "ready" | "source-ready" | "discon
 
 const VALID_STATES = new Set(["starting", "running", "stopping", "stopped", "failed"]);
 const [MAX_PENDING_WS_FRAMES, MAX_PENDING_WS_BYTES, MAX_SSE_BUFFER_BYTES] = [64, 1 << 20, 2 << 20];
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+function scheduleDeadline(
+  expiresAtMs: number | undefined,
+  now: () => number,
+  onExpire: () => void,
+): () => void {
+  if (expiresAtMs === undefined || !Number.isFinite(expiresAtMs)) return () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancelled = false;
+  const arm = () => {
+    if (cancelled) return;
+    const remaining = expiresAtMs - now();
+    if (remaining <= 0) {
+      onExpire();
+      return;
+    }
+    timer = setTimeout(arm, Math.min(remaining, MAX_TIMER_DELAY_MS));
+    timer.unref?.();
+  };
+  arm();
+  return () => {
+    cancelled = true;
+    clearTimeout(timer);
+  };
+}
 const isBoundedInt = (v: unknown, max: number): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= max;
 const isInteractiveChannel = (ch: string) => ch === "terminal" || ch === "ssh";
@@ -549,16 +580,23 @@ export class RuntimeHub {
     };
   }
 
+  hasAuthority(id: string): boolean {
+    return Boolean(this.#runtimes.get(id)?.authority);
+  }
+
   readonly processEvents = {
     subscribe: (id: string, owner: RuntimeSessionOwner, signal?: AbortSignal): Response => {
       if (this.#closed) return new Response(null, { status: 503 });
       if (signal?.aborted) return new Response(null, { status: 499 });
+      if (owner.expiresAtMs !== undefined && owner.expiresAtMs <= this.#now())
+        return new Response(null, { status: 401 });
       const enc = new TextEncoder();
       const ctrl = new AbortController();
       const streamSignal = signal ? AbortSignal.any([signal, ctrl.signal]) : ctrl.signal;
       return new Response(
         createManagedEventStream<Uint8Array>(streamSignal, (stream) => {
           let heartbeat: ReturnType<typeof setTimeout> | undefined;
+          const cancelExpiry = scheduleDeadline(owner.expiresAtMs, this.#now, () => ctrl.abort());
           const sendText = (text: string) => {
             try {
               stream.enqueue(enc.encode(text));
@@ -576,6 +614,7 @@ export class RuntimeHub {
           set.add(entry);
           stream.onClose(() => {
             clearTimeout(heartbeat);
+            cancelExpiry();
             set.delete(entry);
             if (set.size === 0) this.#processListeners.delete(id);
             this.#gcRuntime(id);
@@ -718,6 +757,8 @@ export class RuntimeHub {
     } = socket.data;
     if (!this.#runtimes.get(workspaceID)?.connected)
       return closeSocket(socket, 1011, "Runtime is not connected");
+    if (owner?.expiresAtMs !== undefined && owner.expiresAtMs <= this.#now())
+      return closeSocket(socket, 1008, "Session expired");
     const entry: SocketEntry = {
       upstream: null,
       closed: false,
@@ -728,6 +769,10 @@ export class RuntimeHub {
       pendingBytes: 0,
     };
     this.#sockets.set(socket, entry);
+    entry.cancelExpiry = scheduleDeadline(owner?.expiresAtMs, this.#now, () => {
+      this.close(socket);
+      closeSocket(socket, 1008, "Session expired");
+    });
     void (async () => {
       try {
         const clean = assertSafeChannelAndPath(channel, path);
@@ -765,6 +810,7 @@ export class RuntimeHub {
         const finish = (code: number, reason?: string) => {
           if (entry.closed) return;
           entry.closed = true;
+          entry.cancelExpiry?.();
           this.#sockets.delete(socket);
           closeSocket(socket, code, reason);
         };
@@ -778,6 +824,7 @@ export class RuntimeHub {
         if (isInteractiveChannel(channel)) this.#touch(workspaceID);
       } catch {
         entry.closed = true;
+        entry.cancelExpiry?.();
         this.#sockets.delete(socket);
         closeSocket(socket, 1011, "Runtime WebSocket unavailable");
       }
@@ -787,6 +834,10 @@ export class RuntimeHub {
   message(socket: WS, data: string | Buffer) {
     const entry = this.#sockets.get(socket);
     if (!entry || entry.closed) return;
+    if (entry.owner?.expiresAtMs !== undefined && entry.owner.expiresAtMs <= this.#now()) {
+      this.close(socket);
+      return closeSocket(socket, 1008, "Session expired");
+    }
     if (isInteractiveChannel(socket.data.channel)) this.#touch(entry.workspaceID, 5_000);
     const frame = typeof data === "string" ? data : new Uint8Array(data);
     if (entry.upstream?.readyState === WebSocket.OPEN) return void entry.upstream.send(frame);
@@ -806,6 +857,7 @@ export class RuntimeHub {
     const entry = this.#sockets.get(socket);
     if (!entry) return;
     entry.closed = true;
+    entry.cancelExpiry?.();
     entry.pending.length = entry.pendingBytes = 0;
     this.#sockets.delete(socket);
     try {
@@ -830,12 +882,17 @@ export class RuntimeHub {
     );
   }
 
-  revokeSession(filter?: { readonly userID?: string; readonly projectID?: string }) {
+  revokeSession(filter?: {
+    readonly userID?: string;
+    readonly projectID?: string;
+    readonly sessionID?: string;
+  }) {
     const match = (o: RuntimeSessionOwner | undefined) =>
       Boolean(
         o &&
           (!filter?.userID || o.userID === filter.userID) &&
-          (!filter?.projectID || o.projectID === filter.projectID),
+          (!filter?.projectID || o.projectID === filter.projectID) &&
+          (!filter?.sessionID || o.sessionID === filter.sessionID),
       );
     this.#closeSockets((e) => match(e.owner), 1008, "Access revoked");
     for (const set of [...this.#processListeners.values()])

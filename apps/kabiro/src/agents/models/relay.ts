@@ -1,6 +1,6 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { ticket, workspace, workspaceCodingSession } from "#db/schema";
+import { authUser, projectMembership, ticket, workspace, workspaceCodingSession } from "#db/schema";
 import { codingAdmissionInput } from "#domain/agent-execution";
 import {
   type ModelConnectionReference,
@@ -239,7 +239,13 @@ function applyRelayPayloadOverrides(
 
 async function resolveWorkspaceRelayTarget(
   database: ReturnType<typeof createDatabase>,
-  ws: { id: string; kind: "personal" | "ticket"; ticketId: string | null },
+  ws: {
+    id: string;
+    kind: "personal" | "ticket";
+    ticketId: string | null;
+    projectId: string;
+    ownerUserId: string | null;
+  },
   attemptID: string,
   nativeSessionID: string,
   sessions?: Pick<ReturnType<typeof createOpenCodeSessions>, "root">,
@@ -282,6 +288,26 @@ async function resolveWorkspaceRelayTarget(
   const binding = admitted.find((binding) => binding.sessionID === root);
   const active = binding?.admission;
   if (!active) return json({ error: "No active Build authority for model inference" }, 403);
+  const [principal] = await database.db
+    .select({
+      disabledAt: authUser.disabledAt,
+      administratorSince: authUser.administratorSince,
+      role: projectMembership.role,
+    })
+    .from(authUser)
+    .leftJoin(
+      projectMembership,
+      and(eq(projectMembership.projectId, ws.projectId), eq(projectMembership.userId, authUser.id)),
+    )
+    .where(eq(authUser.id, active.userId));
+  if (!principal || principal.disabledAt) return json({ error: "Account access is disabled" }, 403);
+  const isAdmin = Boolean(principal.administratorSince);
+  if (!isAdmin && !principal.role) return json({ error: "Project access is revoked" }, 403);
+  if (
+    ws.kind === "personal" &&
+    (ws.ownerUserId !== active.userId || (!isAdmin && principal.role !== "developer"))
+  )
+    return json({ error: "Personal workspace access is revoked" }, 403);
   const child = nativeSessionID !== root && Boolean(active.subagentModelId);
   const modelId = child ? active.subagentModelId : active.modelId;
   return {
@@ -495,6 +521,7 @@ export function createModelRelay(
   fallbackConnection: { baseURL: string | undefined; apiKey: string | undefined } = readModelEnv(),
   modelsOverride?: ReturnType<typeof createModelsController>,
   sessions?: Pick<ReturnType<typeof createOpenCodeSessions>, "root">,
+  isWorkspaceActive?: (workspaceID: string) => boolean,
 ) {
   const models = modelsOverride ?? createModelsController(database);
   return async (request: Request, attemptID: string, suffix: string) => {
@@ -513,6 +540,8 @@ export function createModelRelay(
         kind: workspace.kind,
         ticketId: workspace.ticketId,
         projectId: workspace.projectId,
+        ownerUserId: workspace.ownerUserId,
+        actorUid: workspace.actorUid,
       })
       .from(workspace)
       .where(eq(workspace.id, attemptID));
@@ -524,13 +553,21 @@ export function createModelRelay(
         !timingSafeEqualString(request.headers.get("x-api-key"), token))
     )
       return new Response("Unauthorized", { status: 401 });
+    if (!ws.actorUid || (isWorkspaceActive && !isWorkspaceActive(attemptID)))
+      return json({ error: "Workspace Actor is not active" }, 403);
 
     const nativeSessionID = request.headers.get("x-opencode-session-id");
     if (!nativeSessionID)
       return json({ error: "Native OpenCode session identity is required" }, 403);
     const target = await resolveWorkspaceRelayTarget(
       database,
-      { id: ws.id, kind: ws.kind, ticketId: ws.ticketId },
+      {
+        id: ws.id,
+        kind: ws.kind,
+        ticketId: ws.ticketId,
+        projectId: ws.projectId,
+        ownerUserId: ws.ownerUserId,
+      },
       attemptID,
       nativeSessionID,
       sessions,

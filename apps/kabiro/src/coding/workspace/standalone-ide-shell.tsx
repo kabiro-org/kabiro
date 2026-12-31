@@ -390,6 +390,7 @@ export function StandaloneIDEShell(props: {
             fallback={
               <StandaloneConversationPane
                 projectID={props.projectID}
+                currentUserID={props.userID}
                 target={target() as StandaloneConversationTarget}
                 draftRequest={bridge()?.draftRequest()}
                 onConsumeDraftRequest={(seq) => bridge()?.consumeDraftRequest(seq)}

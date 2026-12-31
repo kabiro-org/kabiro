@@ -195,9 +195,15 @@ export function createReadInvalidationHub(
     return starting;
   }
 
-  async function handleRoute(request: Request, userID: string): Promise<Response | undefined> {
+  async function handleRoute(
+    request: Request,
+    userID: string,
+    expiresAtMs?: number,
+  ): Promise<Response | undefined> {
     if (request.method !== "GET" || new URL(request.url).pathname !== "/api/events/invalidation")
       return undefined;
+    if (expiresAtMs !== undefined && expiresAtMs <= Date.now())
+      return json({ error: "Authentication required" }, 401);
     const pre = gate(userID);
     if (pre) return pre;
     await ensureStarted();
@@ -216,10 +222,12 @@ export function createReadInvalidationHub(
       {
         start(controller) {
           let [ended, managed] = [false, undefined as Subscriber | undefined];
+          let expiryTimer: ReturnType<typeof setTimeout> | undefined;
           const finish = () => {
             if (ended) return;
             ended = true;
             clearInterval(keepalive);
+            clearTimeout(expiryTimer);
             request.signal.removeEventListener("abort", finish);
             if (managed) {
               const set = subscribers.get(userID);
@@ -229,6 +237,13 @@ export function createReadInvalidationHub(
             try {
               controller.close();
             } catch {}
+          };
+          const armExpiry = () => {
+            if (ended || expiresAtMs === undefined || !Number.isFinite(expiresAtMs)) return;
+            const remaining = expiresAtMs - Date.now();
+            if (remaining <= 0) return finish();
+            expiryTimer = setTimeout(armExpiry, Math.min(remaining, 2_147_483_647));
+            expiryTimer.unref?.();
           };
           const enqueue = (chunk: string) => {
             if (ended || (controller.desiredSize ?? 1) <= 0) return finish();
@@ -242,6 +257,8 @@ export function createReadInvalidationHub(
           keepalive.unref?.();
           cleanup = finish;
           if (request.signal.aborted) return finish();
+          armExpiry();
+          if (ended) return;
           managed = { userID, authority, send: (chunk) => !ended && enqueue(chunk), close: finish };
           const set = subscribers.get(userID) ?? new Set<Subscriber>();
           set.add(managed);

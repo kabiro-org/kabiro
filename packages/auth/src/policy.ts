@@ -89,6 +89,21 @@ const BLOCKED_PATHS = new Set([
 const SSO_SESSION_MAX_AGE_MS = 24 * 60 * 60_000;
 const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object";
 
+export function effectiveSessionExpiryMs(session: {
+  readonly expiresAt: Date | string;
+  readonly loginMethod?: string | null;
+  readonly authenticatedAt?: Date | string | null;
+}): number {
+  const expiresMs = new Date(session.expiresAt).getTime();
+  if (session.loginMethod === "sso" && session.authenticatedAt) {
+    return Math.min(
+      expiresMs,
+      new Date(session.authenticatedAt).getTime() + SSO_SESSION_MAX_AGE_MS,
+    );
+  }
+  return expiresMs;
+}
+
 export function isSessionPolicyDisallowed(
   session: { readonly loginMethod: string; readonly authenticatedAt: Date },
   userId: string,

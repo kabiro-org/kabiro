@@ -1,7 +1,7 @@
-import { and, eq, sql as expression } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
-import { workspace } from "#db/schema";
+import { workspace, workspaceCodingSession } from "#db/schema";
 import { resolveActorEgressRules, runtimeConnectorToken } from "#domain/runtime";
 import { requireStoppedAgentInputsIn } from "../../agents/agent/api";
 import { reserveComputeSlot } from "../../platform/usage/policy";
@@ -318,6 +318,17 @@ export function createActorLifecycle(deps: {
   async function stopIn(db: DbExecutor, row: WorkspaceActorRow) {
     if (row.kind === "personal" || row.kind === "ticket") {
       if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
+      if (row.kind === "personal") {
+        await db
+          .update(workspaceCodingSession)
+          .set({ admission: null, updatedAt: expression`now()` })
+          .where(
+            and(
+              eq(workspaceCodingSession.workspaceId, row.id),
+              isNotNull(workspaceCodingSession.admission),
+            ),
+          );
+      }
       if (await readActor(row)) await native.suspend(refOfActor(row));
     } else {
       await native.destroy(refOfActor(row));

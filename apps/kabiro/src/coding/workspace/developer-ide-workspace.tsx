@@ -684,8 +684,10 @@ function WorkspaceIDESession(
           (tab) => tab.kind === "file" && !tab.binary && tab.loadState === "ready" && tab.dirty,
         );
         if (!dirty.length) return true;
-        const results = await Promise.all(dirty.map((tab) => saveFile(tab.path, false, false)));
-        return results.every(Boolean);
+        const results = await Promise.all(
+          dirty.map((tab) => saveFileStatus(tab.path, false, false)),
+        );
+        return results.every((r) => r === "saved" || r === "unchanged");
       },
       onAgentTurnComplete: () => {
         void syncWorkspaceAfterAgentTurn();
@@ -1159,7 +1161,7 @@ function WorkspaceIDESession(
       if (ownsDoc(path, doc))
         updateTab(path, (t) => ({
           ...t,
-          loadState: "ready",
+          loadState: "failed",
           error: cause instanceof Error ? plainErrorMessage(cause.message) : "Could not read file.",
         }));
     }
@@ -1167,8 +1169,9 @@ function WorkspaceIDESession(
 
   function ensureTabLoaded(tabId: string, opts?: { openDiff?: boolean; diffScope?: DiffScope }) {
     const tab = findTab(tabId);
-    if (tab?.kind !== "file" || tab.loadState !== "unloaded") return Promise.resolve();
-    updateTab(tabId, (t) => ({ ...t, loadState: "loading" }));
+    if (tab?.kind !== "file" || (tab.loadState !== "unloaded" && tab.loadState !== "failed"))
+      return Promise.resolve();
+    updateTab(tabId, (t) => ({ ...t, loadState: "loading", error: undefined }));
     return fetchFileTab(tab.path, opts);
   }
 
@@ -1252,7 +1255,8 @@ function WorkspaceIDESession(
     if (doc.saving) await doc.saving;
     const prevTab = findTab(path);
     if (!prevTab || !ownsDoc(path, doc)) return;
-    if (prevTab.loadState === "unloaded") return onlyIfClean ? undefined : ensureTabLoaded(path);
+    if (prevTab.loadState === "unloaded" || prevTab.loadState === "failed")
+      return onlyIfClean ? undefined : ensureTabLoaded(path);
     const savedVersion = prevTab.version;
     const altBefore = getWorkspaceModel(
       props.monaco,
@@ -1307,66 +1311,94 @@ function WorkspaceIDESession(
     await h?.format().catch(() => {});
   };
 
-  async function saveFile(path: string, forceOverwrite = false, format = false): Promise<boolean> {
+  type SaveFileResult = "saved" | "unchanged" | "blocked" | "failed";
+
+  const checkSaveEligibility = (
+    tab: OpenEditorTab | undefined,
+    path: string,
+    forceOverwrite: boolean,
+  ): SaveFileResult | null => {
+    if (tab?.kind !== "file" || tab.binary || tab.diff?.readOnly || isCompanionRepoPath(path))
+      return "unchanged";
+    if (tab.loadState !== "ready" || (!forceOverwrite && !tab.version)) return "blocked";
+    if (!canWrite()) return tab.dirty ? "blocked" : "unchanged";
+    return null;
+  };
+
+  async function commitFileSave(
+    path: string,
+    d: ReturnType<typeof getDoc>,
+    forceOverwrite: boolean,
+    shouldFormat: boolean,
+  ): Promise<SaveFileResult> {
+    try {
+      if (shouldFormat) await formatTab(path);
+      const tab = findTab(path);
+      if (!tab || !ownsDoc(path, d)) return "failed";
+      const ineligible = checkSaveEligibility(tab, path, forceOverwrite);
+      if (ineligible) return ineligible;
+      const content = readBuffer(path);
+      if (!forceOverwrite && content === d.saved) return "unchanged";
+      updateTab(path, (t) => ({ ...t, saving: true, error: undefined }));
+      const res = await c.writeFile(path, content, forceOverwrite ? "" : tab.version);
+      if (!ownsDoc(path, d)) return "failed";
+      d.saved = content;
+      const stillDirty = readBuffer(path) !== content;
+      updateTab(path, (t) => ({
+        ...t,
+        version: res.version,
+        dirty: stillDirty,
+        saving: false,
+        conflict: false,
+      }));
+      rt.lsp?.saveDocument(
+        path,
+        detectLanguage(path, runtimeCtx()?.languageServerExtensions).lspId,
+      );
+      scheduleGitRefresh();
+      void refreshGutter(path);
+      return stillDirty ? "failed" : "saved";
+    } catch (cause) {
+      if (!ownsDoc(path, d)) return "failed";
+      updateTab(path, (t) => ({
+        ...t,
+        saving: false,
+        conflict: cause instanceof APIRequestError && cause.status === 409,
+        error: cause instanceof Error ? plainErrorMessage(cause.message) : "Could not save file.",
+      }));
+      return "failed";
+    } finally {
+      d.saving = undefined;
+    }
+  }
+
+  async function saveFileStatus(
+    path: string,
+    forceOverwrite = false,
+    format = false,
+  ): Promise<SaveFileResult> {
     const d = getDoc(path);
     if (d.saving) {
       await d.saving;
-      if (!ownsDoc(path, d) || findTab(path)?.conflict) return false;
-      return saveFile(path, forceOverwrite, format);
+      if (!ownsDoc(path, d) || findTab(path)?.conflict) return "failed";
+      return saveFileStatus(path, forceOverwrite, format);
     }
-    let tab = findTab(path);
-    if (
-      tab?.kind !== "file" ||
-      tab.binary ||
-      tab.loadState !== "ready" ||
-      tab.diff?.readOnly ||
-      isCompanionRepoPath(path) ||
-      !canWrite()
-    )
-      return true;
+    const blocked = checkSaveEligibility(findTab(path), path, forceOverwrite);
+    if (blocked) return blocked;
     clearTimer(`save:${path}`);
     const shouldFormat = format && !forceOverwrite && prefs.formatOnSave;
-    const save = async () => {
-      try {
-        if (shouldFormat) await formatTab(path);
-        tab = findTab(path);
-        if (!tab || !ownsDoc(path, d)) return false;
-        const content = readBuffer(path);
-        if (!forceOverwrite && content === d.saved) return true;
-        updateTab(path, (t) => ({ ...t, saving: true, error: undefined }));
-        const res = await c.writeFile(path, content, forceOverwrite ? "" : tab.version);
-        if (!ownsDoc(path, d)) return false;
-        d.saved = content;
-        const stillDirty = readBuffer(path) !== content;
-        updateTab(path, (t) => ({
-          ...t,
-          version: res.version,
-          dirty: stillDirty,
-          saving: false,
-          conflict: false,
-        }));
-        rt.lsp?.saveDocument(
-          path,
-          detectLanguage(path, runtimeCtx()?.languageServerExtensions).lspId,
-        );
-        scheduleGitRefresh();
-        void refreshGutter(path);
-        return !stillDirty;
-      } catch (cause) {
-        if (!ownsDoc(path, d)) return false;
-        updateTab(path, (t) => ({
-          ...t,
-          saving: false,
-          conflict: cause instanceof APIRequestError && cause.status === 409,
-          error: cause instanceof Error ? plainErrorMessage(cause.message) : "Could not save file.",
-        }));
-        return false;
-      } finally {
-        d.saving = undefined;
-      }
-    };
-    d.saving = Promise.resolve().then(() => (ownsDoc(path, d) ? save() : false));
-    return d.saving;
+    const pending = Promise.resolve().then(() =>
+      ownsDoc(path, d)
+        ? commitFileSave(path, d, forceOverwrite, shouldFormat)
+        : ("failed" as const),
+    );
+    d.saving = pending.then((r) => r === "saved" || r === "unchanged");
+    return pending;
+  }
+
+  async function saveFile(path: string, forceOverwrite = false, format = false): Promise<boolean> {
+    const result = await saveFileStatus(path, forceOverwrite, format);
+    return result === "saved" || result === "unchanged";
   }
 
   function handleContentChange(
@@ -1374,11 +1406,12 @@ function WorkspaceIDESession(
     value: string,
     changes?: Parameters<NonNullable<typeof rt.lsp>["changeDocument"]>[2],
   ) {
+    const existing = findTab(path);
+    if (existing?.loadState !== "ready") return;
     const d = getDoc(path);
     delete d.pending;
     const isDirty = value !== d.saved;
-    const existing = findTab(path);
-    if (existing && (existing.dirty !== isDirty || existing.autoOpened))
+    if (existing.dirty !== isDirty || existing.autoOpened)
       updateTab(path, (t) => ({ ...t, dirty: isDirty, autoOpened: false }));
     rt.lsp?.changeDocument(
       path,

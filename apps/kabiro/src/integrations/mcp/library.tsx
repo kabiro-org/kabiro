@@ -28,6 +28,7 @@ import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsScopeTabs } from "../../app/ui/settings-controls";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
 import { rpc } from "../../platform/rpc/client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { createSettingsAction } from "../../shared/settings-action";
 
 const GRID =
@@ -89,6 +90,7 @@ function MCPEditor(p: {
   const save = async (e: SubmitEvent) => {
     e.preventDefault();
     if (action.busy()) return;
+    if (p.projectId !== projectId) return;
     const parsed = mcpDefinitionInput.safeParse(content());
     if (!parsed.success)
       return action.setError(parsed.error.issues[0]?.message ?? t("mcpLibrary.failure"));
@@ -101,8 +103,10 @@ function MCPEditor(p: {
         content: parsed.data,
         ...(clearSecret() ? { secret: null } : secret().trim() ? { secret: secret().trim() } : {}),
       });
-      setSecret("");
-      p.onSaved(id, target);
+      if (p.projectId === projectId) {
+        setSecret("");
+        p.onSaved(id, target);
+      }
     });
   };
   return (
@@ -319,6 +323,14 @@ export function MCPLibrary(p: {
   const [screen, setScreen] = createSignal<Screen>({ kind: "gallery" });
   const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | undefined>();
   const [preview, setPreview] = createSignal<{ id: string; tools: string[] } | undefined>();
+  createChangeEffect(
+    () => p.projectId,
+    () => {
+      setScreen({ kind: "gallery" });
+      setConfirmDeleteId(undefined);
+      setPreview(undefined);
+    },
+  );
   const action = createSettingsAction({ fallbackError: t("mcpLibrary.failure") });
   const query = createAsyncRead<MCPLibraryView, string | null>({
     scope: createMemo(() => (p.active === false ? undefined : (p.projectId ?? null))),

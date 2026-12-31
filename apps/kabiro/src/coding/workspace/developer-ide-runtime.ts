@@ -144,12 +144,19 @@ export function createDeveloperIDERuntime(
     return json((await resolveContext(wsID, userID)).context, 202);
   }
 
-  async function handleOperation(op: RegExpMatchArray, req: Request, userID: string) {
+  type SessionDeadline = { readonly sessionID?: string; readonly expiresAtMs?: number };
+
+  async function handleOperation(
+    op: RegExpMatchArray,
+    req: Request,
+    userID: string,
+    session?: SessionDeadline,
+  ) {
     const [, wsID, resource, process, action, terminalID] = op;
     if (!wsID) return new Response(null, { status: 404 });
     if (resource === "processes/events" && req.method === "GET") {
       const owner = await requireConnected(wsID, userID);
-      return hub.processEvents.subscribe(wsID, owner, req.signal);
+      return hub.processEvents.subscribe(wsID, { ...owner, ...session }, req.signal);
     }
     if (process && action && req.method === "POST") {
       await requireConnected(wsID, userID, true);
@@ -166,15 +173,19 @@ export function createDeveloperIDERuntime(
 
   return {
     matchesSocket: (pathname: string) => WS_ROUTE_RE.test(pathname),
-    async route(suffix: string, req: Request, userID: string) {
+    async route(suffix: string, req: Request, userID: string, session?: SessionDeadline) {
       const gitM = suffix.match(GIT_ROUTE_RE);
       if (gitM?.[1] && gitM[2]) return handleGit(gitM[1], gitM[2], req, userID);
       const selM = suffix.match(SEL_ROUTE_RE);
       if (selM?.[1]) return handleSelection(selM[1], selM[2], req, userID);
       const opM = suffix.match(OP_ROUTE_RE);
-      return opM?.[1] ? handleOperation(opM, req, userID) : undefined;
+      return opM?.[1] ? handleOperation(opM, req, userID, session) : undefined;
     },
-    async socketData(suffix: string, userID: string): Promise<RuntimeSocketData | undefined> {
+    async socketData(
+      suffix: string,
+      userID: string,
+      session?: SessionDeadline,
+    ): Promise<RuntimeSocketData | undefined> {
       const m = suffix.match(WS_ROUTE_RE);
       if (!m?.[1] || (!m[2] && !m[3])) return undefined;
       const [, wsID, terminalID, language] = m;
@@ -183,7 +194,7 @@ export function createDeveloperIDERuntime(
         attemptID: wsID,
         channel: language ? "language" : "terminal",
         path: language ? `/${language}/${wsID}` : `/${terminalID}`,
-        owner,
+        owner: { ...owner, ...session },
       };
     },
   };

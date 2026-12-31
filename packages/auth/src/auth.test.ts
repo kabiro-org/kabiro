@@ -127,4 +127,81 @@ describe("PAT, password policy, session rules, and signing secret", () => {
       ).toBe(disallowed);
     },
   );
+
+  test("effectiveSessionExpiryMs caps SSO sessions at 24h and changePassword throttles failures", async () => {
+    const now = Date.now();
+    const sevenDays = 7 * 24 * 60 * 60_000;
+    expect(
+      policy.effectiveSessionExpiryMs({
+        expiresAt: new Date(now + sevenDays),
+        loginMethod: "password",
+        authenticatedAt: new Date(now),
+      }),
+    ).toBe(now + sevenDays);
+    expect(
+      policy.effectiveSessionExpiryMs({
+        expiresAt: new Date(now + sevenDays),
+        loginMethod: "sso",
+        authenticatedAt: new Date(now),
+      }),
+    ).toBe(now + maxAge);
+
+    const { createSessionAccessHelpers } = await import("./session-access");
+    let verifies = 0;
+    const helpers = createSessionAccessHelpers({
+      auth: {
+        $context: Promise.resolve({
+          password: {
+            verify: async () => {
+              verifies++;
+              return false;
+            },
+            hash: async (p: string) => p,
+          },
+        }),
+      } as never,
+      database: {
+        db: {
+          select: () => ({
+            from: () => ({
+              where: async () => [
+                {
+                  id: "cred-1",
+                  password: "hash",
+                  loginMethod: "password",
+                  expiresAt: new Date(now + 60_000),
+                },
+              ],
+            }),
+          }),
+        },
+      } as never,
+      policy: { sessionDays: 7 },
+      adminEmail: undefined,
+      adminPassword: undefined,
+    });
+    const input = {
+      currentPassword: "wrong-password-1",
+      newPassword: "brand-new-password-123",
+      confirmPassword: "brand-new-password-123",
+    };
+    const kinds: string[] = [];
+    for (let i = 0; i < 7; i++) {
+      try {
+        await helpers.changePassword(regular, "sess-1", input);
+      } catch (err) {
+        kinds.push((err as { kind?: string }).kind ?? "unknown");
+      }
+    }
+    expect(verifies).toBe(5);
+    expect(kinds).toEqual([
+      "wrong-password",
+      "wrong-password",
+      "wrong-password",
+      "wrong-password",
+      "wrong-password",
+      "locked",
+      "locked",
+    ]);
+  });
 });

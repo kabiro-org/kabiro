@@ -40,7 +40,7 @@ export type OpenEditorTab = {
   readonly version: string;
   readonly dirty: boolean;
   readonly binary: boolean;
-  readonly loadState: "unloaded" | "loading" | "ready";
+  readonly loadState: "unloaded" | "loading" | "ready" | "failed";
   readonly saving: boolean;
   readonly conflict: boolean;
   readonly autoOpened?: boolean | undefined;

@@ -100,13 +100,16 @@ function createApiProtocol(app: KabiroApplication) {
     if (pathname === "/api/attachments" || pathname.startsWith("/api/attachments/"))
       return (await app.attachmentRoutes(request, uid)) ?? new Response(null, { status: 404 });
     if (pathname === "/api/events/invalidation")
-      return app.readInvalidationHub?.handleRoute(request, uid);
+      return app.readInvalidationHub?.handleRoute(request, uid, session.expiresAtMs);
     if (request.method === "GET" && pathname === "/api/runtime-access")
       return handleRuntimeAccess(app, session, url, request);
     if (pathname.startsWith("/api/workspaces/"))
       return (
         (await app.sourceProtocol(request, uid)) ??
-        app.developerIDERuntime.route(pathname, request, uid)
+        app.developerIDERuntime.route(pathname, request, uid, {
+          sessionID: session.session.id,
+          expiresAtMs: session.expiresAtMs,
+        })
       );
     if (pathname.startsWith("/api/changes/")) return app.reviewMediaRoutes(request, uid);
     if (pathname.startsWith("/api/voice/")) return app.voiceRoutes(request, uid);

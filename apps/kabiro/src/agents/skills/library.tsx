@@ -27,6 +27,7 @@ import { SettingsAuthorityBadge, SettingsScopeTabs } from "../../app/ui/settings
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
 import { MarkdownReader } from "../../planning/editor/markdown-reader";
 import { rpc } from "../../platform/rpc/client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { createSettingsAction } from "../../shared/settings-action";
 
 const SCROLL = "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain py-1";
@@ -86,12 +87,14 @@ function SkillEditor(props: {
     untrack(() => props.entry?.scope ?? props.initialScope),
   );
   const libraryId = untrack(() => props.entry?.id ?? crypto.randomUUID());
+  const boundProjectId = untrack(() => props.projectId);
   const saveAction = createSettingsAction({ fallbackError: t("settingsOps.skillsErrSaveFailed") });
   const update = (patch: Partial<SkillContent>) => setContent((cur) => ({ ...cur, ...patch }));
 
   async function save(e: SubmitEvent) {
     e.preventDefault();
     if (saveAction.busy()) return;
+    if (props.projectId !== boundProjectId) return;
     const cur = content();
     const parsed = skillContentInput.safeParse({
       ...cur,
@@ -106,10 +109,11 @@ function SkillEditor(props: {
       const saved = await rpc.saveSkill({
         libraryId,
         scope: targetScope,
-        ...(props.projectId ? { projectId: props.projectId } : {}),
+        ...(boundProjectId ? { projectId: boundProjectId } : {}),
         content: parsed.data,
       });
-      props.onSaved({ libraryId: saved.libraryId, scope: targetScope });
+      if (props.projectId === boundProjectId)
+        props.onSaved({ libraryId: saved.libraryId, scope: targetScope });
     });
   }
 
@@ -238,6 +242,13 @@ export function SkillLibrary(props: {
   const [selectedScope, setSelectedScope] = createSignal<SkillScope>("personal");
   const [selectedId, setSelectedId] = createSignal<string | undefined>();
   const [editing, setEditing] = createSignal<{ entry?: SkillLibraryEntry } | undefined>();
+  createChangeEffect(
+    () => props.projectId,
+    () => {
+      setEditing(undefined);
+      setSelectedId(undefined);
+    },
+  );
   const mutation = createSettingsAction({ fallbackError: t("settingsOps.skillsLoadError") });
   const query = createAsyncRead<SkillLibraryView, string | null>({
     scope: createMemo(() => (props.active === false ? undefined : (props.projectId ?? null))),
