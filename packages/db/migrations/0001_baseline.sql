@@ -570,6 +570,7 @@ CREATE INDEX "usage_operation_user_time_idx" ON "kabiro"."usage_operation" ("use
 CREATE INDEX "usage_operation_created_at_idx" ON "kabiro"."usage_operation" ("created_at");
 CREATE INDEX "usage_operation_run_idx" ON "kabiro"."usage_operation" ("run_id") WHERE "run_id" IS NOT NULL;
 CREATE INDEX "usage_operation_project_ticket_idx" ON "kabiro"."usage_operation" ("project_id","ticket_id") WHERE "ticket_id" IS NOT NULL;
+CREATE INDEX "usage_period_total_period_updated_idx" ON "kabiro"."usage_period_total" ("period_key","updated_at");
 CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" ("user_id","created_at");
 CREATE INDEX "verification_ticket_created_idx" ON "kabiro"."verification" ("ticket_id","created_at");
 CREATE INDEX "verification_active_runner_idx" ON "kabiro"."verification" ("ticket_id") WHERE "runner_id" IS NOT NULL;

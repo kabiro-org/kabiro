@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
-import type { createDatabase } from "#db/client";
+import { type createDatabase, runSerializableTransaction } from "#db/client";
 import type { InboxPushEvent } from "#db/invalidation";
 import { authUser, inboxItem, pushSubscription, ticket } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
@@ -19,6 +19,8 @@ import {
 const MAX_SUBSCRIPTIONS_PER_USER = 20;
 const GLOBAL_PUSH_CONCURRENCY = 6;
 const MAX_QUEUED_PUSH_DELIVERIES = 256;
+const MAX_QUEUED_PUSH_EVENTS = 128;
+const MAX_CONCURRENT_PUSH_DISPATCHES = 2;
 
 export type PushSubscriptionSummary = {
   readonly id: string;
@@ -149,6 +151,95 @@ export function createPushNotificationService(
     return result;
   }
 
+  const pendingInboxEvents = new Map<string, InboxPushEvent>();
+  let activeInboxDispatches = 0;
+
+  async function processInboxEvent(event: InboxPushEvent, signal: AbortSignal): Promise<void> {
+    const userIds = [...new Set(event.userIds.filter(Boolean))];
+    if (!userIds.length || signal.aborted) return;
+    const subscriptions = await db
+      .select({
+        id: pushSubscription.id,
+        userId: pushSubscription.userId,
+        endpoint: pushSubscription.endpoint,
+        p256dh: pushSubscription.p256dh,
+        auth: pushSubscription.auth,
+      })
+      .from(pushSubscription)
+      .innerJoin(authUser, eq(authUser.id, pushSubscription.userId))
+      .where(and(inArray(pushSubscription.userId, userIds), isNull(authUser.disabledAt)));
+    if (!subscriptions.length || signal.aborted) return;
+
+    const subscribedUsers = [...new Set(subscriptions.map((s) => s.userId))];
+    const counts = await db
+      .select({
+        userId: inboxItem.userId,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(inboxItem)
+      .leftJoin(ticket, eq(ticket.id, inboxItem.ticketId))
+      .where(
+        and(
+          inArray(inboxItem.userId, subscribedUsers),
+          eq(inboxItem.needsAction, true),
+          isNull(ticket.trashedAt),
+        ),
+      )
+      .groupBy(inboxItem.userId);
+    const countByUser = new Map(counts.map((c) => [c.userId, c.count]));
+    const url = inboxPushTargetURL(event);
+
+    await Promise.all(
+      subscriptions.map(async (sub) => {
+        if (!(await acquireSlot(signal))) return;
+        try {
+          await deliverToRow(
+            sub,
+            {
+              title: event.title,
+              body: event.preview,
+              url,
+              tag: `kabiro:${event.itemKey}`,
+              badgeCount: countByUser.get(sub.userId) ?? 1,
+            },
+            signal,
+          );
+        } catch (cause) {
+          if (!signal.aborted) {
+            logFailure("Web push delivery failed", cause, {
+              component: "push-notifications",
+              subscriptionId: sub.id,
+            });
+          }
+        } finally {
+          releaseSlot();
+        }
+      }),
+    );
+  }
+
+  function scheduleInboxPump(): void {
+    if (supervisor.isClosed()) return;
+    while (activeInboxDispatches < MAX_CONCURRENT_PUSH_DISPATCHES && pendingInboxEvents.size > 0) {
+      activeInboxDispatches++;
+      void supervisor.spawn(async (signal) => {
+        try {
+          while (!signal.aborted) {
+            const firstKey = pendingInboxEvents.keys().next().value;
+            if (firstKey === undefined) break;
+            const nextEvent = pendingInboxEvents.get(firstKey);
+            pendingInboxEvents.delete(firstKey);
+            if (!nextEvent) continue;
+            await processInboxEvent(nextEvent, signal);
+          }
+        } finally {
+          activeInboxDispatches = Math.max(0, activeInboxDispatches - 1);
+          if (!supervisor.isClosed() && pendingInboxEvents.size > 0) scheduleInboxPump();
+        }
+      });
+    }
+  }
+
   return {
     vapidPublicKey: keyPair.publicKey,
 
@@ -175,9 +266,9 @@ export function createPushNotificationService(
       }
       const deviceLabel = sanitizeDeviceLabel(input.deviceLabel);
       const now = new Date();
-      // Atomic transaction: upsert first, then verify per-user cap so concurrent registrations
-      // cannot race past MAX_SUBSCRIPTIONS_PER_USER (rollback undoes the insert on overflow).
-      const saved = await db.transaction(async (tx) => {
+      // Serializable transaction: upsert + per-user count check cannot race past
+      // MAX_SUBSCRIPTIONS_PER_USER under concurrent registrations.
+      const saved = await runSerializableTransaction(db, async (tx) => {
         const [row] = await tx
           .insert(pushSubscription)
           .values({
@@ -287,70 +378,24 @@ export function createPushNotificationService(
       if (supervisor.isClosed()) return;
       const userIds = [...new Set(event.userIds.filter(Boolean))];
       if (!userIds.length) return;
-      void supervisor.spawn(async (signal) => {
-        const subscriptions = await db
-          .select({
-            id: pushSubscription.id,
-            userId: pushSubscription.userId,
-            endpoint: pushSubscription.endpoint,
-            p256dh: pushSubscription.p256dh,
-            auth: pushSubscription.auth,
-          })
-          .from(pushSubscription)
-          .innerJoin(authUser, eq(authUser.id, pushSubscription.userId))
-          .where(and(inArray(pushSubscription.userId, userIds), isNull(authUser.disabledAt)));
-        if (!subscriptions.length || signal.aborted) return;
-
-        const subscribedUsers = [...new Set(subscriptions.map((s) => s.userId))];
-        const counts = await db
-          .select({
-            userId: inboxItem.userId,
-            count: sql<number>`count(*)::int`,
-          })
-          .from(inboxItem)
-          .leftJoin(ticket, eq(ticket.id, inboxItem.ticketId))
-          .where(
-            and(
-              inArray(inboxItem.userId, subscribedUsers),
-              eq(inboxItem.needsAction, true),
-              isNull(ticket.trashedAt),
-            ),
-          )
-          .groupBy(inboxItem.userId);
-        const countByUser = new Map(counts.map((c) => [c.userId, c.count]));
-        const url = inboxPushTargetURL(event);
-
-        await Promise.all(
-          subscriptions.map(async (sub) => {
-            if (!(await acquireSlot(signal))) return;
-            try {
-              await deliverToRow(
-                sub,
-                {
-                  title: event.title,
-                  body: event.preview,
-                  url,
-                  tag: `kabiro:${event.itemKey}`,
-                  badgeCount: countByUser.get(sub.userId) ?? 1,
-                },
-                signal,
-              );
-            } catch (cause) {
-              if (!signal.aborted) {
-                logFailure("Web push delivery failed", cause, {
-                  component: "push-notifications",
-                  subscriptionId: sub.id,
-                });
-              }
-            } finally {
-              releaseSlot();
-            }
-          }),
-        );
-      });
+      const existing = pendingInboxEvents.get(event.itemKey);
+      if (existing) {
+        pendingInboxEvents.set(event.itemKey, {
+          ...event,
+          userIds: [...new Set([...existing.userIds, ...userIds])],
+        });
+      } else {
+        if (pendingInboxEvents.size >= MAX_QUEUED_PUSH_EVENTS) {
+          const oldest = pendingInboxEvents.keys().next().value;
+          if (oldest !== undefined) pendingInboxEvents.delete(oldest);
+        }
+        pendingInboxEvents.set(event.itemKey, { ...event, userIds });
+      }
+      scheduleInboxPump();
     },
 
     close() {
+      pendingInboxEvents.clear();
       return supervisor.close();
     },
   };

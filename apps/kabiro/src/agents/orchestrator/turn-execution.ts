@@ -346,6 +346,15 @@ async function prepareTurnExecutionContext(
   };
 }
 
+function stopIfAborted(abort: AbortController, live: LiveTurnState, fallback: string): boolean {
+  if (!abort.signal.aborted) return false;
+  live.outcome = {
+    state: "stopped",
+    summary: abort.signal.reason instanceof CommandError ? abort.signal.reason.message : fallback,
+  };
+  return true;
+}
+
 export async function executeProjectTurn(
   deps: ProjectTurnExecutionDeps,
   owner: ProjectTurn,
@@ -378,6 +387,7 @@ export async function executeProjectTurn(
   }
 
   if (deps.isClosed()) abort.abort();
+  if (stopIfAborted(abort, live, "Turn stopped before dispatch.")) return;
   const observedSources = new Set(
     prepared.history.flatMap((e) => e.citations.map(citationSourceKey)),
   );
@@ -481,6 +491,7 @@ export async function executeProjectTurn(
     await Promise.allSettled(remoteClients.map((remote) => remote.client.close()));
   }
 
+  if (stopIfAborted(abort, live, "Turn stopped.")) return;
   const ticketBase = owner.context.ticket
     ? { id: owner.context.ticket.id, version: owner.context.ticket.version }
     : null;

@@ -1521,4 +1521,91 @@ describe("Candidate review, visual review, integration, delivery & verification 
       }),
     60_000,
   );
+
+  test(
+    "Review feedback keeps open threads & newest replies complete past 200 threads / 2000 messages and keeps dispatch honest",
+    () =>
+      withOwnedResource(candidateReviewFixture, async (f) => {
+        const sql = f.database.client;
+        const visual = createVisualReviewController(f.database);
+        const seedThreads = Array.from({ length: 205 }, (_, i) => ({
+          id: uid(),
+          ticket_id: f.changeID,
+          author_id: f.userID,
+          commit_sha: f.commit,
+          state: "resolved",
+          created_at: new Date(2026, 0, 1, 0, 0, i),
+        }));
+        await sql`INSERT INTO kabiro.review_feedback ${sql(seedThreads, "id", "ticket_id", "author_id", "commit_sha", "state", "created_at")}`;
+
+        // 1. Open thread #206 stays visible in UI view and admitted by dispatch regardless of resolved history.
+        const saved = await visual.create(f.changeID, f.userID, {
+          body: "Open thread #206 must remain visible and dispatchable",
+        });
+        const view = await visual.get(f.changeID, f.userID);
+        expect(view.feedback.some((item) => item.id === saved.feedbackId)).toBe(true);
+        expect(view.hasMoreResolved).toBe(true);
+        expect(view.resolvedTotal).toBe(205);
+
+        let admittedPrompt = "";
+        await visual.dispatch(
+          f.changeID,
+          f.userID,
+          { feedback: [{ id: saved.feedbackId }] },
+          async (_tx, text) => {
+            admittedPrompt = text;
+            return "turn-206";
+          },
+        );
+        expect(admittedPrompt).toContain("Open thread #206 must remain visible and dispatchable");
+
+        // 2. Reply #2001 on a resolved thread surfaces at the top of resolved threads with newest reply intact.
+        const oldestResolvedId = seedThreads[0]?.id as string;
+        const seedMessages = Array.from({ length: 2_000 }, (_, i) => ({
+          id: uid(),
+          feedback_id: oldestResolvedId,
+          author_id: f.userID,
+          body: `historical message ${i}`,
+          created_at: new Date(2026, 0, 1, 0, 0, i),
+        }));
+        await sql`INSERT INTO kabiro.review_feedback_message ${sql(seedMessages, "id", "feedback_id", "author_id", "body", "created_at")}`;
+        await visual.update(f.changeID, f.userID, {
+          feedbackId: oldestResolvedId,
+          action: "reply",
+          body: "NEWEST REPLY #2001 MUST BE VISIBLE",
+        });
+        const afterReply = await visual.get(f.changeID, f.userID);
+        const repliedThread = afterReply.feedback.find((item) => item.id === oldestResolvedId);
+        expect(repliedThread?.messages.at(-1)?.body).toBe("NEWEST REPLY #2001 MUST BE VISIBLE");
+        expect(repliedThread?.omittedMessages).toBe(1_901);
+
+        // 3. Oversized open thread set marks prompt truncation explicitly and refuses carryApproval.
+        for (let i = 0; i < 20; i++) {
+          await visual.create(f.changeID, f.userID, {
+            body: `Large open feedback ${i}: ${"x".repeat(1_850)}`,
+          });
+        }
+        await expect(
+          visual.dispatch(
+            f.changeID,
+            f.userID,
+            { feedback: [{ id: saved.feedbackId }], carryApproval: true },
+            async () => "never-admitted",
+          ),
+        ).rejects.toMatchObject({ code: "conflict" });
+        let truncatedPrompt = "";
+        await visual.dispatch(
+          f.changeID,
+          f.userID,
+          { feedback: [{ id: saved.feedbackId }] },
+          async (_tx, text) => {
+            truncatedPrompt = text;
+            return "turn-truncated";
+          },
+        );
+        expect(truncatedPrompt).toContain("omitted due to prompt size limit");
+        expect(truncatedPrompt).not.toContain("address all open review feedback threads");
+      }),
+    60_000,
+  );
 });

@@ -374,6 +374,13 @@ export const feedbackDispatchInput = z.strictObject({
   feedback: z.array(z.strictObject({ id: z.uuid() })).min(1),
   carryApproval: z.boolean().optional(),
 });
+export const visualReviewReadInput = z.union([
+  z.uuid(),
+  z.strictObject({
+    id: z.uuid(),
+    resolvedLimit: z.number().int().min(1).max(500).optional(),
+  }),
+]);
 
 export type ReviewFeedback = {
   id: string;
@@ -383,6 +390,7 @@ export type ReviewFeedback = {
   commitSha: string;
   annotation: z.infer<typeof annotationInput> | null;
   createdAt: string;
+  omittedMessages?: number | undefined;
   messages: Array<{
     id: string;
     authorId?: string;
@@ -445,6 +453,8 @@ export const isSafetyProofUnproven = (proof: ReviewSafetyProof | null | undefine
 
 export type VisualReview = {
   feedback: ReviewFeedback[];
+  hasMoreResolved?: boolean | undefined;
+  resolvedTotal?: number | undefined;
   readOnly?: boolean | undefined;
   currentCommitSha?: string | undefined;
   canSendCorrections?: boolean | undefined;

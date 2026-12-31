@@ -3,7 +3,12 @@ import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
 import type { KabiroAuth } from "#auth/server";
-import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
+import {
+  type createDatabase,
+  type DbExecutor,
+  isUniqueViolation,
+  runSerializableTransaction,
+} from "#db/client";
 import {
   membershipInvalidationEvents,
   notifyInvalidation,
@@ -49,12 +54,52 @@ const activeOtherManagerWhere = (
     isNull(authUser.disabledAt),
   );
 
+async function assertRemainingProjectManagersIn(
+  tx: DbExecutor,
+  input: {
+    userID: string;
+    projectID?: string | undefined;
+    message: string;
+  },
+): Promise<void> {
+  if (input.projectID) {
+    const [other] = await tx
+      .select({ userId: projectMembership.userId })
+      .from(projectMembership)
+      .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
+      .where(activeOtherManagerWhere(projectMembership, input.projectID, input.userID))
+      .limit(1);
+    if (!other) throw new CommandError("conflict", input.message);
+    return;
+  }
+  const other = alias(projectMembership, "other");
+  const [stranded] = await tx
+    .select({ projectId: projectMembership.projectId })
+    .from(projectMembership)
+    .where(
+      and(
+        eq(projectMembership.userId, input.userID),
+        eq(projectMembership.manageProject, true),
+        notExists(
+          tx
+            .select({ userId: other.userId })
+            .from(other)
+            .innerJoin(authUser, eq(authUser.id, other.userId))
+            .where(activeOtherManagerWhere(other, projectMembership.projectId, input.userID)),
+        ),
+      ),
+    )
+    .limit(1);
+  if (stranded) throw new CommandError("conflict", input.message);
+}
+
 export function createAccessRevocation(options: {
   database: Database;
   revokeRuntime?: (userID: string) => unknown;
   reconcileSources?: (userID: string) => Promise<unknown>;
   stopRuntime?: (attemptID: string) => Promise<unknown>;
   stopAgent?: (changeID: string) => Promise<unknown>;
+  revokeConversations?: (userID: string, allowedProjectIds: ReadonlySet<string> | null) => unknown;
 }) {
   const { db } = options.database;
   const revokeOwnedWorkspaces = async (
@@ -89,6 +134,22 @@ export function createAccessRevocation(options: {
       await options.stopRuntime?.(w.id);
     }
   };
+  const revokeActiveRuns = async (
+    userID: string,
+    disabled: boolean,
+    memberProjects: ReadonlySet<string>,
+  ) => {
+    const activeChanges = new Map<string, string>();
+    for (const run of activeRuns.all()) {
+      if (run.userId !== userID) continue;
+      if (run.changeId) activeChanges.set(run.changeId, run.projectId);
+      else if (disabled || !memberProjects.has(run.projectId))
+        run.abort.abort(new CommandError("forbidden", "Access to this project has been revoked"));
+    }
+    await options.revokeConversations?.(userID, disabled ? null : memberProjects);
+    for (const [changeID, projectId] of activeChanges)
+      if (disabled || !memberProjects.has(projectId)) await options.stopAgent?.(changeID);
+  };
   return {
     async revokeAccount(userID: string, disabled: boolean): Promise<void> {
       await options.revokeRuntime?.(userID);
@@ -111,11 +172,7 @@ export function createAccessRevocation(options: {
         memberships.filter((m) => m.role === "developer").map((m) => m.projectId),
       );
       await revokeOwnedWorkspaces(userID, disabled, devProjects);
-      const activeChanges = new Map<string, string>();
-      for (const run of activeRuns.all())
-        if (run.userId === userID && run.changeId) activeChanges.set(run.changeId, run.projectId);
-      for (const [changeID, projectId] of activeChanges)
-        if (disabled || !memberProjects.has(projectId)) await options.stopAgent?.(changeID);
+      await revokeActiveRuns(userID, disabled, memberProjects);
     },
   };
 }
@@ -148,17 +205,11 @@ async function changeMembershipIn(
       throw new CommandError("forbidden", "Another Project Manager must grant Developer access");
   }
   if (previous?.manageProject && !setting?.manageProject) {
-    const [other] = await db
-      .select({ userId: projectMembership.userId })
-      .from(projectMembership)
-      .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
-      .where(activeOtherManagerWhere(projectMembership, projectID, target.id))
-      .limit(1);
-    if (!other)
-      throw new CommandError(
-        "conflict",
-        "Assign another Project Manager before removing the last one",
-      );
+    await assertRemainingProjectManagersIn(db, {
+      userID: target.id,
+      projectID,
+      message: "Assign another Project Manager before removing the last one",
+    });
   }
   if (!setting) {
     await db.delete(projectMembership).where(memberWhere);
@@ -334,7 +385,7 @@ export function createAccessService(options: {
       }
     },
     async setAccountAccess(actorID: string, userID: string, disabled: boolean) {
-      const changed = await db.transaction(async (tx) => {
+      const changed = await runSerializableTransaction(db, async (tx) => {
         await requireSystemManagerIn(tx, actorID);
         if (disabled && (actorID === userID || userID === emergencyAdministratorID))
           throw new CommandError(
@@ -343,29 +394,10 @@ export function createAccessService(options: {
           );
         const previous = await requireExisting(tx, userID);
         if (disabled) {
-          const other = alias(projectMembership, "other");
-          const [stranded] = await tx
-            .select({ projectId: projectMembership.projectId })
-            .from(projectMembership)
-            .where(
-              and(
-                eq(projectMembership.userId, userID),
-                eq(projectMembership.manageProject, true),
-                notExists(
-                  tx
-                    .select({ userId: other.userId })
-                    .from(other)
-                    .innerJoin(authUser, eq(authUser.id, other.userId))
-                    .where(activeOtherManagerWhere(other, projectMembership.projectId, userID)),
-                ),
-              ),
-            )
-            .limit(1);
-          if (stranded)
-            throw new CommandError(
-              "conflict",
-              "Assign another Project Manager before disabling this account",
-            );
+          await assertRemainingProjectManagersIn(tx, {
+            userID,
+            message: "Assign another Project Manager before disabling this account",
+          });
         }
         await tx
           .update(authUser)
@@ -393,7 +425,9 @@ export function createAccessService(options: {
       return { members };
     },
     async setMember(userID: string, projectID: string, input: z.output<typeof memberInput>) {
-      const saved = await db.transaction((tx) => changeMembershipIn(tx, projectID, userID, input));
+      const saved = await runSerializableTransaction(db, (tx) =>
+        changeMembershipIn(tx, projectID, userID, input),
+      );
       if (saved) {
         await options.revokeMember(projectID, saved.userId);
         await options.revokeAccount(saved.userId, false);
@@ -401,7 +435,9 @@ export function createAccessService(options: {
       return saved;
     },
     async removeMember(userID: string, projectID: string, targetID: string) {
-      await db.transaction((tx) => changeMembershipIn(tx, projectID, userID, { userID: targetID }));
+      await runSerializableTransaction(db, (tx) =>
+        changeMembershipIn(tx, projectID, userID, { userID: targetID }),
+      );
       await options.revokeMember(projectID, targetID);
       await options.revokeAccount(targetID, false);
     },

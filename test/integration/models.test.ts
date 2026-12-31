@@ -12,6 +12,12 @@ import {
 import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
 import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/platform/server/http";
 import {
+  pruneUsageOperations,
+  recordRelayUsage,
+  recordedModelUsage,
+  usageMonthPeriodKey,
+} from "../../apps/kabiro/src/platform/usage/journal";
+import {
   createMemorySecrets,
   seedTicketWorkspace,
   seedUser,
@@ -313,6 +319,87 @@ test(
           }
         },
       );
+    }),
+  45_000,
+);
+
+test(
+  "usage accounting handles 64 concurrent writes without 40001 loss and prunes expired run buckets while retaining monthly totals",
+  () =>
+    withTestDb(async (db) => {
+      const sql = db.client;
+      const owned = await seedTicketWorkspace(db);
+      const now = new Date();
+      const monthKey = usageMonthPeriodKey("UTC", now);
+
+      // 1. 64 concurrent same-project relay writes succeed with exact aggregate total (zero 40001 failures).
+      const writes = await Promise.allSettled(
+        Array.from({ length: 64 }, (_, i) =>
+          recordRelayUsage(
+            db,
+            {
+              id: uid(),
+              projectID: owned.projectID,
+              ticketID: owned.ticketID,
+              runID: `burst-run-${i}`,
+              userID: owned.userID,
+              purpose: "coding",
+              provider: "openai",
+              model: "gpt-4o",
+              createdAt: now,
+            },
+            { input: 3, output: 2, cacheRead: 0 },
+          ),
+        ),
+      );
+      expect(writes.filter((w) => w.status === "fulfilled")).toHaveLength(64);
+      const [projectBucket] =
+        await sql`SELECT tokens::text AS tokens FROM kabiro.usage_period_total WHERE scope_key=${`project:${owned.projectID}`} AND period_key=${monthKey}`;
+      expect(projectBucket?.["tokens"]).toBe(String(64 * 5));
+
+      // 2. Concurrent upserts on the same operation ID never double-count: GREATEST(10,20)+GREATEST(5,10) = 30, not 45.
+      const opId = uid();
+      const opBase = {
+        id: opId,
+        projectID: owned.projectID,
+        ticketID: owned.ticketID,
+        runID: "concurrent-op-run",
+        userID: owned.userID,
+        purpose: "coding" as const,
+        provider: "openai",
+        model: "gpt-4o",
+      };
+      const sinkA = recordedModelUsage(db, opBase);
+      const sinkB = recordedModelUsage(db, opBase);
+      await sinkA.begin();
+      await Promise.all([
+        sinkA.record({
+          source: "step",
+          eventID: "s1",
+          counters: { input: 10, output: 5, cacheRead: 0 },
+        }),
+        sinkB.record({
+          source: "step",
+          eventID: "s2",
+          counters: { input: 20, output: 10, cacheRead: 0 },
+        }),
+      ]);
+      const [runBucket] =
+        await sql`SELECT tokens::text AS tokens FROM kabiro.usage_period_total WHERE scope_key='run:concurrent-op-run' AND period_key='run'`;
+      const [opRow] =
+        await sql`SELECT (input_tokens + output_tokens)::text AS tokens FROM kabiro.usage_operation WHERE id=${opId}`;
+      expect(opRow?.["tokens"]).toBe("30");
+      expect(runBucket?.["tokens"]).toBe("30");
+
+      // 3. Retention prunes expired journal rows AND expired run:* buckets while retaining monthly buckets.
+      const pruned = await pruneUsageOperations(db, new Date(now.getFullYear() + 2, 11, 31));
+      expect(pruned).toBe(true);
+      const [afterPrune] = await sql`
+        SELECT
+          (SELECT count(*)::int FROM kabiro.usage_operation) AS journal_rows,
+          (SELECT count(*)::int FROM kabiro.usage_period_total WHERE period_key = 'run') AS run_buckets,
+          (SELECT count(*)::int FROM kabiro.usage_period_total WHERE period_key = ${monthKey}) AS month_buckets`;
+      expect(afterPrune).toEqual({ journal_rows: 0, run_buckets: 0, month_buckets: 1 });
     }),
   45_000,
 );

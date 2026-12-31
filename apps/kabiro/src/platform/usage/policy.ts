@@ -33,7 +33,7 @@ import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
-import { usageMonthPeriodKey } from "./journal";
+import { monthlyScopeKey, seedMonthlyPeriodBucketsIn, usageMonthPeriodKey } from "./journal";
 import { liveModelPriceCatalog } from "./pricing";
 
 const EXECUTION_POLICY_KEY = "execution_policy";
@@ -139,6 +139,72 @@ async function queryRunTotalsIn(sql: DbExecutor, runID: string): Promise<QuotaTo
   };
 }
 
+function buildBucketPredicates(
+  monthKey: string,
+  projectScopeKey: string | null,
+  runScopeKey: string | null,
+  needGlobal: boolean,
+  needProject: boolean,
+) {
+  const predicates = [];
+  if (needGlobal) predicates.push(eq(usagePeriodTotal.periodKey, monthKey));
+  else if (needProject && projectScopeKey)
+    predicates.push(
+      and(eq(usagePeriodTotal.scopeKey, projectScopeKey), eq(usagePeriodTotal.periodKey, monthKey)),
+    );
+  if (runScopeKey)
+    predicates.push(
+      and(eq(usagePeriodTotal.scopeKey, runScopeKey), eq(usagePeriodTotal.periodKey, "run")),
+    );
+  return predicates;
+}
+
+async function readPeriodBucketsIn(
+  sql: DbExecutor,
+  monthKey: string,
+  projectScopeKey: string | null,
+  runScopeKey: string | null,
+  needGlobal: boolean,
+  needProject: boolean,
+) {
+  const predicates = buildBucketPredicates(
+    monthKey,
+    projectScopeKey,
+    runScopeKey,
+    needGlobal,
+    needProject,
+  );
+  let globalBucketCount = 0;
+  let globalBucketSum = ZERO_QUOTA;
+  let projectHit: QuotaTotals | undefined;
+  let runHit: QuotaTotals | undefined;
+  if (!predicates.length) return { globalBucketCount, globalBucketSum, projectHit, runHit };
+  const rows = await sql
+    .select({
+      scopeKey: usagePeriodTotal.scopeKey,
+      periodKey: usagePeriodTotal.periodKey,
+      tokens: query<string>`${usagePeriodTotal.tokens}::text`,
+      costMicroUsd: query<string>`${usagePeriodTotal.costMicroUsd}::text`,
+    })
+    .from(usagePeriodTotal)
+    .where(predicates.length === 1 ? predicates[0] : or(...predicates));
+  for (const row of rows) {
+    if (typeof row.scopeKey !== "string" || typeof row.periodKey !== "string") continue;
+    const totals: QuotaTotals = {
+      tokens: BigInt(row.tokens ?? "0"),
+      costMicroUsd: BigInt(row.costMicroUsd ?? "0"),
+    };
+    if (row.periodKey === monthKey) {
+      globalBucketCount++;
+      globalBucketSum = plusQuota(globalBucketSum, totals);
+      if (projectScopeKey && row.scopeKey === projectScopeKey) projectHit = totals;
+    } else if (runScopeKey && row.periodKey === "run" && row.scopeKey === runScopeKey) {
+      runHit = totals;
+    }
+  }
+  return { globalBucketCount, globalBucketSum, projectHit, runHit };
+}
+
 async function queryQuotaTotalsIn(
   sql: DbExecutor,
   input: {
@@ -151,65 +217,36 @@ async function queryQuotaTotalsIn(
   },
 ): Promise<{ globalUsed: QuotaTotals; projectUsed: QuotaTotals; runUsed: QuotaTotals }> {
   const monthKey = usageMonthPeriodKey(input.timezone);
-  const targets: Array<{
-    kind: "global" | "project" | "run";
-    scopeKey: string;
-    periodKey: string;
-  }> = [];
-  if (input.needGlobal) targets.push({ kind: "global", scopeKey: "global", periodKey: monthKey });
-  if (input.needProject && input.projectID)
-    targets.push({ kind: "project", scopeKey: `project:${input.projectID}`, periodKey: monthKey });
-  if (input.needRun && input.runID)
-    targets.push({ kind: "run", scopeKey: `run:${input.runID}`, periodKey: "run" });
-
-  const cached = new Map<string, QuotaTotals>();
-  if (targets.length) {
-    const rows = await sql
-      .select({
-        scopeKey: usagePeriodTotal.scopeKey,
-        periodKey: usagePeriodTotal.periodKey,
-        tokens: query<string>`${usagePeriodTotal.tokens}::text`,
-        costMicroUsd: query<string>`${usagePeriodTotal.costMicroUsd}::text`,
-      })
-      .from(usagePeriodTotal)
-      .where(
-        or(
-          ...targets.map((t) =>
-            and(
-              eq(usagePeriodTotal.scopeKey, t.scopeKey),
-              eq(usagePeriodTotal.periodKey, t.periodKey),
-            ),
-          ),
-        ),
-      );
-    for (const row of rows) {
-      if (typeof row.scopeKey === "string" && typeof row.periodKey === "string") {
-        cached.set(`${row.scopeKey}|${row.periodKey}`, {
-          tokens: BigInt(row.tokens ?? "0"),
-          costMicroUsd: BigInt(row.costMicroUsd ?? "0"),
-        });
-      }
-    }
-  }
-
+  const projectScopeKey = input.projectID ? monthlyScopeKey(input.projectID) : null;
+  const runScopeKey = input.needRun && input.runID ? `run:${input.runID}` : null;
+  const buckets = await readPeriodBucketsIn(
+    sql,
+    monthKey,
+    projectScopeKey,
+    runScopeKey,
+    input.needGlobal,
+    input.needProject,
+  );
   // Pure read: when a bucket has not yet been initialized by a writer, read directly
   // from the journal without writing usage_period_total to avoid seed/write races.
-  const resolve = async (
-    t: { kind: "global" | "project" | "run"; scopeKey: string; periodKey: string } | undefined,
-  ): Promise<QuotaTotals> => {
-    if (!t) return ZERO_QUOTA;
-    const hit = cached.get(`${t.scopeKey}|${t.periodKey}`);
-    if (hit) return hit;
-    return t.kind === "run"
-      ? queryRunTotalsIn(sql, input.runID as string)
-      : queryMonthlyTotalsIn(sql, input.timezone, t.kind === "project" ? input.projectID : null);
-  };
-
-  const [globalUsed, projectUsed, runUsed] = await Promise.all([
-    resolve(targets.find((t) => t.kind === "global")),
-    resolve(targets.find((t) => t.kind === "project")),
-    resolve(targets.find((t) => t.kind === "run")),
-  ]);
+  const globalTask = !input.needGlobal
+    ? Promise.resolve(ZERO_QUOTA)
+    : buckets.globalBucketCount > 0
+      ? Promise.resolve(buckets.globalBucketSum)
+      : queryMonthlyTotalsIn(sql, input.timezone, null);
+  const projectTask =
+    !input.needProject || !input.projectID
+      ? Promise.resolve(ZERO_QUOTA)
+      : buckets.projectHit
+        ? Promise.resolve(buckets.projectHit)
+        : queryMonthlyTotalsIn(sql, input.timezone, input.projectID);
+  const runTask =
+    !input.needRun || !input.runID
+      ? Promise.resolve(ZERO_QUOTA)
+      : buckets.runHit
+        ? Promise.resolve(buckets.runHit)
+        : queryRunTotalsIn(sql, input.runID);
+  const [globalUsed, projectUsed, runUsed] = await Promise.all([globalTask, projectTask, runTask]);
   return { globalUsed, projectUsed, runUsed };
 }
 
@@ -770,6 +807,31 @@ function requirePolicyUpdate(rows: readonly unknown[]) {
     );
 }
 
+async function saveGlobalExecutionPolicyIn(
+  db: DbExecutor,
+  actorID: string,
+  record: ProjectExecutionPolicyRecord,
+  expectedVersion: number,
+  currentTimezone: string,
+  nextTimezone: string | undefined,
+) {
+  const payload: GlobalExecutionPolicyPayload = {
+    ...record,
+    timezone: nextTimezone ?? currentTimezone,
+  };
+  const updated = await db
+    .insert(installationSetting)
+    .values({ key: EXECUTION_POLICY_KEY, payload, updatedBy: actorID })
+    .onConflictDoUpdate({
+      target: installationSetting.key,
+      set: { payload, updatedBy: actorID, updatedAt: query`now()` },
+      setWhere: query`coalesce((${installationSetting.payload}->>'version')::integer, 0) = ${expectedVersion}`,
+    })
+    .returning({ key: installationSetting.key });
+  requirePolicyUpdate(updated);
+  if (payload.timezone !== currentTimezone) await seedMonthlyPeriodBucketsIn(db, payload.timezone);
+}
+
 export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
   return {
     async get(
@@ -837,20 +899,14 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
             .returning({ id: projectTable.id });
           requirePolicyUpdate(updated);
         } else {
-          const payload: GlobalExecutionPolicyPayload = {
-            ...record,
-            timezone: input.timezone ?? cur.timezone,
-          };
-          const updated = await db
-            .insert(installationSetting)
-            .values({ key: EXECUTION_POLICY_KEY, payload, updatedBy: actorID })
-            .onConflictDoUpdate({
-              target: installationSetting.key,
-              set: { payload, updatedBy: actorID, updatedAt: query`now()` },
-              setWhere: query`coalesce((${installationSetting.payload}->>'version')::integer, 0) = ${cur.version}`,
-            })
-            .returning({ key: installationSetting.key });
-          requirePolicyUpdate(updated);
+          await saveGlobalExecutionPolicyIn(
+            db,
+            actorID,
+            record,
+            cur.version,
+            cur.timezone,
+            input.timezone,
+          );
         }
         await notifyInvalidation(db, [
           { projectId: projectID ?? SYSTEM_PROJECT_ID, scope: "policy" },

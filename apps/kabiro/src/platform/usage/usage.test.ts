@@ -252,13 +252,21 @@ test.each([
           from: (table: unknown) => ({
             where: async () => {
               if (table === usagePeriodTotal) {
+                const otherUsed =
+                  BigInt(globalUsed) > BigInt(projectUsed)
+                    ? BigInt(globalUsed) - BigInt(projectUsed)
+                    : 0n;
                 return [
-                  {
-                    scopeKey: "global",
-                    periodKey: monthKey,
-                    tokens: globalUsed,
-                    costMicroUsd: "0",
-                  },
+                  ...(otherUsed > 0n
+                    ? [
+                        {
+                          scopeKey: "project:other",
+                          periodKey: monthKey,
+                          tokens: otherUsed.toString(),
+                          costMicroUsd: "0",
+                        },
+                      ]
+                    : []),
                   {
                     scopeKey: "project:project",
                     periodKey: monthKey,

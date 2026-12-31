@@ -221,6 +221,7 @@ async function createKabiroCore() {
     reconcileSources: (uid) => workspaceSources.reconcileUserAccess(uid),
     stopRuntime: (aid) => runtimeController.stop(aid),
     stopAgent: (cid) => agentController.stop(cid),
+    revokeConversations: (uid, allowed) => projectAgentController.revokeUser(uid, allowed),
   });
   const workspaceSubmission = createWorkspaceSubmission(
     database,

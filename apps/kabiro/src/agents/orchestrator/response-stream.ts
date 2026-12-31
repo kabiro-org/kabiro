@@ -4,12 +4,14 @@ import type { ConversationStreamEvent, ConversationView } from "./contracts";
 import type { ProjectResponseObserver } from "./controller";
 
 // Disconnecting the browser detaches this observer, not the admitted paid work.
+// Access revocation (`revokedSignal`) is distinct: it immediately terminates the stream.
 export function projectResponseStream(
   run: (observer: ProjectResponseObserver) => Promise<ConversationView>,
   signal: AbortSignal,
-  options?: { heartbeatMs?: number },
+  options?: { heartbeatMs?: number; revokedSignal?: AbortSignal; onClose?: () => void },
 ) {
   const heartbeatMs = options?.heartbeatMs ?? 15_000;
+  const revokedSignal = options?.revokedSignal;
   return createManagedEventStream<ConversationStreamEvent>(signal, (stream) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const clear = () => {
@@ -33,7 +35,25 @@ export function projectResponseStream(
       if (event.type === "complete" || event.type === "error") clear();
       else arm();
     };
-    stream.onClose(clear);
+    const onRevoked = () => {
+      if (stream.isClosed()) return;
+      send({ type: "error", error: "Access to this project has been revoked." });
+      clear();
+      stream.close();
+    };
+    const cleanup = () => {
+      clear();
+      revokedSignal?.removeEventListener("abort", onRevoked);
+      options?.onClose?.();
+    };
+    stream.onClose(cleanup);
+    if (revokedSignal) {
+      if (revokedSignal.aborted) {
+        onRevoked();
+        return;
+      }
+      revokedSignal.addEventListener("abort", onRevoked, { once: true });
+    }
     arm();
     const sentByTurn = new Map<string, string>();
     void run({
@@ -49,18 +69,23 @@ export function projectResponseStream(
       },
     })
       .then(
-        (conversation) => send({ type: "complete", conversation }),
-        (cause) =>
+        (conversation) => {
+          if (revokedSignal?.aborted) return;
+          send({ type: "complete", conversation });
+        },
+        (cause) => {
+          if (revokedSignal?.aborted) return;
           send({
             type: "error",
             error:
               cause instanceof CommandError
                 ? cause.message
                 : "The Project Agent could not finish its response.",
-          }),
+          });
+        },
       )
       .finally(() => {
-        clear();
+        cleanup();
         stream.close();
       });
   });

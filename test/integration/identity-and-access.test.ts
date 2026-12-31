@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createECDH } from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
 import { eq } from "drizzle-orm";
 import { emergencyAdministratorID, identityPolicyFromEnv, PasswordChangeError } from "#auth/policy";
@@ -6,6 +7,7 @@ import { createKabiroAuth } from "#auth/server";
 import { hashPersonalAccessToken } from "#auth/session-access";
 import { authUser, project, projectMembership } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
+import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createAgentService } from "../../apps/kabiro/src/agents/agent/service";
 import { searchResearch } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/coding/runtime/previews";
@@ -17,7 +19,11 @@ import {
   requireRuntimeIn,
 } from "../../apps/kabiro/src/platform/access/authority";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
-import { createAccessService } from "../../apps/kabiro/src/platform/access/service";
+import {
+  createAccessRevocation,
+  createAccessService,
+} from "../../apps/kabiro/src/platform/access/service";
+import { createPushNotificationService } from "../../apps/kabiro/src/platform/notifications/service";
 import { oidcProviderFixture } from "../fixtures/auth-providers";
 import {
   seedDeveloper,
@@ -449,6 +455,126 @@ test(
           },
         );
       });
+    }),
+  60_000,
+);
+
+test(
+  "concurrent manager removal preserves last-manager invariant, push cap holds under race, and revocation aborts active plan runs",
+  () =>
+    withTestDb(async (database) => {
+      const sql = database.client;
+      const owned = await seedProjectGraph(sql);
+      const secondManager = await seedDeveloper(sql, owned.projectId, owned.userId, {
+        name: "Second Manager",
+        manageProject: true,
+      });
+      const access = createAccessService({
+        database,
+        identity: { policy: { companySignIn: false, sessionDays: 7 } } as never,
+        revokeMember: async () => {},
+        revokeAccount: async () => {},
+      });
+
+      // 1. Two managers concurrently removing themselves cannot leave 0 managers.
+      const removals = await Promise.allSettled([
+        access.removeMember(owned.userId, owned.projectId, owned.userId),
+        access.removeMember(secondManager, owned.projectId, secondManager),
+      ]);
+      const [remaining] =
+        await sql`SELECT count(*)::int AS count FROM kabiro.project_membership WHERE project_id=${owned.projectId} AND manage_project=true`;
+      expect(removals.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(removals.filter((r) => r.status === "rejected")).toHaveLength(1);
+      expect(remaining?.["count"]).toBe(1);
+
+      // 2. Push subscription cap (20) holds under concurrent registrations.
+      const ecdh = createECDH("prime256v1");
+      ecdh.generateKeys();
+      const p256dh = ecdh.getPublicKey().toString("base64url");
+      const auth = Buffer.alloc(16, 1).toString("base64url");
+      const seededSubs = Array.from({ length: 19 }, (_, i) => ({
+        id: uid(),
+        user_id: owned.userId,
+        endpoint: `https://fcm.googleapis.com/test/${i}`,
+        p256dh,
+        auth,
+        device_label: "Test",
+      }));
+      await sql`INSERT INTO kabiro.push_subscription ${sql(seededSubs, "id", "user_id", "endpoint", "p256dh", "auth", "device_label")}`;
+      const push = createPushNotificationService(database, {
+        signingSecret: "test-signing-secret",
+        kabiroOrigin: "https://kabiro.test",
+      });
+      try {
+        const subOutcomes = await Promise.allSettled(
+          [20, 21].map((i) =>
+            push.subscribe(owned.userId, {
+              endpoint: `https://fcm.googleapis.com/test/${i}`,
+              p256dh,
+              auth,
+            }),
+          ),
+        );
+        const [subCount] =
+          await sql`SELECT count(*)::int AS count FROM kabiro.push_subscription WHERE user_id=${owned.userId}`;
+        expect(subOutcomes.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+        expect(subCount?.["count"]).toBe(20);
+      } finally {
+        await push.close();
+      }
+
+      // 3. Account/membership revocation aborts active Orchestrator plan runs (changeId: null) and notifies stream revocation.
+      const revokedTarget = await seedUser(sql, { name: "Revoked Target" });
+      await seedMember(sql, owned.projectId, revokedTarget);
+      const keptProjectID = uid();
+      await sql`INSERT INTO kabiro.project (id, slug, name, repository_url, default_branch, created_by)
+        VALUES (${keptProjectID}, ${`kept-${keptProjectID.slice(0, 8)}`}, 'Kept', 'https://example.invalid/kept', 'main', ${owned.userId})`;
+      await seedMember(sql, keptProjectID, revokedTarget);
+      await sql`DELETE FROM kabiro.project_membership WHERE project_id=${owned.projectId} AND user_id=${revokedTarget}`;
+      const revokedRun = {
+        id: uid(),
+        commandId: uid(),
+        kind: "plan" as const,
+        projectId: owned.projectId,
+        ticketId: null,
+        conversationId: uid(),
+        changeId: null,
+        userId: revokedTarget,
+        modelId: "test-model",
+        skillRevisionIds: [],
+        abort: new AbortController(),
+        startedAt: Date.now(),
+      };
+      const keptRun = {
+        ...revokedRun,
+        id: uid(),
+        commandId: uid(),
+        projectId: keptProjectID,
+        conversationId: uid(),
+        abort: new AbortController(),
+      };
+      activeRuns.start(revokedRun);
+      activeRuns.start(keptRun);
+      const streamRevocations: Array<{ userId: string; allowed: ReadonlySet<string> | null }> = [];
+      try {
+        const revocation = createAccessRevocation({
+          database,
+          revokeConversations: (userId, allowed) => streamRevocations.push({ userId, allowed }),
+        });
+        await revocation.revokeAccount(revokedTarget, false);
+        expect(revokedRun.abort.signal.aborted).toBe(true);
+        expect(keptRun.abort.signal.aborted).toBe(false);
+        expect(streamRevocations).toHaveLength(1);
+        expect(streamRevocations[0]?.allowed?.has(keptProjectID)).toBe(true);
+        expect(streamRevocations[0]?.allowed?.has(owned.projectId)).toBe(false);
+
+        await revocation.revokeAccount(revokedTarget, true);
+        expect(keptRun.abort.signal.aborted).toBe(true);
+        expect(streamRevocations[1]?.allowed).toBeNull();
+      } finally {
+        activeRuns.finish(revokedRun.id);
+        activeRuns.finish(keptRun.id);
+      }
     }),
   60_000,
 );

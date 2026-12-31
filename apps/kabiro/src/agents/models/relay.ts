@@ -135,7 +135,20 @@ function tapRelayUsage(
               : pendingState.rawJson + tail,
           );
       }
-      if (acc) await onUsage(acc).catch(reportFailure("Relay usage accounting failed"));
+      if (acc) {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await onUsage(acc);
+            break;
+          } catch (cause) {
+            if (attempt >= 2) {
+              reportFailure("Relay usage accounting failed")(cause);
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 40 * (attempt + 1)));
+          }
+        }
+      }
     } catch (cause) {
       reportFailure("Relay usage settlement failed")(cause);
     } finally {

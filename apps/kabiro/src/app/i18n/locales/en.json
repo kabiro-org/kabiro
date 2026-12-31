@@ -1737,6 +1737,7 @@
   "workspace.reviewHideResolvedCount": "Hide resolved ({{ count }})",
   "workspace.reviewInlineGeneralPlaceholder": "Add feedback or ask AI for changes… (Enter to post)",
   "workspace.reviewLoadFailed": "Review could not load. Reload review to retry.",
+  "workspace.reviewLoadMoreResolved": "Show older resolved threads",
   "workspace.reviewLoading": "Loading review… Feedback is available once it loads.",
   "workspace.reviewReload": "Reload review",
   "workspace.reviewResolvedCount": "Resolved ({{ count }})",

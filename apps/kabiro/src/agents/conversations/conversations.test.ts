@@ -178,6 +178,30 @@ describe("conversation stream, timeline, activity grouping & diagnostics", () =>
         () => {},
       ),
     ).rejects.toThrow("timed out");
+
+    // Access revocation immediately terminates an open response stream without waiting for completion.
+    const revoked = new AbortController();
+    const eventsAfterRevoke: string[] = [];
+    await expect(
+      streamConversation(
+        async (signal) =>
+          projectResponseStream(
+            async (obs) => {
+              obs.admitted(turnId);
+              revoked.abort();
+              obs.answerText?.(turnId, "must not reach revoked client");
+              return conversation;
+            },
+            signal,
+            { heartbeatMs: 25, revokedSignal: revoked.signal },
+          ),
+        {},
+        (e) => {
+          if (e.type === "answer") eventsAfterRevoke.push(e.delta);
+        },
+      ),
+    ).rejects.toThrow("revoked");
+    expect(eventsAfterRevoke).toEqual([]);
   });
 
   test("timeline deduplication, activity grouping/localization, and proposal/design diagnostics", async () => {

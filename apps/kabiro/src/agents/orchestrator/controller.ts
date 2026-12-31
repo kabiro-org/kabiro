@@ -352,8 +352,11 @@ export function createProjectAgentController(
     };
   }
 
-  function startTurnRun(turn: ProjectTurn, observer?: ProjectResponseObserver) {
-    if (closed) return Promise.resolve();
+  function startTurnRun(
+    turn: ProjectTurn,
+    observer?: ProjectResponseObserver,
+  ): { done: Promise<void>; abort: AbortController | null } {
+    if (closed) return { done: Promise.resolve(), abort: null };
     const run: ActiveRun = {
       id: turn.id,
       commandId: turn.command.commandId,
@@ -408,8 +411,13 @@ export function createProjectAgentController(
     };
     const done = executeProjectTurn(executionDeps, turn, run.abort, live, observer).finally(finish);
     run.done = done;
-    return done;
+    return { done, abort: run.abort };
   }
+
+  const throwIfAbortedWithCommandError = (abort: AbortController | null) => {
+    if (abort?.signal.aborted && abort.signal.reason instanceof CommandError)
+      throw abort.signal.reason;
+  };
 
   async function admitRespondAndView(
     request: ProjectTurnRequest,
@@ -427,6 +435,7 @@ export function createProjectAgentController(
         throw new CommandError("conflict", "This command belongs to another conversation");
       observer?.admitted(running.id);
       if (running.done) await running.done;
+      throwIfAbortedWithCommandError(running.abort);
       if (!running.conversationId) throw new Error("Project conversation required");
       checkOpen();
       return view(await readConversation(database.db, running.conversationId), userID);
@@ -469,7 +478,9 @@ export function createProjectAgentController(
       observer?.admitted(admitted.turnId);
       return view(await readConversation(database.db, admitted.conversationId), userID);
     }
-    await startTurnRun(admitted.turn, observer);
+    const started = startTurnRun(admitted.turn, observer);
+    await started.done;
+    throwIfAbortedWithCommandError(started.abort);
     checkOpen();
     return view(await readConversation(database.db, admitted.turn.command.conversationId), userID);
   }
@@ -501,6 +512,11 @@ export function createProjectAgentController(
       );
     return value;
   };
+  const activeStreams = new Set<{
+    userId: string;
+    projectId: string;
+    revoke: () => void;
+  }>();
   const streamConversation = async (
     userId: string,
     projectId: string,
@@ -508,15 +524,34 @@ export function createProjectAgentController(
     run: (observer: ProjectResponseObserver) => Promise<ConversationView | null>,
   ) => {
     await projectAuthorityIn(database.db, userId, projectId);
+    const streamRevoke = new AbortController();
+    const entry = { userId, projectId, revoke: () => streamRevoke.abort() };
+    activeStreams.add(entry);
     return projectResponseStream(
       async (observer) => requireConversation(await run(observer)),
       signal,
+      {
+        revokedSignal: streamRevoke.signal,
+        onClose: () => activeStreams.delete(entry),
+      },
     );
   };
 
   return {
+    revokeUser(userID: string, allowedProjectIds: ReadonlySet<string> | null) {
+      for (const stream of [...activeStreams]) {
+        if (stream.userId !== userID) continue;
+        if (!allowedProjectIds?.has(stream.projectId)) stream.revoke();
+      }
+      for (const run of activeRuns.all()) {
+        if (run.userId !== userID || run.kind !== "plan") continue;
+        if (!allowedProjectIds?.has(run.projectId))
+          run.abort.abort(new CommandError("forbidden", "Access to this project has been revoked"));
+      }
+    },
     shutdown() {
       closed = true;
+      for (const stream of [...activeStreams]) stream.revoke();
       for (const id of turnMeta.keys()) activeRuns.get(id)?.abort.abort();
       closing ??= (async () => {
         while (turnMeta.size)

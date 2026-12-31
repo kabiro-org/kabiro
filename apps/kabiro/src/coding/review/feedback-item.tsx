@@ -33,8 +33,16 @@ export function useReviewFeedback(options: {
     scope: scopeKey,
   });
   const [sendingRevision, setSendingRevision] = createSignal(false);
+  const [resolvedLimit, setResolvedLimit] = createSignal(50);
   const [replies, setReplies] = createSignal<Record<string, string>>({});
-  createChangeEffect(scopeKey, () => setReplies({}), { defer: true });
+  createChangeEffect(
+    scopeKey,
+    () => {
+      setReplies({});
+      setResolvedLimit(50);
+    },
+    { defer: true },
+  );
 
   const query = createAsyncRead<VisualReview, string>({
     scope: () => (options.fetch === false ? undefined : options.changeID() || undefined),
@@ -44,7 +52,8 @@ export function useReviewFeedback(options: {
         ? { projectId, scope: "review", resourceId: changeID }
         : null;
     },
-    fetch: (changeID, signal) => rpc.getVisualReview(changeID, signal),
+    fetch: (changeID, signal) =>
+      rpc.getVisualReview({ id: changeID, resolvedLimit: resolvedLimit() }, signal),
     fallbackError: t("workspace.reviewLoadFailed"),
     onError: () => void (!action.error() && action.setError(t("workspace.reviewLoadFailed"))),
   });
@@ -87,6 +96,10 @@ export function useReviewFeedback(options: {
     setReply: (id: string, value: string) => setReplies((prev) => ({ ...prev, [id]: value })),
     forceReload: async () => {
       action.clearError();
+      await query.reload().catch(() => action.setError(t("workspace.reviewLoadFailed")));
+    },
+    loadMoreResolved: async () => {
+      setResolvedLimit((n) => Math.min(500, n + 100));
       await query.reload().catch(() => action.setError(t("workspace.reviewLoadFailed")));
     },
     createFeedback: (input: {

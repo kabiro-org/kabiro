@@ -100,7 +100,7 @@ mise exec -- bun run reset    # Fresh Greenfield PVC reset (keeps voice cache & 
 
 - **Stateless upgrades**: `deploy/kabiro` runs statelessly with `Recreate` (so one active instance owns background sweeps without split-brain) and a `preStop` readiness drain (`rm -f /tmp/kabiro-ready.json && sleep 5`) without persistent-volume attach delays. Two failed readiness probes remove the Pod from routing before SIGTERM.
 - **Operator-owned Secrets**: Helm/Flux include live Secret contents in affected Pod-template checksums. Renderers without cluster lookup access must bump `existingSecrets.revision` after rotating credentials, TLS, registry CA, Substrate configuration/provisioner tokens, or external database/object-store Secrets.
-- **Database schema**: `packages/db/src/migrate.ts` initializes fresh installations from the Drizzle baseline `packages/db/migrations/0001_baseline.sql` and reconciles additive schema upgrades in place. Chart rollback is not a database rollback.
+- **Database schema**: `packages/db/src/migrate.ts` initializes fresh installations from the Drizzle baseline `packages/db/migrations/0001_baseline.sql` when `kabiro.project` does not yet exist. Pre-RC schema changes require a fresh database reset (`mise exec -- bun run reset` in local development) until forward versioned migrations are introduced for production releases. Chart rollback is not a database rollback.
 - **Prometheus metrics**: Served on `GET /metrics` only on internal/cluster/loopback hosts (`404` on public Edge).
 
 ## Backups & Restore

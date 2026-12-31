@@ -362,7 +362,7 @@ export function ReviewPanel(props: {
                             resolvedOpen()
                               ? "workspace.reviewHideResolvedCount"
                               : "workspace.reviewResolvedCount",
-                            { count: resolvedItems().length },
+                            { count: cur().resolvedTotal ?? resolvedItems().length },
                           )}
                         </button>
                       )}
@@ -405,6 +405,17 @@ export function ReviewPanel(props: {
                         <For each={resolvedItems()} keyed={(i) => i.id}>
                           {(item) => feedbackRow(item, cur)}
                         </For>
+                        <Show when={cur().hasMoreResolved}>
+                          <div class="mt-2 flex justify-center">
+                            <button
+                              type="button"
+                              class="min-h-0 cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-ink-muted hover:text-ink"
+                              onClick={() => void review.loadMoreResolved()}
+                            >
+                              {t("workspace.reviewLoadMoreResolved")}
+                            </button>
+                          </div>
+                        </Show>
                       </div>
                     )}
                   </div>

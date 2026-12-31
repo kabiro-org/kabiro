@@ -45,5 +45,8 @@ export const usagePeriodTotal = kabiroSchema.table(
     costMicroUsd: bigint("cost_micro_usd", { mode: "bigint" }).default(sql`0`).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [primaryKey({ columns: [t.scopeKey, t.periodKey] })],
+  (t) => [
+    primaryKey({ columns: [t.scopeKey, t.periodKey] }),
+    index("usage_period_total_period_updated_idx").on(t.periodKey, t.updatedAt),
+  ],
 );

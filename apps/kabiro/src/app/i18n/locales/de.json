@@ -1737,6 +1737,7 @@
   "workspace.reviewHideResolvedCount": "Erledigte ausblenden ({{ count }})",
   "workspace.reviewInlineGeneralPlaceholder": "Feedback schreiben oder KI-Änderung anfordern… (Enter zum Senden)",
   "workspace.reviewLoadFailed": "Review konnte nicht geladen werden. Lade es neu, um es noch einmal zu versuchen.",
+  "workspace.reviewLoadMoreResolved": "Ältere erledigte Threads anzeigen",
   "workspace.reviewLoading": "Review wird geladen… Feedback ist gleich verfügbar.",
   "workspace.reviewReload": "Review neu laden",
   "workspace.reviewResolvedCount": "Erledigt ({{ count }})",

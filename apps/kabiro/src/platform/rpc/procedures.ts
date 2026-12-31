@@ -33,6 +33,7 @@ import {
   feedbackDispatchInput,
   feedbackUpdateInput,
   verificationResumeInput,
+  visualReviewReadInput,
 } from "#domain/review";
 import {
   mcpChoiceInput,
@@ -207,7 +208,11 @@ export const kabiroProcedures = {
   resumeVerification: byIdIn(verificationResumeInput, (k, a, i, x) =>
     k.delivery.retryStepView(a, i, { kind: "bootstrap", verificationID: x.verificationId }),
   ),
-  getVisualReview: byId((k, a, i) => k.review.get(i, a)),
+  getVisualReview: p(v(visualReviewReadInput), (k, a, d) =>
+    typeof d === "string"
+      ? k.review.get(d, a)
+      : k.review.get(d.id, a, { resolvedLimit: d.resolvedLimit }),
+  ),
   createReviewFeedback: byIdIn(feedbackCreateInput, (k, a, i, x) => k.review.create(i, a, x)),
   updateReviewFeedback: byIdIn(feedbackUpdateInput, (k, a, i, x) => k.review.update(i, a, x)),
   sendReviewRevision: byIdIn(feedbackDispatchInput, (k, a, i, x) => k.review.send(a, i, x)),
