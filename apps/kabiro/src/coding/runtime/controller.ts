@@ -802,17 +802,76 @@ export function createRuntimeController(
     };
   }
 
+  const isTerminalTicketState = (
+    row: { trashedAt: Date | null; state: string | null } | undefined,
+  ) =>
+    Boolean(row && (row.trashedAt !== null || row.state === "done" || row.state === "cancelled"));
+
+  async function retireTicketWorkspace(
+    workspaceID: string,
+    expected?: { readonly actorUID: string; readonly actorName: string },
+  ) {
+    const [ws] = await database.db
+      .select({
+        kind: workspace.kind,
+        ticketID: workspace.ticketId,
+        actorUID: workspace.actorUid,
+        actorName: workspace.actorName,
+        admission: ticketTable.codingAdmission,
+        trashedAt: ticketTable.trashedAt,
+        state: ticketTable.state,
+      })
+      .from(workspace)
+      .leftJoin(ticketTable, eq(ticketTable.id, workspace.ticketId))
+      .where(eq(workspace.id, workspaceID));
+    if (ws?.kind !== "ticket" || !isTerminalTicketState(ws)) return;
+    if (expected && (ws.actorUID !== expected.actorUID || ws.actorName !== expected.actorName))
+      return;
+    if (ws.ticketID && (ws.admission || activeRuns.byTicket(ws.ticketID))) {
+      if (!options.stopCoding)
+        throw new CommandError("unavailable", "Coding stop is not configured");
+      await options.stopCoding(ws.ticketID);
+    }
+    await actors.lockOwner(workspaceID, async (db) => {
+      const [current] = await db
+        .select({
+          ...WORKSPACE_COLUMNS,
+          trashedAt: ticketTable.trashedAt,
+          state: ticketTable.state,
+        })
+        .from(workspace)
+        .leftJoin(ticketTable, eq(ticketTable.id, workspace.ticketId))
+        .where(eq(workspace.id, workspaceID));
+      if (current?.kind !== "ticket" || !isTerminalTicketState(current)) return;
+      if (
+        expected &&
+        (current.actorUID !== expected.actorUID || current.actorName !== expected.actorName)
+      )
+        return;
+      await actors.retireIn(db, current);
+    });
+  }
+
   return {
     async recover() {
       return () => {
         void (async () => {
           const rows = await database.db
-            .select(WORKSPACE_COLUMNS)
+            .select({
+              ...WORKSPACE_COLUMNS,
+              retireTicket: expression<boolean>`COALESCE(${workspace.kind} = 'ticket' AND (${ticketTable.trashedAt} IS NOT NULL OR ${ticketTable.state} IN ('done', 'cancelled')), false)`,
+            })
             .from(workspace)
+            .leftJoin(ticketTable, eq(ticketTable.id, workspace.ticketId))
             .where(isNotNull(workspace.actorUid))
             .orderBy(asc(workspace.createdAt), asc(workspace.id));
           await runBounded(rows, 8, async (row) => {
             try {
+              if (row.retireTicket && row.actorUID)
+                return void (await retireTicketWorkspace(row.id, {
+                  actorUID: row.actorUID,
+                  actorName: row.actorName,
+                }));
               const actor = await actors.readActor(row);
               if (actor?.status.state === "ACTOR_STATE_RUNNING") actors.attach(row, actor);
             } catch (cause) {
@@ -997,6 +1056,9 @@ export function createRuntimeController(
       return actors.pause(workspaceID);
     },
     pause: actors.pause,
+    retireTicketWorkspace,
+    retireTicketWorkspaceByTicket: (ticketID: string) =>
+      retireTicketWorkspace(ticketWorkspaceIdentity(ticketID).workspaceID),
     pauseIfIdle: (workspaceID: string, check: () => Promise<boolean>) =>
       actors.lockOwner(workspaceID, async (db) => {
         if (!(await check())) return false;

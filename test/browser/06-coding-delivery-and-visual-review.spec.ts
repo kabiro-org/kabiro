@@ -185,7 +185,7 @@ test("Coding ticket opens Evidence Deck horizontal gallery, Safety Proof, Run Re
     session.database,
     {
       startVerification: async () => null,
-      pause: async () => null,
+      retireTicketWorkspace: async () => {},
       stop: async () => null,
     },
     { prompt: async () => {} },

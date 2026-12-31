@@ -57,7 +57,7 @@ export async function ensurePullRequest(db: DbExecutor, forge: ForgeClient, stat
 
 export type DeliveryDependencies = {
   database: Database;
-  runtime: Pick<RuntimeController, "ensureStaging" | "pause" | "stop">;
+  runtime: Pick<RuntimeController, "ensureStaging" | "retireTicketWorkspace" | "stop">;
   forge: ForgeClient;
   agent: Pick<AgentController, "prompt">;
   retireBranch: (id: string) => Promise<void>;
@@ -376,10 +376,12 @@ async function finishDeliveredTicket(
         swallowErrors: true,
       }),
     ),
-    ...(state.workspaceID &&
-    state.workspaceState &&
-    !["paused", "stopped"].includes(state.workspaceState)
-      ? [deps.runtime.pause(state.workspaceID).catch(reportFailure("Delivery workspace pause"))]
+    ...(state.workspaceID
+      ? [
+          deps.runtime
+            .retireTicketWorkspace(state.workspaceID)
+            .catch(reportFailure("Delivery workspace retirement")),
+        ]
       : []),
     deps.retireBranch(state.id).catch(reportFailure("Delivery branch retirement")),
     ...(deps.runtime.ensureStaging

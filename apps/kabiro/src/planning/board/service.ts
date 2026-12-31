@@ -28,6 +28,7 @@ import { createPlanningTicketIn } from "#db/ticket-authoring";
 import { hasParentCycle } from "#domain/schema-primitives";
 import { canPlanTicket, dependencyWouldCycle, type TicketState } from "#domain/ticket";
 import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
+import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { moveKnowledgePage } from "../knowledge/page-operations";
 import { liveTicketIn, notifyTicketIn } from "../tickets/service";
@@ -250,7 +251,10 @@ function assertValidDependencyLink(
     throw new CommandError("conflict", "Ticket dependencies cannot contain a cycle");
 }
 
-export function createPlanningService(database: ReturnType<typeof createDatabase>) {
+export function createPlanningService(
+  database: ReturnType<typeof createDatabase>,
+  options: { onRetireTicketWorkspace?: (ticketID: string) => Promise<void> } = {},
+) {
   const withProjectTx = <T>(
     userID: string,
     projectID: string,
@@ -467,16 +471,22 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
       });
     },
 
-    moveTicket: (
+    moveTicket: async (
       userID: string,
       args: z.input<typeof moveTicketInput>,
       tx?: DbExecutor,
     ): Promise<PlanningTicket> => {
       const run = (dbTx: DbExecutor) =>
         updateTicketMeta(dbTx, { ...args, patch: { state: args.state }, targetState: args.state });
-      return tx
+      const moved = await (tx
         ? projectAuthorityIn(tx, userID, args.projectId).then(() => run(tx))
-        : withProjectTx(userID, args.projectId, run);
+        : withProjectTx(userID, args.projectId, run));
+      // Caller-owned transactions only author planning data; never perform runtime I/O in them.
+      if (!tx && moved.state === "cancelled")
+        void options
+          .onRetireTicketWorkspace?.(args.ticketId)
+          .catch(reportFailure("Cancelled Ticket workspace retirement"));
+      return moved;
     },
 
     assignTicketEpic: (

@@ -18,6 +18,7 @@ import {
   closePersistentSubstrateBridges,
   createSubstrateControl,
   type NativeActor,
+  SubstrateRPCError,
 } from "./substrate-control";
 import { createLiveTTLCache } from "../../shared/singleflight";
 import { chmod, writeFile } from "node:fs/promises";
@@ -411,6 +412,48 @@ test.each(["original", "replacement"])(
   },
 );
 const WORKLOAD_IMAGE = `registry.test/native@sha256:${"a".repeat(64)}`;
+
+test.each(["present", "absent", "shared", "failure"] as const)(
+  "native retirement deletes owned templates idempotently (%s)",
+  async (state) => {
+    const deleted: string[] = [];
+    const control = createSubstrateControl(async (method) => {
+      if (method === "GetActor") {
+        if (state === "absent") throw new SubstrateRPCError("NotFound", "absent");
+        return {
+          metadata: { name: "actor", uid: "uid", version: "1" },
+          actorTemplate: { atespace: "project", name: state === "shared" ? "shared" : "actor" },
+          status: { state: "ACTOR_STATE_SUSPENDED" },
+        };
+      }
+      if (method === "ListActors")
+        return { actors: [{ actorTemplate: { atespace: "project", name: "shared" } }] };
+      if (method === "GetActorTemplate")
+        return { metadata: { name: "actor", uid: "template", version: "1" } };
+      if (method === "DeleteActor" && state === "failure")
+        throw new SubstrateRPCError("Unavailable", "offline");
+      deleted.push(method);
+      return {};
+    });
+    const native = createNativeActorLifecycle(
+      control,
+      control,
+      {} as Parameters<typeof createNativeActorLifecycle>[2],
+    );
+    const retiring = native.destroy({ atespace: "project", name: "actor" }, true);
+    if (state === "failure") await expect(retiring).rejects.toThrow("offline");
+    else {
+      await retiring;
+      expect(deleted).toEqual(
+        state === "absent"
+          ? ["DeleteActorTemplate"]
+          : state === "shared"
+            ? ["DeleteActor"]
+            : ["DeleteActor", "DeleteActorTemplate"],
+      );
+    }
+  },
+);
 
 describe("Substrate configuration, tier clamping, egress, and idle defaults", () => {
   test("derives Pod edge defaults, clamps compute tiers, resolves egress rules, and sets idle bounds", () => {

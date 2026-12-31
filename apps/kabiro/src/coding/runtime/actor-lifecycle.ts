@@ -273,8 +273,21 @@ export function createNativeActorLifecycle(
       return observed(await trackNativeOperation(editor.suspendActor(ref)));
     },
     async destroy(ref: { atespace: string; name: string }, deleteTemplate = false) {
-      await trackNativeOperation(editor.deleteActor(ref, { throwOnError: true }));
-      if (deleteTemplate) await editor.deleteActorTemplate(ref);
+      const actor = deleteTemplate ? await get(ref) : null;
+      if (!(await trackNativeOperation(editor.deleteActor(ref, { throwOnError: true }))))
+        throw new Error("Substrate Actor deletion was not confirmed");
+      if (deleteTemplate) {
+        const template = actor?.actorTemplate ?? ref;
+        // Older Workspaces may share a content-addressed template. Never remove another
+        // Workspace's template; new Ticket Actors use dedicated, Actor-named templates.
+        const shared =
+          template.name !== ref.name &&
+          (await editor.listActors(ref.atespace)).some(
+            (other) => other.actorTemplate?.name === template.name,
+          );
+        if (!shared && !(await editor.deleteActorTemplate(template, { throwOnError: true })))
+          throw new Error("Substrate ActorTemplate deletion was not confirmed");
+      }
       return true;
     },
   };
@@ -340,6 +353,20 @@ export function createActorLifecycle(deps: {
     hub.revoke(row.id);
     await notifyRuntimeAttemptById(db, row.id);
     return row;
+  }
+  async function retireIn(db: DbExecutor, row: WorkspaceActorRow) {
+    if (row.kind !== "ticket") return;
+    if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
+    try {
+      await native.destroy(refOfActor(row), true);
+    } finally {
+      hub.revoke(row.id);
+    }
+    await db
+      .update(workspace)
+      .set({ actorUid: null, updatedAt: expression`now()` })
+      .where(and(eq(workspace.id, row.id), eq(workspace.actorName, row.actorName)));
+    await notifyRuntimeAttemptById(db, row.id);
   }
   const single = <T>(id: string, op: () => Promise<T>) =>
     withRuntimeSingleflight(`runtime:${id}`, op);
@@ -434,7 +461,9 @@ export function createActorLifecycle(deps: {
         try {
           actor = await native.create(
             refOfActor(row),
-            template,
+            row.kind === "ticket"
+              ? { ...template, metadata: { ...template.metadata, name: row.actorName } }
+              : template,
             configuration.workerSelector ?? substrateActorSelector(secret, row.id),
           );
         } finally {
@@ -454,6 +483,7 @@ export function createActorLifecycle(deps: {
       });
     },
     stopIn,
+    retireIn,
     suspendIn,
     pause(id: string) {
       return single(id, async () => {

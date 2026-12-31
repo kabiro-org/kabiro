@@ -26,8 +26,18 @@ import {
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import { RuntimeHub, RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
+import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
+import {
+  createActorLifecycle,
+  selectWorkspace,
+} from "../../apps/kabiro/src/coding/runtime/actor-lifecycle";
+import {
+  createSubstrateControl,
+  SubstrateRPCError,
+} from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import { createEpicRunController } from "../../apps/kabiro/src/planning/tickets/epic-run";
 import { createTicketService } from "../../apps/kabiro/src/planning/tickets/service";
+import { createTicketTrashController } from "../../apps/kabiro/src/planning/tickets/trash";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/rpc/server";
 import {
   applyEnv,
@@ -40,11 +50,135 @@ import {
   uid,
   withOwnedResource,
 } from "../fixtures/integration-helpers";
+import { eventually } from "../fixtures/kabiro-process";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
-import { nativeJobsFixture } from "../fixtures/substrate";
+import { nativeInstallationFixture } from "../fixtures/native-project";
+import {
+  nativeJobsFixture,
+  substrateFixture,
+  createMockSubstrateStore,
+  buildInstallConfig,
+} from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
 
 const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
+
+test.each(["ticket", "personal"] as const)(
+  "retirement preserves personal Actors and re-provisions retired Tickets (%s)",
+  (kind) =>
+    withOwnedResource(
+      () => substrateFixture(sha("a"), kind),
+      async (f) => {
+        let failTemplateCleanup = false;
+        const store = createMockSubstrateStore(undefined, {
+          before: (method) => {
+            if (failTemplateCleanup && method === "DeleteActorTemplate")
+              throw new SubstrateRPCError("Unavailable", "Template cleanup failed");
+          },
+        });
+        const control = createSubstrateControl(store.call);
+        const installation = buildInstallConfig(f.config, {
+          tokenFile: "/unused",
+          workerSelector: { pool: "test" },
+        });
+        const runtime = createRuntimeController(f.database, f.hub, f.secret, {
+          configuration: installation,
+          call: control,
+          provisionerCall: control,
+          readConfiguration: async () => null,
+        });
+        const original = await runtime.ensureRunning(f.workspaceID, f.template);
+        expect(original?.state).toBe("ready");
+        await runtime.pause(f.workspaceID);
+        const row = await selectWorkspace(f.database.db, f.workspaceID);
+        if (!row) throw new Error("Workspace missing");
+        const lifecycle = createActorLifecycle({
+          database: f.database,
+          hub: f.hub,
+          secret: f.secret,
+          installation,
+          editor: control,
+          owner: control,
+        });
+        if (kind === "ticket") {
+          failTemplateCleanup = true;
+          await expect(lifecycle.retireIn(f.database.db, row)).rejects.toThrow(
+            "Template cleanup failed",
+          );
+          expect((await selectWorkspace(f.database.db, f.workspaceID))?.actorUID).toBe(
+            row.actorUID,
+          );
+          expect(f.hub.connected(f.workspaceID)).toBe(false);
+          await f.database.client`UPDATE kabiro.ticket SET trashed_at=now() WHERE id=${f.ticketID}`;
+          const trash = createTicketTrashController(
+            f.database,
+            runtime,
+            { stop: async () => {} },
+            { stopForTrash: async () => {} },
+          );
+          try {
+            await expect(trash.restore(f.ticketID, f.userID)).rejects.toThrow(
+              "Workspace retirement",
+            );
+          } finally {
+            trash.close();
+          }
+          failTemplateCleanup = false;
+        }
+        await lifecycle.retireIn(f.database.db, row);
+        await runtime.retireTicketWorkspace(f.workspaceID);
+        if (kind === "personal") {
+          expect(store.methods).not.toContain("DeleteActor");
+          expect(store.methods).not.toContain("DeleteActorTemplate");
+          expect((await selectWorkspace(f.database.db, f.workspaceID))?.actorUID).toBe(
+            original?.native?.actorUID,
+          );
+        } else {
+          expect(store.methods.filter((method) => method === "DeleteActor")).toHaveLength(1);
+          expect(store.methods.filter((method) => method === "DeleteActorTemplate")).toHaveLength(
+            1,
+          );
+          expect((await selectWorkspace(f.database.db, f.workspaceID))?.actorUID).toBeNull();
+          expect(f.hub.connected(f.workspaceID)).toBe(false);
+          const trash = createTicketTrashController(
+            f.database,
+            runtime,
+            { stop: async () => {} },
+            { stopForTrash: async () => {} },
+          );
+          const tickets = createTicketService({
+            database: f.database,
+            trash,
+            onRetireTicketWorkspace: runtime.retireTicketWorkspaceByTicket,
+          });
+          try {
+            await tickets.trash(f.userID, f.ticketID);
+            await eventually(
+              async () => {
+                try {
+                  await tickets.restore(f.userID, f.ticketID);
+                  return true;
+                } catch (cause) {
+                  if ((cause as { code?: string }).code !== "conflict") throw cause;
+                  return false;
+                }
+              },
+              (restored) => restored,
+            );
+          } finally {
+            trash.close();
+          }
+          const fresh = await runtime.startPersisted(f.ticketID, f.userID);
+          expect(fresh.state).toBe("ready");
+          expect(fresh.native?.actorUID).not.toBe(original?.native?.actorUID);
+          expect((await selectWorkspace(f.database.db, f.workspaceID))?.actorName).not.toBe(
+            row.actorName,
+          );
+        }
+      },
+    ),
+  60_000,
+);
 
 test.each([
   "head",
@@ -420,7 +554,11 @@ describe("Candidate review, visual review, integration, delivery & verification 
         });
         const controller = createDeliveryController(
           f.database,
-          { startVerification: async () => null, pause: async () => null, stop: async () => null },
+          {
+            startVerification: async () => null,
+            retireTicketWorkspace: async () => {},
+            stop: async () => null,
+          },
           {
             prompt: async () => {},
             review: async (id, reviewID, userID) => {
@@ -474,7 +612,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
           f.database,
           {
             startVerification: async () => null,
-            pause: async () => null,
+            retireTicketWorkspace: async () => {},
             stop: async () => null,
           },
           {
@@ -553,12 +691,31 @@ describe("Candidate review, visual review, integration, delivery & verification 
         const sql = f.database.client;
         await sql`UPDATE kabiro.ticket SET delivery_queued_at=now(), delivery_approval=jsonb_build_object('commitSha',head_sha,'baseSha',base_sha,'approvedBy',created_by,'approvedAt',now()) WHERE id=${f.changeID}`;
         let [merges, retired] = [0, 0];
+        const store = createMockSubstrateStore();
+        const control = createSubstrateControl(store.call);
+        const runtime = createRuntimeController(
+          f.database,
+          new RuntimeHub(async () => {}),
+          "test-secret",
+          {
+            configuration: nativeInstallationFixture(),
+            call: control,
+            provisionerCall: control,
+          },
+        );
+        const rowBeforeDelivery = await selectWorkspace(f.database.db, f.workspaceID);
+        if (!rowBeforeDelivery) throw new Error("Workspace missing");
+        const template = {
+          metadata: { name: rowBeforeDelivery.actorName, atespace: rowBeforeDelivery.atespace },
+        };
+        await runtime.ensureRunning(f.workspaceID, template);
+        await runtime.pause(f.workspaceID);
         const stagingRevisions: Array<string | undefined> = [];
         const controller = createDeliveryController(
           f.database,
           {
             startVerification: async () => null,
-            pause: async () => null,
+            retireTicketWorkspace: runtime.retireTicketWorkspace,
             stop: async () => null,
             ensureStaging: async (_projectID, _userID, opts) => {
               stagingRevisions.push(opts?.revision);
@@ -603,6 +760,9 @@ describe("Candidate review, visual review, integration, delivery & verification 
           expect(row?.["delivered_at"]).toBeInstanceOf(Date);
           expect([merges, retired]).toEqual([evidence === "unmerged-approved" ? 1 : 0, 1]);
           expect(stagingRevisions).toEqual([f.commit]);
+          expect(store.methods).toContain("DeleteActor");
+          expect(store.methods).toContain("DeleteActorTemplate");
+          expect((await selectWorkspace(f.database.db, f.workspaceID))?.actorUID).toBeNull();
         } finally {
           await controller.close();
         }
@@ -624,7 +784,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
           f.database,
           {
             startVerification: async () => null,
-            pause: async () => null,
+            retireTicketWorkspace: async () => {},
             stop: async () => null,
             ensureStaging: async () => {
               stagingRefreshed = true;
@@ -1201,7 +1361,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
           f.database,
           {
             startVerification: async () => null,
-            pause: async () => null,
+            retireTicketWorkspace: async () => {},
             stop: async () => null,
           },
           {

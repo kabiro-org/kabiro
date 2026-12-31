@@ -198,7 +198,11 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
         let starts = 0;
         const delivery = createDeliveryController(
           owned.database,
-          { startVerification: async () => null, pause: async () => null, stop: async () => null },
+          {
+            startVerification: async () => null,
+            retireTicketWorkspace: async () => {},
+            stop: async () => null,
+          },
           {
             prompt: async () => {},
             start: async () => {
@@ -243,7 +247,11 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
         let starts = 0;
         const delivery = createDeliveryController(
           owned.database,
-          { startVerification: async () => null, pause: async () => null, stop: async () => null },
+          {
+            startVerification: async () => null,
+            retireTicketWorkspace: async () => {},
+            stop: async () => null,
+          },
           {
             prompt: async () => {},
             start: async () => {
@@ -411,7 +419,11 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
         let replacementID: string | undefined;
         const delivery = createDeliveryController(
           owned.database,
-          { startVerification: async () => null, pause: async () => null, stop: async () => null },
+          {
+            startVerification: async () => null,
+            retireTicketWorkspace: async () => {},
+            stop: async () => null,
+          },
           {
             prompt: async () => {},
             start: async () => {

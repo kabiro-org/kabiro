@@ -62,7 +62,7 @@ export type RuntimeController = {
     userID: string,
     options?: { revision?: string | undefined },
   ): Promise<RuntimeAttempt | null>;
-  pause(attemptID: string): Promise<RuntimeAttempt | null>;
+  retireTicketWorkspace(workspaceID: string): Promise<void>;
   stop(attemptID: string): Promise<RuntimeAttempt | null>;
 };
 export type AgentController = {

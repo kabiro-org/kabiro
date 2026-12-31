@@ -172,6 +172,7 @@ export function createTicketService(options: {
   trash?: Pick<ReturnType<typeof createTicketTrashController>, "trash" | "restore">;
   delivery?: Pick<ReturnType<typeof createDeliveryController>, "start">;
   agent?: Pick<ReturnType<typeof createAgentController>, "admitStartIn">;
+  onRetireTicketWorkspace?: (ticketID: string) => Promise<void>;
 }) {
   const db = options.database.db;
 
@@ -299,9 +300,11 @@ export function createTicketService(options: {
         return { ticketId: followUpID };
       }),
 
-    trash: (userID: string, ticketID: string) => {
+    trash: async (userID: string, ticketID: string) => {
       if (!options.trash) throw new CommandError("unavailable", "Ticket trash is unavailable");
-      return options.trash.trash(ticketID, userID);
+      // Trash invokes retirement after commit, in its logged cleanup task. Restore waits
+      // for that task, so it cannot race retirement and lose a newly started Actor.
+      await options.trash.trash(ticketID, userID, options.onRetireTicketWorkspace);
     },
     restore: (userID: string, ticketID: string) => {
       if (!options.trash) throw new CommandError("unavailable", "Ticket trash is unavailable");

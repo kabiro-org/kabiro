@@ -135,6 +135,35 @@ test.each([
   60_000,
 );
 
+test.each(["cancelled", "backlog"] as const)(
+  "planning retires only cancelled Ticket Workspaces after commit (%s)",
+  (state) =>
+    withTestDb(async (db) => {
+      const owned = await seedTicketWorkspace(db);
+      const ticketID = await seedTicket(db.client, owned.projectID, owned.userID, {
+        title: "Retirement",
+        state: "ready",
+      });
+      const retired = Promise.withResolvers<string>();
+      let calls = 0;
+      const planning = createPlanningService(db, {
+        onRetireTicketWorkspace: async (id) => {
+          calls++;
+          const [saved] = await db.client`SELECT state FROM kabiro.ticket WHERE id=${id}`;
+          retired.resolve(String(saved?.["state"]));
+        },
+      });
+      await planning.moveTicket(owned.userID, {
+        projectId: owned.projectID,
+        ticketId: ticketID,
+        state,
+      });
+      if (state === "cancelled") expect(await retired.promise).toBe("cancelled");
+      expect(calls).toBe(state === "cancelled" ? 1 : 0);
+    }),
+  60_000,
+);
+
 test(
   "authoring, requirement CAS/follow-ups, Inbox items, Trash/Restore quiescence, dependencies, and Epics",
   () =>
@@ -271,10 +300,8 @@ test(
         trash = createTicketTrashController(
           db,
           {
-            get: async (id) => ({ state: stopped.includes(`rt:${id}`) ? "paused" : "ready" }),
-            stop: async (id) => {
+            retireTicketWorkspace: async (id) => {
               stopped.push(`rt:${id}`);
-              return null;
             },
           },
           { stop: async (id) => void stopped.push(`ag:${id}`) },

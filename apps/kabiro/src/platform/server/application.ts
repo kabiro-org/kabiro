@@ -351,6 +351,7 @@ async function createKabiroCore() {
     trash: ticketTrash,
     delivery: deliveryController,
     agent: agentController,
+    onRetireTicketWorkspace: runtimeController.retireTicketWorkspaceByTicket,
   });
   const projectSetup = createProjectSetupController({
     database,
@@ -375,7 +376,9 @@ async function createKabiroCore() {
     // Background Epic Run waves never inherit personal model/skill configuration.
     implementTicket: (uid, tid) => ticketService.implement(uid, tid, { personal: false }),
   });
-  const planningService = createPlanningService(database);
+  const planningService = createPlanningService(database, {
+    onRetireTicketWorkspace: runtimeController.retireTicketWorkspaceByTicket,
+  });
   const previews = createProjectAppPreviews(
     database,
     forgeClient,

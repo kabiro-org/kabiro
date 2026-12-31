@@ -8,8 +8,8 @@ import {
 } from "#db/invalidation";
 import { ticket, verification as verificationRecord, workspace } from "#db/schema";
 import { activeRuns } from "../../agents/active-runs";
-import { readWorkspaceCompute } from "../../coding/runtime/actor-lifecycle";
 import { projectAuthorityIn } from "../../platform/access/authority";
+import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { notifyTicketIn } from "./service";
@@ -17,8 +17,7 @@ import { notifyTicketIn } from "./service";
 export function createTicketTrashController(
   database: ReturnType<typeof createDatabase>,
   runtime: {
-    stop(id: string): Promise<unknown>;
-    get?(id: string): Promise<{ state: string } | null | undefined>;
+    retireTicketWorkspace(id: string): Promise<void>;
   },
   agent: { stop(id: string): Promise<unknown> },
   verification: { stopForTrash(id: string): Promise<void> },
@@ -27,22 +26,14 @@ export function createTicketTrashController(
   let closed = false;
   const ticketWorkspaces = (ticketID: string, executor: DbExecutor = database.db) =>
     executor
-      .select({ id: workspace.id })
+      .select({ id: workspace.id, actorUID: workspace.actorUid })
       .from(workspace)
       .where(and(eq(workspace.ticketId, ticketID), eq(workspace.kind, "ticket")));
-  const unstoppedWorkspaces = async (ticketID: string, executor: DbExecutor = database.db) => {
-    const rows = await ticketWorkspaces(ticketID, executor);
-    const pending: typeof rows = [];
-    await runBounded(rows, 6, async (row) => {
-      const compute = await (runtime.get
-        ? runtime.get(row.id)
-        : readWorkspaceCompute(executor, row.id));
-      if (compute?.state !== "paused" && compute?.state !== "stopped") pending.push(row);
-    });
-    return pending;
-  };
 
-  async function reconcile(ticketID: string) {
+  async function reconcile(
+    ticketID: string,
+    onRetireTicketWorkspace?: (ticketID: string) => Promise<void>,
+  ) {
     if (closed || running.has(ticketID)) return;
     running.add(ticketID);
     try {
@@ -51,24 +42,30 @@ export function createTicketTrashController(
         planningRun.abort.abort("Ticket moved to Trash.");
       await agent.stop(ticketID);
       await verification.stopForTrash(ticketID);
-      await runBounded(await ticketWorkspaces(ticketID), 6, async (w) => {
-        await runtime.stop(w.id);
-      });
+      if (onRetireTicketWorkspace) await onRetireTicketWorkspace(ticketID);
+      else
+        await runBounded(await ticketWorkspaces(ticketID), 6, async (w) => {
+          await runtime.retireTicketWorkspace(w.id);
+        });
       if (closed) return;
       const [row] = await database.db
         .select({ projectId: ticket.projectId })
         .from(ticket)
         .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)));
       if (row) await notifyTicketIn(database.db, row.projectId, ticketID);
-    } catch {
-      /* Unstopped workspaces remain observable in kabiro.workspace and retry on recovery. */
+    } catch (cause) {
+      reportFailure("Trashed Ticket resource retirement")(cause);
     } finally {
       running.delete(ticketID);
     }
   }
 
   return {
-    async trash(ticketID: string, userID: string) {
+    async trash(
+      ticketID: string,
+      userID: string,
+      onRetireTicketWorkspace?: (ticketID: string) => Promise<void>,
+    ) {
       await database.db.transaction(async (tx) => {
         const [saved] = await tx
           .update(ticket)
@@ -117,7 +114,7 @@ export function createTicketTrashController(
         ]);
         await notifyTicketInboxSubscribersIn(tx, ticketID);
       });
-      void reconcile(ticketID);
+      void reconcile(ticketID, onRetireTicketWorkspace);
     },
     restore: async (ticketID: string, userID: string) => {
       const [observed] = await database.db
@@ -132,8 +129,11 @@ export function createTicketTrashController(
       await projectAuthorityIn(database.db, userID, observed.projectID);
       if (!observed.trashedAt) return;
       const observedTrashedAt = observed.trashedAtToken;
-      if ((await unstoppedWorkspaces(ticketID, database.db)).length)
-        throw new CommandError("conflict", "Wait for Workspace stop confirmation before restoring");
+      if (
+        running.has(ticketID) ||
+        (await ticketWorkspaces(ticketID)).some((row) => row.actorUID !== null)
+      )
+        throw new CommandError("conflict", "Wait for Workspace retirement before restoring");
       return database.db.transaction(async (tx) => {
         const [saved] = await tx
           .select({ projectID: ticket.projectId, trashedAt: ticket.trashedAt })

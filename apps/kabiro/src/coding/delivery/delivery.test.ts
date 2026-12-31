@@ -254,8 +254,8 @@ test("Delivery shutdown joins admitted observation, refuses new work, and valida
     {
       startVerification: async () => null,
       ensureStaging: async () => null,
-      pause: async () => {
-        throw new Error("Observation must not pause Workspace compute");
+      retireTicketWorkspace: async () => {
+        throw new Error("Observation must not retire Workspace compute");
       },
       stop: async () => null,
     },
