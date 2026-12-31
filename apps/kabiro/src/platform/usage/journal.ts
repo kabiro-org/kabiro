@@ -1,5 +1,5 @@
-import { eq, sql as expression, inArray, lt } from "drizzle-orm";
-import type { createDatabase } from "#db/client";
+import { and, eq, sql as expression, inArray, lt } from "drizzle-orm";
+import { type createDatabase, type DbExecutor, runSerializableTransaction } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { installationSetting, modelConnection, usageOperation, usagePeriodTotal } from "#db/schema";
 import { estimateCostMicroUsd, type ModelPriceMap } from "#domain/pricing";
@@ -58,7 +58,7 @@ export function usageMonthPeriodKey(timezone: string, date = new Date()): string
   return `month:${tz}:${year}-${month}`;
 }
 
-async function loadBillingTimezoneIn(db: Database["db"]): Promise<string> {
+async function loadBillingTimezoneIn(db: DbExecutor): Promise<string> {
   if (typeof db.select !== "function") return "UTC";
   const [row] = await db
     .select({ payload: installationSetting.payload })
@@ -73,8 +73,36 @@ async function loadBillingTimezoneIn(db: Database["db"]): Promise<string> {
   return tz || "UTC";
 }
 
+async function computeScopeTotalFromJournalIn(
+  tx: DbExecutor,
+  scope:
+    | { kind: "global"; timezone: string; at: Date }
+    | { kind: "project"; projectID: string; timezone: string; at: Date }
+    | { kind: "run"; runID: string },
+): Promise<{ tokens: bigint; costMicroUsd: bigint }> {
+  const whereClause =
+    scope.kind === "run"
+      ? eq(usageOperation.runId, scope.runID)
+      : and(
+          expression`${usageOperation.createdAt} >= (date_trunc('month', ${scope.at.toISOString()}::timestamptz AT TIME ZONE ${scope.timezone}) AT TIME ZONE ${scope.timezone})`,
+          expression`${usageOperation.createdAt} < ((date_trunc('month', ${scope.at.toISOString()}::timestamptz AT TIME ZONE ${scope.timezone}) + interval '1 month') AT TIME ZONE ${scope.timezone})`,
+          scope.kind === "project" ? eq(usageOperation.projectId, scope.projectID) : undefined,
+        );
+  const [row] = await tx
+    .select({
+      tokens: expression<string>`coalesce(sum(coalesce(${usageOperation.inputTokens}, 0) + coalesce(${usageOperation.outputTokens}, 0)), 0)::text`,
+      costMicroUsd: expression<string>`coalesce(sum(coalesce(${usageOperation.costMicroUsd}, 0)), 0)::text`,
+    })
+    .from(usageOperation)
+    .where(whereClause);
+  return {
+    tokens: BigInt(row?.tokens ?? "0"),
+    costMicroUsd: BigInt(row?.costMicroUsd ?? "0"),
+  };
+}
+
 async function bumpUsagePeriodTotalsIn(
-  db: Database["db"],
+  tx: DbExecutor,
   input: {
     projectID: string | null;
     runID?: string | null | undefined;
@@ -84,49 +112,70 @@ async function bumpUsagePeriodTotalsIn(
   },
 ) {
   if (input.deltaTokens <= 0n && input.deltaCostMicroUsd <= 0n) return;
-  const tz = await loadBillingTimezoneIn(db);
-  const monthKey = usageMonthPeriodKey(tz, input.createdAt ?? new Date());
-  const rows: Array<{
+  if (typeof tx.update !== "function") return;
+  const tz = await loadBillingTimezoneIn(tx);
+  const at = input.createdAt ?? new Date();
+  const monthKey = usageMonthPeriodKey(tz, at);
+  const targets: Array<{
     scopeKey: string;
     periodKey: string;
-    tokens: bigint;
-    costMicroUsd: bigint;
-  }> = [
-    {
-      scopeKey: "global",
-      periodKey: monthKey,
-      tokens: input.deltaTokens,
-      costMicroUsd: input.deltaCostMicroUsd,
-    },
-  ];
+    journal: Parameters<typeof computeScopeTotalFromJournalIn>[1];
+  }> = [{ scopeKey: "global", periodKey: monthKey, journal: { kind: "global", timezone: tz, at } }];
   if (input.projectID) {
-    rows.push({
+    targets.push({
       scopeKey: `project:${input.projectID}`,
       periodKey: monthKey,
-      tokens: input.deltaTokens,
-      costMicroUsd: input.deltaCostMicroUsd,
+      journal: { kind: "project", projectID: input.projectID, timezone: tz, at },
     });
   }
   if (input.runID) {
-    rows.push({
+    targets.push({
       scopeKey: `run:${input.runID}`,
       periodKey: "run",
-      tokens: input.deltaTokens,
-      costMicroUsd: input.deltaCostMicroUsd,
+      journal: { kind: "run", runID: input.runID },
     });
   }
-  await db
-    .insert(usagePeriodTotal)
-    .values(rows)
-    .onConflictDoUpdate({
-      target: [usagePeriodTotal.scopeKey, usagePeriodTotal.periodKey],
-      set: {
-        tokens: expression`${usagePeriodTotal.tokens} + EXCLUDED.tokens`,
-        costMicroUsd: expression`${usagePeriodTotal.costMicroUsd} + EXCLUDED.cost_micro_usd`,
+  for (const target of targets) {
+    const updated = await tx
+      .update(usagePeriodTotal)
+      .set({
+        tokens: expression`${usagePeriodTotal.tokens} + ${input.deltaTokens}`,
+        costMicroUsd: expression`${usagePeriodTotal.costMicroUsd} + ${input.deltaCostMicroUsd}`,
         updatedAt: expression`now()`,
-      },
-    });
+      })
+      .where(
+        and(
+          eq(usagePeriodTotal.scopeKey, target.scopeKey),
+          eq(usagePeriodTotal.periodKey, target.periodKey),
+        ),
+      )
+      .returning({ scopeKey: usagePeriodTotal.scopeKey });
+    if (updated.length > 0) continue;
+    // First write for this (scope, period): seed from full journal (which already
+    // includes this tx's row). If a concurrent tx inserts the bucket first, apply
+    // only our positive delta via DO UPDATE so neither write is double-counted or lost.
+    const full = await computeScopeTotalFromJournalIn(tx, target.journal);
+    await tx
+      .insert(usagePeriodTotal)
+      .values({
+        scopeKey: target.scopeKey,
+        periodKey: target.periodKey,
+        tokens: full.tokens,
+        costMicroUsd: full.costMicroUsd,
+      })
+      .onConflictDoUpdate({
+        target: [usagePeriodTotal.scopeKey, usagePeriodTotal.periodKey],
+        set: {
+          tokens: expression`${usagePeriodTotal.tokens} + ${input.deltaTokens}`,
+          costMicroUsd: expression`${usagePeriodTotal.costMicroUsd} + ${input.deltaCostMicroUsd}`,
+          updatedAt: expression`now()`,
+        },
+      });
+  }
 }
+
+const runInUsageTx = <T>(db: Database["db"], fn: (tx: DbExecutor) => Promise<T>): Promise<T> =>
+  typeof db.transaction === "function" ? runSerializableTransaction(db, fn) : fn(db);
 
 async function upsertUsage(
   db: Database["db"],
@@ -140,64 +189,64 @@ async function upsertUsage(
     : null;
   const nextInput = toBigInt(totals?.input);
   const nextOutput = toBigInt(totals?.output);
-  const prev =
-    typeof db.select === "function"
-      ? (
-          await db
-            .select({
-              inputTokens: usageOperation.inputTokens,
-              outputTokens: usageOperation.outputTokens,
-              costMicroUsd: usageOperation.costMicroUsd,
-              createdAt: usageOperation.createdAt,
-            })
-            .from(usageOperation)
-            .where(eq(usageOperation.id, op.id))
-        )[0]
-      : undefined;
-  const [row] = await db
-    .insert(usageOperation)
-    .values({
-      id: op.id,
-      projectId: op.projectID,
-      ticketId: op.ticketID ?? null,
-      runId: op.runID ?? null,
-      userId: op.userID,
-      purpose: op.purpose,
-      provider: op.provider,
-      model: op.model,
-      inputTokens: nextInput,
-      outputTokens: nextOutput,
-      cacheReadTokens: toBigInt(totals?.cacheRead),
-      costMicroUsd,
-    })
-    .onConflictDoUpdate({
-      target: usageOperation.id,
-      set: {
-        inputTokens: expression`GREATEST(${usageOperation.inputTokens}, EXCLUDED.input_tokens)`,
-        outputTokens: expression`GREATEST(${usageOperation.outputTokens}, EXCLUDED.output_tokens)`,
-        cacheReadTokens: expression`GREATEST(${usageOperation.cacheReadTokens}, EXCLUDED.cache_read_tokens)`,
+  const nextCacheRead = toBigInt(totals?.cacheRead);
+  const projectId = await runInUsageTx(db, async (tx) => {
+    await tx
+      .insert(usageOperation)
+      .values({
+        id: op.id,
+        projectId: op.projectID,
+        ticketId: op.ticketID ?? null,
+        runId: op.runID ?? null,
+        userId: op.userID,
+        purpose: op.purpose,
+        provider: op.provider,
+        model: op.model,
+        inputTokens: 0n,
+        outputTokens: 0n,
+        cacheReadTokens: 0n,
+        costMicroUsd: null,
+      })
+      .onConflictDoNothing({ target: usageOperation.id });
+    const [prev] = await tx
+      .select({
+        inputTokens: usageOperation.inputTokens,
+        outputTokens: usageOperation.outputTokens,
+        costMicroUsd: usageOperation.costMicroUsd,
+        createdAt: usageOperation.createdAt,
+      })
+      .from(usageOperation)
+      .where(eq(usageOperation.id, op.id));
+    const [row] = await tx
+      .update(usageOperation)
+      .set({
+        inputTokens: expression`GREATEST(${usageOperation.inputTokens}, ${nextInput})`,
+        outputTokens: expression`GREATEST(${usageOperation.outputTokens}, ${nextOutput})`,
+        cacheReadTokens: expression`GREATEST(${usageOperation.cacheReadTokens}, ${nextCacheRead})`,
         ...(costMicroUsd !== null
           ? {
-              costMicroUsd: expression`GREATEST(coalesce(${usageOperation.costMicroUsd}, 0), EXCLUDED.cost_micro_usd)`,
+              costMicroUsd: expression`GREATEST(coalesce(${usageOperation.costMicroUsd}, 0), ${costMicroUsd})`,
             }
           : {}),
-      },
-    })
-    .returning({ projectId: usageOperation.projectId, createdAt: usageOperation.createdAt });
-  const prevInput = prev?.inputTokens ?? 0n;
-  const prevOutput = prev?.outputTokens ?? 0n;
-  const prevCost = prev?.costMicroUsd ?? 0n;
-  const effInput = nextInput > prevInput ? nextInput : prevInput;
-  const effOutput = nextOutput > prevOutput ? nextOutput : prevOutput;
-  const effCost = costMicroUsd !== null && costMicroUsd > prevCost ? costMicroUsd : prevCost;
-  await bumpUsagePeriodTotalsIn(db, {
-    projectID: op.projectID,
-    runID: op.runID,
-    createdAt: row?.createdAt ?? prev?.createdAt,
-    deltaTokens: effInput + effOutput - (prevInput + prevOutput),
-    deltaCostMicroUsd: effCost - prevCost,
+      })
+      .where(eq(usageOperation.id, op.id))
+      .returning({ projectId: usageOperation.projectId, createdAt: usageOperation.createdAt });
+    const prevInput = prev?.inputTokens ?? 0n;
+    const prevOutput = prev?.outputTokens ?? 0n;
+    const prevCost = prev?.costMicroUsd ?? 0n;
+    const effInput = nextInput > prevInput ? nextInput : prevInput;
+    const effOutput = nextOutput > prevOutput ? nextOutput : prevOutput;
+    const effCost = costMicroUsd !== null && costMicroUsd > prevCost ? costMicroUsd : prevCost;
+    await bumpUsagePeriodTotalsIn(tx, {
+      projectID: op.projectID,
+      runID: op.runID,
+      createdAt: row?.createdAt ?? prev?.createdAt,
+      deltaTokens: effInput + effOutput - (prevInput + prevOutput),
+      deltaCostMicroUsd: effCost - prevCost,
+    });
+    return row?.projectId;
   });
-  if (notify && row) await notifyUsage(db, row.projectId);
+  if (notify && projectId !== undefined) await notifyUsage(db, projectId);
 }
 
 export async function pruneUsageOperations({ db }: Database, now = new Date()): Promise<boolean> {
@@ -429,27 +478,29 @@ export async function recordRelayUsage(
   );
   const inputTokens = toBigInt(counters.input ?? undefined);
   const outputTokens = toBigInt(counters.output ?? undefined);
-  await db.insert(usageOperation).values({
-    id: op.id,
-    projectId: op.projectID,
-    ticketId: op.ticketID ?? null,
-    runId: op.runID ?? null,
-    userId: op.userID,
-    purpose: op.purpose,
-    provider: op.provider,
-    model: op.model,
-    createdAt: op.createdAt,
-    inputTokens,
-    outputTokens,
-    cacheReadTokens: toBigInt(counters.cacheRead ?? undefined),
-    costMicroUsd,
-  });
-  await bumpUsagePeriodTotalsIn(db, {
-    projectID: op.projectID,
-    runID: op.runID,
-    createdAt: op.createdAt,
-    deltaTokens: inputTokens + outputTokens,
-    deltaCostMicroUsd: costMicroUsd ?? 0n,
+  await runInUsageTx(db, async (tx) => {
+    await tx.insert(usageOperation).values({
+      id: op.id,
+      projectId: op.projectID,
+      ticketId: op.ticketID ?? null,
+      runId: op.runID ?? null,
+      userId: op.userID,
+      purpose: op.purpose,
+      provider: op.provider,
+      model: op.model,
+      createdAt: op.createdAt,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens: toBigInt(counters.cacheRead ?? undefined),
+      costMicroUsd,
+    });
+    await bumpUsagePeriodTotalsIn(tx, {
+      projectID: op.projectID,
+      runID: op.runID,
+      createdAt: op.createdAt,
+      deltaTokens: inputTokens + outputTokens,
+      deltaCostMicroUsd: costMicroUsd ?? 0n,
+    });
   });
   await notifyUsage(db, op.projectID);
 }

@@ -203,5 +203,62 @@ describe("PAT, password policy, session rules, and signing secret", () => {
       "locked",
       "locked",
     ]);
+
+    // Verify synchronous concurrency cap (max 8 concurrent verifications even across await auth.$context)
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let totalConcurrentVerifies = 0;
+    let releaseVerify!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseVerify = resolve;
+    });
+    const concurrentHelpers = createSessionAccessHelpers({
+      auth: {
+        $context: Promise.resolve({
+          password: {
+            verify: async () => {
+              inFlight++;
+              totalConcurrentVerifies++;
+              peakInFlight = Math.max(peakInFlight, inFlight);
+              await gate;
+              inFlight--;
+              return false;
+            },
+            hash: async (p: string) => p,
+          },
+        }),
+      } as never,
+      database: {
+        db: {
+          select: () => ({
+            from: () => ({
+              where: async () => [
+                {
+                  id: "cred-2",
+                  password: "hash",
+                  loginMethod: "password",
+                  expiresAt: new Date(now + 60_000),
+                },
+              ],
+            }),
+          }),
+        },
+      } as never,
+      policy: { sessionDays: 7 },
+      adminEmail: undefined,
+      adminPassword: undefined,
+    });
+    const batch = Array.from({ length: 20 }, (_, i) =>
+      concurrentHelpers
+        .changePassword(`user-${i}`, `sess-${i}`, input)
+        .then(() => "ok")
+        .catch((err) => (err as { kind?: string }).kind ?? "unknown"),
+    );
+    await Bun.sleep(10);
+    releaseVerify();
+    const outcomes = await Promise.all(batch);
+    expect(peakInFlight).toBe(8);
+    expect(totalConcurrentVerifies).toBe(8);
+    expect(outcomes.filter((k) => k === "locked")).toHaveLength(12);
   });
 });

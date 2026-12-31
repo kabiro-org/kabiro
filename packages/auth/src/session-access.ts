@@ -57,7 +57,7 @@ function createPasswordChangeThrottle() {
   const keysFor = (userID: string, sessionID: string) => [`u:${userID}`, `s:${sessionID}`];
 
   return {
-    assertAllowed(userID: string, sessionID: string, now = Date.now()) {
+    tryAcquire(userID: string, sessionID: string, now = Date.now()) {
       for (const key of keysFor(userID, sessionID)) {
         const bucket = buckets.get(key);
         if (bucket && bucket.lockedUntil > now) {
@@ -73,6 +73,13 @@ function createPasswordChangeThrottle() {
           "Too many password verification requests in progress. Try again shortly.",
         );
       }
+      activeVerifies += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        activeVerifies = Math.max(0, activeVerifies - 1);
+      };
     },
     recordFailure(userID: string, sessionID: string, now = Date.now()) {
       prune(now);
@@ -94,14 +101,6 @@ function createPasswordChangeThrottle() {
     },
     recordSuccess(userID: string, sessionID: string) {
       for (const key of keysFor(userID, sessionID)) buckets.delete(key);
-    },
-    async runVerify<T>(fn: () => Promise<T>): Promise<T> {
-      activeVerifies += 1;
-      try {
-        return await fn();
-      } finally {
-        activeVerifies = Math.max(0, activeVerifies - 1);
-      }
     },
   };
 }
@@ -313,11 +312,17 @@ export function createSessionAccessHelpers(deps: {
           "refused",
           "This account signs in through company sign-in and has no Kabiro password.",
         );
-      passwordThrottle.assertAllowed(userID, sessionID);
       const context = await auth.$context;
-      const verified = await passwordThrottle.runVerify(() =>
-        context.password.verify({ hash: cred.password as string, password: input.currentPassword }),
-      );
+      const release = passwordThrottle.tryAcquire(userID, sessionID);
+      let verified = false;
+      try {
+        verified = await context.password.verify({
+          hash: cred.password as string,
+          password: input.currentPassword,
+        });
+      } finally {
+        release();
+      }
       if (!verified) {
         passwordThrottle.recordFailure(userID, sessionID);
         throw new PasswordChangeError("wrong-password", "The current password is incorrect.");

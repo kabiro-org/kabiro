@@ -2,7 +2,7 @@ import { type personalCodingShipInput, shipWorkspaceToReview } from "./ship-to-r
 
 export { personalCodingShipInput } from "./ship-to-review";
 
-import { and, desc, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
@@ -342,19 +342,24 @@ export function createPersonalCoding(
       )
       .orderBy(desc(sess.updatedAt))
       .limit(exactId ? 1 : 50);
-  const requireSession = async (wsID: string, id?: string) => {
-    const s = (await loadSessions(wsID, id))[0];
+  const findSession = async (wsID: string, id: string, matchOC = false) => {
+    const isUuid = z.uuid().safeParse(id).success;
+    const condition = matchOC
+      ? isUuid
+        ? and(eq(sess.workspaceId, wsID), or(eq(sess.id, id), eq(sess.opencodeSessionId, id)))
+        : and(eq(sess.workspaceId, wsID), eq(sess.opencodeSessionId, id))
+      : isUuid
+        ? and(eq(sess.workspaceId, wsID), eq(sess.id, id))
+        : null;
+    if (!condition) return undefined;
+    const [row] = await db.select(SESSION_COLS).from(sess).where(condition).limit(1);
+    return row;
+  };
+  const requireSession = async (wsID: string, id?: string, matchOC = false) => {
+    const s = id ? await findSession(wsID, id, matchOC) : (await loadSessions(wsID))[0];
     if (!s) throw new CommandError("not-found", "Coding session not found.");
     return s;
   };
-  const pick = <T extends { id: string; opencodeSessionId: string }>(
-    rows: readonly T[],
-    id?: string,
-    matchOC = false,
-  ) =>
-    !id
-      ? rows[0]
-      : (rows.find((s) => s.id === id || (matchOC && s.opencodeSessionId === id)) ?? rows[0]);
   const updateSession = (id: string, values: Partial<typeof sess.$inferInsert>) =>
     db
       .update(sess)
@@ -500,13 +505,22 @@ export function createPersonalCoding(
     ] as const;
   };
 
+  async function loadViewSessions(wsID: string, sessionId?: string) {
+    const recent = await loadSessions(wsID);
+    const inRecent = sessionId ? recent.find((s) => s.id === sessionId) : undefined;
+    const explicit = sessionId && !inRecent ? await findSession(wsID, sessionId) : undefined;
+    return {
+      sessions: explicit ? [...recent, explicit] : recent,
+      active: sessionId ? (inRecent ?? explicit ?? recent[0]) : recent[0],
+    };
+  }
+
   async function buildView(
     t: Target,
     sessionId?: string,
     afterMessageId?: string,
   ): Promise<PersonalCodingView> {
-    const sessions = await loadSessions(t.workspaceID);
-    const active = pick(sessions, sessionId);
+    const { sessions, active } = await loadViewSessions(t.workspaceID, sessionId);
     const available = isReady(t);
     const [[snapshot, nativeActive, gitStatus, nativeList], modelMeta] = await Promise.all([
       readLiveWorkspaceData(t, active),
@@ -648,13 +662,14 @@ export function createPersonalCoding(
         userID,
         "Workspace is waking up — please retry in a moment.",
       );
-      const [model, sessions, assigned] = await Promise.all([
+      const [model, existing, assigned] = await Promise.all([
         resolveBuildModel(t.projectID, userID),
-        loadSessions(wsID),
+        input.sessionId
+          ? requireSession(wsID, input.sessionId)
+          : loadSessions(wsID).then((rows) => rows[0]),
         skills.resolveAssignment("build", db, { projectID: t.projectID, userID, personal: true }),
       ]);
       await admitTokenUsageIn(db, t.projectID);
-      const existing = pick(sessions, input.sessionId);
       const { modelId, modelConnection } = await resolveThreadModel(
         t,
         existing,
@@ -772,8 +787,7 @@ export function createPersonalCoding(
         userID,
         `Workspace must be awake to ${input.answer !== undefined ? "answer" : "dismiss"} this question.`,
       );
-      const session = pick(await loadSessions(wsID), input.sessionId, true);
-      if (!session) throw new CommandError("not-found", "Coding session not found.");
+      const session = await requireSession(wsID, input.sessionId, true);
       const form = clientFor(t.attemptID).session.form;
       const base = { sessionID: session.opencodeSessionId, formID: input.formID };
       if (input.answer !== undefined)
@@ -789,7 +803,9 @@ export function createPersonalCoding(
     },
     async stop(userID: string, wsID: string, options?: ViewInput) {
       const t = await resolveWs(wsID, userID);
-      const session = pick(await loadSessions(wsID), options?.sessionId);
+      const session = options?.sessionId
+        ? await requireSession(wsID, options.sessionId)
+        : (await loadSessions(wsID))[0];
       if (!session) return buildView(t);
       if (
         isReady(t) &&

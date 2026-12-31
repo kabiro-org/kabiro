@@ -139,26 +139,6 @@ async function queryRunTotalsIn(sql: DbExecutor, runID: string): Promise<QuotaTo
   };
 }
 
-async function seedUsagePeriodTotalIn(
-  sql: DbExecutor,
-  scopeKey: string,
-  periodKey: string,
-  totals: QuotaTotals,
-): Promise<QuotaTotals> {
-  if (typeof sql.insert === "function") {
-    await sql
-      .insert(usagePeriodTotal)
-      .values({
-        scopeKey,
-        periodKey,
-        tokens: totals.tokens,
-        costMicroUsd: totals.costMicroUsd,
-      })
-      .onConflictDoNothing();
-  }
-  return totals;
-}
-
 async function queryQuotaTotalsIn(
   sql: DbExecutor,
   input: {
@@ -212,21 +192,17 @@ async function queryQuotaTotalsIn(
     }
   }
 
+  // Pure read: when a bucket has not yet been initialized by a writer, read directly
+  // from the journal without writing usage_period_total to avoid seed/write races.
   const resolve = async (
     t: { kind: "global" | "project" | "run"; scopeKey: string; periodKey: string } | undefined,
   ): Promise<QuotaTotals> => {
     if (!t) return ZERO_QUOTA;
     const hit = cached.get(`${t.scopeKey}|${t.periodKey}`);
     if (hit) return hit;
-    const computed =
-      t.kind === "run"
-        ? await queryRunTotalsIn(sql, input.runID as string)
-        : await queryMonthlyTotalsIn(
-            sql,
-            input.timezone,
-            t.kind === "project" ? input.projectID : null,
-          );
-    return seedUsagePeriodTotalIn(sql, t.scopeKey, t.periodKey, computed);
+    return t.kind === "run"
+      ? queryRunTotalsIn(sql, input.runID as string)
+      : queryMonthlyTotalsIn(sql, input.timezone, t.kind === "project" ? input.projectID : null);
   };
 
   const [globalUsed, projectUsed, runUsed] = await Promise.all([
