@@ -121,6 +121,7 @@ test.each([
         return { ...actor, status: { state: ${JSON.stringify(state === "failed" ? "ACTOR_STATE_FAILED" : "ACTOR_STATE_SUCCEEDED")} } };
       },
       async ensureActorEgressPolicy() { calls.push("egress"); },
+      async resumeActor() { calls.push("resume"); return actor; },
       async deleteActor() { calls.push("delete-actor"); await Promise.resolve(); calls.push("actor-deleted"); if (${cleanupFailure}) throw Error("cleanup"); },
       async deleteActorTemplate() { calls.push("delete-template"); },
     };
@@ -147,6 +148,7 @@ test.each([
     assert.equal(!failure, ${succeeds});
     assert.equal(released, 1); assert.equal(tracked, 1);
     assert.ok(calls.indexOf("release") < calls.indexOf("egress"));
+    assert.ok(calls.indexOf("egress") < calls.indexOf("resume"));
     assert.ok(calls.indexOf("actor-deleted") < calls.indexOf("delete-template"));
     assert.equal(waits.length, ${state === "aborted" ? 0 : Math.min(errors, 3)});
     if (waits.length) assert.deepEqual(waits, [1500, 2250, 3375].slice(0, waits.length));

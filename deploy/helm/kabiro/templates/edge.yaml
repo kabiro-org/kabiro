@@ -66,6 +66,12 @@ http:
           - application/xml
           - application/wasm
           - image/svg+xml
+    {{- if .internalActorEdge }}
+    forgejo-actor-oci-realm:
+      headers:
+        customResponseHeaders:
+          Www-Authenticate: 'Bearer realm="https://{{ .actorGitHost }}/v2/token",service="container_registry",scope="*"'
+    {{- end }}
   routers:
     kabiro:
       entryPoints: [websecure]
@@ -94,6 +100,13 @@ http:
       entryPoints: [websecure]
       rule: 'Host(`{{ .actorEdgeHost }}`)'
       service: kabiro
+      tls: {}
+    forgejo-actor-oci:
+      entryPoints: [websecure]
+      rule: 'Host(`{{ .actorGitHost }}`) && Path(`/v2/`)'
+      priority: 100
+      middlewares: [forgejo-actor-oci-realm]
+      service: forgejo
       tls: {}
     forgejo-actor:
       entryPoints: [websecure]

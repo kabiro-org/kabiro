@@ -1,8 +1,6 @@
-FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
+FROM docker.io/library/node:26.15.0-trixie@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff
 USER 0:0
-RUN apt-get update && apt-get install --yes --no-install-recommends ca-certificates git \
-  && rm -rf /var/lib/apt/lists/* \
-  && test "$(id -u node)" = 1000 && test "$(id -g node)" = 1000 \
+RUN test "$(id -u node)" = 1000 && test "$(id -g node)" = 1000 \
   && install -d -o 1000 -g 1000 /opt/kabiro-starter-deps /workspace
 USER 1000:1000
 WORKDIR /opt/kabiro-starter-deps

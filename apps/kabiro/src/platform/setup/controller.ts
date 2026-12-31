@@ -103,6 +103,7 @@ export type WorkImageBuildExecutionContext = {
   destination: WorkImageDestination;
   egressHosts: readonly string[];
   registryCredentials: { username: string; password: string };
+  isDigestPublished?: (() => Promise<boolean>) | undefined;
 };
 
 export function createProjectSetupController(options: {
@@ -516,7 +517,7 @@ export function createProjectSetupController(options: {
         signal?.throwIfAborted();
         if (isClosed()) return null;
         // Idempotency is checked under the build queue, never before waiting for it.
-        const prepared = await prepareWorkImageBuild(projectID, forgePublicURL, reconcile);
+        const prepared = await prepareWorkImageBuild(projectID, actorArchiveOrigin, reconcile);
         if (!prepared) return null;
         const { projRow, repository, defaultBranch, destination, existingSystemJson, branch } =
           prepared;
@@ -542,6 +543,7 @@ export function createProjectSetupController(options: {
           await publication.packageGrant(destination.owner, username);
           repoGrantAttempted = true;
           await publication.grantRepoRead(repository, username);
+          const credentials = { username, password };
           await executeBuild(
             {
               db,
@@ -553,13 +555,23 @@ export function createProjectSetupController(options: {
               archiveURL,
               destination,
               egressHosts,
-              registryCredentials: { username, password },
+              registryCredentials: credentials,
+              isDigestPublished: () =>
+                readForgejoOciDigest(
+                  destination,
+                  credentials,
+                  options.probeFetch,
+                  options.forgeOrigin,
+                ).then(
+                  () => true,
+                  () => false,
+                ),
             },
             signal,
           );
           digest = await readForgejoOciDigest(
             destination,
-            { username, password },
+            credentials,
             options.probeFetch,
             options.forgeOrigin,
           );

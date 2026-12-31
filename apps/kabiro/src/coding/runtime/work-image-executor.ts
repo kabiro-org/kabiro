@@ -97,8 +97,10 @@ async function runKanikoWorkImageBuild(
       } finally {
         slot.release();
       }
-      // The policy RPC targets an existing Actor; apply immediately after CreateActor.
+      // The policy RPC targets an existing Actor; apply immediately after CreateActor,
+      // then resume because Substrate CreateActor always provisions Actors suspended.
       await editor.ensureActorEgressPolicy(ref, egressRules, { signal });
+      await editor.resumeActor(ref, { signal });
       let consecutiveErrors = 0;
       const completed = await waitForRuntimeCondition({
         workspaceID: ctx.buildID,
@@ -144,6 +146,9 @@ async function runKanikoWorkImageBuild(
               "unavailable",
               actor?.status?.crash?.message || "Kaniko work-image build failed inside Substrate.",
             );
+          }
+          if (ctx.isDigestPublished && (await ctx.isDigestPublished().catch(() => false))) {
+            return "done";
           }
           return "wait";
         },

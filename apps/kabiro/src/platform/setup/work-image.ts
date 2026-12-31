@@ -7,9 +7,11 @@ const DIGEST_PINNED_IMAGE_RE = /^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$/;
 const SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
 
 const DEFAULT_KANIKO_EGRESS_HOSTS = [
+  "index.docker.io",
   "registry-1.docker.io",
   "auth.docker.io",
   "production.cloudflare.docker.com",
+  "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com",
   "ghcr.io",
   "pkg-containers.githubusercontent.com",
   "registry.npmjs.org",
