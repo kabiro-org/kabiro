@@ -23,8 +23,14 @@ import { standalonePreviewURL } from "../navigation/params";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { ChoiceSelect } from "../ui/select";
-import { type IDEPaneState, type PreviewPaneState, useDesktopShell } from "./desktop-space-state";
-import type { TypedRuntimeTarget } from "./kabiro-agent-state";
+import { StageWindowDragContext, type StageWindowDragHandler } from "../ui/workspace-chrome";
+import {
+  type IDEPaneState,
+  type PreviewPaneState,
+  type StageRegion,
+  useDesktopShell,
+} from "./desktop-space-state";
+import { defaultPersonalTarget, type TypedRuntimeTarget } from "./kabiro-agent-state";
 import type { KabiroWorkspaceCommandsDependencies } from "./kabiro-workspace-commands";
 import { CompanionCollapsedPill } from "./thread-switcher";
 import { WindowHeader } from "./window-header";
@@ -66,7 +72,13 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       });
   };
 
-  async function openIDETarget(target: TypedRuntimeTarget, options?: { activate?: boolean }) {
+  async function openIDETarget(
+    target: TypedRuntimeTarget,
+    options?: {
+      activate?: boolean;
+      navigation?: Omit<NonNullable<typeof c.store.ideNavigation>, "id" | "workspaceID">;
+    },
+  ) {
     const projectID = c.selectedProjectID();
     if (!c.permissions.canDevelopProject() || !projectID) return;
     const activate = options?.activate !== false;
@@ -117,6 +129,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
         });
         if (!ownsSelection()) return;
         c.panes.setIDE({ ...baseIDE, workspaceID: source.workspaceID }, projectID);
+        if (options?.navigation?.path) setIDENav(projectID, source.workspaceID, options.navigation);
         if (source.workspaceID !== workspaceID) await reads.refreshLifecycleState();
       },
       ownsSelection,
@@ -185,30 +198,33 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
     openPreviewTarget,
     async openIDEFile(filePath: string, line?: number) {
       const projectID = c.selectedProjectID();
+      if (!c.permissions.canDevelopProject() || !projectID) return;
       const target =
-        agentState.ideTargets().find((e) => e.kind === "personal") ?? agentState.ideTargets()[0];
-      if (!c.permissions.canDevelopProject() || !projectID || !target) return;
-      await openIDETarget(target);
-      setIDENav(
-        projectID,
-        c.panes.ide()?.id === target.tabID ? c.panes.ide()?.workspaceID : undefined,
-        {
-          path: filePath.replace(/^\/+/, "").trim(),
-          kind: "file",
-          ...(line && line > 0 ? { line } : {}),
-        },
-      );
+        agentState.ideTargets().find((e) => e.kind === "personal") ??
+        defaultPersonalTarget(projectID, true);
+      const path = filePath.replace(/^\/+/, "").trim();
+      await openIDETarget(target, {
+        ...(path
+          ? {
+              navigation: {
+                path,
+                kind: "file" as const,
+                ...(line && line > 0 ? { line } : {}),
+              },
+            }
+          : {}),
+      });
     },
     async openChatActivity(changeID: string, message: AgentMessage, kind: "file" | "diff") {
       const [nav, projectID] = [message.activity?.navigation, c.selectedProjectID()];
       const target = agentState.ideTargets().find((t0) => t0.changeId === changeID);
       if (!nav || !projectID || !changeID || !target || !c.permissions.canDevelopProject()) return;
-      await openIDETarget(target);
-      const ide = c.panes.ide();
-      setIDENav(projectID, ide?.changeID === changeID ? ide.workspaceID : undefined, {
-        path: nav.path,
-        kind,
-        ...(nav.line ? { line: nav.line } : {}),
+      await openIDETarget(target, {
+        navigation: {
+          path: nav.path,
+          kind,
+          ...(nav.line ? { line: nav.line } : {}),
+        },
       });
     },
     async retryMainPreview(preview: PreviewPaneTarget) {
@@ -312,6 +328,7 @@ type PaneHostProps = {
   stageVisible: (pane: "ide" | "preview") => boolean;
   stageOrder: (pane: "ide" | "preview") => string;
   onCloseStage: (slot?: "ide" | "preview") => void;
+  createWindowDragHandler: (region: StageRegion) => StageWindowDragHandler;
 };
 
 function RuntimePaneShell(props: {
@@ -330,61 +347,64 @@ function RuntimePaneShell(props: {
 }) {
   const visible = () => props.host.stageVisible(props.slot);
   const meta = () => PANE_META[props.slot];
+  const dragHandler = props.host.createWindowDragHandler(props.slot);
   return (
-    <section
-      class={`workspace-window workspace-window-${props.slot} ${props.host.stageOrder(props.slot)} ${PREWARMING_CLASS} [&[hidden]]:hidden`}
-      data-prewarming={!visible() && props.prewarming ? "true" : undefined}
-      aria-label={t(meta().title)}
-      aria-hidden={!visible() ? "true" : undefined}
-      hidden={!visible() && !props.prewarming}
-      inert={!visible()}
-    >
-      <WindowHeader
-        icon={props.slot}
-        title={t(meta().title)}
-        context={
-          props.options.length > 0 ? (
-            <ChoiceSelect
-              variant="ghost"
-              size="compact"
-              class="max-w-[260px]"
-              aria-label={t(meta().picker)}
-              value={props.selectedID}
-              options={props.options}
-              onChange={props.onSelect}
-            />
-          ) : undefined
-        }
-        center={props.center}
-        actions={
-          <>
-            {props.extraActions}
-            {props.externalURL && (
-              <a
-                class="workspace-action"
-                data-icon-only="true"
-                aria-label={t(meta().external)}
-                data-tip={t(meta().external)}
-                data-tip-speed="quick"
-                href={props.externalURL}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <Icon name="external" />
-              </a>
-            )}
-          </>
-        }
-        hasActions={Boolean(props.externalURL || props.hasExtraActions)}
-        onClose={() => props.host.onCloseStage(props.slot)}
-        closeLabel={t(meta().close)}
-      />
-      <div class="workspace-view-body runtime-pane-body flex min-h-0 min-w-0 flex-1 flex-col [&>.runtime-workspace-tab]:flex [&>.runtime-workspace-tab]:min-h-0 [&>.runtime-workspace-tab]:min-w-0 [&>.runtime-workspace-tab]:flex-1 [&>.runtime-workspace-tab[hidden]]:hidden">
-        <Show when={props.mounted}>
-          <PaneBoundary>{props.children}</PaneBoundary>
-        </Show>
-      </div>
-    </section>
+    <StageWindowDragContext value={dragHandler}>
+      <section
+        class={`workspace-window workspace-window-${props.slot} ${props.host.stageOrder(props.slot)} ${PREWARMING_CLASS} [&[hidden]]:hidden`}
+        data-prewarming={!visible() && props.prewarming ? "true" : undefined}
+        aria-label={t(meta().title)}
+        aria-hidden={!visible() ? "true" : undefined}
+        hidden={!visible() && !props.prewarming}
+        inert={!visible()}
+      >
+        <WindowHeader
+          icon={props.slot}
+          title={t(meta().title)}
+          context={
+            props.options.length > 0 ? (
+              <ChoiceSelect
+                variant="ghost"
+                size="compact"
+                class="max-w-[260px]"
+                aria-label={t(meta().picker)}
+                value={props.selectedID}
+                options={props.options}
+                onChange={props.onSelect}
+              />
+            ) : undefined
+          }
+          center={props.center}
+          actions={
+            <>
+              {props.extraActions}
+              {props.externalURL && (
+                <a
+                  class="workspace-action"
+                  data-icon-only="true"
+                  aria-label={t(meta().external)}
+                  data-tip={t(meta().external)}
+                  data-tip-speed="quick"
+                  href={props.externalURL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Icon name="external" />
+                </a>
+              )}
+            </>
+          }
+          hasActions={Boolean(props.externalURL || props.hasExtraActions)}
+          onClose={() => props.host.onCloseStage(props.slot)}
+          closeLabel={t(meta().close)}
+        />
+        <div class="workspace-view-body runtime-pane-body flex min-h-0 min-w-0 flex-1 flex-col [&>.runtime-workspace-tab]:flex [&>.runtime-workspace-tab]:min-h-0 [&>.runtime-workspace-tab]:min-w-0 [&>.runtime-workspace-tab]:flex-1 [&>.runtime-workspace-tab[hidden]]:hidden">
+          <Show when={props.mounted}>
+            <PaneBoundary>{props.children}</PaneBoundary>
+          </Show>
+        </div>
+      </section>
+    </StageWindowDragContext>
   );
 }
 

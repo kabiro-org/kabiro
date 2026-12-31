@@ -666,13 +666,14 @@ export const CompanionCollapsedPill = (p: {
 }) => (
   <button
     type="button"
-    class="inline-flex h-7 min-h-0 cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-subpane px-2.5 text-xs font-medium text-ink transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep [&_svg]:size-3.5"
+    class="inline-flex h-7 min-h-0 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-pill border border-line-subtle bg-subpane px-2.5 text-xs font-medium text-ink transition-colors hover:border-line-accent hover:bg-accent hover:text-river-deep @max-[860px]/chrome:px-2 [&_svg]:size-3.5"
+    aria-label={t("desktop.kabiroAssistant")}
     data-tip={t("desktop.shortcutToggleOrchestrator")}
     data-tip-kbd={formatShortcut("mod+j")}
     onClick={() => p.onOpen()}
   >
     <Icon name="agent" />
-    <span class={p.working ? "text-shimmer" : undefined}>
+    <span class={`@max-[860px]/chrome:hidden ${p.working ? "text-shimmer" : ""}`.trim()}>
       {p.working
         ? t("desktop.workspaceWorking")
         : p.dirtyCount > 0

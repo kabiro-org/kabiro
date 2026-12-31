@@ -19,8 +19,11 @@ import {
   type ChatTarget,
   defaultStageSlot,
   desktopSpaceLabel,
+  isIslandSuppressed,
   isRunningProjectChange,
   resolveSmartFollowTarget,
+  resolveStageDropAction,
+  type StageDropAction,
   selectOpenTicketPills,
   sidebarDefaultRatio,
 } from "./desktop-space-state";
@@ -171,6 +174,7 @@ test.each(["success", "failure"])(
     mock.module(${JSON.stringify(new URL("../ui/select.tsx", import.meta.url).pathname)}, () => ({ ChoiceSelect() {} }));
     mock.module(${JSON.stringify(new URL("./thread-switcher.tsx", import.meta.url).pathname)}, () => ({ CompanionCollapsedPill() {} }));
     mock.module(${JSON.stringify(new URL("./window-header.tsx", import.meta.url).pathname)}, () => ({ WindowHeader() {} }));
+    mock.module(${JSON.stringify(new URL("../ui/workspace-chrome.tsx", import.meta.url).pathname)}, () => ({ StageWindowDragContext() {} }));
     mock.module(${JSON.stringify(new URL("../../coding/ide/ide-chrome.tsx", import.meta.url).pathname)}, () => ({ IDEChromeCenterPill() {}, IDEChromeLayoutToggles() {} }));
     const { createRuntimeNavigation } = await import(${JSON.stringify(new URL("./desktop-runtime-panes.tsx", import.meta.url).pathname)});
      const gates = new Map(); const errors = []; const store = {};
@@ -202,6 +206,9 @@ test.each(["success", "failure"])(
     const openingB = navigation.openChatActivity("B", { activity: { navigation: { path: "src/B.ts", line: 7 } } }, "file"); flush();
     gates.get("B").resolve(respond({ workspaceID: "workspace-B" })); await openingB; flush();
     assert.equal(ide().changeID, "B"); assert.equal(store.ideNavigation.workspaceID, "workspace-B"); assert.equal(store.ideNavigation.path, "src/B.ts");
+    const openingWikiFile = navigation.openIDEFile("/docs/architecture.md", 12); flush();
+    gates.get("project").resolve(respond({ workspaceID: "workspace-personal" })); await openingWikiFile; flush();
+    assert.equal(ide().workspaceID, "workspace-personal"); assert.equal(store.ideNavigation.workspaceID, "workspace-personal"); assert.equal(store.ideNavigation.path, "docs/architecture.md"); assert.equal(store.ideNavigation.line, 12);
     assert.deepEqual(errors, []); dispose();
   `);
   },
@@ -549,6 +556,142 @@ describe("desktop state", () => {
       d.reject(new Error("stale"));
       expect([await p, cmds.error()]).toEqual([{ ok: false }, ""]);
     });
+  });
+
+  test.each([
+    ["board", undefined, false],
+    ["board", "preview", false],
+    ["board", "ide", true],
+    ["knowledge", "ide", true],
+    ["ticket", "ide", true],
+    ["ide", undefined, true],
+    ["ide", "board", true],
+    ["settings", undefined, true],
+    ["trash", undefined, true],
+  ] as const)("island suppression for %s beside %s", (space, beside, suppressed) => {
+    expect(isIslandSuppressed(space, beside)).toBe(suppressed);
+  });
+
+  test.each([
+    [
+      "split beside IDE dragged left puts IDE left",
+      {
+        payload: { kind: "window" as const, region: "ide" as const },
+        zone: "left" as const,
+        space: "board" as const,
+        beside: "ide" as const,
+      },
+      { kind: "set-beside-side", besideSide: "left" },
+    ],
+    [
+      "split beside IDE dragged right puts IDE right",
+      {
+        payload: { kind: "window" as const, region: "ide" as const },
+        zone: "right" as const,
+        space: "board" as const,
+        beside: "ide" as const,
+      },
+      { kind: "set-beside-side", besideSide: undefined },
+    ],
+    [
+      "split primary wiki dragged right moves beside left",
+      {
+        payload: { kind: "window" as const, region: "document" as const },
+        zone: "right" as const,
+        space: "knowledge" as const,
+        beside: "ide" as const,
+      },
+      { kind: "set-beside-side", besideSide: "left" },
+    ],
+    [
+      "split beside IDE dragged to fullwidth opens IDE pane",
+      {
+        payload: { kind: "window" as const, region: "ide" as const },
+        zone: "full" as const,
+        space: "board" as const,
+        beside: "ide" as const,
+      },
+      { kind: "open-pane", pane: "ide" },
+    ],
+    [
+      "split primary wiki dragged to fullwidth closes beside",
+      {
+        payload: { kind: "window" as const, region: "document" as const },
+        zone: "full" as const,
+        space: "knowledge" as const,
+        beside: "ide" as const,
+      },
+      { kind: "close-beside" },
+    ],
+    [
+      "split beside board dragged to fullwidth opens board",
+      {
+        payload: { kind: "window" as const, region: "board" as const },
+        zone: "full" as const,
+        space: "ide" as const,
+        beside: "board" as const,
+      },
+      { kind: "open-board" },
+    ],
+    [
+      "fullwidth IDE dragged left splits with board on right",
+      {
+        payload: { kind: "window" as const, region: "ide" as const },
+        zone: "left" as const,
+        space: "ide" as const,
+        beside: undefined,
+      },
+      { kind: "set-beside", beside: "board", besideSide: undefined },
+    ],
+    [
+      "fullwidth IDE dragged right splits with board on left",
+      {
+        payload: { kind: "window" as const, region: "ide" as const },
+        zone: "right" as const,
+        space: "ide" as const,
+        beside: undefined,
+      },
+      { kind: "set-beside", beside: "board", besideSide: "left" },
+    ],
+    [
+      "fullwidth IDE dragged to fullwidth is a no-op",
+      {
+        payload: { kind: "window" as const, region: "ide" as const },
+        zone: "full" as const,
+        space: "ide" as const,
+        beside: undefined,
+      },
+      { kind: "none" },
+    ],
+    [
+      "dock wiki dragged to fullwidth clears split",
+      {
+        payload: { kind: "space" as const, space: "wiki" as const },
+        zone: "full" as const,
+        space: "ide" as const,
+        beside: "board" as const,
+      },
+      { kind: "navigate-space", space: "wiki", projectID: "p1" },
+    ],
+    [
+      "dock IDE denied when developer permission missing",
+      {
+        payload: { kind: "beside" as const, pane: "ide" as const },
+        zone: "right" as const,
+        space: "board" as const,
+        beside: undefined,
+        canDevelop: false,
+      },
+      { kind: "none" },
+    ],
+  ] as const)("resolveStageDropAction: %s", (_name, overrides, expected: StageDropAction) => {
+    expect(
+      resolveStageDropAction({
+        canDevelop: true,
+        projectID: "p1",
+        ...overrides,
+      }),
+    ).toEqual(expected);
   });
 
   test.each([

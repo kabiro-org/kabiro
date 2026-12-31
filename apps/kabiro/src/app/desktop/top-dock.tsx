@@ -16,10 +16,13 @@ import { setThemePreference, type ThemePreference, themePreference } from "../ui
 import {
   DESKTOP_SPACES,
   DESKTOP_THEME_OPTIONS,
+  type DockSplitPayload,
+  isIslandSuppressed,
   type KabiroDesktopProps,
   resolveEffectiveBeside,
   selectOpenTicketPills,
   useDesktopShell,
+  writeDockSplitPayload,
 } from "./desktop-space-state";
 import { desktopBackgrounds } from "./kabiro-window-state";
 
@@ -30,43 +33,6 @@ export type OpenTicketPill = {
   ref: string;
   title: string;
   active: boolean;
-};
-
-export type DockSplitPayload =
-  | { readonly kind: "beside"; readonly pane: BesidePane }
-  | { readonly kind: "space"; readonly space: "system" | "wiki" }
-  | { readonly kind: "ticket"; readonly ticketID: string };
-
-const DOCK_SPLIT_MIME = "application/x-kabiro-dock-split";
-const VALID_SPLIT_PANES = new Set<BesidePane>(["board", "ide", "preview"]);
-export const hasDockSplitType = (e: DragEvent) =>
-  Boolean(
-    e.dataTransfer?.types &&
-      [...e.dataTransfer.types].some((v) => v.toLowerCase() === DOCK_SPLIT_MIME),
-  );
-const writeDockSplitPayload = (e: DragEvent, payload: DockSplitPayload) => {
-  if (!e.dataTransfer) return;
-  e.dataTransfer.effectAllowed = "move";
-  e.dataTransfer.setData(DOCK_SPLIT_MIME, JSON.stringify(payload));
-  e.dataTransfer.setData("text/plain", payload.kind);
-};
-export const readDockSplitPayload = (e: DragEvent): DockSplitPayload | undefined => {
-  const raw = e.dataTransfer?.getData(DOCK_SPLIT_MIME)?.trim();
-  if (!raw) return undefined;
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (
-      parsed["kind"] === "beside" &&
-      typeof parsed["pane"] === "string" &&
-      VALID_SPLIT_PANES.has(parsed["pane"] as BesidePane)
-    )
-      return { kind: "beside", pane: parsed["pane"] as BesidePane };
-    if (parsed["kind"] === "space" && (parsed["space"] === "system" || parsed["space"] === "wiki"))
-      return { kind: "space", space: parsed["space"] };
-    if (parsed["kind"] === "ticket" && typeof parsed["ticketID"] === "string" && parsed["ticketID"])
-      return { kind: "ticket", ticketID: parsed["ticketID"] };
-  } catch {}
-  return undefined;
 };
 
 const ACCOUNT_ITEM_CLASS =
@@ -740,7 +706,7 @@ export function TopDock(p: {
   const showRailAssistant = () =>
     !h() &&
     !s.windowState.agentOpen() &&
-    ["ide", "settings", "trash"].includes(s.windowState.desktopSpace());
+    isIslandSuppressed(s.windowState.desktopSpace(), effectiveBeside());
   const needs = () => s.inbox.allNeedsYou().length;
   const endGroupClass = (pos: "left" | "right") =>
     `top-dock-${pos} relative flex items-center ${h() ? "flex-row gap-1" : "flex-col max-[640px]:flex-row"}`;

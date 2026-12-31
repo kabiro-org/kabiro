@@ -55,7 +55,7 @@ import {
   createPrimaryDesktopQueries,
   type DesktopReads,
 } from "./reads";
-import type { DockSplitPayload } from "./top-dock";
+import type { DockSplitPayload } from "./desktop-space-state";
 
 const inboxSourceSelector = (i: InboxItem) =>
   i.target === "coding" && i.targetId

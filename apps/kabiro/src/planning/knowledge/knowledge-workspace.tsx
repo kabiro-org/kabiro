@@ -74,7 +74,7 @@ export function KnowledgeWorkspace(props: { projectID: string; pageID?: string |
     setError,
     studio,
     nav,
-    commands: { space },
+    commands: { space, runtime },
   } = useDesktopShell();
   const windowChrome = useStudioWindowChrome();
   const knowledge = createKnowledgeState({
@@ -287,7 +287,15 @@ export function KnowledgeWorkspace(props: { projectID: string; pageID?: string |
               )}
             </Show>
             <Show when={openDocument() && canDevelop()}>
-              <Button variant="primary" size="sm" onClick={() => void space.openPersonalIDE()}>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  const doc = openDocument();
+                  if (doc?.path) void runtime.openIDEFile(doc.path);
+                  else void space.openPersonalIDE();
+                }}
+              >
                 {t("knowledge.wikiOpenProjectIde")}
               </Button>
             </Show>

@@ -9,7 +9,7 @@ import type { Ticket, TicketDetail } from "../../planning/tickets/contracts";
 import type { Session } from "../../platform/access/contracts";
 import type { Bootstrap } from "../bootstrap/contracts";
 import { type TranslationKey, t } from "../i18n/client";
-import type { BesidePane } from "../navigation/params";
+import type { BesidePane, BesideSide } from "../navigation/params";
 import type { IconName } from "../ui/icon";
 import type { ThemePreference } from "../ui/theme";
 import type { StudioWindowChrome } from "../ui/workspace-chrome";
@@ -20,6 +20,79 @@ export type WorkspaceView =
   "ticket-draft" | "ticket" | "system" | "knowledge" | "ide" | "preview" | "settings" | "trash";
 export type DesktopSpaceKind = "board" | WorkspaceView;
 export type StageRegion = "board" | "document" | "ide" | "preview";
+export type StageDropZone = BesideSide | "full";
+export type DockSplitPayload =
+  | { readonly kind: "beside"; readonly pane: BesidePane }
+  | { readonly kind: "space"; readonly space: "system" | "wiki" }
+  | { readonly kind: "ticket"; readonly ticketID: string }
+  | { readonly kind: "window"; readonly region: StageRegion };
+export type StageDropAction =
+  | { readonly kind: "none" }
+  | { readonly kind: "close-beside" }
+  | { readonly kind: "open-board" }
+  | { readonly kind: "open-pane"; readonly pane: "ide" | "preview" }
+  | {
+      readonly kind: "set-beside";
+      readonly beside: BesidePane;
+      readonly besideSide: BesideSide | undefined;
+    }
+  | { readonly kind: "set-beside-side"; readonly besideSide: BesideSide | undefined }
+  | {
+      readonly kind: "navigate-space";
+      readonly space: "system" | "wiki";
+      readonly projectID: string;
+      readonly beside?: BesidePane | undefined;
+      readonly besideSide?: BesideSide | undefined;
+    }
+  | {
+      readonly kind: "navigate-ticket";
+      readonly ticketID: string;
+      readonly projectID: string;
+      readonly beside?: BesidePane | undefined;
+      readonly besideSide?: BesideSide | undefined;
+    };
+
+const DOCK_SPLIT_MIME = "application/x-kabiro-dock-split";
+const VALID_SPLIT_PANES = new Set<BesidePane>(["board", "ide", "preview"]);
+const VALID_STAGE_REGIONS = new Set<StageRegion>(["board", "document", "ide", "preview"]);
+
+export const hasDockSplitType = (e: DragEvent) =>
+  Boolean(
+    e.dataTransfer?.types &&
+      [...e.dataTransfer.types].some((v) => v.toLowerCase() === DOCK_SPLIT_MIME),
+  );
+
+export const writeDockSplitPayload = (e: DragEvent, payload: DockSplitPayload) => {
+  if (!e.dataTransfer) return;
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData(DOCK_SPLIT_MIME, JSON.stringify(payload));
+  e.dataTransfer.setData("text/plain", payload.kind);
+};
+
+export const readDockSplitPayload = (e: DragEvent): DockSplitPayload | undefined => {
+  const raw = e.dataTransfer?.getData(DOCK_SPLIT_MIME)?.trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (
+      parsed["kind"] === "beside" &&
+      typeof parsed["pane"] === "string" &&
+      VALID_SPLIT_PANES.has(parsed["pane"] as BesidePane)
+    )
+      return { kind: "beside", pane: parsed["pane"] as BesidePane };
+    if (
+      parsed["kind"] === "window" &&
+      typeof parsed["region"] === "string" &&
+      VALID_STAGE_REGIONS.has(parsed["region"] as StageRegion)
+    )
+      return { kind: "window", region: parsed["region"] as StageRegion };
+    if (parsed["kind"] === "space" && (parsed["space"] === "system" || parsed["space"] === "wiki"))
+      return { kind: "space", space: parsed["space"] };
+    if (parsed["kind"] === "ticket" && typeof parsed["ticketID"] === "string" && parsed["ticketID"])
+      return { kind: "ticket", ticketID: parsed["ticketID"] };
+  } catch {}
+  return undefined;
+};
 export type DesktopProject = ProjectSummary;
 export type { TicketDetail };
 
@@ -161,6 +234,76 @@ export function resolveEffectiveBeside(input: {
   if (!input.raw || input.raw === defaultStageSlot(input.space)) return undefined;
   if (input.raw === "ide" && !input.canDevelop) return undefined;
   return input.raw;
+}
+
+export const isIslandSuppressed = (
+  space: DesktopSpaceKind,
+  beside: BesidePane | undefined,
+): boolean => space === "ide" || space === "settings" || space === "trash" || beside === "ide";
+
+const openRegionFullWidth = (region: BesidePane, canDevelop: boolean): StageDropAction =>
+  region === "board"
+    ? { kind: "open-board" }
+    : region === "ide"
+      ? canDevelop
+        ? { kind: "open-pane", pane: "ide" }
+        : { kind: "none" }
+      : { kind: "open-pane", pane: "preview" };
+
+const resolveRegionDrop = (
+  region: StageRegion,
+  zone: StageDropZone,
+  primary: StageRegion,
+  beside: BesidePane | undefined,
+  canDevelop: boolean,
+): StageDropAction => {
+  if (zone === "full") {
+    if (region === primary) return beside ? { kind: "close-beside" } : { kind: "none" };
+    return region === "document" ? { kind: "none" } : openRegionFullWidth(region, canDevelop);
+  }
+  if (region === primary) {
+    const besideSide: BesideSide | undefined = zone === "left" ? undefined : "left";
+    if (beside) return { kind: "set-beside-side", besideSide };
+    return primary === "board"
+      ? { kind: "none" }
+      : { kind: "set-beside", beside: "board", besideSide };
+  }
+  const besideSide: BesideSide | undefined = zone === "left" ? "left" : undefined;
+  return region === beside
+    ? { kind: "set-beside-side", besideSide }
+    : region === "document"
+      ? { kind: "none" }
+      : { kind: "set-beside", beside: region, besideSide };
+};
+
+export function resolveStageDropAction(input: {
+  readonly payload: DockSplitPayload;
+  readonly zone: StageDropZone;
+  readonly space: DesktopSpaceKind;
+  readonly beside: BesidePane | undefined;
+  readonly canDevelop: boolean;
+  readonly projectID: string | undefined;
+}): StageDropAction {
+  const { payload, zone, beside, canDevelop, projectID } = input;
+  const primary = defaultStageSlot(input.space);
+  if (payload.kind === "window") {
+    if (payload.region !== primary && payload.region !== beside) return { kind: "none" };
+    return resolveRegionDrop(payload.region, zone, primary, beside, canDevelop);
+  }
+  if (payload.kind === "beside") {
+    if (payload.pane === "ide" && !canDevelop) return { kind: "none" };
+    return resolveRegionDrop(payload.pane, zone, primary, beside, canDevelop);
+  }
+  if (!projectID) return { kind: "none" };
+  const keepBeside = zone === "full" ? undefined : primary === "document" ? beside : primary;
+  const besideSide: BesideSide | undefined = keepBeside && zone === "right" ? "left" : undefined;
+  const split = {
+    ...(keepBeside ? { beside: keepBeside } : {}),
+    ...(besideSide ? { besideSide } : {}),
+  };
+  return payload.kind === "ticket"
+    ? { kind: "navigate-ticket", ticketID: payload.ticketID, projectID, ...split }
+    : { kind: "navigate-space", space: payload.space, projectID, ...split };
 }
 
 export const sidebarDefaultRatio = (space: DesktopSpaceKind, sparseInterview = false): number =>

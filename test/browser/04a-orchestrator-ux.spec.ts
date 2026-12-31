@@ -447,10 +447,95 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   await expect(page.locator('[data-stage-split="true"]')).toBeVisible();
   await expect(page.locator(".stage-pane-board")).toBeVisible();
   await expect(page.locator(".workspace-window-knowledge")).toBeVisible();
-  // Alt+Click again collapses cleanly back to single stage pane
+
+  // Window header drag-and-drop: drag Wiki header to right half to swap sides, then back to top-center fullwidth
+  const wikiHeader = page.locator(".workspace-window-knowledge .desktop-pane-header");
+  await expect(wikiHeader).toHaveAttribute("data-window-draggable", "true");
+  const dispatchStageDrag = async (
+    headerSelector: string,
+    targetSide: "left" | "right" | "full",
+  ) => {
+    await page.evaluate((sel) => {
+      const header = document.querySelector<HTMLElement>(sel);
+      if (!header) throw new Error(`Missing window header: ${sel}`);
+      const dt = new DataTransfer();
+      header.dispatchEvent(
+        new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }),
+      );
+    }, headerSelector);
+    const zone = page.locator(`[data-split-drop-side="${targetSide}"]`);
+    await expect(zone).toBeVisible();
+    await page.evaluate(
+      ([sel, side]) => {
+        const header = document.querySelector<HTMLElement>(sel);
+        const dropZone = document.querySelector<HTMLElement>(`[data-split-drop-side="${side}"]`);
+        if (!header || !dropZone) throw new Error(`Missing drop zone: ${side}`);
+        const dt = new DataTransfer();
+        dropZone.dispatchEvent(
+          new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }),
+        );
+        dropZone.dispatchEvent(
+          new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }),
+        );
+        header.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: dt }));
+      },
+      [headerSelector, targetSide] as const,
+    );
+  };
+  await dispatchStageDrag(".workspace-window-knowledge .desktop-pane-header", "right");
+  await expect(page).toHaveURL(/[?&]besideSide=left/);
+  await expect(page.locator(".workspace-window-knowledge")).toHaveClass(/order-2/);
+  await dispatchStageDrag(".workspace-window-knowledge .desktop-pane-header", "full");
+  await expect(page.locator('[data-stage-split="false"]')).toBeVisible();
+  await expect(page).not.toHaveURL(/[?&]beside=/);
+  // Dragging a fullwidth window header to right splits it with Board on the left
+  await dispatchStageDrag(".workspace-window-knowledge .desktop-pane-header", "right");
+  await expect(page).toHaveURL(/[?&]beside=board/);
+  await expect(page).toHaveURL(/[?&]besideSide=left/);
+  // Dragging an unrelated Dock app (IDE) into the Full width zone clears the existing beside=board split
+  await dispatchStageDrag('.top-dock-bar button[aria-label="IDE"]', "full");
+  await expect(page).toHaveURL(/[?&]pane=ide/);
+  await expect(page).not.toHaveURL(/[?&]beside=/);
+  await expect(page.locator('[data-stage-split="false"]')).toBeVisible();
+  // Return to Wiki & verify Alt+Click collapses cleanly
+  await page.locator(".top-dock-bar").getByRole("button", { name: "Wiki", exact: true }).click();
   await page
     .locator(".top-dock-bar")
     .getByRole("button", { name: "Home", exact: true })
     .click({ modifiers: ["Alt"] });
+  await expect(page.locator('[data-stage-split="true"]')).toBeVisible();
+  await page
+    .locator(".top-dock-bar")
+    .getByRole("button", { name: "Home", exact: true })
+    .click({ modifiers: ["Alt"] });
+  await expect(page.locator('[data-stage-split="false"]')).toBeVisible();
+
+  // Splitting IDE beside Board suppresses the floating Island (no center straddling) and shows the rail assistant button
+  await page.keyboard.press("ControlOrMeta+j");
+  await expect(page.locator(".chat-surface")).toHaveCount(0);
+  await page.locator(".top-dock-pill").getByRole("button", { name: "Home", exact: true }).click();
+  await expect(page.locator(".kabiro-island-capsule")).toBeVisible();
+  await page
+    .locator(".top-dock-pill")
+    .getByRole("button", { name: "IDE", exact: true })
+    .click({ modifiers: ["Alt"] });
+  await expect(page).toHaveURL(/[?&]beside=ide/);
+  await expect(page.locator(".kabiro-island-capsule")).toHaveCount(0);
+  await expect(page.locator(".dock-rail-assistant")).toBeVisible();
+  const ideHeader = page.locator(".workspace-window-ide .desktop-pane-header");
+  await expect(ideHeader).toBeVisible();
+  const pillBox = await ideHeader.getByRole("button", { name: "Kabiro Assistant" }).boundingBox();
+  const headerBox = await ideHeader.boundingBox();
+  expect(pillBox).toBeTruthy();
+  expect(headerBox).toBeTruthy();
+  // Ensure the assistant pill stays inside the right side of the IDE header and never overflows into center/start
+  expect(pillBox?.x ?? 0).toBeGreaterThan((headerBox?.x ?? 0) + (headerBox?.width ?? 0) * 0.45);
+  expect((pillBox?.y ?? 0) + (pillBox?.height ?? 0)).toBeLessThanOrEqual(
+    (headerBox?.y ?? 0) + (headerBox?.height ?? 0) + 1,
+  );
+  // Drag IDE header to top-center fullwidth zone to expand IDE to full width
+  await dispatchStageDrag(".workspace-window-ide .desktop-pane-header", "full");
+  await expect(page).toHaveURL(/[?&]pane=ide/);
+  await expect(page).not.toHaveURL(/[?&]beside=/);
   await expect(page.locator('[data-stage-split="false"]')).toBeVisible();
 });

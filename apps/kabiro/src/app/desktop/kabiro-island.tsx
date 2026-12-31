@@ -17,7 +17,7 @@ import {
   useCompanionSurface,
 } from "./companion-shared";
 import { CompanionTrayStack, useCompanionTrayItems } from "./companion-tray-stack";
-import { useDesktopShell } from "./desktop-space-state";
+import { isIslandSuppressed, resolveEffectiveBeside, useDesktopShell } from "./desktop-space-state";
 
 const AssistantThread = definePanel(
   async () => (await import("./assistant-thread")).AssistantThread,
@@ -39,10 +39,18 @@ const hasBoardCardDrag = (e: DragEvent) =>
 export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
   const s = useDesktopShell();
   const rootSearch = useSearch({ from: "__root__" });
+  const effectiveBeside = () =>
+    resolveEffectiveBeside({
+      raw: rootSearch().beside,
+      narrow: s.windowState.narrowViewport(),
+      chatExpanded: s.windowState.chatExpanded(),
+      space: s.windowState.desktopSpace(),
+      canDevelop: s.permissions.canDevelopProject(),
+    });
   const epicDialogOpen = () =>
     Boolean(
       s.planning.selectedEpicID() &&
-        (s.windowState.desktopSpace() === "board" || rootSearch().beside === "board"),
+        (s.windowState.desktopSpace() === "board" || effectiveBeside() === "board"),
     );
   const visible = () =>
     Boolean(
@@ -50,7 +58,7 @@ export function KabiroIsland(props: { hiddenForModal?: boolean | undefined }) {
         !s.windowState.agentOpen() &&
         !props.hiddenForModal &&
         !epicDialogOpen() &&
-        !["settings", "trash", "ide"].includes(s.windowState.desktopSpace()),
+        !isIslandSuppressed(s.windowState.desktopSpace(), effectiveBeside()),
     );
   return (
     <Show when={visible()}>

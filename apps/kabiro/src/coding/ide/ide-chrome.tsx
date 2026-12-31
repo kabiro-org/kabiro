@@ -316,12 +316,16 @@ export function IDEChromeCenterPill(props: {
           data-tip={t("workspace.ideQuickOpen")}
           data-tip-kbd={formatShortcut("mod+p")}
           data-tip-speed="quick"
-          class={`h-7 ${props.maxWidthClass ?? "max-w-[min(320px,38vw)]"} gap-2 px-2.5 font-mono text-2xs font-normal text-ink-muted [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-faint`}
+          class={`h-7 min-w-0 ${props.maxWidthClass ?? "max-w-[min(320px,38vw)]"} gap-2 px-2.5 font-mono text-2xs font-normal text-ink-muted @max-[680px]/chrome:gap-0 @max-[680px]/chrome:px-2 [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-faint`}
           onClick={() => c().openQuickOpen()}
         >
           <Icon name="search" />
-          <span class="min-w-0 truncate">{t("workspace.ideSearchFilesPlaceholder")}</span>
-          <kbd class={`${KBD_CLASS} ms-0.5 max-sm:hidden`}>{formatShortcut("mod+p")}</kbd>
+          <span class="min-w-0 truncate @max-[680px]/chrome:hidden">
+            {t("workspace.ideSearchFilesPlaceholder")}
+          </span>
+          <kbd class={`${KBD_CLASS} ms-0.5 max-sm:hidden @max-[860px]/chrome:hidden`}>
+            {formatShortcut("mod+p")}
+          </kbd>
         </Button>
       )}
     </Show>

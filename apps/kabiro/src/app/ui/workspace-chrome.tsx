@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Show } from "solid-js";
+import { createContext, onSettled, Show, useContext } from "solid-js";
 import { t } from "../i18n/client";
 import { Button } from "./button";
 import { Icon } from "./icon";
@@ -9,6 +9,17 @@ export interface StudioWindowChrome {
   readonly onClose?: Opt<() => void>;
   readonly closeLabel?: Opt<string>;
 }
+export interface StageWindowDragHandler {
+  readonly enabled: () => boolean;
+  readonly startDrag: (e: DragEvent) => void;
+  readonly onDoubleClick?: Opt<() => void>;
+}
+export const StageWindowDragContext = createContext<StageWindowDragHandler | null>(null);
+
+const HEADER_INTERACTIVE_SELECTOR =
+  'button, a, input, select, textarea, [role="button"], [role="tab"], [role="combobox"], [role="menuitem"], [contenteditable="true"]';
+const isInteractiveHeaderTarget = (target: EventTarget | null): boolean =>
+  target instanceof Element && Boolean(target.closest(HEADER_INTERACTIVE_SELECTOR));
 
 export const WINDOW_HEADER_TAB_CLASS =
   "relative -mb-px inline-flex h-[var(--pane-header-height)] flex-none cursor-pointer items-center gap-1.5 rounded-none border-0 bg-transparent px-0 text-xs font-medium text-ink-muted shadow-none transition-colors hover:text-ink aria-[current=page]:text-ink [&_svg]:size-3.5";
@@ -49,23 +60,81 @@ export function WindowChromeBar(p: {
   actions?: Opt<JSX.Element>;
   windowControls?: Opt<JSX.Element>;
 }) {
+  const stageDrag = useContext(StageWindowDragContext);
+  const draggable = () => Boolean(stageDrag?.enabled());
+  let headerEl: HTMLElement | undefined;
+
+  onSettled(() => {
+    const el = headerEl;
+    if (!el || !stageDrag) return;
+    const ac = new AbortController();
+    const { signal } = ac;
+    let pointerOnControl = false;
+    el.addEventListener(
+      "pointerdown",
+      (e) => {
+        pointerOnControl = isInteractiveHeaderTarget(e.target);
+      },
+      { signal },
+    );
+    const clearPointer = () => {
+      pointerOnControl = false;
+    };
+    el.addEventListener("pointerup", clearPointer, { signal });
+    el.addEventListener("pointercancel", clearPointer, { signal });
+    el.addEventListener(
+      "dragstart",
+      (e) => {
+        if (!stageDrag.enabled() || pointerOnControl || isInteractiveHeaderTarget(e.target)) {
+          pointerOnControl = false;
+          e.preventDefault();
+          return;
+        }
+        stageDrag.startDrag(e);
+      },
+      { signal },
+    );
+    el.addEventListener("dragend", clearPointer, { signal });
+    el.addEventListener(
+      "dblclick",
+      (e) => {
+        if (!stageDrag.enabled() || isInteractiveHeaderTarget(e.target)) return;
+        stageDrag.onDoubleClick?.();
+      },
+      { signal },
+    );
+    return () => ac.abort();
+  });
+
   return (
     <header
+      ref={headerEl}
+      draggable={draggable() ? "true" : undefined}
+      data-window-draggable={draggable() ? "true" : undefined}
       class={[
-        "desktop-pane-header h-[var(--pane-header-height)] min-h-[var(--pane-header-height)] flex-none items-center gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5",
-        p.center ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]" : "flex justify-between",
+        "desktop-pane-header @container/chrome flex h-[var(--pane-header-height)] min-h-[var(--pane-header-height)] flex-none items-center border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5",
+        draggable() ? "cursor-grab select-none active:cursor-grabbing" : undefined,
         p.class,
       ]}
     >
-      <div class="desktop-pane-header-start flex min-w-0 items-center gap-1.5">{p.start}</div>
-      {p.center && (
-        <div class="desktop-pane-header-center flex min-w-0 items-center justify-center">
-          {p.center}
+      <div
+        class={[
+          "min-w-0 flex-1 items-center gap-2",
+          p.center
+            ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] @max-[860px]/chrome:grid-cols-[minmax(0,1fr)_auto_auto]"
+            : "flex justify-between",
+        ]}
+      >
+        <div class="desktop-pane-header-start flex min-w-0 items-center gap-1.5">{p.start}</div>
+        {p.center && (
+          <div class="desktop-pane-header-center flex min-w-0 items-center justify-center">
+            {p.center}
+          </div>
+        )}
+        <div class="desktop-pane-header-actions flex min-w-0 flex-none items-center justify-end gap-1.5">
+          {p.actions}
+          {p.windowControls}
         </div>
-      )}
-      <div class="desktop-pane-header-actions flex min-w-0 flex-none items-center justify-end gap-1.5">
-        {p.actions}
-        {p.windowControls}
       </div>
     </header>
   );

@@ -13,17 +13,23 @@ import { Toggle, ToggleGroup } from "../ui/tabs";
 import { DesktopRuntimePanes } from "./desktop-runtime-panes";
 import {
   type DesktopSpaceKind,
+  type DockSplitPayload,
   defaultStageSlot,
   desktopSpaceLabel,
+  hasDockSplitType,
+  readDockSplitPayload,
   resolveEffectiveBeside,
+  resolveStageDropAction,
+  type StageDropZone,
   type StageRegion,
   sidebarDefaultRatio,
   useDesktopShell,
   useStudioWindowChrome,
+  writeDockSplitPayload,
 } from "./desktop-space-state";
 import { ProjectBoard } from "./project-board";
-import { type DockSplitPayload, hasDockSplitType, readDockSplitPayload } from "./top-dock";
 import { WindowHeader } from "./window-header";
+import { StageWindowDragContext, type StageWindowDragHandler } from "../ui/workspace-chrome";
 
 const AssistantPanel = definePanel(async () => (await import("./assistant-panel")).AssistantPanel);
 const TicketDraftPanel = definePanel(
@@ -119,7 +125,16 @@ function DocumentWindowPanels() {
   );
 }
 
-function dockSplitMeta(payload: DockSplitPayload): { icon: IconName; label: string } {
+function dockSplitMeta(
+  payload: DockSplitPayload,
+  doc: { icon: IconName; label: string },
+): { icon: IconName; label: string } {
+  if (payload.kind === "window") {
+    if (payload.region === "board") return { icon: "kanban", label: t("desktop.home") };
+    if (payload.region === "ide") return { icon: "ide", label: t("desktop.ide") };
+    if (payload.region === "preview") return { icon: "preview", label: t("common.preview") };
+    return doc;
+  }
   if (payload.kind === "beside") {
     if (payload.pane === "board") return { icon: "kanban", label: t("desktop.home") };
     if (payload.pane === "ide") return { icon: "ide", label: t("desktop.ide") };
@@ -136,23 +151,45 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
   const rootSearch = useSearch({ from: "__root__" });
   const navigate = useNavigate();
   const [ratios, setRatios] = createSignal<Record<string, number>>({});
-  const [splitHoverSide, setSplitHoverSide] = createSignal<BesideSide | undefined>(undefined);
+  const [splitHoverZone, setSplitHoverZone] = createSignal<StageDropZone | undefined>(undefined);
+
+  const resetSplitDrag = () => {
+    s.setDockSplitDrag(undefined);
+    setSplitHoverZone(undefined);
+  };
 
   onSettled(() => {
     const ac = new AbortController();
     const { signal } = ac;
-    const reset = () => {
-      s.setDockSplitDrag(undefined);
-      setSplitHoverSide(undefined);
-    };
     for (const [ev, cap] of [
       ["dragend", true],
       ["drop", false],
       ["blur", false],
     ] as const)
-      window.addEventListener(ev, reset, { capture: cap, signal });
+      window.addEventListener(ev, resetSplitDrag, { capture: cap, signal });
     return () => ac.abort();
   });
+
+  // Safety net: if a dragged source unmounts (e.g. popover closes) or drops on an iframe
+  // and dragend never fires, clear the drag overlay on the next pointer/Escape event.
+  createChangeEffect(
+    () => Boolean(s.dockSplitDrag()),
+    (active) => {
+      if (!active) return;
+      const ac = new AbortController();
+      const { signal } = ac;
+      window.addEventListener("pointermove", resetSplitDrag, { capture: true, once: true, signal });
+      window.addEventListener("pointerup", resetSplitDrag, { capture: true, once: true, signal });
+      window.addEventListener(
+        "keydown",
+        (e) => {
+          if (e.key === "Escape") resetSplitDrag();
+        },
+        { capture: true, signal },
+      );
+      return () => ac.abort();
+    },
+  );
 
   const space = () => s.windowState.desktopSpace();
   const narrow = () => s.windowState.narrowViewport();
@@ -240,52 +277,70 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
     if (slot && besidePane() === slot) return closeBeside();
     void s.nav.clearPane();
   };
-  const applyBesideDrop = (pane: BesidePane, side: BesideSide) => {
-    if (pane === "ide" && !s.permissions.canDevelopProject()) return;
-    if (pane === defaultStageSlot(space())) {
-      if (!besidePane()) return;
-      s.windowState.showStage();
-      void navigate({
-        to: ".",
-        search: (prev) => ({ ...prev, besideSide: side === "left" ? undefined : "left" }),
-      });
-      return;
-    }
-    s.windowState.showStage();
-    void navigate({
-      to: ".",
-      search: (prev) => ({
-        ...prev,
-        beside: pane,
-        besideSide: side === "left" ? "left" : undefined,
-      }),
-    });
-  };
-  const acceptSplitDrop = (payload: DockSplitPayload | undefined, side: BesideSide) => {
-    s.setDockSplitDrag(undefined);
-    setSplitHoverSide(undefined);
+  const acceptSplitDrop = (payload: DockSplitPayload | undefined, zone: StageDropZone) => {
+    resetSplitDrag();
     if (!payload || narrow()) return;
-    if (payload.kind === "beside") return applyBesideDrop(payload.pane, side);
-    const pid = s.selectedProjectID();
-    if (!pid) return;
-    const slot = defaultStageSlot(space());
-    const beside = slot === "document" ? besidePane() : slot;
-    const search = beside
-      ? { beside, ...(side === "right" ? { besideSide: "left" as const } : {}) }
-      : {};
+    const action = resolveStageDropAction({
+      payload,
+      zone,
+      space: space(),
+      beside: besidePane(),
+      canDevelop: s.permissions.canDevelopProject(),
+      projectID: s.selectedProjectID(),
+    });
+    if (action.kind === "none") return;
     s.windowState.showStage();
-    if (payload.kind === "ticket")
+    if (action.kind === "close-beside") return closeBeside();
+    if (action.kind === "open-board") return void s.nav.openBoard();
+    if (action.kind === "open-pane")
+      return void navigate({
+        to: ".",
+        search: (prev) => ({
+          ...prev,
+          pane: action.pane,
+          draft: undefined,
+          beside: undefined,
+          besideSide: undefined,
+        }),
+      });
+    if (action.kind === "set-beside-side")
+      return void navigate({
+        to: ".",
+        search: (prev) => ({ ...prev, besideSide: action.besideSide }),
+      });
+    if (action.kind === "set-beside")
+      return void navigate({
+        to: ".",
+        search: (prev) => ({ ...prev, beside: action.beside, besideSide: action.besideSide }),
+      });
+    const search = action.beside
+      ? { beside: action.beside, ...(action.besideSide ? { besideSide: action.besideSide } : {}) }
+      : {};
+    if (action.kind === "navigate-ticket")
       return void navigate({
         to: "/projects/$projectId/tickets/$ticketId",
-        params: { projectId: pid, ticketId: payload.ticketID },
+        params: { projectId: action.projectID, ticketId: action.ticketID },
         search,
       });
     void navigate({
-      to: payload.space === "system" ? "/projects/$projectId/system" : "/projects/$projectId/wiki",
-      params: { projectId: pid },
+      to: action.space === "system" ? "/projects/$projectId/system" : "/projects/$projectId/wiki",
+      params: { projectId: action.projectID },
       search,
     });
   };
+  const createWindowDragHandler = (region: StageRegion): StageWindowDragHandler => ({
+    enabled: () => !narrow(),
+    startDrag: (e: DragEvent) => {
+      if (narrow()) return;
+      const payload: DockSplitPayload = { kind: "window", region };
+      s.setDockSplitDrag(payload);
+      writeDockSplitPayload(e, payload);
+    },
+    onDoubleClick: () => {
+      if (!narrow() && besidePane()) acceptSplitDrop({ kind: "window", region }, "full");
+    },
+  });
+  const documentDragHandler = createWindowDragHandler("document");
 
   return (
     <div
@@ -348,6 +403,7 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
               ? "grid grid-cols-[minmax(320px,1fr)_minmax(320px,1fr)] gap-[var(--desktop-gutter)]"
               : "flex flex-col",
             desktopSplit() ? "col-start-3" : "col-start-1",
+            s.dockSplitDrag() ? "[&_iframe]:pointer-events-none" : undefined,
           ]}
           data-stage-split={besidePane() ? "true" : "false"}
           hidden={!stageRegionVisible()}
@@ -355,12 +411,31 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
         >
           <Show when={!narrow() ? s.dockSplitDrag() : undefined}>
             {(dragPayload) => {
-              const meta = () => dockSplitMeta(dragPayload());
+              const meta = () =>
+                dockSplitMeta(dragPayload(), {
+                  icon: DOCUMENT_SPACE_ICONS[space()] ?? "ticket",
+                  label: documentTitle(),
+                });
+              const showFullWidthZone = () =>
+                Boolean(besidePane()) || dragPayload().kind !== "window";
+              const fullHovered = () => splitHoverZone() === "full";
+              const fullLabel = () => t("desktop.dropToFullWidth", { target: meta().label });
               return (
                 <div class="pointer-events-none absolute inset-0 z-40">
+                  <Show when={showFullWidthZone() && fullHovered()}>
+                    <div
+                      aria-hidden="true"
+                      class="pointer-events-none absolute inset-1 z-0 flex items-center justify-center rounded-window border border-river-deep/55 bg-[color-mix(in_srgb,var(--color-river-deep)_12%,var(--material-chrome))] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-river-deep)_22%,transparent),var(--shadow-float)] [backdrop-filter:var(--backdrop-chrome)] animate-[window-in_var(--duration-fast)_var(--ease-enter)]"
+                    >
+                      <span class="glass-chrome pointer-events-none inline-flex items-center gap-2 rounded-pill px-3.5 py-1.5 text-xs font-semibold text-ink shadow-float [&_svg]:size-3.5 [&_svg]:text-river-deep">
+                        <Icon name={meta().icon} weight="duotone" />
+                        <span>{fullLabel()}</span>
+                      </span>
+                    </div>
+                  </Show>
                   <For each={["left", "right"] as const}>
                     {(side) => {
-                      const hovered = () => splitHoverSide() === side;
+                      const hovered = () => splitHoverZone() === side;
                       const label = () =>
                         t(
                           side === "left" ? "desktop.dropToSplitLeft" : "desktop.dropToSplitRight",
@@ -386,14 +461,14 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
                             if (!s.dockSplitDrag() && !hasDockSplitType(e)) return;
                             e.preventDefault();
                             if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-                            if (splitHoverSide() !== side) setSplitHoverSide(side);
+                            if (splitHoverZone() !== side) setSplitHoverZone(side);
                           }}
                           onDragLeave={(e) => {
                             if (
                               !e.currentTarget.contains(e.relatedTarget as Node | null) &&
-                              splitHoverSide() === side
+                              splitHoverZone() === side
                             )
-                              setSplitHoverSide(undefined);
+                              setSplitHoverZone(undefined);
                           }}
                           onDrop={(e) => {
                             const payload = readDockSplitPayload(e) ?? s.dockSplitDrag();
@@ -405,13 +480,15 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
                           <Show
                             when={hovered()}
                             fallback={
-                              <span
-                                class={[
-                                  "pointer-events-none h-24 w-1.5 rounded-pill bg-river-deep/35 shadow-control transition-opacity duration-[var(--duration-fast)]",
-                                  side === "left" ? "ml-1.5" : "mr-1.5",
-                                ]}
-                                aria-hidden="true"
-                              />
+                              !fullHovered() ? (
+                                <span
+                                  class={[
+                                    "pointer-events-none h-24 w-1.5 rounded-pill bg-river-deep/35 shadow-control transition-opacity duration-[var(--duration-fast)]",
+                                    side === "left" ? "ml-1.5" : "mr-1.5",
+                                  ]}
+                                  aria-hidden="true"
+                                />
+                              ) : null
                             }
                           >
                             <span class="glass-chrome pointer-events-none inline-flex items-center gap-2 rounded-pill px-3.5 py-1.5 text-xs font-semibold text-ink shadow-float [&_svg]:size-3.5 [&_svg]:text-river-deep">
@@ -423,6 +500,42 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
                       );
                     }}
                   </For>
+                  <Show when={showFullWidthZone()}>
+                    <section
+                      aria-label={fullLabel()}
+                      data-split-drop-side="full"
+                      data-drop-hover={fullHovered() ? "true" : undefined}
+                      class="pointer-events-auto absolute top-1 left-1/2 z-10 flex h-[76px] w-[min(300px,36%)] -translate-x-1/2 items-start justify-center pt-2"
+                      onDragOver={(e) => {
+                        if (!s.dockSplitDrag() && !hasDockSplitType(e)) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                        if (splitHoverZone() !== "full") setSplitHoverZone("full");
+                      }}
+                      onDragLeave={(e) => {
+                        if (
+                          !e.currentTarget.contains(e.relatedTarget as Node | null) &&
+                          splitHoverZone() === "full"
+                        )
+                          setSplitHoverZone(undefined);
+                      }}
+                      onDrop={(e) => {
+                        const payload = readDockSplitPayload(e) ?? s.dockSplitDrag();
+                        if (!payload) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        acceptSplitDrop(payload, "full");
+                      }}
+                    >
+                      <Show when={!fullHovered()}>
+                        <span class="glass-chrome pointer-events-none inline-flex items-center gap-1.5 rounded-pill px-3 py-1 text-xs font-medium text-ink-soft shadow-control [&_svg]:size-3.5 [&_svg]:text-river-deep">
+                          <Icon name="expand-window" />
+                          <span>{t("desktop.dropFullWidthHint")}</span>
+                        </span>
+                      </Show>
+                    </section>
+                  </Show>
                 </div>
               );
             }}
@@ -438,44 +551,49 @@ export function DesktopStage(props: { onOpenShortcuts?: (() => void) | undefined
           </Show>
 
           <Show when={defaultStageSlot(space()) === "document"}>
-            <section
-              class={`workspace-window workspace-window-${space()} ${stageOrder("document")}`}
-              aria-label={documentTitle()}
-            >
-              <Show when={!SELF_CHROME_VIEWS.has(space()) && !(space() === "ticket" && s.detail())}>
-                <WindowHeader
-                  icon={DOCUMENT_SPACE_ICONS[space()] ?? "ticket"}
-                  title={documentTitle()}
-                  onClose={s.nav.closeDocument}
-                  closeLabel={t(
-                    space() === "ticket" ? "desktop.closeTicket" : "desktop.closeWindow",
-                  )}
-                />
-              </Show>
-              <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
-                <PaneBoundary
-                  loadingOn={
-                    s.windowState.activeDraftID() ??
-                    `${space() === "board" ? "" : space()}:${s.selectedTicketID() ?? ""}`
-                  }
-                  loading={
-                    <p class="empty-workspace m-0" role="status">
-                      {t("desktop.openingWorkspace")}
-                    </p>
-                  }
+            <StageWindowDragContext value={documentDragHandler}>
+              <section
+                class={`workspace-window workspace-window-${space()} ${stageOrder("document")}`}
+                aria-label={documentTitle()}
+              >
+                <Show
+                  when={!SELF_CHROME_VIEWS.has(space()) && !(space() === "ticket" && s.detail())}
                 >
-                  <Show when={space() === "ticket-draft"} fallback={<Outlet />}>
-                    <DocumentWindowPanels />
-                  </Show>
-                </PaneBoundary>
-              </div>
-            </section>
+                  <WindowHeader
+                    icon={DOCUMENT_SPACE_ICONS[space()] ?? "ticket"}
+                    title={documentTitle()}
+                    onClose={s.nav.closeDocument}
+                    closeLabel={t(
+                      space() === "ticket" ? "desktop.closeTicket" : "desktop.closeWindow",
+                    )}
+                  />
+                </Show>
+                <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
+                  <PaneBoundary
+                    loadingOn={
+                      s.windowState.activeDraftID() ??
+                      `${space() === "board" ? "" : space()}:${s.selectedTicketID() ?? ""}`
+                    }
+                    loading={
+                      <p class="empty-workspace m-0" role="status">
+                        {t("desktop.openingWorkspace")}
+                      </p>
+                    }
+                  >
+                    <Show when={space() === "ticket-draft"} fallback={<Outlet />}>
+                      <DocumentWindowPanels />
+                    </Show>
+                  </PaneBoundary>
+                </div>
+              </section>
+            </StageWindowDragContext>
           </Show>
 
           <DesktopRuntimePanes
             stageVisible={stageVisible}
             stageOrder={stageOrder}
             onCloseStage={closeRuntimeStage}
+            createWindowDragHandler={createWindowDragHandler}
           />
         </div>
 

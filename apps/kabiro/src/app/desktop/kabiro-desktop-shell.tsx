@@ -1,3 +1,4 @@
+import { useSearch } from "@tanstack/solid-router";
 import { formatShortcut, useShortcut } from "@ui-sdk/solid/shortcuts";
 import { createSignal, For, Loading, onCleanup, Show, untrack } from "solid-js";
 import { localAgentPrompt } from "#domain/workspace";
@@ -21,7 +22,13 @@ import { syncAppBadge } from "../ui/pwa";
 import { KabiroToastHost, notify } from "../ui/toast";
 import { SmartTooltipHost } from "../ui/tooltip";
 import { dispatchQueuedMessage } from "./conversation-commands";
-import { DESKTOP_SPACES, resolveLocalConnectContext, useDesktopShell } from "./desktop-space-state";
+import {
+  DESKTOP_SPACES,
+  isIslandSuppressed,
+  resolveEffectiveBeside,
+  resolveLocalConnectContext,
+  useDesktopShell,
+} from "./desktop-space-state";
 import { DesktopStage } from "./desktop-stage";
 import { KabiroIsland } from "./kabiro-island";
 import { TopDock } from "./top-dock";
@@ -139,6 +146,7 @@ export function KabiroDesktopShell(props: {
   attachmentLimits?: BootstrapAttachmentLimits | undefined;
 }) {
   const s = useDesktopShell();
+  const rootSearch = useSearch({ from: "__root__" });
   const [commandPaletteOpen, setCommandPaletteOpen] = createSignal(false);
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
   const [gChordActive, setGChordActive] = createSignal(false);
@@ -201,9 +209,16 @@ export function KabiroDesktopShell(props: {
       top.preview.trim() ||
       t(isReview ? "desktop.notificationReadyForReview" : "desktop.notificationNeedsInput");
     playNotificationSound("attention");
+    const effectiveBeside = resolveEffectiveBeside({
+      raw: untrack(() => rootSearch().beside),
+      narrow: untrack(s.windowState.narrowViewport),
+      chatExpanded: untrack(s.windowState.chatExpanded),
+      space: untrack(s.windowState.desktopSpace),
+      canDevelop: untrack(s.permissions.canDevelopProject),
+    });
     if (
       !untrack(s.windowState.agentOpen) &&
-      ["settings", "trash", "ide"].includes(untrack(s.windowState.desktopSpace))
+      isIslandSuppressed(untrack(s.windowState.desktopSpace), effectiveBeside)
     ) {
       (isReview ? notify.success : notify.info)(title, {
         id: `kabiro:inbox:${top.id}`,
