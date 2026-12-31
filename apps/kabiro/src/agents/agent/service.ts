@@ -34,9 +34,15 @@ export function createAgentService({
     fn: (dev: boolean) => Promise<Awaited<ReturnType<typeof controller.get>>>,
   ): Promise<AgentView> => (await fn(await auth(userID, changeID, requireDev))) as AgentView;
   return {
-    get: (userID: string, changeID: string, history = true, afterMessageId?: string) =>
+    get: (
+      userID: string,
+      changeID: string,
+      history = true,
+      afterMessageId?: string,
+      beforeCursor?: string,
+    ) =>
       run(userID, changeID, false, (d) =>
-        controller.get(changeID, undefined, history, d, afterMessageId),
+        controller.get(changeID, undefined, history, d, afterMessageId, beforeCursor),
       ),
     start: (userID: string, changeID: string, input: z.output<typeof changeAgentStartInput>) =>
       run(userID, changeID, true, () =>

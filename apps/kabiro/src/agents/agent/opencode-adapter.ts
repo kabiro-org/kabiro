@@ -103,14 +103,16 @@ export async function readOpenCodeInputMessages(
       { sessionID, limit: 100, ...(cursor ? { cursor } : { order: "desc" as const }) },
       { signal },
     );
+    let foundInput = false;
     for (const msg of page.data) {
       if (seen.has(msg.id)) continue;
       seen.add(msg.id);
       data.push(msg);
-      if (msg.id === promptID) return { data, cursor: {} };
+      if (msg.id === promptID) foundInput = true;
     }
+    if (foundInput) return { data, cursor: page.cursor };
     cursor = page.cursor?.next ?? undefined;
-    if (!cursor) return { data, cursor: {} };
+    if (!cursor) return { data, cursor: page.cursor };
     if (cursors.has(cursor)) throw new Error("Coding agent repeated a message cursor");
     cursors.add(cursor);
   }
@@ -363,10 +365,30 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
   };
   const invalidate = (attemptID?: string, sessionID?: string) =>
     messages.deletePrefix(attemptID ? `${attemptID}:${sessionID ?? ""}` : undefined);
-  const readMessages = (attemptID: string, sessionID: string) =>
-    messages.get(`${attemptID}:${sessionID}`, 180, () =>
-      client(attemptID).message.list({ sessionID, limit: 100, order: "desc" }, t()),
+  const readMessages = async (
+    attemptID: string,
+    sessionID: string,
+    beforeCursor?: string,
+    afterMessageId?: string,
+  ) => {
+    const page = await messages.get(
+      `${attemptID}:${sessionID}:${beforeCursor ?? "latest"}`,
+      180,
+      () =>
+        client(attemptID).message.list(
+          {
+            sessionID,
+            limit: 100,
+            ...(beforeCursor ? { cursor: beforeCursor } : { order: "desc" as const }),
+          },
+          t(),
+        ),
     );
+    const root = afterMessageId?.split(":")[0];
+    return !beforeCursor && root && !page.data.some((message) => message.id === root)
+      ? readOpenCodeInputMessages(client(attemptID), sessionID, root)
+      : page;
+  };
   const read = async (attemptID: string, sessionID: string, admittedInputID?: string) => {
     const native = client(attemptID);
     const [recent, work, forms] = await Promise.all([

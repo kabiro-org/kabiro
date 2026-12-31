@@ -79,6 +79,66 @@ type ScopeUi = {
   shippedResult: { ticketId: string; branch: string } | null;
 };
 
+type OlderRead = { beforeCursor?: string; beforeUpdatedAt?: string; beforeId?: string };
+
+export function mergePersonalCodingView(
+  previous: PersonalCodingView | undefined,
+  next: PersonalCodingView,
+  older?: OlderRead,
+): PersonalCodingView {
+  if (!previous || previous.workspaceID !== next.workspaceID) return next;
+  const sameSession = previous.sessionId === next.sessionId;
+  if (older?.beforeCursor && sameSession)
+    return {
+      ...previous,
+      hasMoreMessages: next.hasMoreMessages,
+      olderCursor: next.olderCursor,
+      messages: [
+        ...next.messages,
+        ...previous.messages.filter((m) => !next.messages.some((n) => n.id === m.id)),
+      ],
+    };
+  if (older?.beforeUpdatedAt)
+    return {
+      ...previous,
+      hasMoreSessions: next.hasMoreSessions,
+      olderSessionsCursor: next.olderSessionsCursor,
+      sessions: [
+        ...previous.sessions,
+        ...next.sessions.filter((s) => !previous.sessions.some((p) => p.id === s.id)),
+      ],
+    };
+  const retainedSessions = previous.sessions.length > 50;
+  const messages = mergeIncrementalMessages(
+    sameSession ? previous.messages : undefined,
+    next.messages,
+    next.afterMessageId,
+    next.incremental,
+  );
+  const retainedHistory =
+    sameSession && (next.incremental || messages.length > next.messages.length);
+  return {
+    ...next,
+    incremental: undefined,
+    afterMessageId: undefined,
+    ...(retainedHistory
+      ? { hasMoreMessages: previous.hasMoreMessages, olderCursor: previous.olderCursor }
+      : {}),
+    ...(retainedSessions
+      ? {
+          sessions: [
+            ...next.sessions,
+            ...previous.sessions.filter((s) => !next.sessions.some((n) => n.id === s.id)),
+          ],
+          hasMoreSessions: previous.hasMoreSessions,
+          olderSessionsCursor: previous.olderSessionsCursor,
+        }
+      : {}),
+    availableModels: next.availableModels.length ? next.availableModels : previous.availableModels,
+    messages,
+  };
+}
+
 const emptyUi = (): Pick<ScopeUi, "diffOpen" | "shippedResult"> => ({
   diffOpen: false,
   shippedResult: null,
@@ -131,6 +191,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
     BUSY_ACTIONS.find((k) => cmd.pending(`${scopeKey()}:${k}`)) ?? "idle";
 
   let lastView: PersonalCodingView | undefined;
+  let olderRequest: OlderRead | undefined;
   const viewQuery = createAsyncRead<
     PersonalCodingView,
     { workspaceID: string; sessionID: string | undefined }
@@ -149,41 +210,26 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
         : null;
     },
     fetch: async ({ workspaceID, sessionID: sessionId }, signal) => {
+      const older = olderRequest;
+      olderRequest = undefined;
       const prev = lastView;
       const sameTarget =
         prev &&
         prev.workspaceID === workspaceID &&
         (sessionId === undefined || prev.sessionId === sessionId);
-      const afterMessageId = sameTarget ? settledMessageCursor(prev.messages) : undefined;
+      const afterMessageId = !older && sameTarget ? settledMessageCursor(prev.messages) : undefined;
       const next = await rpc.getPersonalCodingView(
         {
           workspaceId: workspaceID,
           options: {
             ...(sessionId ? { sessionId } : {}),
             ...(afterMessageId ? { afterMessageId } : {}),
+            ...older,
           },
         },
         signal,
       );
-      const merged = next.incremental
-        ? {
-            ...next,
-            incremental: undefined,
-            afterMessageId: undefined,
-            availableModels:
-              next.availableModels.length > 0
-                ? next.availableModels
-                : sameTarget
-                  ? prev.availableModels
-                  : [],
-            messages: mergeIncrementalMessages(
-              sameTarget ? prev.messages : undefined,
-              next.messages,
-              next.afterMessageId,
-              next.incremental,
-            ),
-          }
-        : next;
+      const merged = mergePersonalCodingView(lastView, next, older);
       lastView = merged;
       return merged;
     },
@@ -240,8 +286,9 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
   };
   const applyView = (next: PersonalCodingView, selection: "retain" | "replace" = "retain") => {
     if (selection === "replace") setSelectedSessionID(next.sessionId ?? undefined);
-    lastView = next;
-    viewQuery.mutate(next);
+    const merged = mergePersonalCodingView(lastView, next);
+    lastView = merged;
+    viewQuery.mutate(merged);
   };
   async function exec(
     task: (ws: string, isCurrent: () => boolean) => Promise<void>,
@@ -271,6 +318,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
     busy?: Exclude<BusyAction, "idle">,
     onFail?: () => void,
     selection: "retain" | "replace" = "retain",
+    removedSessionId?: string,
   ) =>
     exec(
       async (ws, isCurrent) => {
@@ -281,6 +329,11 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
           await viewQuery.reload();
           return;
         }
+        if (removedSessionId && lastView)
+          lastView = {
+            ...lastView,
+            sessions: lastView.sessions.filter((session) => session.id !== removedSessionId),
+          };
         applyView(next, selection);
       },
       busy,
@@ -325,6 +378,20 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
 
   return {
     view,
+    async loadOlderMessages() {
+      const cursor = view()?.olderCursor;
+      if (!cursor || viewQuery.loading()) return;
+      olderRequest = { beforeCursor: cursor };
+      await viewQuery.reload();
+      if (viewQuery.error()) throw new Error(viewQuery.error());
+    },
+    async loadOlderSessions() {
+      const cursor = view()?.olderSessionsCursor;
+      if (!cursor || !view()?.hasMoreSessions || viewQuery.loading()) return;
+      olderRequest = { beforeUpdatedAt: cursor.updatedAt, beforeId: cursor.id };
+      await viewQuery.reload();
+      if (viewQuery.error()) throw new Error(viewQuery.error());
+    },
     sessions: () => view()?.sessions ?? [],
     ui,
     patchUi,
@@ -404,6 +471,7 @@ export function createPersonalCodingController(host: PersonalCodingHost, active:
         undefined,
         undefined,
         selectedSessionID() === sessionId || view()?.sessionId === sessionId ? "replace" : "retain",
+        sessionId,
       ),
     compactSession: () =>
       runView(

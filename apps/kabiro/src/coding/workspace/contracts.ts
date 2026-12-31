@@ -46,6 +46,8 @@ export type PersonalCodingView = {
   modelId: string | null;
   availableModels: readonly string[];
   sessions: PersonalCodingSessionSummary[];
+  hasMoreSessions?: boolean | undefined;
+  olderSessionsCursor?: { updatedAt: string; id: string } | undefined;
   available: boolean;
   workspaceState: "ready" | "waking" | "stopped" | "failed";
   state: "idle" | "working" | "failed" | "unavailable";
@@ -53,6 +55,8 @@ export type PersonalCodingView = {
   messages: AgentMessage[];
   todos?: AgentTodoItem[] | undefined;
   incremental?: boolean | undefined;
+  hasMoreMessages?: boolean | undefined;
+  olderCursor?: string | undefined;
   afterMessageId?: string | undefined;
   pendingForm: PersonalCodingPendingForm | null;
   dirtyFiles: PersonalCodingDirtyFile[];

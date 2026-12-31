@@ -40,7 +40,12 @@ import { Icon } from "../ui/icon";
 import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
 import { interviewReplyLabel, projectConversationTimeline } from "./assistant-presentation";
 import { buildAgentActivityStopped, buildAgentHint } from "./kabiro-agent-state";
-import { ChatScrollViewport, ChatWorkingBubble, setTextareaValue } from "./chat-primitives";
+import {
+  ChatScrollViewport,
+  ChatWorkingBubble,
+  LoadOlderMessages,
+  setTextareaValue,
+} from "./chat-primitives";
 import {
   buildComposerContextEntries,
   companionDraftScope,
@@ -472,6 +477,10 @@ export function CompanionThreadSwitcher(
       needsYou={s.inbox.allNeedsYou()}
       runningBuilds={p.runningBuilds}
       orchestratorSessions={s.sessions()}
+      hasMoreOrchestratorSessions={s.hasMoreSessions()}
+      onLoadOlderOrchestrator={s.loadOlderSessions}
+      hasMoreCodingSessions={coding().view()?.hasMoreSessions}
+      onLoadOlderCoding={coding().loadOlderSessions}
       codingSessions={s.permissions.canDevelopProject() ? coding().sessions() : undefined}
       codingAvailable={coding().isAvailable()}
       tickets={s.board.ticketList()}
@@ -694,6 +703,8 @@ function projectConversationTranscript(items: ReturnType<typeof projectConversat
 }
 
 export function ConversationTranscript(p: {
+  hasMoreMessages?: boolean | undefined;
+  onLoadOlder?: (() => Promise<unknown>) | undefined;
   entries: ConversationEntry[];
   messages?: AgentMessage[] | undefined;
   timeline?: ReturnType<typeof projectConversationTimeline> | undefined;
@@ -716,6 +727,12 @@ export function ConversationTranscript(p: {
   });
   return (
     <>
+      <Show when={p.onLoadOlder}>
+        <LoadOlderMessages
+          hasMore={p.hasMoreMessages}
+          onLoad={() => p.onLoadOlder?.() ?? Promise.resolve()}
+        />
+      </Show>
       <For each={rows()} keyed={(row) => row.id}>
         {(row) => (
           <Switch>
@@ -961,30 +978,60 @@ export function StandaloneConversationPane(p: {
   const ticketID = () => (p.target.kind === "ticket" ? p.target.ticketID : undefined);
   let lastAgentScope: string | undefined;
   let lastAgentView: AgentView | undefined;
+  let olderAgentCursor: string | undefined;
   const agentQuery = createAsyncRead<AgentView, string>({
     scope: ticketID,
     noAbortOnInvalidate: true,
     readSource: (id) => ({ projectId: p.projectID, scope: "agent" as const, resourceId: id }),
-    fetch: async (id, signal) => {
-      const prev = lastAgentScope === id ? lastAgentView : undefined;
-      const afterMessageId = prev ? settledMessageCursor(prev.messages) : undefined;
+    fetch: async (id, signal): Promise<AgentView> => {
+      const prev = lastAgentScope === id ? (agentQuery.data() ?? lastAgentView) : undefined;
+      const beforeCursor = olderAgentCursor;
+      olderAgentCursor = undefined;
+      const afterMessageId =
+        !beforeCursor && prev ? settledMessageCursor(prev.messages) : undefined;
       const next = await rpc.getAgentView(
-        { changeId: id, history: true, ...(afterMessageId ? { afterMessageId } : {}) },
+        {
+          changeId: id,
+          history: true,
+          ...(afterMessageId ? { afterMessageId } : {}),
+          ...(beforeCursor ? { beforeCursor } : {}),
+        },
         signal,
       );
-      const merged = next.incremental
-        ? {
-            ...next,
-            incremental: undefined,
-            afterMessageId: undefined,
-            messages: mergeIncrementalMessages(
-              prev?.messages,
-              next.messages,
-              next.afterMessageId,
-              next.incremental,
-            ),
-          }
-        : next;
+      const merged =
+        beforeCursor && prev
+          ? {
+              ...prev,
+              hasMoreMessages: next.hasMoreMessages,
+              olderCursor: next.olderCursor,
+              messages: [
+                ...next.messages,
+                ...prev.messages.filter((m) => !next.messages.some((n) => n.id === m.id)),
+              ],
+            }
+          : next.incremental
+            ? {
+                ...next,
+                incremental: undefined,
+                afterMessageId: undefined,
+                hasMoreMessages: prev?.hasMoreMessages,
+                olderCursor: prev?.olderCursor,
+                messages: mergeIncrementalMessages(
+                  prev?.messages,
+                  next.messages,
+                  next.afterMessageId,
+                  next.incremental,
+                ),
+              }
+            : {
+                ...next,
+                messages: mergeIncrementalMessages(prev?.messages, next.messages),
+                ...(prev &&
+                next.messages[0] &&
+                prev.messages.some((m) => m.id === next.messages[0]?.id)
+                  ? { hasMoreMessages: prev.hasMoreMessages, olderCursor: prev.olderCursor }
+                  : {}),
+              };
       lastAgentScope = id;
       lastAgentView = merged;
       return merged;
@@ -1055,7 +1102,13 @@ export function StandaloneConversationPane(p: {
             next.incremental,
           ),
         }
-      : next;
+      : {
+          ...next,
+          messages: mergeIncrementalMessages(prev?.messages, next.messages),
+          ...(prev && next.messages[0] && prev.messages.some((m) => m.id === next.messages[0]?.id)
+            ? { hasMoreMessages: prev.hasMoreMessages, olderCursor: prev.olderCursor }
+            : {}),
+        };
 
   const runBuildAction = async (
     work: () => Promise<AgentView | undefined>,
@@ -1162,6 +1215,20 @@ export function StandaloneConversationPane(p: {
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
       <ChatScrollViewport resetKey={conv.scopeKey()} ariaLive="polite">
         <ConversationTranscript
+          hasMoreMessages={
+            isBuild() ? agentView()?.hasMoreMessages : conv.convQuery.data()?.hasMore
+          }
+          onLoadOlder={
+            isBuild()
+              ? async () => {
+                  if (agentQuery.loading()) return;
+                  olderAgentCursor = agentView()?.olderCursor;
+                  if (!olderAgentCursor) return;
+                  await agentQuery.reload();
+                  if (agentQuery.error()) throw new Error(agentQuery.error());
+                }
+              : conv.convQuery.loadOlder
+          }
           entries={entries()}
           messages={buildMessages()}
           state={conv.convState}

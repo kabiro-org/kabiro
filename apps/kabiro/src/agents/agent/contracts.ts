@@ -15,6 +15,8 @@ export type AgentView = {
   lastError?: string | undefined;
   commitSHA?: string | undefined;
   messages: AgentMessage[];
+  hasMoreMessages?: boolean | undefined;
+  olderCursor?: string | undefined;
   incremental?: boolean | undefined;
   afterMessageId?: string | undefined;
   admittedMessages?: Array<AgentMessage & { role: "user" }> | undefined;
@@ -58,7 +60,12 @@ export function mergeIncrementalMessages(
   afterMessageId?: string | undefined,
   incremental?: boolean | undefined,
 ): AgentMessage[] {
-  if (!incremental || !afterMessageId || !prev?.length) return [...next];
+  if (!prev?.length) return [...next];
+  if (!incremental || !afterMessageId) {
+    const first = next[0];
+    const index = first ? prev.findIndex((message) => message.id === first.id) : -1;
+    return index > 0 ? [...prev.slice(0, index), ...next] : [...next];
+  }
   const idx = prev.findIndex((m) => m.id === afterMessageId);
   if (idx < 0) return [...next];
   return [...prev.slice(0, idx + 1), ...next];

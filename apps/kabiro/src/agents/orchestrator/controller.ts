@@ -302,6 +302,7 @@ export function createProjectAgentController(
     options?: {
       readonly developer?: boolean | undefined;
       readonly afterOrdinal?: number | undefined;
+      readonly beforeOrdinal?: number | undefined;
     },
   ): Promise<ConversationView | null> {
     if (!current) return null;
@@ -309,9 +310,15 @@ export function createProjectAgentController(
       options?.developer !== undefined
         ? Promise.resolve(options.developer)
         : canDevelopIn(database.db, userID, current.projectId),
-      readConversationEntries(database, current.id, { afterOrdinal: options?.afterOrdinal }),
+      readConversationEntries(database, current.id, {
+        limit: 201,
+        afterOrdinal: options?.afterOrdinal,
+        beforeOrdinal: options?.beforeOrdinal,
+      }),
     ]);
     const live = activeRuns.byConversation(current.id);
+    const incremental = options?.afterOrdinal !== undefined;
+    const pageEntries = incremental ? history.slice(0, 200) : history.slice(-200);
     const meta = live ? turnMeta.get(live.id) : undefined;
     const turn: TurnObservation | undefined = live
       ? {
@@ -330,7 +337,12 @@ export function createProjectAgentController(
       ticketId: current.ticketId ?? undefined,
       title: current.title || undefined,
       settledAt: current.settledAt ? current.settledAt.toISOString() : null,
-      entries: filterVisibleEntries(history, developer).map((entry) => ({
+      hasMore: !incremental && history.length > 200,
+      olderOrdinal: pageEntries[0]?.ordinal,
+      latestOrdinal: pageEntries.at(-1)?.ordinal,
+      nextAfterOrdinal:
+        incremental && history.length > 200 ? pageEntries.at(-1)?.ordinal : undefined,
+      entries: filterVisibleEntries(pageEntries, developer).map((entry) => ({
         ...entry,
         ordinal: Number(entry.ordinal),
         inReplyToEntryId: entry.inReplyToEntryId ?? undefined,
@@ -523,14 +535,25 @@ export function createProjectAgentController(
       userID: string,
       conversationID?: string,
       afterOrdinal?: number,
+      beforeOrdinal?: number,
     ) {
       const access = await projectAccessIn(database.db, userID, projectID);
       const root = await findConversation(database, projectID, ticketID, userID, conversationID);
-      return root ? view(root, userID, { developer: access.develop, afterOrdinal }) : null;
+      return root
+        ? view(root, userID, { developer: access.develop, afterOrdinal, beforeOrdinal })
+        : null;
     },
-    listSessions: (projectID: string, userID: string) =>
-      listProjectConversations(database, projectID, userID, (id) =>
-        Boolean(activeRuns.byConversation(id)),
+    listSessions: (
+      projectID: string,
+      userID: string,
+      cursor?: { beforeUpdatedAt?: string | undefined; beforeId?: string | undefined },
+    ) =>
+      listProjectConversations(
+        database,
+        projectID,
+        userID,
+        (id) => Boolean(activeRuns.byConversation(id)),
+        cursor,
       ),
     settleSession: (projectID: string, conversationID: string, userID: string, settled: boolean) =>
       settleConversation(database, projectID, conversationID, userID, settled),

@@ -51,6 +51,7 @@ import {
 import { createKabiroWorkspaceCommands } from "./kabiro-workspace-commands";
 import {
   createConversationRead,
+  createConversationListRead,
   createDesktopReads,
   createPrimaryDesktopQueries,
   type DesktopReads,
@@ -458,6 +459,22 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
   >(() => undefined);
   const [ideBridge, setIdeBridge] = createSignal<IDECompanionBridge | undefined>(undefined);
 
+  let wakeRetries = 0;
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearWakeTimer = () => {
+    if (wakeTimer !== undefined) {
+      clearTimeout(wakeTimer);
+      wakeTimer = undefined;
+    }
+  };
+  onCleanup(clearWakeTimer);
+  createChangeEffect(
+    () => [selectedProjectID(), windowState.desktopSpace() === "ide"] as const,
+    () => {
+      wakeRetries = 0;
+      clearWakeTimer();
+    },
+  );
   const studioWsQuery = createAsyncRead<string | undefined, string>({
     scope: () => {
       const pid = selectedProjectID();
@@ -468,6 +485,19 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     fallbackError: "",
     fetch: async (pid, signal) =>
       (await rpc.startPersonalWorkspace(pid, signal)).workspaceId ?? undefined,
+    onSuccess: () => {
+      wakeRetries = 0;
+      clearWakeTimer();
+    },
+    onError: () => {
+      if (wakeRetries >= 2) return;
+      wakeRetries += 1;
+      clearWakeTimer();
+      wakeTimer = setTimeout(() => {
+        wakeTimer = undefined;
+        void studioWsQuery.reload();
+      }, 2_600);
+    },
   });
 
   const scopeKey = () =>
@@ -485,18 +515,9 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     conversationActive,
     onSuccess: (v) => conversationState.onPublished(v),
   });
-  const sessionsQuery = createAsyncRead({
-    scope: () =>
-      conversationActive() || threadSwitcherOpen() ? selectedProjectID() || undefined : undefined,
-    dedupeKey: (pid) => `conversations:${pid}`,
-    readSource: (projectId) => ({
-      projectId,
-      scope: "conversation" as const,
-      resourceId: projectId,
-    }),
-    fetch: (projectId, signal) => rpc.listConversations(projectId, signal),
-    fallbackError: "",
-  });
+  const sessionsQuery = createConversationListRead(() =>
+    conversationActive() || threadSwitcherOpen() ? selectedProjectID() || undefined : undefined,
+  );
   const conversationState = createConversationState({
     scopeKey,
     current: conversationQuery.data,
@@ -608,7 +629,10 @@ function createDesktopCore(props: KabiroDesktopProps, router: ReturnType<typeof 
     composerQueue,
     conversationScopeKey: scopeKey,
     conversationState,
-    sessions: () => sessionsQuery.data() ?? [],
+    sessions: () => sessionsQuery.data()?.sessions ?? [],
+    hasMoreSessions: () => sessionsQuery.data()?.hasMore ?? false,
+    loadOlderConversation: conversationQuery.loadOlder,
+    loadOlderSessions: sessionsQuery.loadOlder,
     setThreadSwitcherOpen,
     reloadSessions: () => void sessionsQuery.reload(),
     assistantContextLoading: () =>

@@ -174,11 +174,15 @@ export function createAgentView(
     includeNav: boolean,
     row: TicketWorkspaceRow,
     liveInput: ReadonlyMap<string, string | null>,
+    beforeCursor?: string,
+    afterMessageId?: string,
   ) {
     const empty = {
       messages: [] as AgentMessage[],
       todos: [] as AgentTodoItem[],
       messagesAvailable: false,
+      hasMoreMessages: false,
+      olderCursor: undefined as string | undefined,
     };
     if (!history || !row.sessionID || !row.workspaceID) return empty;
     if (row.workspaceState === "ready") {
@@ -186,7 +190,7 @@ export function createAgentView(
         const wsID = row.workspaceID;
         const sessionID = row.sessionID;
         const [page, checkoutDirectory] = await Promise.all([
-          nativeSessions.messages(wsID, sessionID),
+          nativeSessions.messages(wsID, sessionID, beforeCursor, afterMessageId),
           includeNav ? resolveCheckoutDir(wsID) : undefined,
         ]);
         return {
@@ -194,8 +198,12 @@ export function createAgentView(
             .messages,
           todos: extractOpenCodeTodos(page),
           messagesAvailable: true,
+          hasMoreMessages: Boolean(page.cursor?.next),
+          olderCursor: page.cursor?.next ?? undefined,
         };
-      } catch {}
+      } catch (cause) {
+        if (beforeCursor) throw cause;
+      }
     }
     const retained = await archives
       .retainedMessages({
@@ -204,7 +212,9 @@ export function createAgentView(
         sessionID: row.sessionID,
       })
       .catch(() => undefined);
-    return retained ? { ...retained, todos: [] as AgentTodoItem[] } : empty;
+    if (beforeCursor)
+      throw new CommandError("unavailable", "Wake the workspace to load older messages.");
+    return retained ? { ...empty, ...retained, todos: [] as AgentTodoItem[] } : empty;
   }
 
   async function loadView(
@@ -213,6 +223,7 @@ export function createAgentView(
     history = true,
     includeNav = true,
     afterMessageId?: string,
+    beforeCursor?: string,
   ) {
     const [turn, row, live] = [
       readTurnObservation({ changeID: ticketID, ...(turnID && { turnID }) }),
@@ -222,11 +233,21 @@ export function createAgentView(
     const wsID = row?.workspaceID;
     const liveInput = buildLiveInputMap(live, row?.sessionID);
     const resolved = wsID
-      ? await resolveMessages(ticketID, history, includeNav, row, liveInput)
+      ? await resolveMessages(
+          ticketID,
+          history,
+          includeNav,
+          row,
+          liveInput,
+          beforeCursor,
+          afterMessageId,
+        )
       : {
           messages: [] as AgentMessage[],
           todos: [] as AgentTodoItem[],
           messagesAvailable: true,
+          hasMoreMessages: false,
+          olderCursor: undefined,
         };
     const admittedMessages = pendingAdmitted(
       live,
@@ -246,6 +267,8 @@ export function createAgentView(
       ...(wsID && { runtimeState: row.workspaceState ?? undefined, commitSHA: row.headSHA }),
       lastError: viewError(state, wsID, turn, row),
       messages: sliced.messages,
+      hasMoreMessages: resolved.hasMoreMessages,
+      olderCursor: resolved.olderCursor,
       ...(sliced.incremental
         ? { incremental: true as const, afterMessageId: sliced.afterMessageId }
         : {}),

@@ -651,6 +651,97 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   );
 });
 
+test("Personal Coding loads older messages and sessions without losing history on live updates", async ({
+  page,
+}) => {
+  const { projectId } = await session.addProject({
+    name: "Coding history",
+    slugPrefix: "coding-history",
+  });
+  const workspaceId = crypto.randomUUID();
+  const sessionId = crypto.randomUUID();
+  const oldSessionId = crypto.randomUUID();
+  const recent = Array.from({ length: 8 }, (_, index) =>
+    msg(
+      `recent-${index}`,
+      "assistant",
+      `Recent message ${index}\n\n${"Readable context. ".repeat(80)}`,
+    ),
+  );
+  await mockReadyStart(page, session.userID, projectId, workspaceId);
+  const store = await mountCodingStore(
+    page,
+    workspaceId,
+    {
+      sessionId,
+      sessionTitle: "Coding history",
+      available: true,
+      workspaceState: "ready",
+      state: "idle",
+      messages: recent,
+      hasMoreMessages: true,
+      olderCursor: "native-older",
+      sessions: Array.from({ length: 50 }, (_, index) =>
+        sessionItem(index === 0 ? sessionId : crypto.randomUUID(), `Session ${index}`),
+      ),
+      hasMoreSessions: true,
+      olderSessionsCursor: { updatedAt: "2026-01-01T00:00:00.123456Z", id: sessionId },
+    },
+    [],
+    {
+      onView: (view, options) => {
+        if (options?.beforeCursor) {
+          expect(options.beforeCursor).toBe("native-older");
+          view.messages = [msg("ancient", "assistant", "Ancient message recovered")];
+          view.hasMoreMessages = false;
+          view.olderCursor = undefined;
+        }
+        if (options?.beforeUpdatedAt) {
+          expect(options.beforeUpdatedAt).toBe("2026-01-01T00:00:00.123456Z");
+          view.sessions = [sessionItem(oldSessionId, "Old session recovered")];
+          view.hasMoreSessions = false;
+        }
+      },
+    },
+  );
+  const panel = await openIdeCodingPanel(page, projectId);
+  const viewport = panel.locator(".conversation-history");
+  await expect(panel.getByText("Recent message 0", { exact: false })).toBeVisible();
+  await viewport.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  const anchor = panel.getByText("Recent message 0", { exact: false });
+  const y = (await anchor.boundingBox())?.y ?? 0;
+  await panel.getByRole("button", { name: "Load older messages", exact: true }).click();
+  await expect(panel.getByText("Ancient message recovered")).toHaveCount(1);
+  await expect
+    .poll(async () => Math.abs(((await anchor.boundingBox())?.y ?? 0) - y))
+    .toBeLessThan(3);
+  store.set({
+    messages: [...recent, msg("live", "assistant", "Live message received")],
+    hasMoreMessages: true,
+    olderCursor: "head-native",
+  });
+  await notifyScope(session, projectId, "personal-coding", workspaceId, session.userID);
+  await expect(panel.getByText("Live message received")).toHaveCount(1);
+  await expect(panel.getByText("Ancient message recovered")).toHaveCount(1);
+  await expect(panel.getByRole("button", { name: "Load older messages", exact: true })).toHaveCount(
+    0,
+  );
+  await panel.locator(".chat-header-switcher-trigger").click();
+  await page.getByRole("button", { name: "Load older sessions", exact: true }).click();
+  await expect(page.getByText("Old session recovered", { exact: true })).toBeVisible();
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((value) => {
+      document.documentElement.dataset["theme"] = value;
+    }, theme);
+    await expect(page.locator(".chat-thread-switcher")).toHaveScreenshot(
+      `coding-history-sessions-${theme}.png`,
+      { maxDiffPixels: 300 },
+    );
+  }
+});
+
 test("Personal Coding silently auto-wakes and self-heals after a transient start failure without polling or manual Retry", async ({
   page,
 }) => {
@@ -797,7 +888,7 @@ test("Standalone Ticket ADE binds the single Companion to the Ticket Build sessi
         mode: "build",
         entries: [],
       }),
-      listSessions: async () => [],
+      listSessions: async () => ({ sessions: [], hasMore: false }),
     },
     agent: {
       get: async () => structuredClone(agentView),

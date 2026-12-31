@@ -348,7 +348,7 @@ export function projectOpenCodeSession(
     stripUserPrefix?: ((raw: string) => string) | undefined;
   } = {},
 ): { messages: AgentMessage[]; contextTokens: number | null } {
-  const items = page.data.slice(0, options.limit ?? 100).reverse();
+  const items = page.data.slice(0, options.limit ?? page.data.length).reverse();
   const tokens = items.map((m) =>
     m.type === "assistant" && m.tokens ? m.tokens.input + m.tokens.output + m.tokens.cache.read : 0,
   );

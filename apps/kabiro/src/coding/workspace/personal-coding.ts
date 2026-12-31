@@ -2,7 +2,7 @@ import { type personalCodingShipInput, shipWorkspaceToReview } from "./ship-to-r
 
 export { personalCodingShipInput } from "./ship-to-review";
 
-import { and, desc, eq, isNotNull, isNull, or, sql as query } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, lt, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
@@ -89,10 +89,17 @@ export const personalCodingRenameInput = z.strictObject({
   title: z.string().trim().min(1).max(120),
 });
 export const personalCodingDeleteInput = z.strictObject({ sessionId: z.uuid() });
-export const personalCodingViewInput = z.strictObject({
-  sessionId: z.uuid().optional(),
-  afterMessageId: z.string().min(1).max(200).optional(),
-});
+export const personalCodingViewInput = z
+  .strictObject({
+    sessionId: z.uuid().optional(),
+    afterMessageId: z.string().min(1).max(200).optional(),
+    beforeCursor: z.string().min(1).max(4000).optional(),
+    beforeUpdatedAt: z.iso.datetime().optional(),
+    beforeId: z.uuid().optional(),
+  })
+  .refine((input) => !input.beforeCursor || !input.afterMessageId, {
+    message: "Choose older messages or live updates, not both.",
+  });
 export const personalCodingFormReplyInput = z
   .object({
     ...formBase,
@@ -122,6 +129,7 @@ const SESSION_COLS = {
   opencodeSessionId: workspaceCodingSession.opencodeSessionId,
   admission: workspaceCodingSession.admission,
   updatedAt: workspaceCodingSession.updatedAt,
+  cursorUpdatedAt: query<string>`to_char(${workspaceCodingSession.updatedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
 };
 
 const sig = (ms: number) => ({ signal: AbortSignal.timeout(ms) });
@@ -142,7 +150,7 @@ function projectPersonalSession(snapshot: NativeSessionView | null | undefined) 
       error: null as string | null,
     };
   const projected = projectOpenCodeSession(snapshot.page, {
-    limit: 50,
+    limit: snapshot.page.data.length,
     includeReasoning: true,
     stripUserPrefix: stripInjectedContext,
   });
@@ -331,17 +339,35 @@ export function createPersonalCoding(
     if (!isReady(target)) throw new CommandError("unavailable", msg);
     return target;
   };
-  const loadSessions = (wsID: string, exactId?: string, executor: DbExecutor = db) =>
+  const loadSessions = (
+    wsID: string,
+    exactId?: string,
+    executor: DbExecutor = db,
+    cursor?: ViewInput,
+  ) =>
     executor
       .select(SESSION_COLS)
       .from(sess)
       .where(
         exactId
           ? and(eq(sess.workspaceId, wsID), eq(sess.id, exactId))
-          : eq(sess.workspaceId, wsID),
+          : and(
+              eq(sess.workspaceId, wsID),
+              cursor?.beforeUpdatedAt
+                ? or(
+                    lt(sess.updatedAt, query`${cursor.beforeUpdatedAt}::timestamptz`),
+                    cursor.beforeId
+                      ? and(
+                          eq(sess.updatedAt, query`${cursor.beforeUpdatedAt}::timestamptz`),
+                          lt(sess.id, cursor.beforeId),
+                        )
+                      : undefined,
+                  )
+                : undefined,
+            ),
       )
-      .orderBy(desc(sess.updatedAt))
-      .limit(exactId ? 1 : 50);
+      .orderBy(desc(sess.updatedAt), desc(sess.id))
+      .limit(exactId ? 1 : 51);
   const findSession = async (wsID: string, id: string, matchOC = false) => {
     const isUuid = z.uuid().safeParse(id).success;
     const condition = matchOC
@@ -505,11 +531,16 @@ export function createPersonalCoding(
     ] as const;
   };
 
-  async function loadViewSessions(wsID: string, sessionId?: string) {
-    const recent = await loadSessions(wsID);
+  async function loadViewSessions(wsID: string, sessionId?: string, cursor?: ViewInput) {
+    const recent = await loadSessions(wsID, undefined, db, cursor);
+    const hasMoreSessions = recent.length > 50;
+    recent.splice(50);
     const inRecent = sessionId ? recent.find((s) => s.id === sessionId) : undefined;
     const explicit = sessionId && !inRecent ? await findSession(wsID, sessionId) : undefined;
+    const last = recent.at(-1);
     return {
+      hasMoreSessions,
+      olderSessionsCursor: last ? { updatedAt: last.cursorUpdatedAt, id: last.id } : undefined,
       sessions: explicit ? [...recent, explicit] : recent,
       active: sessionId ? (inRecent ?? explicit ?? recent[0]) : recent[0],
     };
@@ -519,8 +550,13 @@ export function createPersonalCoding(
     t: Target,
     sessionId?: string,
     afterMessageId?: string,
+    options?: ViewInput,
   ): Promise<PersonalCodingView> {
-    const { sessions, active } = await loadViewSessions(t.workspaceID, sessionId);
+    const { sessions, active, hasMoreSessions, olderSessionsCursor } = await loadViewSessions(
+      t.workspaceID,
+      sessionId,
+      options,
+    );
     const available = isReady(t);
     const [[snapshot, nativeActive, gitStatus, nativeList], modelMeta] = await Promise.all([
       readLiveWorkspaceData(t, active),
@@ -528,8 +564,18 @@ export function createPersonalCoding(
     ]);
     const nativeTitles = new Map(nativeList.map((s) => [s.id, s.title]));
     const live = projectPersonalSession(snapshot);
+    const older = await readMessagePage(t, active, snapshot, options?.beforeCursor, afterMessageId);
     const r = active?.admission?.codingReasoning ?? snapshot?.work.session.model?.variant;
-    const sliced = sliceIncrementalMessages(live.messages, afterMessageId);
+    const sliced = sliceIncrementalMessages(
+      older
+        ? projectOpenCodeSession(older, {
+            limit: older.data.length,
+            includeReasoning: true,
+            stripUserPrefix: stripInjectedContext,
+          }).messages
+        : live.messages,
+      afterMessageId,
+    );
     return {
       workspaceID: t.workspaceID,
       sessionId: active?.id ?? null,
@@ -546,6 +592,10 @@ export function createPersonalCoding(
         state: summaryState(s, active?.id, live.state, nativeActive),
         updatedAt: s.updatedAt.toISOString(),
       })),
+      hasMoreSessions,
+      olderSessionsCursor,
+      hasMoreMessages: Boolean((older ?? snapshot?.page)?.cursor?.next),
+      olderCursor: (older ?? snapshot?.page)?.cursor?.next ?? undefined,
       lastError: live.error,
       available,
       workspaceState: available ? "ready" : offlineWorkspaceState(t.computeState),
@@ -562,6 +612,24 @@ export function createPersonalCoding(
       codingReasoning: personalCodingPromptInput.shape.reasoning.safeParse(r).data ?? null,
       contextTokens: live.contextTokens,
     };
+  }
+
+  async function readMessagePage(
+    t: Target,
+    active: Awaited<ReturnType<typeof loadSessions>>[number] | undefined,
+    snapshot: NativeSessionView | null,
+    cursor?: string,
+    afterMessageId?: string,
+  ) {
+    const root = afterMessageId?.split(":")[0];
+    if (
+      !cursor &&
+      (!root || !snapshot || snapshot.page.data.some((message) => message.id === root))
+    )
+      return undefined;
+    if (!active || !isReady(t))
+      throw new CommandError("unavailable", "Wake the workspace to load older messages.");
+    return nativeSessions.messages(t.attemptID, active.opencodeSessionId, cursor, afterMessageId);
   }
 
   function summaryState(
@@ -655,7 +723,12 @@ export function createPersonalCoding(
       if (ownsSessions) await nativeSessions.shutdown();
     },
     view: async (userID: string, wsID: string, options?: ViewInput) =>
-      buildView(await resolveWs(wsID, userID), options?.sessionId, options?.afterMessageId),
+      buildView(
+        await resolveWs(wsID, userID),
+        options?.sessionId,
+        options?.afterMessageId,
+        options,
+      ),
     async prompt(userID: string, wsID: string, input: z.output<typeof personalCodingPromptInput>) {
       const t = await requireReady(
         wsID,

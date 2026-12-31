@@ -377,6 +377,10 @@ export type ConversationView = {
   settledAt?: string | null | undefined;
   mode: ConversationMode;
   entries: ConversationEntry[];
+  hasMore?: boolean | undefined;
+  olderOrdinal?: number | undefined;
+  latestOrdinal?: number | undefined;
+  nextAfterOrdinal?: number | undefined;
   incremental?: true | undefined;
   turn?: TurnObservation | undefined;
 };

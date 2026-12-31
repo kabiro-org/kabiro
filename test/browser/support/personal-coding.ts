@@ -11,7 +11,13 @@ export type ProbeWin = Window & {
   __codingIntervalCount?: number;
   __activeCodingIntervals?: Set<number>;
 };
-type QueryOpts = { sessionId?: string };
+type QueryOpts = {
+  sessionId?: string;
+  beforeCursor?: string;
+  afterMessageId?: string;
+  beforeUpdatedAt?: string;
+  beforeId?: string;
+};
 type PromptLog = { text: string; mode?: string | undefined; modelId?: string | undefined };
 
 export const unavailableCompute = unavailableWorkspaceMocks("Compute is outside this UI fixture.");

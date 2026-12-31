@@ -8,6 +8,9 @@ import {
   ticketInvalidationEvents,
 } from "#db/invalidation";
 import type { JsonObject } from "#domain/schema-primitives";
+import { workspace, workspaceCodingSession } from "#db/schema";
+import { createModelsController } from "../../apps/kabiro/src/agents/models/api";
+import { createPersonalCoding } from "../../apps/kabiro/src/coding/workspace/personal-coding";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/page-operations";
@@ -23,8 +26,73 @@ import {
   subscribeInvalidationSse,
   uid,
   withOwnedResource,
+  withTestDb,
+  seedProjectGraph,
 } from "../fixtures/integration-helpers";
 import { monitoringFixture } from "../fixtures/monitoring";
+
+test.each([0, 50, 51, 110])(
+  "Personal Coding pages include every one of %i offline sessions",
+  (count) =>
+    withTestDb(async (database) => {
+      const { projectId, userId } = await seedProjectGraph(database.client);
+      const workspaceId = uid();
+      await database.db.insert(workspace).values({
+        id: workspaceId,
+        projectId,
+        kind: "personal",
+        ownerUserId: userId,
+        branch: "main",
+        revision: sha("a"),
+        atespace: "test",
+        actorName: "offline",
+        createdBy: userId,
+      });
+      if (count)
+        await database.db.insert(workspaceCodingSession).values(
+          Array.from({ length: count }, (_, index) => ({
+            id: uid(),
+            workspaceId,
+            opencodeSessionId: `ses_${index}`,
+            offlineTitle: `Session ${index}`,
+          })),
+        );
+      const hub: Parameters<typeof createPersonalCoding>[1] = {
+        connected: () => false,
+        request: async () => {
+          throw new Error("Offline workspace");
+        },
+        parentOperation: async () => {
+          throw new Error("Offline workspace");
+        },
+      };
+      const coding = createPersonalCoding(database, hub, createModelsController(database));
+      try {
+        let page = await coding.view(userId, workspaceId);
+        expect(page.sessions).toHaveLength(Math.min(count, 50));
+        expect(page.hasMoreSessions).toBe(count > 50);
+        const selected = page.sessionId;
+        const ids = page.sessions.map((session) => session.id);
+        while (page.hasMoreSessions) {
+          page = await coding.view(userId, workspaceId, {
+            sessionId: selected ?? undefined,
+            beforeUpdatedAt: page.olderSessionsCursor?.updatedAt,
+            beforeId: page.olderSessionsCursor?.id,
+          });
+          expect(page.sessionId).toBe(selected);
+          ids.push(
+            ...page.sessions
+              .filter((session) => session.id !== selected)
+              .map((session) => session.id),
+          );
+        }
+        expect(new Set(ids).size).toBe(count);
+        expect(ids).toHaveLength(count);
+      } finally {
+        await coding.shutdown();
+      }
+    }),
+);
 
 const expectScopes = async (
   events: ReadInvalidationEvent[],

@@ -6,6 +6,8 @@ import { attachmentText, replaceAttachmentText } from "../../planning/attachment
 import { TextareaAttachments } from "../../planning/attachments/ui";
 import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
+import { Button } from "../ui/button";
+import { notify } from "../ui/toast";
 import {
   BUBBLE_CARD_SURFACE,
   COMPOSER_TEXTAREA_CLASS,
@@ -206,6 +208,15 @@ export function ChatScrollViewport(p: {
     ro.observe(el);
     if (el.firstElementChild) ro.observe(el.firstElementChild);
     const passive = { passive: true, signal: ac.signal };
+    el.addEventListener(
+      "chat-prepend",
+      () => {
+        finishProgram();
+        following = false;
+        setAtBottom(false);
+      },
+      { signal: ac.signal },
+    );
     el.addEventListener("wheel", (e) => e.deltaY < 0 && breakFollow(), passive);
     el.addEventListener(
       "pointerdown",
@@ -298,6 +309,46 @@ export function ChatScrollViewport(p: {
         </button>
       )}
     </div>
+  );
+}
+
+export function LoadOlderMessages(p: {
+  hasMore?: boolean | undefined;
+  onLoad: () => Promise<unknown>;
+}) {
+  const [busy, setBusy] = createSignal(false);
+  return (
+    <Show when={p.hasMore}>
+      <Button
+        variant="ghost"
+        size="xs"
+        class="min-h-0 self-center text-ink-muted"
+        disabled={busy()}
+        onClick={async (event) => {
+          const viewport = event.currentTarget.closest<HTMLElement>(".conversation-history");
+          const height = viewport?.scrollHeight ?? 0;
+          const top = viewport?.scrollTop ?? 0;
+          viewport?.dispatchEvent(new Event("chat-prepend"));
+          setBusy(true);
+          try {
+            await p.onLoad();
+            requestAnimationFrame(() => {
+              if (viewport?.isConnected) viewport.scrollTop = top + viewport.scrollHeight - height;
+            });
+          } catch (cause) {
+            notify.error(
+              cause instanceof Error
+                ? cause.message
+                : t("desktop.errConversationUpdatesUnavailable"),
+            );
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {t("desktop.loadOlderMessages")}
+      </Button>
+    </Show>
   );
 }
 

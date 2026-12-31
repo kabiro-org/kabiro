@@ -213,6 +213,16 @@ export function AssistantThread(p: {
         class="scroll-auto"
       >
         <ConversationTranscript
+          hasMoreMessages={
+            isBuild()
+              ? s.agentState.agent().hasMoreMessages
+              : s.conversationState.current()?.hasMore
+          }
+          onLoadOlder={
+            isBuild()
+              ? () => s.agentState.loadOlderMessages(s.presentation.threadChange()?.id)
+              : s.loadOlderConversation
+          }
           entries={entries()}
           messages={p.focusEntryID ? messages() : undefined}
           timeline={p.focusEntryID ? undefined : s.presentation.visibleConversation()}

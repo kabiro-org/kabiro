@@ -6,6 +6,7 @@ import { ChatMessageBubble } from "../../agents/conversations/conversation-messa
 import type { SlashQuickAction } from "../../agents/skills/chat-picker";
 import {
   ChatScrollViewport,
+  LoadOlderMessages,
   ChatWorkingBubble,
   setTextareaValue,
 } from "../../app/desktop/chat-primitives";
@@ -324,6 +325,10 @@ export function CodingThreadView(props: {
   return (
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
       <ChatScrollViewport resetKey={props.coding.sessionKey()} ariaLive="polite">
+        <LoadOlderMessages
+          hasMore={props.coding.view()?.hasMoreMessages}
+          onLoad={props.coding.loadOlderMessages}
+        />
         <Show when={props.coding.ui.shippedResult}>
           {(shipped) => (
             <div class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-subtle bg-success-soft px-3 py-1.5 text-xs text-success">

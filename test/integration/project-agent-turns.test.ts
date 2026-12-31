@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { conversationEntry, ticketConversation } from "#db/schema";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { streamConversation } from "../../apps/kabiro/src/agents/conversations/client";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
@@ -10,6 +11,152 @@ import {
   withEnv,
   withTestDb,
 } from "../fixtures/integration-helpers";
+
+test.each([0, 200, 201, 450])("Planning message pages retain all %i entries", (count) =>
+  withTestDb(async (database) => {
+    const { projectId, userId } = await seedProjectGraph(database.client);
+    const conversationId = uid();
+    await database.db
+      .insert(ticketConversation)
+      .values({ id: conversationId, projectId, createdBy: userId });
+    if (count)
+      await database.db.insert(conversationEntry).values(
+        Array.from({ length: count }, (_, index) => ({
+          id: uid(),
+          conversationId,
+          ordinal: index + 1,
+          kind: "user-message" as const,
+          actor: "user" as const,
+          mode: "plan" as const,
+          body: `Message ${index + 1}`,
+        })),
+      );
+    const controller = createProjectAgentController(database);
+    try {
+      let page = await controller.get(projectId, undefined, userId, conversationId);
+      expect(page?.hasMore).toBe(count > 200);
+      const ordinals = page?.entries.map((entry) => entry.ordinal) ?? [];
+      while (page?.hasMore) {
+        const before = page.entries[0]?.ordinal;
+        page = await controller.get(
+          projectId,
+          undefined,
+          userId,
+          conversationId,
+          undefined,
+          before,
+        );
+        expect(page?.entries.every((entry) => before !== undefined && entry.ordinal < before)).toBe(
+          true,
+        );
+        ordinals.unshift(...(page?.entries.map((entry) => entry.ordinal) ?? []));
+      }
+      expect(ordinals).toEqual(Array.from({ length: count }, (_, index) => index + 1));
+      let catchup = await controller.get(projectId, undefined, userId, conversationId, 0);
+      const caughtUp = catchup?.entries.map((entry) => entry.ordinal) ?? [];
+      while (catchup?.nextAfterOrdinal !== undefined) {
+        catchup = await controller.get(
+          projectId,
+          undefined,
+          userId,
+          conversationId,
+          catchup.nextAfterOrdinal,
+        );
+        caughtUp.push(...(catchup?.entries.map((entry) => entry.ordinal) ?? []));
+      }
+      expect(caughtUp).toEqual(Array.from({ length: count }, (_, index) => index + 1));
+      const delta = await controller.get(
+        projectId,
+        undefined,
+        userId,
+        conversationId,
+        Math.max(0, count - 1),
+      );
+      expect(delta?.entries.map((entry) => entry.ordinal)).toEqual(count ? [count] : []);
+    } finally {
+      await controller.shutdown();
+    }
+  }),
+);
+
+test.each(["developer", "product-contributor"] as const)(
+  "Planning cursors advance across hidden pages for %s",
+  (role) =>
+    withTestDb(async (database) => {
+      const { projectId, userId } = await seedProjectGraph(database.client, {
+        membership: { role },
+      });
+      const conversationId = uid();
+      await database.db
+        .insert(ticketConversation)
+        .values({ id: conversationId, projectId, createdBy: userId });
+      await database.db.insert(conversationEntry).values(
+        Array.from({ length: 450 }, (_, index) => ({
+          id: uid(),
+          conversationId,
+          ordinal: index + 1,
+          kind: "agent-message" as const,
+          actor: "project-agent" as const,
+          mode: "plan" as const,
+          body: "History",
+          payload: index >= 50 ? { visibility: "developer" } : {},
+        })),
+      );
+      const controller = createProjectAgentController(database);
+      try {
+        let page = await controller.get(projectId, undefined, userId, conversationId);
+        expect(page?.hasMore).toBe(true);
+        expect(page?.olderOrdinal).toBe(251);
+        expect(page?.entries).toHaveLength(role === "developer" ? 200 : 0);
+        page = await controller.get(
+          projectId,
+          undefined,
+          userId,
+          conversationId,
+          undefined,
+          page?.olderOrdinal,
+        );
+        expect(page?.olderOrdinal).toBe(51);
+        page = await controller.get(
+          projectId,
+          undefined,
+          userId,
+          conversationId,
+          undefined,
+          page?.olderOrdinal,
+        );
+        expect(page?.entries).toHaveLength(50);
+        expect(page?.hasMore).toBe(false);
+      } finally {
+        await controller.shutdown();
+      }
+    }),
+);
+
+test.each([0, 40, 41, 85])("Planning thread pages include all %i tied-timestamp threads", (count) =>
+  withTestDb(async (database) => {
+    const { projectId, userId } = await seedProjectGraph(database.client);
+    if (count)
+      await database.db
+        .insert(ticketConversation)
+        .values(Array.from({ length: count }, () => ({ id: uid(), projectId, createdBy: userId })));
+    const controller = createProjectAgentController(database);
+    try {
+      let page = await controller.listSessions(projectId, userId);
+      expect(page.sessions).toHaveLength(Math.min(count, 40));
+      expect(page.hasMore).toBe(count > 40);
+      const ids = page.sessions.map((session) => session.id);
+      while (page.hasMore) {
+        page = await controller.listSessions(projectId, userId, page.olderCursor);
+        ids.push(...page.sessions.map((session) => session.id));
+      }
+      expect(ids).toHaveLength(count);
+      expect(new Set(ids).size).toBe(count);
+    } finally {
+      await controller.shutdown();
+    }
+  }),
+);
 
 test(
   "Project Agent admits once per commandId, rejects concurrent turns, stops cleanly, and delivers answers",

@@ -561,7 +561,7 @@ CREATE INDEX "ticket_project_delivered_idx" ON "kabiro"."ticket" ("project_id","
 CREATE INDEX "ticket_project_trashed_idx" ON "kabiro"."ticket" ("project_id","trashed_at") WHERE "trashed_at" IS NOT NULL;
 CREATE INDEX "ticket_research_idx" ON "kabiro"."ticket" USING gin (research_vector(title, description || ' ' || coalesce(current_content, '')) tsvector_ops);
 CREATE INDEX "ticket_title_trgm_idx" ON "kabiro"."ticket" USING gin (lower(title) kabiro.gin_trgm_ops);
-CREATE INDEX "ticket_conversation_project_user_idx" ON "kabiro"."ticket_conversation" ("project_id","created_by","updated_at") WHERE "ticket_id" IS NULL;
+CREATE INDEX "ticket_conversation_project_user_idx" ON "kabiro"."ticket_conversation" ("project_id","created_by","updated_at","id") WHERE "ticket_id" IS NULL;
 CREATE UNIQUE INDEX "ticket_conversation_ticket_uidx" ON "kabiro"."ticket_conversation" ("ticket_id") WHERE "ticket_id" IS NOT NULL;
 CREATE INDEX "ticket_dependency_prerequisite_idx" ON "kabiro"."ticket_dependency" ("project_id","prerequisite_id");
 CREATE INDEX "usage_operation_scope_time_idx" ON "kabiro"."usage_operation" ("project_id","created_at");
@@ -577,7 +577,7 @@ CREATE INDEX "workspace_project_created_idx" ON "kabiro"."workspace" ("project_i
 CREATE INDEX "workspace_active_actor_idx" ON "kabiro"."workspace" ("project_id","created_at") WHERE "actor_uid" IS NOT NULL;
 CREATE UNIQUE INDEX "workspace_one_personal_uidx" ON "kabiro"."workspace" ("project_id","owner_user_id") WHERE "kind" = 'personal'::text;
 CREATE UNIQUE INDEX "workspace_one_ticket_uidx" ON "kabiro"."workspace" ("ticket_id") WHERE "kind" = 'ticket'::text;
-CREATE INDEX "workspace_coding_session_workspace_idx" ON "kabiro"."workspace_coding_session" ("workspace_id","updated_at");
+CREATE INDEX "workspace_coding_session_workspace_idx" ON "kabiro"."workspace_coding_session" ("workspace_id","updated_at","id");
 ALTER TABLE "kabiro"."attachment" ADD CONSTRAINT "attachment_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."attachment" ADD CONSTRAINT "attachment_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "auth"."account" ADD CONSTRAINT "account_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;

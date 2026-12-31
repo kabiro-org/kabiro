@@ -34,6 +34,66 @@ import {
 } from "./personal-coding";
 import type { createPersonalGit } from "./personal-git";
 import { shipWorkspaceToReview } from "./ship-to-review";
+import { mergePersonalCodingView } from "./personal-coding-state";
+import type { PersonalCodingView } from "./contracts";
+
+test.each(["incremental", "snapshot", "rewind", "switch"] as const)(
+  "Personal history survives %s responses without retaining removed messages",
+  (kind) => {
+    const message = (id: string) => ({ id, role: "user" as const, text: id, at: 1 });
+    const previous: PersonalCodingView = {
+      workspaceID: "workspace",
+      sessionId: "session",
+      sessionTitle: "Title",
+      modelId: null,
+      availableModels: [],
+      sessions: [],
+      available: true,
+      workspaceState: "ready",
+      state: "idle",
+      lastError: null,
+      messages: [message("old"), message("middle"), message("tail")],
+      hasMoreMessages: true,
+      olderCursor: "older-native",
+      pendingForm: null,
+      dirtyFiles: [],
+      branch: null,
+      canUndoLast: false,
+    };
+    const next: PersonalCodingView = {
+      ...previous,
+      olderCursor: "head-native",
+      messages:
+        kind === "rewind"
+          ? [message("middle")]
+          : [message("middle"), message("tail"), message("new")],
+      ...(kind === "incremental"
+        ? {
+            incremental: true,
+            afterMessageId: "middle",
+            messages: [message("tail"), message("new")],
+          }
+        : {}),
+      ...(kind === "switch" ? { sessionId: "another" } : {}),
+    };
+    const merged = mergePersonalCodingView(previous, next);
+    expect(merged.messages.map((m) => m.id)).toEqual(
+      kind === "rewind"
+        ? ["old", "middle"]
+        : kind === "switch"
+          ? ["middle", "tail", "new"]
+          : ["old", "middle", "tail", "new"],
+    );
+    expect(merged.olderCursor).toBe(kind === "switch" ? "head-native" : "older-native");
+    const older = mergePersonalCodingView(
+      previous,
+      { ...previous, messages: [message("ancient"), message("old")], olderCursor: "oldest-native" },
+      { beforeCursor: "older-native" },
+    );
+    expect(older.messages.map((m) => m.id)).toEqual(["ancient", "old", "middle", "tail"]);
+    expect(older.olderCursor).toBe("oldest-native");
+  },
+);
 
 type Database = ReturnType<typeof createDatabase>;
 type ShippedTicket = typeof ticket.$inferInsert;

@@ -45,6 +45,7 @@ import { executionPolicyCommand, personalSandboxPolicy, usageMonth } from "#doma
 import {
   conversationObserveInput,
   conversationReadInput,
+  conversationListInput,
   conversationSettleInput,
 } from "../../agents/orchestrator/contracts";
 import {
@@ -107,13 +108,18 @@ export const kabiroProcedures = {
   // Coding Agent
   getAgentView: p(
     v(
-      z.strictObject({
-        changeId: z.uuid(),
-        history: z.boolean().default(true),
-        afterMessageId: z.string().min(1).max(200).optional(),
-      }),
+      z
+        .strictObject({
+          changeId: z.uuid(),
+          history: z.boolean().default(true),
+          afterMessageId: z.string().min(1).max(200).optional(),
+          beforeCursor: z.string().min(1).max(4000).optional(),
+        })
+        .refine((input) => !input.beforeCursor || !input.afterMessageId, {
+          message: "Choose older messages or live updates, not both.",
+        }),
     ),
-    (k, a, d) => k.agent.get(a, d.changeId, d.history, d.afterMessageId),
+    (k, a, d) => k.agent.get(a, d.changeId, d.history, d.afterMessageId, d.beforeCursor),
   ),
   startCoding: byIdIn(changeAgentStartInput, (k, a, i, x) => k.agent.start(a, i, x)),
   stopCoding: byId((k, a, i) => k.agent.stop(a, i)),
@@ -135,9 +141,12 @@ export const kabiroProcedures = {
         a,
         d.input.conversationId,
         d.input.afterOrdinal,
+        d.input.beforeOrdinal,
       ),
   ),
-  listConversations: byId((k, a, i) => k.conversations.listSessions(i, a)),
+  listConversations: p(v(conversationListInput), (k, a, i) =>
+    k.conversations.listSessions(i.projectId, a, i),
+  ),
   settleConversation: byIdIn(conversationSettleInput, (k, a, i, x) =>
     k.conversations.settleSession(i, x.conversationId, a, x.settled),
   ),

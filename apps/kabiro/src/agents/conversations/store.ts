@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase, DbExecutor } from "#db/client";
@@ -292,7 +292,12 @@ export async function listProjectConversations(
   projectID: string,
   userID: string,
   isRunning: (conversationId: string) => boolean,
-): Promise<ConversationSessionSummary[]> {
+  cursor?: { beforeUpdatedAt?: string | undefined; beforeId?: string | undefined },
+): Promise<{
+  sessions: ConversationSessionSummary[];
+  hasMore: boolean;
+  olderCursor?: { beforeUpdatedAt: string; beforeId: string } | undefined;
+}> {
   await projectAuthorityIn(database.db, userID, projectID);
   const rows = await database.db
     .select({
@@ -302,6 +307,7 @@ export async function listProjectConversations(
       title: ticketConversation.title,
       settledAt: ticketConversation.settledAt,
       updatedAt: ticketConversation.updatedAt,
+      cursorUpdatedAt: sql<string>`to_char(${ticketConversation.updatedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
     })
     .from(ticketConversation)
     .where(
@@ -309,11 +315,24 @@ export async function listProjectConversations(
         eq(ticketConversation.projectId, projectID),
         isNull(ticketConversation.ticketId),
         eq(ticketConversation.createdBy, userID),
+        cursor?.beforeUpdatedAt
+          ? or(
+              lt(ticketConversation.updatedAt, sql`${cursor.beforeUpdatedAt}::timestamptz`),
+              cursor.beforeId
+                ? and(
+                    eq(ticketConversation.updatedAt, sql`${cursor.beforeUpdatedAt}::timestamptz`),
+                    lt(ticketConversation.id, cursor.beforeId),
+                  )
+                : undefined,
+            )
+          : undefined,
       ),
     )
-    .orderBy(desc(ticketConversation.updatedAt))
-    .limit(40);
-  if (!rows.length) return [];
+    .orderBy(desc(ticketConversation.updatedAt), desc(ticketConversation.id))
+    .limit(41);
+  const hasMore = rows.length > 40;
+  rows.splice(40);
+  if (!rows.length) return { sessions: [], hasMore: false };
   const ids = rows.map((r) => r.id);
   const lateralEntries = database.db
     .select({
@@ -348,22 +367,27 @@ export async function listProjectConversations(
     if (list) list.push(entry);
     else byConv.set(entry.conversationId, [entry]);
   }
-  return rows.map((row): ConversationSessionSummary => {
-    const list = (byConv.get(row.id) ?? []).toReversed();
-    const last = list.at(-1);
-    const firstUser = list.find((e) => e.kind === "user-message");
-    const pending = unansweredClarification(list);
-    return {
-      id: row.id,
-      projectId: row.projectId,
-      title: row.title.trim() || (firstUser ? deriveSessionTitle(firstUser.body) : ""),
-      preview: last?.body.replace(/\s+/g, " ").trim().slice(0, 140) ?? "",
-      settledAt: row.settledAt ? row.settledAt.toISOString() : null,
-      updatedAt: row.updatedAt.toISOString(),
-      running: isRunning(row.id),
-      needsReply: Boolean(pending),
-    };
-  });
+  const last = rows.at(-1);
+  return {
+    hasMore,
+    olderCursor: last ? { beforeUpdatedAt: last.cursorUpdatedAt, beforeId: last.id } : undefined,
+    sessions: rows.map((row): ConversationSessionSummary => {
+      const list = (byConv.get(row.id) ?? []).toReversed();
+      const last = list.at(-1);
+      const firstUser = list.find((e) => e.kind === "user-message");
+      const pending = unansweredClarification(list);
+      return {
+        id: row.id,
+        projectId: row.projectId,
+        title: row.title.trim() || (firstUser ? deriveSessionTitle(firstUser.body) : ""),
+        preview: last?.body.replace(/\s+/g, " ").trim().slice(0, 140) ?? "",
+        settledAt: row.settledAt ? row.settledAt.toISOString() : null,
+        updatedAt: row.updatedAt.toISOString(),
+        running: isRunning(row.id),
+        needsReply: Boolean(pending),
+      };
+    }),
+  };
 }
 
 export async function settleConversation(
@@ -411,22 +435,36 @@ export const readConversation = async (
 export async function readConversationEntries(
   database: Database,
   conversationID: string,
-  options?: { readonly limit?: number; readonly afterOrdinal?: number | undefined },
+  options?: {
+    readonly limit?: number;
+    readonly afterOrdinal?: number | undefined;
+    readonly beforeOrdinal?: number | undefined;
+  },
 ): Promise<ConversationEntry[]> {
   const rows = await database.db
     .select(entryFields)
     .from(conversationEntry)
     .where(
-      options?.afterOrdinal !== undefined
-        ? and(
-            eq(conversationEntry.conversationId, conversationID),
-            sql`${conversationEntry.ordinal} > ${options.afterOrdinal}`,
-          )
-        : eq(conversationEntry.conversationId, conversationID),
+      and(
+        eq(conversationEntry.conversationId, conversationID),
+        options?.afterOrdinal !== undefined
+          ? sql`${conversationEntry.ordinal} > ${options.afterOrdinal}`
+          : undefined,
+        options?.beforeOrdinal !== undefined
+          ? lt(conversationEntry.ordinal, options.beforeOrdinal)
+          : undefined,
+      ),
     )
-    .orderBy(sql`${conversationEntry.ordinal} DESC`)
+    .orderBy(
+      options?.afterOrdinal !== undefined
+        ? conversationEntry.ordinal
+        : desc(conversationEntry.ordinal),
+    )
     .limit(options?.limit ?? 200);
-  return rows.toReversed().map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
+  return (options?.afterOrdinal !== undefined ? rows : rows.toReversed()).map((row) => ({
+    ...row,
+    createdAt: row.createdAt.toISOString(),
+  }));
 }
 
 export function shortTicketRef(ticketID: string): string {

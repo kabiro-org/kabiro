@@ -96,7 +96,8 @@ export function createConversationRead(input: {
 }) {
   let lastKey: string | undefined;
   let lastView: ConversationView | undefined;
-  return createAsyncRead<
+  let beforeOrdinal: number | undefined;
+  const query = createAsyncRead<
     ConversationView | undefined,
     { projectId: string; ticketId: string | undefined; conversationId: string | undefined }
   >({
@@ -120,38 +121,147 @@ export function createConversationRead(input: {
     }),
     fetch: async (scope, signal) => {
       const key = `conversation:${scope.projectId}:${scope.ticketId ?? ""}:${scope.conversationId ?? "latest"}`;
-      const prev = lastKey === key ? lastView : undefined;
+      const prev = lastKey === key ? (query.data() ?? lastView) : undefined;
+      const before = beforeOrdinal;
+      beforeOrdinal = undefined;
       const lastEntry = prev?.entries[prev.entries.length - 1];
-      const afterOrdinal = prev && lastEntry ? lastEntry.ordinal : undefined;
-      const next =
+      const afterOrdinal =
+        !before && prev ? (prev.latestOrdinal ?? lastEntry?.ordinal ?? 0) : undefined;
+      let next =
         (await rpc.getConversation(
           {
             projectId: scope.projectId,
             input: {
               ...conversationScopePayload(scope.ticketId, scope.conversationId),
               ...(afterOrdinal !== undefined ? { afterOrdinal } : {}),
+              ...(before ? { beforeOrdinal: before } : {}),
             },
           },
           signal,
         )) ?? undefined;
+      for (
+        let cursor = next?.nextAfterOrdinal;
+        cursor !== undefined;
+        cursor = next?.nextAfterOrdinal
+      ) {
+        const page = await rpc.getConversation(
+          {
+            projectId: scope.projectId,
+            input: {
+              ...conversationScopePayload(scope.ticketId, scope.conversationId),
+              afterOrdinal: cursor,
+            },
+          },
+          signal,
+        );
+        if (!page) break;
+        next = { ...page, entries: [...(next?.entries ?? []), ...page.entries] };
+      }
       if (!next) {
         lastKey = key;
         lastView = undefined;
         return undefined;
       }
-      const merged: ConversationView =
-        next.incremental && prev && prev.id === next.id
-          ? {
-              ...next,
-              incremental: undefined,
-              entries: [...prev.entries, ...next.entries].slice(-200),
-            }
-          : { ...next, incremental: undefined };
+      const merged = mergeConversationRead(query.data() ?? prev, next, before);
       lastKey = key;
       lastView = merged;
       return merged;
     },
     onSuccess: input.onSuccess,
+  });
+  return Object.assign(query, {
+    async loadOlder() {
+      const current = query.data();
+      if (!current?.hasMore || query.loading()) return;
+      beforeOrdinal = current.olderOrdinal ?? current.entries[0]?.ordinal;
+      await query.reload();
+      if (query.error()) throw new Error(query.error());
+    },
+  });
+}
+
+function mergeConversationRead(
+  previous: ConversationView | undefined,
+  next: ConversationView,
+  before?: number,
+): ConversationView {
+  if (!previous || previous.id !== next.id) return { ...next, incremental: undefined };
+  if (before !== undefined)
+    return {
+      ...previous,
+      hasMore: next.hasMore,
+      olderOrdinal: next.olderOrdinal,
+      entries: [
+        ...next.entries,
+        ...previous.entries.filter((entry) => !next.entries.some((n) => n.id === entry.id)),
+      ],
+    };
+  if (next.incremental)
+    return {
+      ...next,
+      incremental: undefined,
+      hasMore: previous.hasMore,
+      olderOrdinal: previous.olderOrdinal,
+      latestOrdinal: next.latestOrdinal ?? previous.latestOrdinal,
+      entries: [
+        ...previous.entries.filter((entry) => !next.entries.some((n) => n.id === entry.id)),
+        ...next.entries,
+      ],
+    };
+  const first = next.entries[0]?.ordinal;
+  const prefix =
+    first !== undefined ? previous.entries.filter((entry) => entry.ordinal < first) : [];
+  return prefix.length
+    ? {
+        ...next,
+        hasMore: previous.hasMore,
+        olderOrdinal: previous.olderOrdinal,
+        entries: [...prefix, ...next.entries],
+      }
+    : next;
+}
+
+export function createConversationListRead(scope: () => string | undefined) {
+  let cursor: { beforeUpdatedAt: string; beforeId: string } | undefined;
+  type Page = Awaited<ReturnType<typeof rpc.listConversations>>;
+  const query = createAsyncRead<Page, string>({
+    scope,
+    readSource: (projectId) => ({ projectId, scope: "conversation", resourceId: projectId }),
+    fetch: async (projectId, signal): Promise<Page> => {
+      const older = cursor;
+      cursor = undefined;
+      const page = await rpc.listConversations({ projectId, ...older }, signal);
+      const previous = query.data();
+      if (!older && previous && previous.sessions.length > 40)
+        return {
+          ...page,
+          hasMore: previous.hasMore,
+          olderCursor: previous.olderCursor,
+          sessions: [
+            ...page.sessions,
+            ...previous.sessions.filter((s) => !page.sessions.some((n) => n.id === s.id)),
+          ],
+        };
+      return older && previous
+        ? {
+            ...page,
+            sessions: [
+              ...previous.sessions,
+              ...page.sessions.filter((s) => !previous.sessions.some((p) => p.id === s.id)),
+            ],
+          }
+        : page;
+    },
+    fallbackError: "",
+  });
+  return Object.assign(query, {
+    async loadOlder() {
+      const current = query.data();
+      if (!current?.hasMore || !current.olderCursor || query.loading()) return;
+      cursor = current.olderCursor;
+      await query.reload();
+      if (query.error()) throw new Error(query.error());
+    },
   });
 }
 

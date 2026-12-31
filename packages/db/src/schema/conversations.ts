@@ -41,7 +41,7 @@ export const ticketConversation = kabiroSchema.table(
   },
   (t): PgTableExtraConfigValue[] => [
     index("ticket_conversation_project_user_idx")
-      .on(t.projectId, t.createdBy, t.updatedAt)
+      .on(t.projectId, t.createdBy, t.updatedAt, t.id)
       .where(sql`${t.ticketId} IS NULL`),
     uniqueIndex("ticket_conversation_ticket_uidx")
       .on(t.ticketId)

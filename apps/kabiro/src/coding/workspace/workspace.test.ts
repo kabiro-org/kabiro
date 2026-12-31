@@ -103,7 +103,7 @@ test.each([
     import { createPersonalCodingController } from ${JSON.stringify(new URL("./personal-coding-state.ts", import.meta.url).pathname)};
     const gate = Promise.withResolvers(); let controller, failed = 0;
     const drafts = new Map(); globalThis.localStorage = { getItem: key => drafts.get(key) ?? null, setItem: (key, value) => drafts.set(key, value), removeItem: key => drafts.delete(key) };
-    const view = sessionId => ({ sessionId, sessionTitle: sessionId, available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] });
+    const view = sessionId => ({ workspaceID: "workspace", availableModels: [], sessionId, sessionTitle: sessionId, available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] });
     globalThis.fetch = async (url, init) => {
       if (url.endsWith("getPersonalCodingView")) return Response.json({ result: view(JSON.parse(init.body).options.sessionId ?? "default") });
       return gate.promise;
@@ -143,7 +143,7 @@ test.each(["send", "stop", "undo", "compact", "discard"])(
     import { createRoot, flush } from "solid-js";
     import { createPersonalCodingController } from ${JSON.stringify(new URL("./personal-coding-state.ts", import.meta.url).pathname)};
     let controller; const calls = [];
-    const view = { sessionId: "A", available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] };
+    const view = { workspaceID: "workspace", availableModels: [], sessionId: "A", available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] };
     globalThis.fetch = async (url, init) => { if (!url.endsWith("getPersonalCodingView")) calls.push(JSON.parse(init.body)); return Response.json({ result: view }); };
     const turn = async () => { await new Promise(setImmediate); flush(); };
     const dispose = createRoot(end => { controller = createPersonalCodingController({ projectID: () => "project", workspaceID: () => "workspace", enabled: () => true }, () => true); return end; });
@@ -174,7 +174,7 @@ test.each(["new", "delete", "rename-other"])(
     import { createRoot, flush } from "solid-js";
     import { createPersonalCodingController } from ${JSON.stringify(new URL("./personal-coding-state.ts", import.meta.url).pathname)};
     let controller;
-    const view = sessionId => ({ sessionId, sessionTitle: sessionId, available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] });
+    const view = sessionId => ({ workspaceID: "workspace", availableModels: [], sessionId, sessionTitle: sessionId, available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] });
     globalThis.fetch = async (url, init) => Response.json({ result: view(url.endsWith("getPersonalCodingView") ? JSON.parse(init.body).options.sessionId ?? "default" : "C") });
     const turn = async () => { await new Promise(setImmediate); flush(); };
     const dispose = createRoot(end => { controller = createPersonalCodingController({ projectID: () => "project", workspaceID: () => "workspace", enabled: () => true }, () => true); return end; });
@@ -209,7 +209,7 @@ test.each(["success", "failure", "workspace-switch"])(
     const gates = new Map(); let controller, setWorkspace;
     globalThis.fetch = async (url, init) => {
       const body = JSON.parse(init.body);
-      if (url.endsWith("getPersonalCodingView")) return Response.json({ result: { available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] } });
+      if (url.endsWith("getPersonalCodingView")) return Response.json({ result: { workspaceID: body.workspaceId, availableModels: [], available: true, state: "idle", sessions: [], messages: [], dirtyFiles: [] } });
       const gate = Promise.withResolvers(); gates.set(body.id + ":" + body.input, gate); return gate.promise;
     };
     const turn = async () => { await new Promise(setImmediate); flush(); };

@@ -212,7 +212,23 @@ export function createConversationState(input: {
     onPublished,
     publish(value: ConversationView | undefined) {
       if (disposed) return;
-      input.setCurrent(value);
+      const previous = input.current();
+      const first = value?.entries[0]?.ordinal;
+      const prefix =
+        previous?.id === value?.id && first !== undefined
+          ? (previous?.entries.filter((entry) => entry.ordinal < first) ?? [])
+          : [];
+      input.setCurrent(
+        value && prefix.length
+          ? {
+              ...value,
+              hasMore: previous?.hasMore,
+              olderOrdinal: previous?.olderOrdinal,
+              latestOrdinal: value.latestOrdinal ?? previous?.latestOrdinal,
+              entries: [...prefix, ...value.entries],
+            }
+          : value,
+      );
       onPublished(value);
     },
     provisional() {

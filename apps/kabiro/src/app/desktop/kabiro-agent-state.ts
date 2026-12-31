@@ -4,6 +4,8 @@ import { createAgentFollower } from "../../agents/agent/follow-agent";
 import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../../coding/runtime/contracts";
 import { runtimeStateLabel } from "../../coding/runtime/runtime-workspace-state";
 import { ticketReference } from "../../planning/projects/contracts";
+import { rpc } from "../../platform/rpc/client";
+import { createAsyncRead } from "../realtime/reads";
 import { createChangeEffect } from "../../shared/change-effect";
 import { type TranslationKey, t } from "../i18n/client";
 import { TERMINAL_CHANGE_STATES } from "./desktop-space-state";
@@ -212,6 +214,14 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
             afterMessageId: undefined,
             messagesAvailable: !hist && prev ? prev.messagesAvailable : view.messagesAvailable,
             messages: mergedMessages,
+            hasMoreMessages:
+              (view.incremental || !hist || mergedMessages.length > view.messages.length) && prev
+                ? prev.hasMoreMessages
+                : view.hasMoreMessages,
+            olderCursor:
+              (view.incremental || !hist || mergedMessages.length > view.messages.length) && prev
+                ? prev.olderCursor
+                : view.olderCursor,
             ...(!hist && prev?.admittedMessages ? { admittedMessages: prev.admittedMessages } : {}),
           },
         ],
@@ -238,6 +248,42 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
         };
       });
   }
+
+  let olderRequest: { changeId: string; beforeCursor: string } | undefined;
+  const olderQuery = createAsyncRead({
+    scope: c.selectedProjectID,
+    fetch: async (_projectID, signal) => {
+      const request = olderRequest;
+      olderRequest = undefined;
+      if (!request) return undefined;
+      const readSignal = readAborts.get(request.changeId)?.signal;
+      const view = await rpc.getAgentView({ ...request, history: true }, signal);
+      return { ...request, view, readSignal };
+    },
+    onSuccess: (page) => {
+      if (!page || page.readSignal?.aborted || !activeIDs().includes(page.changeId)) return;
+      setSnapshots((previous) => {
+        const current = previous.get(page.changeId);
+        if (!current) return previous;
+        return new Map([
+          ...previous,
+          [
+            page.changeId,
+            {
+              ...current,
+              hasMoreMessages: page.view.hasMoreMessages,
+              olderCursor: page.view.olderCursor,
+              messages: [
+                ...page.view.messages,
+                ...current.messages.filter((m) => !page.view.messages.some((n) => n.id === m.id)),
+              ],
+            },
+          ],
+        ]);
+      });
+    },
+    fallbackError: "",
+  });
 
   const ideTargets = createMemo<TypedRuntimeTarget[]>(() => {
     const project = c.board.selectedProject();
@@ -327,6 +373,13 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
       projectID = c.selectedProjectID(),
     ) => `${c.userID}:${JSON.stringify([projectID, kind, identity ?? null])}`,
     publishAgentView,
+    async loadOlderMessages(changeId: string | undefined) {
+      const beforeCursor = changeId ? agent(changeId).olderCursor : undefined;
+      if (!changeId || !beforeCursor || olderQuery.loading()) return;
+      olderRequest = { changeId, beforeCursor };
+      await olderQuery.reload();
+      if (olderQuery.error()) throw new Error(olderQuery.error());
+    },
     resetAgentView() {
       for (const controller of readAborts.values()) controller.abort();
       readAborts.clear();

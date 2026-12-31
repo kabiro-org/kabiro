@@ -137,6 +137,32 @@ import {
 import { buildGoalInstructions } from "./prepare-run";
 import { parseRetainedMessages } from "./session-archive";
 
+test.each([undefined, "native:opaque+/=cursor"])(
+  "Older native messages forward cursor %s without interpreting it",
+  async (beforeCursor) => {
+    const paths: string[] = [];
+    const client = createOpenCodeClient(async (_request, path) => {
+      paths.push(path);
+      return Response.json({
+        data: [{ id: "old", type: "user", text: "Earlier", time: { created: 1 } }],
+        cursor: { next: "next-native-cursor" },
+      });
+    });
+    const sessions = createOpenCodeSessions(() => client);
+    try {
+      const page = await sessions.messages("workspace", "session", beforeCursor);
+      const query = new URL(paths[0] ?? "", "http://native").searchParams;
+      expect(query.get("cursor")).toBe(beforeCursor ?? null);
+      expect(query.get("order")).toBe(beforeCursor ? null : "desc");
+      expect(query.get("limit")).toBe("100");
+      expect(page.cursor.next).toBe("next-native-cursor");
+      expect(projectOpenCodeSession(page).messages.map((message) => message.id)).toEqual(["old"]);
+    } finally {
+      await sessions.shutdown();
+    }
+  },
+);
+
 test.each(["active", "closing"])("browser close awaits %s sessions", async (state) => {
   const ended = Promise.withResolvers<void>();
   const recovering = Promise.withResolvers<void>();
@@ -801,7 +827,7 @@ describe("agent turn classification, projection, path/error invariants & paginat
     const paged = oc(async (_r, p) =>
       Response.json(
         new URL(`http://x${p}`).searchParams.has("cursor")
-          ? { data: [msg("m_shared"), msg(pid)], cursor: { next: "more" } }
+          ? { data: [msg("m_shared"), msg(pid), msg("m_older")], cursor: { next: "more" } }
           : { data: [msg("m_new"), msg("m_shared")], cursor: { next: "p2" } },
       ),
     );
@@ -809,6 +835,7 @@ describe("agent turn classification, projection, path/error invariants & paginat
       "m_new",
       "m_shared",
       pid,
+      "m_older",
     ]);
   });
 

@@ -275,6 +275,10 @@ export function ThreadSwitcher(p: {
   needsYou: readonly InboxItem[];
   runningBuilds?: Opt<readonly SwitcherBuildSummary[]>;
   orchestratorSessions: readonly SessionSummary[];
+  hasMoreOrchestratorSessions?: Opt<boolean>;
+  onLoadOlderOrchestrator?: Opt<() => Promise<void>>;
+  hasMoreCodingSessions?: Opt<boolean>;
+  onLoadOlderCoding?: Opt<() => Promise<unknown>>;
   codingSessions?: Opt<readonly PersonalCodingSessionSummary[]>;
   codingAvailable?: Opt<boolean>;
   tickets?: Opt<readonly TicketSummary[]>;
@@ -366,7 +370,6 @@ export function ThreadSwitcher(p: {
     const codingRows: ThreadRow[] = p.onSelectCoding
       ? (p.codingSessions ?? [])
           .filter((s) => matchesQuery(q(), s.title || t("desktop.workspaceNewSession")))
-          .slice(0, q() ? 10 : 5)
           .map(
             (s): ThreadRow => ({
               id: `coding:${s.id}`,
@@ -389,7 +392,6 @@ export function ThreadSwitcher(p: {
           !s.settledAt &&
           matchesQuery(q(), s.title || t("desktop.islandUntitledSession"), s.preview),
       )
-      .slice(0, q() ? 12 : 6)
       .map(
         (s): ThreadRow => ({
           id: `orch:${s.id}`,
@@ -454,12 +456,10 @@ export function ThreadSwitcher(p: {
   });
 
   const settledRows = createMemo(() =>
-    p.orchestratorSessions
-      .filter(
-        (s) =>
-          Boolean(s.settledAt) && matchesQuery(q(), s.title || t("desktop.islandUntitledSession")),
-      )
-      .slice(0, 12),
+    p.orchestratorSessions.filter(
+      (s) =>
+        Boolean(s.settledAt) && matchesQuery(q(), s.title || t("desktop.islandUntitledSession")),
+    ),
   );
   const showMain = () =>
     matchesQuery(
@@ -576,6 +576,18 @@ export function ThreadSwitcher(p: {
               {t("desktop.noThreadsMatching", { query: q() })}
             </p>
           )}
+          <Show when={p.hasMoreOrchestratorSessions && p.onLoadOlderOrchestrator}>
+            <OlderThreadsButton
+              onLoad={() => p.onLoadOlderOrchestrator?.()}
+              label={t("desktop.loadOlderThreads")}
+            />
+          </Show>
+          <Show when={p.hasMoreCodingSessions && p.onLoadOlderCoding}>
+            <OlderThreadsButton
+              onLoad={() => p.onLoadOlderCoding?.()}
+              label={t("desktop.loadOlderSessions")}
+            />
+          </Show>
         </div>
         <Show when={shouldOfferPushSoftPrompt()}>
           <div class="flex flex-none items-start gap-2.5 border-t border-line-subtle/80 bg-accent/45 px-3 py-2.5">
@@ -655,6 +667,32 @@ export function ThreadSwitcher(p: {
         </div>
       </PopoverContent>
     </Popover>
+  );
+}
+
+function OlderThreadsButton(p: { onLoad: () => Promise<unknown> | undefined; label: string }) {
+  const [busy, setBusy] = createSignal(false);
+  return (
+    <Button
+      variant="ghost"
+      size="xs"
+      class="min-h-0 text-ink-muted"
+      disabled={busy()}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          await p.onLoad();
+        } catch (cause) {
+          notify.error(
+            cause instanceof Error ? cause.message : t("desktop.errConversationUpdatesUnavailable"),
+          );
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      {p.label}
+    </Button>
   );
 }
 

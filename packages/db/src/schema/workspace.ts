@@ -77,6 +77,6 @@ export const workspaceCodingSession = kabiroSchema.table(
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
-    index("workspace_coding_session_workspace_idx").on(t.workspaceId, t.updatedAt),
+    index("workspace_coding_session_workspace_idx").on(t.workspaceId, t.updatedAt, t.id),
   ],
 );

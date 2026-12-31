@@ -6,6 +6,7 @@ import {
   type StandaloneConversationTarget,
 } from "../../app/desktop/companion-shared";
 import { CompanionCollapsedPill, ThreadSwitcher } from "../../app/desktop/thread-switcher";
+import { createConversationListRead } from "../../app/desktop/reads";
 import { t } from "../../app/i18n/client";
 import { standalonePreviewURL } from "../../app/navigation/params";
 import { createAsyncRead } from "../../app/realtime/reads";
@@ -118,16 +119,7 @@ export function StandaloneIDEShell(props: {
 
   const inbox = createInboxClient();
   const needsYou = () => (inbox.view()?.items ?? []).filter((i) => i.needsAction);
-  const sessionsQuery = createAsyncRead({
-    scope: () => props.projectID || undefined,
-    readSource: (projectId) => ({
-      projectId,
-      scope: "conversation" as const,
-      resourceId: projectId,
-    }),
-    fetch: (projectId, signal) => rpc.listConversations(projectId, signal),
-    fallbackError: "",
-  });
+  const sessionsQuery = createConversationListRead(() => props.projectID || undefined);
   const lifecycleQuery = createAsyncRead({
     scope: () => (previewTarget() && props.projectID ? props.projectID : undefined),
     readSource: (projectId) => ({
@@ -320,8 +312,12 @@ export function StandaloneIDEShell(props: {
                   }
                   activeCodingSessionID={coding.view()?.sessionId}
                   needsYou={needsYou()}
-                  orchestratorSessions={sessionsQuery.data() ?? []}
+                  orchestratorSessions={sessionsQuery.data()?.sessions ?? []}
+                  hasMoreOrchestratorSessions={sessionsQuery.data()?.hasMore}
+                  onLoadOlderOrchestrator={sessionsQuery.loadOlder}
                   codingSessions={coding.sessions()}
+                  hasMoreCodingSessions={coding.view()?.hasMoreSessions}
+                  onLoadOlderCoding={coding.loadOlderSessions}
                   codingAvailable={coding.isAvailable()}
                   onSelectOrchestrator={(sessionID) =>
                     setTarget({ kind: "orchestrator", sessionID })
