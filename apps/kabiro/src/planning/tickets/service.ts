@@ -212,6 +212,7 @@ export function createTicketService(options: {
           .where(eq(ticketTable.sourceTicketId, ticketID)),
       ]);
 
+      const parsedRequirement = requirementContent(saved.currentContent) ?? null;
       return {
         ticket: {
           id: saved.id,
@@ -219,7 +220,7 @@ export function createTicketService(options: {
           epicId: saved.epicId ?? null,
           title: saved.title,
           description: saved.description,
-          currentContent: saved.currentContent,
+          currentContent: parsedRequirement ? null : saved.currentContent,
           state: saved.state,
           version: Number(saved.version),
           updatedAt: saved.updatedAt.getTime(),
@@ -227,7 +228,7 @@ export function createTicketService(options: {
           requirementApprovedAt: saved.requirementApprovedAt?.getTime() ?? null,
           ...{ hasChange: Boolean(saved.branchName) },
         },
-        requirement: requirementContent(saved.currentContent) ?? null,
+        requirement: parsedRequirement,
         origin: origin ?? null,
         followUps,
       };

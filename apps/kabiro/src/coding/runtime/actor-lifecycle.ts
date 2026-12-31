@@ -449,6 +449,10 @@ export function createActorLifecycle(deps: {
       const observed = await observeWorkspaceCompute(row, editor);
       return { ...observed, connected: hub.connected(id) };
     },
+    async observe(row: WorkspaceActorRow) {
+      const observed = await observeWorkspaceCompute(row, editor);
+      return { ...observed, connected: hub.connected(row.id) };
+    },
     async getMany(rows: readonly WorkspaceSummaryRow[], actorControl?: RequestActorLister) {
       const observed = await observeWorkspaceComputes(rows, actorControl ?? editor);
       return new Map(

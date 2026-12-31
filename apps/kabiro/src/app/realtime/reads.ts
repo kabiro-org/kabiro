@@ -29,6 +29,7 @@ export type ReadScope = {
   projectId: string;
   scope:
     | "lifecycle"
+    | "workspace"
     | "ticket"
     | "conversation"
     | "review"

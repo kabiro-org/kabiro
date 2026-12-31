@@ -440,19 +440,21 @@ export async function loadDeliveryState(
   db: Database["db"],
   ticketID: string,
   forge: ForgeClient,
-  options?: { includeOverlaps?: boolean | undefined },
+  options?: {
+    includeOverlaps?: boolean | undefined;
+    includeReceipt?: boolean | undefined;
+    includeMedia?: boolean | undefined;
+  },
 ) {
   return (
     (
-      await loadDeliveryStates(
-        db,
-        forge,
-        eq(T.id, ticketID),
-        false,
-        true,
-        undefined,
-        options?.includeOverlaps ?? false,
-      )
+      await loadDeliveryStates(db, forge, eq(T.id, ticketID), {
+        listOrder: false,
+        evidence: true,
+        includeOverlaps: options?.includeOverlaps ?? false,
+        includeReceipt: options?.includeReceipt ?? false,
+        includeMedia: options?.includeMedia ?? false,
+      })
     )[0] ?? null
   );
 }
@@ -477,12 +479,25 @@ async function loadDeliveryStates(
   db: Database["db"],
   forge: ForgeClient,
   filter?: SQL,
-  listOrder = false,
-  evidence = true,
-  signal?: AbortSignal,
-  includeOverlaps = !evidence,
-  actorControl?: RequestActorLister,
+  options: {
+    listOrder?: boolean | undefined;
+    evidence?: boolean | undefined;
+    signal?: AbortSignal | undefined;
+    includeOverlaps?: boolean | undefined;
+    includeReceipt?: boolean | undefined;
+    includeMedia?: boolean | undefined;
+    actorControl?: RequestActorLister | undefined;
+  } = {},
 ) {
+  const {
+    listOrder = false,
+    evidence = true,
+    signal,
+    includeOverlaps = !evidence,
+    includeReceipt = false,
+    includeMedia = !evidence,
+    actorControl,
+  } = options;
   const base = db
     .select({
       id: T.id,
@@ -546,7 +561,7 @@ async function loadDeliveryStates(
           .where(and(inArray(RF.ticketId, ticketIDs), ne(RF.state, "resolved")))
           .groupBy(RF.ticketId)
       : Promise.resolve([]),
-    mediaMatches.length
+    includeMedia && mediaMatches.length
       ? db
           .selectDistinctOn([RM.ticketId, RM.commitSha], {
             ticketId: RM.ticketId,
@@ -682,7 +697,7 @@ async function loadDeliveryStates(
       evidence && r.verificationActor?.id ? computes.get(r.verificationActor.id) : null,
       loadChecks(r),
       loadPull(r),
-      evidence ? loadTicketRunReceipt(db, r.id).catch(() => null) : null,
+      includeReceipt ? loadTicketRunReceipt(db, r.id).catch(() => null) : null,
     ]);
     const activeRun = activeRuns.byChange(r.id) ?? null;
     const latestReview =
@@ -778,7 +793,14 @@ export async function loadDeliverySummaries(
   actorControl?: RequestActorLister,
 ): Promise<TicketDeliverySummary[]> {
   return (
-    await loadDeliveryStates(db, forge, filter, listOrder, false, signal, undefined, actorControl)
+    await loadDeliveryStates(db, forge, filter, {
+      listOrder,
+      evidence: false,
+      signal,
+      includeMedia: true,
+      includeOverlaps: true,
+      actorControl,
+    })
   ).map(toSummary);
 }
 
@@ -947,6 +969,9 @@ export const getDeliveryView = async (
   ticketID: string,
   forge: ForgeClient,
 ): Promise<DeliveryView | null> => {
-  const state = await loadDeliveryState(database.db, ticketID, forge, { includeOverlaps: true });
+  const state = await loadDeliveryState(database.db, ticketID, forge, {
+    includeOverlaps: true,
+    includeReceipt: true,
+  });
   return state ? buildDeliveryView(state) : null;
 };

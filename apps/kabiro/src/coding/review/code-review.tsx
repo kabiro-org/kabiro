@@ -40,6 +40,12 @@ export function CodeReviewPanel(props: {
   const diffEnabled = () =>
     Boolean(props.changeID && (props.active !== false || activatedFor() === props.changeID));
 
+  const findingsByPath = createMemo(() => {
+    const map = new Map<string, ReviewFinding[]>();
+    for (const f of props.findings ?? []) if (f.path) pushGrouped(map, f.path, f);
+    return map;
+  });
+
   const diffQuery = createAsyncRead<ChangeCodeDiff, { id: string; sha: string; pr: number }>({
     scope: () =>
       diffEnabled()
@@ -49,19 +55,54 @@ export function CodeReviewPanel(props: {
             pr: props.delivery?.pullRequestNumber ?? 0,
           }
         : undefined,
-    fetch: (s, signal) => rpc.getChangeDiff(s.id, signal),
+    fetch: (s, signal) => {
+      const findingPaths = [...untrack(findingsByPath).keys()];
+      return rpc.getChangeDiff(
+        findingPaths.length ? { id: s.id, paths: findingPaths } : s.id,
+        signal,
+      );
+    },
     fallbackError: t("workspace.codeDiffLoadFailed"),
   });
 
   const data = diffQuery.data;
-  const findingsByPath = createMemo(() => {
-    const map = new Map<string, ReviewFinding[]>();
-    for (const f of props.findings ?? []) if (f.path) pushGrouped(map, f.path, f);
-    return map;
-  });
   const openFilesKey = createMemo(
     () => `${props.changeID}:${data()?.headSha ?? ""}:${Boolean(data()?.files.length)}`,
   );
+  const [loadedPatches, setLoadedPatches] = createSignal<
+    Record<string, { patch: string; truncated: boolean }>
+  >(() => {
+    void openFilesKey();
+    return {};
+  });
+  const [loadingPaths, setLoadingPaths] = createSignal<Set<string>>(() => {
+    void openFilesKey();
+    return new Set<string>();
+  });
+  const loadFilePatch = async (filename: string) => {
+    const key = openFilesKey();
+    if (loadingPaths().has(filename) || loadedPatches()[filename]) return;
+    setLoadingPaths((prev) => new Set(prev).add(filename));
+    try {
+      const res = await rpc.getChangeDiff({ id: props.changeID, paths: [filename] });
+      if (openFilesKey() !== key) return;
+      const hit = res.files.find((f) => f.filename === filename);
+      if (hit)
+        setLoadedPatches((prev) => ({
+          ...prev,
+          [filename]: { patch: hit.patch, truncated: hit.truncated },
+        }));
+    } catch {
+      /* leave collapsed/unloaded; user can reopen to retry */
+    } finally {
+      if (openFilesKey() === key)
+        setLoadingPaths((prev) => {
+          const next = new Set(prev);
+          next.delete(filename);
+          return next;
+        });
+    }
+  };
   const [openFiles, setOpenFiles] = createSignal<Set<string>>(() => {
     void openFilesKey();
     return untrack(() => {
@@ -138,25 +179,35 @@ export function CodeReviewPanel(props: {
           >
             <div class="grid min-w-0">
               <For each={diff().files} keyed={(f) => f.filename}>
-                {(file) => (
-                  <CodeDiffFileBlock
-                    file={file()}
-                    open={openFiles().has(file().filename)}
-                    findings={findingsByPath().get(file().filename) ?? []}
-                    postedComments={commentsByPath().get(file().filename) ?? []}
-                    readOnly={props.readOnly}
-                    onToggleOpen={(open) =>
-                      setOpenFiles((prev) => {
-                        const next = new Set(prev);
-                        if (open) next.add(file().filename);
-                        else next.delete(file().filename);
-                        return next;
-                      })
-                    }
-                    onOpenReview={props.onOpenReview}
-                    onComment={handleComment}
-                  />
-                )}
+                {(file) => {
+                  const resolvedFile = () => {
+                    const f = file();
+                    const lazy = loadedPatches()[f.filename];
+                    return lazy ? { ...f, ...lazy, patchLoaded: true } : f;
+                  };
+                  return (
+                    <CodeDiffFileBlock
+                      file={resolvedFile()}
+                      open={openFiles().has(file().filename)}
+                      patchLoading={loadingPaths().has(file().filename)}
+                      findings={findingsByPath().get(file().filename) ?? []}
+                      postedComments={commentsByPath().get(file().filename) ?? []}
+                      readOnly={props.readOnly}
+                      onToggleOpen={(open) => {
+                        setOpenFiles((prev) => {
+                          const next = new Set(prev);
+                          if (open) next.add(file().filename);
+                          else next.delete(file().filename);
+                          return next;
+                        });
+                        if (open && resolvedFile().patchLoaded === false)
+                          void loadFilePatch(file().filename);
+                      }}
+                      onOpenReview={props.onOpenReview}
+                      onComment={handleComment}
+                    />
+                  );
+                }}
               </For>
             </div>
           </Show>

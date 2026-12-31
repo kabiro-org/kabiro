@@ -56,6 +56,7 @@ export type Database = ReturnType<typeof createDatabase>;
 export type RuntimeController = {
   startPersisted(changeID: string, userID: string): Promise<RuntimeAttempt | null>;
   get?(attemptID: string): Promise<RuntimeAttempt | null>;
+  observe?: ReturnType<typeof createRuntimeController>["observe"];
   processAction?: ReturnType<typeof createRuntimeController>["processAction"];
   detectEnvironmentDrift?: ReturnType<typeof createRuntimeController>["detectEnvironmentDrift"];
   rebuildWorkspace?: ReturnType<typeof createRuntimeController>["rebuildWorkspace"];

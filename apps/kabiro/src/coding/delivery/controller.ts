@@ -853,12 +853,19 @@ export function createDeliveryController(
         actorControl,
       ),
     async view(userID: string, ticketID: string): Promise<DeliveryView> {
-      const state = await loadDeliveryState(db, ticketID, forge, { includeOverlaps: true });
+      const state = await loadDeliveryState(db, ticketID, forge, {
+        includeOverlaps: true,
+        includeReceipt: true,
+      });
       if (!state) throw new CommandError("not-found", "Change not found");
       await projectAccessIn(db, userID, state.projectID);
       return buildDeliveryView(state);
     },
-    async diff(userID: string, ticketID: string): Promise<ChangeCodeDiff> {
+    async diff(
+      userID: string,
+      ticketID: string,
+      options?: { paths?: readonly string[] | undefined },
+    ): Promise<ChangeCodeDiff> {
       const [row] = await db
         .select({
           projectID: T.projectId,
@@ -882,16 +889,26 @@ export function createDeliveryController(
             url: `${row.repositoryURL.replace(/\.git$/, "")}/pulls/${existingPr}`,
           }
         : await forge.getPullRequest(repo, row.defaultBranch, row.branchName);
-      const listed = pr?.number ? await forge.listPullRequestFiles(repo, pr.number) : null;
-      const files = listed?.files ?? [];
+      const requestedPaths = options?.paths ? new Set(options.paths) : null;
+      const includePatches = requestedPaths === null || requestedPaths.size > 0;
+      const listed = pr?.number
+        ? await forge.listPullRequestFiles(repo, pr.number, { includePatches })
+        : null;
+      const rawFiles = listed?.files ?? [];
+      const files = rawFiles.map((file, index) => {
+        const keepPatch = requestedPaths ? requestedPaths.has(file.filename) : index < 8;
+        return keepPatch
+          ? { ...file, patchLoaded: true }
+          : { ...file, patch: "", patchLoaded: false };
+      });
       return {
         ...(pr?.number ? { pullRequestNumber: pr.number } : {}),
         ...(pr?.url ? { pullRequestUrl: pr.url } : {}),
         baseBranch: row.defaultBranch,
         headBranch: row.branchName,
         ...(row.commitSHA ? { headSha: row.commitSHA } : {}),
-        totalAdditions: files.reduce((s, f) => s + f.additions, 0),
-        totalDeletions: files.reduce((s, f) => s + f.deletions, 0),
+        totalAdditions: rawFiles.reduce((s, f) => s + f.additions, 0),
+        totalDeletions: rawFiles.reduce((s, f) => s + f.deletions, 0),
         truncated: Boolean(listed?.truncated),
         files,
       };

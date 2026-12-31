@@ -118,7 +118,7 @@ export default defineConfig(() => ({
             },
             {
               name: "ide-monaco",
-              test: /node_modules\/monaco-editor\//,
+              test: /node_modules\/monaco-editor\/(?!esm\/vs\/languages\/definitions\/[^/]+\/(?!register\.js$))/,
               includeDependenciesRecursively: false,
             },
             {

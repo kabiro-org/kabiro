@@ -253,11 +253,23 @@ export function SkillLibrary(props: {
   const query = createAsyncRead<SkillLibraryView, string | null>({
     scope: createMemo(() => (props.active === false ? undefined : (props.projectId ?? null))),
     fetch: (projectId, signal) =>
-      rpc.getSkillLibrary(projectId ? { projectId } : undefined, signal),
+      rpc.getSkillLibrary({ ...(projectId ? { projectId } : {}), summaryOnly: true }, signal),
     fallbackError: t("settingsOps.skillsLoadError"),
     onSuccess: (next) => {
       if (!next.canManageProject && !next.canManageSystem) setSelectedScope("personal");
     },
+  });
+  const detailQuery = createAsyncRead<
+    SkillLibraryEntry,
+    { skillId: string; projectId: string | undefined }
+  >({
+    scope: createMemo(() => {
+      const id = selectedId();
+      return id && props.active !== false ? { skillId: id, projectId: props.projectId } : undefined;
+    }),
+    fetch: ({ skillId, projectId }, signal) =>
+      rpc.getSkillDetail({ skillId, ...(projectId ? { projectId } : {}) }, signal),
+    fallbackError: t("settingsOps.skillsLoadError"),
   });
   const view = query.data;
   const scope = (): SkillScope => {
@@ -266,7 +278,13 @@ export function SkillLibrary(props: {
     if (cur === "project" && v?.canManageProject && props.projectId) return "project";
     return "personal";
   };
-  const selectedEntry = () => view()?.entries.find((e) => e.id === selectedId());
+  const selectedEntry = () => {
+    const id = selectedId();
+    if (!id) return undefined;
+    const loaded = detailQuery.data();
+    if (loaded?.id === id) return loaded;
+    return view()?.entries.find((e) => e.id === id);
+  };
   const entries = createMemo(() => {
     const [s, q] = [scope(), search().trim().toLocaleLowerCase()];
     return (view()?.entries ?? [])
@@ -313,7 +331,7 @@ export function SkillLibrary(props: {
     const out = await mutation.run(
       async () => {
         await run();
-        await query.reload();
+        await Promise.all([query.reload(), ...(selectedId() ? [detailQuery.reload()] : [])]);
         return notice;
       },
       { notice: (s) => s },
@@ -545,7 +563,11 @@ export function SkillLibrary(props: {
                             type="button"
                             class="workspace-action"
                             data-primary="true"
-                            disabled={mutation.busy()}
+                            disabled={
+                              mutation.busy() ||
+                              detailQuery.loading() ||
+                              detailQuery.data()?.id !== entry().id
+                            }
                             onClick={() => {
                               mutation.reset();
                               setEditing({ entry: entry() });

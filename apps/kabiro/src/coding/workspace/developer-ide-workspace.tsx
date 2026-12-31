@@ -267,9 +267,9 @@ function WorkspaceIDESession(
       props.active && props.allowed
         ? { workspaceID: props.workspaceID, projectID: props.projectID }
         : undefined,
-    readSource: ({ projectID }) =>
+    readSource: ({ projectID, workspaceID }) =>
       projectID
-        ? { projectId: projectID, scope: "lifecycle" as const, resourceId: projectID }
+        ? { projectId: projectID, scope: "workspace" as const, resourceId: workspaceID }
         : null,
     fetch: async (_sc, signal) => {
       const ctx = await c.getRuntime(signal);

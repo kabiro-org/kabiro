@@ -66,6 +66,7 @@ function resolveCommentAnchor(
 export function CodeDiffFileBlock(props: {
   file: ChangeCodeDiffFile;
   open: boolean;
+  patchLoading?: boolean | undefined;
   findings: readonly ReviewFinding[];
   postedComments: readonly PostedCodeComment[];
   readOnly: boolean;
@@ -256,7 +257,9 @@ export function CodeDiffFileBlock(props: {
             when={hunks().length > 0}
             fallback={
               <p class="m-0 mt-2 font-mono text-xs text-ink-faint">
-                {t("workspace.codeDiffNoPatch")}
+                {props.patchLoading
+                  ? t("workspace.codeDiffLoading")
+                  : t("workspace.codeDiffNoPatch")}
               </p>
             }
           >

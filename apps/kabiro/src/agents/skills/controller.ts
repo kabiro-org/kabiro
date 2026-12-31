@@ -285,6 +285,43 @@ export function createSkillController(database: ReturnType<typeof createDatabase
     viewIn: viewSkillLibraryIn,
     view: (userId: string, projectId?: string, summaryOnly = false) =>
       viewSkillLibraryIn(database.db, userId, projectId, summaryOnly),
+    async detail(userId: string, skillId: string, projectId?: string) {
+      const access = await libraryCapabilitiesIn(database.db, userId, projectId);
+      const [row] = await database.db
+        .select({
+          id: libraryItem.id,
+          scope: libraryItem.scope,
+          ownerId: libraryItem.ownerId,
+          projectId: libraryItem.projectId,
+          latestRevision: libraryItem.latestRevision,
+          currentContent: libraryItem.currentContent,
+        })
+        .from(libraryItem)
+        .where(and(visibleLibraryWhere("skill", userId, projectId), eq(libraryItem.id, skillId)))
+        .limit(1);
+      if (row?.currentContent) {
+        return {
+          id: row.id,
+          scope: row.scope as SkillScope,
+          ownerId: row.ownerId,
+          projectId: row.projectId,
+          editable: canEditLibraryEntry(row, userId, access),
+          current: toRevision(row.id, row.latestRevision, row.currentContent, false),
+        };
+      }
+      const starter = starterById.get(skillId);
+      if (starter) {
+        return {
+          id: starter.id,
+          scope: "system" as const,
+          ownerId: null,
+          projectId: null,
+          editable: access.canManageSystem,
+          current: toRevision(starter.id, 1, starter.content, false),
+        };
+      }
+      throw new CommandError("not-found", "Skill not found");
+    },
     save: (value: unknown, userId: string) =>
       database.db.transaction((db) => saveSkillIn(db, value, userId)),
     choose: (value: unknown, userId: string, projectId?: string) =>

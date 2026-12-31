@@ -141,7 +141,11 @@ async function createKabiroCore() {
       .limit(1)
       .then(
         ([row]) =>
-          row && notifyInvalidation(database.db, { projectId: row.projectID, scope: "lifecycle" }),
+          row &&
+          notifyInvalidation(database.db, [
+            { projectId: row.projectID, scope: "workspace", resourceId: workspaceID },
+            { projectId: row.projectID, scope: "lifecycle" },
+          ]),
       )
       .catch(
         reportFailure("Runtime channel SSE invalidation failed", {

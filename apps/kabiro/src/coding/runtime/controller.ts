@@ -1320,6 +1320,7 @@ export function createRuntimeController(
       return stopped;
     },
     get: actors.get,
+    observe: actors.observe,
     async list(
       projectID: string | undefined,
       userID: string,

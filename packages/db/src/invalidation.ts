@@ -8,6 +8,7 @@ export const SYSTEM_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
 
 export type ReadInvalidationScope =
   | "lifecycle"
+  | "workspace"
   | "ticket"
   | "conversation"
   | "review"
@@ -188,6 +189,7 @@ export async function notifyRuntimeAttemptById(target: Target, workspaceId: stri
   const r = workspaceId ? await loadWorkspace(target, workspaceId) : undefined;
   if (!r) return;
   await notifyInvalidation(target, [
+    ev(r.p, "workspace", workspaceId),
     ...(r.k === "publication"
       ? [ev(r.p, "system"), ev(r.p, "releases")]
       : r.t

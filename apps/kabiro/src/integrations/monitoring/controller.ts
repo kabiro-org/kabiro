@@ -97,7 +97,8 @@ async function ingestSignals(
         ),
       );
   }
-  if (accepted > 0 || duplicates > 0) await notifyInvalidation(db, monitoringScopes(projectId));
+  if (accepted > 0) await notifyInvalidation(db, monitoringScopes(projectId));
+  else if (duplicates > 0) await notifyInvalidation(db, monitoringScopes(projectId, ["inputs"]));
   return { accepted, duplicates, ignored };
 }
 

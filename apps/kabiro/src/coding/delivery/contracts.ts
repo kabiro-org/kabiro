@@ -86,6 +86,7 @@ export type ChangeCodeDiffFile = {
   deletions: number;
   changes: number;
   patch: string;
+  patchLoaded?: boolean | undefined;
   truncated: boolean;
 };
 

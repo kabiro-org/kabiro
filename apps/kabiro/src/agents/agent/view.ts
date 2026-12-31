@@ -49,8 +49,16 @@ export async function readTicketWorkspace(
       trashedAt: ticket.trashedAt,
       repositoryURL: project.repositoryUrl,
       workspaceID: workspace.id,
+      workspaceKind: workspace.kind,
+      workspaceOwnerUserID: workspace.ownerUserId,
+      workspaceBranch: workspace.branch,
+      workspaceRevision: workspace.revision,
+      workspaceAtespace: workspace.atespace,
+      workspaceActorName: workspace.actorName,
       workspaceActorUID: workspace.actorUid,
       workspaceSpec: workspace.spec,
+      workspaceCreatedAt: workspace.createdAt,
+      workspaceUpdatedAt: workspace.updatedAt,
       sessionID: ticket.opencodeSessionId,
     })
     .from(ticket)
@@ -58,15 +66,42 @@ export async function readTicketWorkspace(
     .leftJoin(workspace, and(eq(workspace.ticketId, ticket.id), eq(workspace.kind, "ticket")))
     .where(eq(ticket.id, ticketID))
     .limit(1);
-  return row
-    ? {
-        ...row,
-        workspaceState:
-          row.workspaceID && options.includeRuntimeState
-            ? ((await runtime?.get?.(row.workspaceID))?.state ?? "unknown")
-            : null,
-      }
-    : null;
+  if (!row) return null;
+  let workspaceState: string | null = null;
+  if (row.workspaceID && options.includeRuntimeState) {
+    if (
+      runtime?.observe &&
+      row.workspaceKind &&
+      row.workspaceBranch !== null &&
+      row.workspaceRevision !== null &&
+      row.workspaceAtespace !== null &&
+      row.workspaceActorName !== null &&
+      row.workspaceCreatedAt &&
+      row.workspaceUpdatedAt
+    ) {
+      workspaceState =
+        (
+          await runtime.observe({
+            id: row.workspaceID,
+            projectID: row.projectID,
+            ownerUserID: row.workspaceOwnerUserID,
+            ticketID: row.changeID,
+            kind: row.workspaceKind,
+            branch: row.workspaceBranch,
+            revision: row.workspaceRevision,
+            atespace: row.workspaceAtespace,
+            actorName: row.workspaceActorName,
+            actorUID: row.workspaceActorUID,
+            spec: row.workspaceSpec,
+            createdAt: row.workspaceCreatedAt,
+            updatedAt: row.workspaceUpdatedAt,
+          })
+        )?.state ?? "unknown";
+    } else {
+      workspaceState = (await runtime?.get?.(row.workspaceID))?.state ?? "unknown";
+    }
+  }
+  return { ...row, workspaceState };
 }
 
 export async function requireActiveTicketWorkspace(

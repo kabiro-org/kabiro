@@ -176,6 +176,10 @@ export const kabiroProcedures = {
     ),
     (k, a, d) => k.skills.view(a, d?.projectId, d?.summaryOnly),
   ),
+  getSkillDetail: p(
+    v(z.strictObject({ skillId: z.uuid(), projectId: z.uuid().optional() })),
+    (k, a, d) => k.skills.detail(a, d.skillId, d.projectId),
+  ),
   getSkillInvocations: p(
     v(z.strictObject({ projectId: z.uuid(), role: skillRoleInput, changeId: z.uuid().optional() })),
     (k, a, d) => k.skills.invocations(d.projectId, a, d.role, d.changeId),
@@ -198,7 +202,21 @@ export const kabiroProcedures = {
 
   // Delivery & Review
   getDelivery: byId((k, a, i) => k.delivery.view(a, i)),
-  getChangeDiff: byId((k, a, i) => k.delivery.diff(a, i)),
+  getChangeDiff: p(
+    v(
+      z.union([
+        z.uuid(),
+        z.strictObject({
+          id: z.uuid(),
+          paths: z.array(z.string().min(1).max(512)).max(100).optional(),
+        }),
+      ]),
+    ),
+    (k, a, d) =>
+      typeof d === "string"
+        ? k.delivery.diff(a, d)
+        : k.delivery.diff(a, d.id, d.paths ? { paths: d.paths } : undefined),
+  ),
   approveDelivery: byId((k, a, i) => k.delivery.approveView(a, i)),
   dequeueDelivery: byId((k, a, i) => k.delivery.dequeueView(a, i)),
   exportTicketProvenance: byId((k, a, i) => k.delivery.exportProvenance(a, i)),
