@@ -63,15 +63,23 @@ const contextTokenTint = (tokens: number) =>
 
 function CodingEmptyState(props: {
   available: boolean;
+  failed?: boolean | undefined;
+  error?: string | undefined;
   hasDirtyFiles: boolean;
   onApplyStarter: (promptText: string, nextMode?: "build" | "plan") => void;
 }) {
+  const unavailableReason = () =>
+    props.error || (props.failed ? t("workspace.ideStartFailed") : "");
   return (
     <div class="my-auto flex flex-col items-center gap-3 px-4 py-8 text-center">
       <div class="flex flex-col items-center gap-1.5">
         <p class="m-0 text-sm font-medium text-ink">{t("desktop.codingEmptyIdeTitle")}</p>
-        <p class="m-0 max-w-[260px] text-xs leading-normal text-ink-muted">
-          {props.available ? t("desktop.codingEmptyIdeBody") : t("desktop.openingWorkspace")}
+        <p
+          class={`m-0 max-w-[260px] text-xs leading-normal ${!props.available && unavailableReason() ? "text-danger" : "text-ink-muted"}`}
+        >
+          {props.available
+            ? t("desktop.codingEmptyIdeBody")
+            : unavailableReason() || t("desktop.openingWorkspace")}
         </p>
       </div>
       <Show when={props.available}>
@@ -374,6 +382,8 @@ export function CodingThreadView(props: {
           fallback={
             <CodingEmptyState
               available={props.coding.isAvailable()}
+              failed={view()?.state === "failed"}
+              error={props.coding.lastError()}
               hasDirtyFiles={(view()?.dirtyFiles.length ?? 0) > 0}
               onApplyStarter={applyStarterPrompt}
             />

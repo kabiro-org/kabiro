@@ -336,7 +336,7 @@ function WorkspaceIDESession(
     const ctx = runtimeCtx();
     const startFailed =
       ctx && !["ready", "starting", "reconnecting"].includes(ctx.state) && ensuredBoot()
-        ? "Workspace could not start. Click Retry."
+        ? t("workspace.ideStartFailed")
         : "";
     return plainErrorMessage(
       runtimeRead.error() ||

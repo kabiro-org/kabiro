@@ -602,7 +602,7 @@ export function IDEExplorer() {
           )}
         </Show>
         <Show when={loadingRoot() && !(dirs()[""]?.length ?? 0)}>
-          <p class="m-0 px-2.5 py-2 text-xs text-ink-faint">Loading files…</p>
+          <p class="m-0 px-2.5 py-2 text-xs text-ink-faint">{t("workspace.ideLoadingFiles")}</p>
         </Show>
         <Show when={rootCreate()}>
           {(e) => (

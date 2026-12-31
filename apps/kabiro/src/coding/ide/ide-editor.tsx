@@ -535,7 +535,7 @@ function MonacoEditorSurface(props: {
                   value={ide.getContent(tab().path)}
                   label={baseName(tab().path)}
                   scopeKey={`${tab().path}:${tab().version}`}
-                  class="prose mx-auto max-w-3xl text-sm text-ink"
+                  class="markdown-body mx-auto max-w-3xl text-sm text-ink"
                 />
               </div>
             }
@@ -1148,7 +1148,7 @@ export function IDEEditorPane(props: {
 
       <Show when={!activeTab()}>
         <div class="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-ink-muted">
-          <p class="m-0 text-sm font-medium text-ink">Select a file to start editing</p>
+          <p class="m-0 text-sm font-medium text-ink">{t("workspace.ideSelectFileToEdit")}</p>
           <div class="flex flex-wrap items-center justify-center gap-2">
             <Button variant="pill" size="sm" onClick={() => ide.openQuickOpen("files")}>
               <Icon name="search" />

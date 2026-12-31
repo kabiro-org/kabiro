@@ -229,10 +229,21 @@ export function createNativeActorLifecycle(
     const actor = await editor.getActor(ref);
     return actor ? observed(actor) : null;
   };
+  const wrapCapacityError = (cause: unknown): never => {
+    if (cause instanceof SubstrateRPCError && cause.code === "ResourceExhausted") {
+      throw new CommandError(
+        "unavailable",
+        "No runtime worker currently has enough free CPU or memory to start this Workspace. Pause an idle workspace and try again.",
+      );
+    }
+    throw cause;
+  };
   const activate = async (ref: { atespace: string; name: string }, actor: NativeActor) => {
     if (actor.status?.state === "ACTOR_STATE_SUSPENDED") {
       const uid = actor.metadata.uid;
-      actor = observed(await trackNativeOperation(editor.resumeActor(ref)));
+      actor = observed(
+        await trackNativeOperation(editor.resumeActor(ref)).catch(wrapCapacityError),
+      );
       if (actor.metadata.uid !== uid)
         throw new CommandError("unavailable", "The original native Actor is no longer available.");
     }
@@ -266,7 +277,7 @@ export function createNativeActorLifecycle(
             },
             opts,
           ),
-        ),
+        ).catch(wrapCapacityError),
       );
     },
     async suspend(ref: { atespace: string; name: string }) {

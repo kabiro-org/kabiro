@@ -421,7 +421,9 @@ export function IDEStatusBar(props: {
           class="hidden md:inline-flex"
           onClick={() => props.onCycleIndent()}
         >
-          {ide.prefs.insertSpaces ? `Spaces: ${ide.prefs.tabSize}` : `Tabs: ${ide.prefs.tabSize}`}
+          {ide.prefs.insertSpaces
+            ? t("workspace.ideIndentSpaces", { count: ide.prefs.tabSize })
+            : t("workspace.ideIndentTabs", { count: ide.prefs.tabSize })}
         </IDETinyBtn>
         <Show when={ide.canWrite()}>
           <IDETinyBtn
