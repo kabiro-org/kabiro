@@ -15,8 +15,13 @@ import { formatPlural, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
-import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
+import {
+  LIBRARY_ROLES as ROLES,
+  LibraryBackButton as BackButton,
+  libraryRoleLabel as roleLabel,
+  libraryScopeLabel as scopeLabel,
+} from "../../app/ui/library-controls";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsAuthorityBadge, SettingsScopeTabs } from "../../app/ui/settings-controls";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
@@ -24,7 +29,6 @@ import { MarkdownReader } from "../../planning/editor/markdown-reader";
 import { rpc } from "../../platform/rpc/client";
 import { createSettingsAction } from "../../shared/settings-action";
 
-const ROLES = ["planning", "build"] as const;
 const SCROLL = "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain py-1";
 const GRID =
   "grid grid-cols-4 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-3 @max-[440px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4";
@@ -34,33 +38,12 @@ const AUTHORITY_META = {
   personal: ["settingsOps.authorityPersonalLabel", "settingsOps.authorityPersonalDetail"],
 } as const;
 
-const roleLabel = (r: SkillRole) => t(r === "planning" ? "common.planning" : "common.build");
-const scopeLabel = (s: SkillScope) =>
-  t(
-    s === "personal"
-      ? "settingsOps.scopeOnlyMe"
-      : s === "project"
-        ? "common.project"
-        : "common.brandName",
-  );
 const slugify = (s: string) =>
   s
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 64);
-
-const BackButton = (p: { disabled?: boolean; class?: string; onClick: () => void }) => (
-  <button
-    type="button"
-    class={`skill-back inline-flex min-h-7 w-fit items-center gap-1 rounded-xs border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:bg-row-hover hover:text-ink [&_svg]:size-3.5 ${p.class ?? ""}`}
-    disabled={p.disabled}
-    onClick={() => p.onClick()}
-  >
-    <Icon name="chevron-left" />
-    <span>{t("settingsOps.backToLibrary")}</span>
-  </button>
-);
 
 const CoverImage = (p: { src: string; lazy?: boolean }) => (
   <img

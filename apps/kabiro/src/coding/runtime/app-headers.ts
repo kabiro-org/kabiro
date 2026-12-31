@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { RuntimeParentOperationError } from "#domain/runtime";
 import { kabiroRequestURL } from "../../platform/server/http";
+import { configuredPreviewDomain } from "../../shared/runtime-origins";
 import { waitForRuntimeCondition } from "./demand";
 
 export type RouterTLS = {
@@ -236,8 +237,9 @@ export function isSameAttemptAppOrigin(originHeader: string, targetURL: URL, att
       return undefined;
     const [tDot, cDot] = [targetURL.hostname.indexOf("."), c.hostname.indexOf(".")];
     const tSuffix = tDot > 0 ? targetURL.hostname.slice(tDot) : "";
-    if (cDot <= 0 || !tSuffix.startsWith(".runtime.") || tSuffix !== c.hostname.slice(cDot))
-      return undefined;
+    const preview = configuredPreviewDomain();
+    const validSuffix = preview ? tSuffix === `.${preview}` : tSuffix.startsWith(".runtime.");
+    if (cDot <= 0 || !validSuffix || tSuffix !== c.hostname.slice(cDot)) return undefined;
     const label = new RegExp(`^${attemptID.replaceAll("-", "")}(?:-app|app-[a-z][a-z0-9-]{0,26})$`);
     return label.test(targetURL.hostname.slice(0, tDot)) && label.test(c.hostname.slice(0, cDot))
       ? c.origin

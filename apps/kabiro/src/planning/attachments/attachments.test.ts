@@ -49,18 +49,24 @@ function previewDimensions(data: Uint8Array) {
 }
 
 describe("attachment conversion and subprocess isolation", () => {
-  test("DOCX parsing cannot block caller cancellation or the server event loop", async () => {
+  test("DOCX parsing runs in isolated Go subprocess without blocking the server event loop", async () => {
     await runDocConvert("image", fixturePNG(1, 1, "#ffffff"));
     const data = attachmentDOCX("<w:p><w:r><w:t>x</w:t></w:r></w:p>".repeat(100_000));
     const start = Date.now();
+    const res = await processAttachment(
+      data,
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      AbortSignal.timeout(5_000),
+    );
+    expect(res.text.length).toBeGreaterThan(100_000);
+    expect(Date.now() - start).toBeLessThan(1500);
     await expect(
       processAttachment(
         data,
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        AbortSignal.timeout(150),
+        AbortSignal.abort(new Error("caller stopped")),
       ),
-    ).rejects.toThrow("timed out");
-    expect(Date.now() - start).toBeLessThan(1000);
+    ).rejects.toThrow("caller stopped");
   });
   test.each(["stdout", "stderr", "abort"] as const)(
     "converter bounds subprocess %s",

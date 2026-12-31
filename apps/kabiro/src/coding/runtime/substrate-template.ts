@@ -10,7 +10,7 @@ import {
   systemContract,
 } from "#domain/system-contract";
 import { type ComputeSize, computeTierResources } from "#domain/usage";
-import { appRuntimeOrigin } from "../../shared/runtime-origins";
+import { appRuntimeOrigin, configuredPreviewDomain } from "../../shared/runtime-origins";
 import { runtimeSourceCapability } from "./git-http";
 
 export { isForbiddenTransportVar };
@@ -358,10 +358,11 @@ export function buildDeclaredAppAssignment(
 ) {
   const originURL = new URL(config.publicOrigin ?? `https://${new URL(config.connectorURL).host}`);
   const origins = runtimeAppOrigins(originURL.origin, attemptID, contract);
+  const preview = configuredPreviewDomain();
   const env = origins
     ? {
         KABIRO_APP_ORIGINS: JSON.stringify(origins),
-        __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: `.runtime.${originURL.hostname}`,
+        __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: `.${preview ?? `runtime.${originURL.hostname}`}`,
       }
     : undefined;
   return {

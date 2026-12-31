@@ -8,6 +8,9 @@ imagePullPolicy: IfNotPresent
 domain: ""
 publicURL: ""
 forgejoPublicURL: ""
+# Optional separate registrable domain (e.g. "kabiro-preview.example.com") for isolated cross-site
+# Workspace previews (*.<previewDomain>), preventing same-site cookie tossing against Kabiro.
+previewDomain: ""
 adminEmail: admin@kabiro.local
 auth:
   sessionDays: 7
@@ -56,6 +59,8 @@ externalObjectStorage:
 
 postgres:
   enabled: true
+  # Optional PostgreSQL sslmode query parameter (e.g. "require" or "verify-full") for managed or TLS-enabled Postgres.
+  sslMode: ""
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {cpu: "1", memory: 1Gi}

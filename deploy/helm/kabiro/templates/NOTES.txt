@@ -3,6 +3,7 @@
 {{- $forgeURL := include "kabiro.forgeURL" . -}}
 {{- $kabiroHost := regexReplaceAll ":[0-9]+$" (urlParse $kabiroURL).host "" -}}
 {{- $forgeHost := regexReplaceAll ":[0-9]+$" (urlParse $forgeURL).host "" -}}
+{{- $previewHost := include "kabiro.previewHost" . -}}
 Kabiro release {{ .Release.Name }} in Namespace {{ .Release.Namespace }}.
 Kabiro:  {{ $kabiroURL }}
 Forgejo: {{ $forgeURL }}
@@ -21,12 +22,12 @@ Check its external IP:
 Point these three DNS records at that IP:
   {{ $kabiroHost }}
   {{ $forgeHost }}
-  *.runtime.{{ $kabiroHost }}
+  *.{{ $previewHost }}
 
 {{- if eq $tlsMode "acme" }}
 
 TLS mode: public Let's Encrypt ACME DNS-01 ({{ (default (dict) (default (dict) .Values.tls).acme).dnsProvider }}).
-Wildcard certificates for {{ $kabiroHost }}, {{ $forgeHost }}, and *.runtime.{{ $kabiroHost }} are issued and renewed automatically without cert-manager or custom CA distribution.
+Wildcard certificates for {{ $kabiroHost }}, {{ $forgeHost }}, and *.{{ $previewHost }} are issued and renewed automatically without cert-manager or custom CA distribution.
 {{- else if eq $tlsMode "local" }}
 
 TLS mode: installation-owned CA ({{ $name }}-ingress-ca) and leaf certificate ({{ $name }}-ingress-tls).

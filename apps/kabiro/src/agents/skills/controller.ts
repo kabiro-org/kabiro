@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, sql as expression, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { libraryChoice, libraryItem, ticket } from "#db/schema";
+import { listLibraryChoicesIn, saveLibraryChoiceIn, visibleLibraryWhere } from "#db/library";
+import { libraryItem, ticket } from "#db/schema";
 import {
   canEditLibraryEntry,
   canManageLibraryScope,
@@ -137,12 +138,7 @@ async function chooseSkillIn(db: DbExecutor, value: unknown, userId: string, pro
     .where(
       and(
         eq(libraryItem.id, input.libraryId),
-        eq(libraryItem.kind, "skill"),
-        or(
-          eq(libraryItem.scope, "system"),
-          eq(libraryItem.ownerId, userId),
-          input.projectId ? eq(libraryItem.projectId, input.projectId) : undefined,
-        ),
+        visibleLibraryWhere("skill", userId, input.projectId),
       ),
     );
   if (!entry?.content) throw new CommandError("not-found", "Skill not found");
@@ -155,45 +151,7 @@ async function chooseSkillIn(db: DbExecutor, value: unknown, userId: string, pro
     );
   if (!(entry.content as SkillContent).roles.includes(input.role))
     throw new CommandError("conflict", "Entry is unavailable for this work type");
-  const scopedProject = input.scope === "system" ? null : (input.projectId ?? null);
-  const scopedUser = input.scope === "personal" ? userId : null;
-  if (input.state === "inherit") {
-    await db
-      .delete(libraryChoice)
-      .where(
-        and(
-          eq(libraryChoice.itemId, input.libraryId),
-          eq(libraryChoice.scope, input.scope),
-          scopedProject
-            ? eq(libraryChoice.projectId, scopedProject)
-            : isNull(libraryChoice.projectId),
-          scopedUser ? eq(libraryChoice.userId, scopedUser) : isNull(libraryChoice.userId),
-          eq(libraryChoice.role, input.role),
-        ),
-      );
-    return { saved: true };
-  }
-  await db
-    .insert(libraryChoice)
-    .values({
-      id: crypto.randomUUID(),
-      itemId: input.libraryId,
-      scope: input.scope,
-      projectId: scopedProject,
-      userId: scopedUser,
-      role: input.role,
-      state: input.state,
-    })
-    .onConflictDoUpdate({
-      target: [
-        libraryChoice.itemId,
-        libraryChoice.scope,
-        libraryChoice.projectId,
-        libraryChoice.userId,
-        libraryChoice.role,
-      ],
-      set: { state: input.state },
-    });
+  await saveLibraryChoiceIn(db, input, userId);
   return { saved: true };
 }
 
@@ -218,48 +176,12 @@ async function viewSkillLibraryIn(
         : libraryItem.currentContent,
     })
     .from(libraryItem)
-    .where(
-      and(
-        eq(libraryItem.kind, "skill"),
-        or(
-          eq(libraryItem.scope, "system"),
-          eq(libraryItem.ownerId, userId),
-          projectId ? eq(libraryItem.projectId, projectId) : undefined,
-        ),
-      ),
-    )
+    .where(visibleLibraryWhere("skill", userId, projectId))
     .orderBy(asc(libraryItem.scope), asc(libraryItem.id));
 
   const dbIds = new Set(visible.map((s) => s.id));
   const allIds = [...dbIds, ...starterSkills.map((s) => s.id).filter((id) => !dbIds.has(id))];
-  const dbChoices = allIds.length
-    ? await db
-        .select({
-          libraryId: libraryChoice.itemId,
-          scope: libraryChoice.scope,
-          role: libraryChoice.role,
-          state: libraryChoice.state,
-        })
-        .from(libraryChoice)
-        .where(
-          and(
-            inArray(libraryChoice.itemId, allIds),
-            or(
-              eq(libraryChoice.scope, "system"),
-              projectId
-                ? and(eq(libraryChoice.projectId, projectId), eq(libraryChoice.scope, "project"))
-                : undefined,
-              and(
-                projectId
-                  ? eq(libraryChoice.projectId, projectId)
-                  : isNull(libraryChoice.projectId),
-                eq(libraryChoice.scope, "personal"),
-                eq(libraryChoice.userId, userId),
-              ),
-            ),
-          ),
-        )
-    : [];
+  const dbChoices = await listLibraryChoicesIn(db, allIds, userId, projectId);
 
   const sysKeys = new Set(
     dbChoices.filter((c) => c.scope === "system").map((c) => `${c.libraryId}:${c.role}`),

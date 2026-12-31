@@ -95,6 +95,14 @@ spec:
                   name: {{ required "Set externalDatabase.existingSecret when postgres.enabled is false" $extDB.existingSecret | quote }}
                   key: {{ default "url" $extDB.urlKey | quote }}
             {{- end }}
+            {{- $pgSSL := trim (default "" .Values.postgres.sslMode) }}
+            {{- if $pgSSL }}
+            {{- if not (has $pgSSL (list "disable" "allow" "prefer" "require" "verify-ca" "verify-full")) }}
+            {{- fail "postgres.sslMode must be one of: disable, allow, prefer, require, verify-ca, verify-full" }}
+            {{- end }}
+            - name: PGSSLMODE
+              value: {{ $pgSSL | quote }}
+            {{- end }}
             - name: KABIRO_AUTH_SECRET
               valueFrom:
                 secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: auth-secret}

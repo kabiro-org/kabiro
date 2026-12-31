@@ -18,6 +18,12 @@ import { Button } from "../../app/ui/button";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
+import {
+  LIBRARY_ROLES as ROLES,
+  LibraryBackButton as Back,
+  libraryRoleLabel as roleLabel,
+  libraryScopeLabel as scopeLabel,
+} from "../../app/ui/library-controls";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsScopeTabs } from "../../app/ui/settings-controls";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
@@ -26,16 +32,6 @@ import { createSettingsAction } from "../../shared/settings-action";
 
 const GRID =
   "grid grid-cols-3 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-2 @max-[360px]/skill-library:grid-cols-1";
-const ROLES = ["planning", "build"] as const;
-const roleLabel = (role: SkillRole) => t(role === "planning" ? "common.planning" : "common.build");
-const scopeLabel = (scope: SkillScope) =>
-  t(
-    scope === "system"
-      ? "common.brandName"
-      : scope === "project"
-        ? "common.project"
-        : "settingsOps.scopeOnlyMe",
-  );
 const authLabel = (auth: MCPDefinition["authType"]) =>
   t(
     auth === "none"
@@ -69,12 +65,6 @@ const Cover = (p: { src: string }) => (
     loading="lazy"
     decoding="async"
   />
-);
-const Back = (p: { disabled?: boolean; onClick: () => void }) => (
-  <Button variant="ghost" size="sm" disabled={Boolean(p.disabled)} onClick={p.onClick}>
-    <Icon name="chevron-left" />
-    {t("settingsOps.backToLibrary")}
-  </Button>
 );
 
 function MCPEditor(p: {

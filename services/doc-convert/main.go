@@ -27,6 +27,7 @@ import (
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental"
 	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 )
 
 const inputLimit = 100 * 1024 * 1024
@@ -44,7 +45,7 @@ func main() {
 
 func run(args []string, in io.Reader, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("File processing requires image, pdf, or still-thumb.")
+		return errors.New("File processing requires image, pdf, docx, or still-thumb.")
 	}
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	f.SetOutput(io.Discard)
@@ -64,8 +65,8 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		*maxDerived < 1 || *maxDerived > 100*1024*1024 || *maxText < 1 || *maxText > 1024*1024 || *pngThreshold < 0 {
 		return errors.New("File processing options are invalid.")
 	}
-	if args[0] != "image" && args[0] != "pdf" && args[0] != "still-thumb" {
-		return errors.New("File processing requires image, pdf, or still-thumb.")
+	if args[0] != "image" && args[0] != "pdf" && args[0] != "docx" && args[0] != "still-thumb" {
+		return errors.New("File processing requires image, pdf, docx, or still-thumb.")
 	}
 	data, err := io.ReadAll(io.LimitReader(in, inputLimit+1))
 	if err != nil || len(data) == 0 || len(data) > inputLimit {
@@ -86,6 +87,12 @@ func run(args []string, in io.Reader, out io.Writer) error {
 		return err
 	case "pdf":
 		result, err := convertPDF(data, *maxDim, *maxPages, *maxDerived, *maxText, *quality)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(&boundedWriter{out: out, remaining: maxStdoutBytes}).Encode(result)
+	case "docx":
+		result, err := convertDOCX(data, *maxDim, *maxDerived, *maxText, *quality)
 		if err != nil {
 			return err
 		}

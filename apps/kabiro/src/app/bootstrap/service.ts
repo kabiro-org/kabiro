@@ -5,6 +5,7 @@ import type {
 } from "../../planning/board/contracts";
 import type { Session } from "../../platform/access/contracts";
 import { objectStorageConfigured } from "../../platform/storage/objects";
+import { configuredPreviewDomain } from "../../shared/runtime-origins";
 import { parseProjectIDFromPath } from "../navigation/params";
 import type { Bootstrap, BootstrapInitialBoard, BootstrapRouteContext } from "./contracts";
 
@@ -115,10 +116,12 @@ export function createBootstrapService(options: {
           ? options.readInitialPlanning(session.user.id, resolvedRoute).catch(() => undefined)
           : Promise.resolve(undefined),
       ]);
+      const previewDomain = configuredPreviewDomain();
       return {
         session,
         identity: options.policy(),
         forgeOrigins: options.forgeOrigins,
+        ...(previewDomain ? { previewDomain } : {}),
         modelRelayConfigured,
         personalSandboxEnabled,
         attachmentLimits: {

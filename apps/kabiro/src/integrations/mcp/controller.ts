@@ -7,10 +7,11 @@ import {
   SSEClientTransport,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { libraryChoice, libraryItem } from "#db/schema";
+import { listLibraryChoicesIn, saveLibraryChoiceIn, visibleLibraryWhere } from "#db/library";
+import { libraryItem } from "#db/schema";
 import { resolveScopedChoice } from "#domain/schema-primitives";
 import {
   canEditLibraryEntry,
@@ -117,21 +118,6 @@ function assertEditable(
       !canEditLibraryEntry(existing, userId, access))
   )
     throw new CommandError("not-found", "Connection not found");
-}
-function choiceBoundary(input: z.infer<typeof mcpChoiceInput>, userId: string) {
-  const projectId = input.scope === "system" ? null : (input.projectId as string);
-  const userID = input.scope === "personal" ? userId : null;
-  return {
-    projectId,
-    userID,
-    condition: and(
-      eq(libraryChoice.itemId, input.libraryId),
-      eq(libraryChoice.scope, input.scope),
-      eq(libraryChoice.role, input.role),
-      projectId ? eq(libraryChoice.projectId, projectId) : isNull(libraryChoice.projectId),
-      userID ? eq(libraryChoice.userId, userID) : isNull(libraryChoice.userId),
-    ),
-  };
 }
 export type ResolvedMCP = { id: string; content: MCPDefinition; headers: Record<string, string> };
 function enabledMCPEntries(view: MCPLibraryView, role: SkillRole, personal = true) {
@@ -304,15 +290,6 @@ export function createMCPController(
     "read" | "create" | "delete"
   > = createTypedOpenBaoStore<{ secret: string }>(),
 ) {
-  const visible = (userId: string, projectId?: string) =>
-    and(
-      eq(libraryItem.kind, "mcp"),
-      or(
-        eq(libraryItem.scope, "system"),
-        eq(libraryItem.ownerId, userId),
-        projectId ? eq(libraryItem.projectId, projectId) : undefined,
-      ),
-    );
   async function listIn(
     db: DbExecutor,
     userId: string,
@@ -322,39 +299,14 @@ export function createMCPController(
     const rows = await db
       .select(MCP_COLUMNS)
       .from(libraryItem)
-      .where(visible(userId, projectId))
+      .where(visibleLibraryWhere("mcp", userId, projectId))
       .orderBy(asc(libraryItem.scope), asc(libraryItem.id));
-    const choices = rows.length
-      ? await db
-          .select({
-            libraryId: libraryChoice.itemId,
-            scope: libraryChoice.scope,
-            role: libraryChoice.role,
-            state: libraryChoice.state,
-          })
-          .from(libraryChoice)
-          .where(
-            and(
-              inArray(
-                libraryChoice.itemId,
-                rows.map((r) => r.id),
-              ),
-              or(
-                eq(libraryChoice.scope, "system"),
-                projectId
-                  ? and(eq(libraryChoice.scope, "project"), eq(libraryChoice.projectId, projectId))
-                  : undefined,
-                and(
-                  eq(libraryChoice.scope, "personal"),
-                  eq(libraryChoice.userId, userId),
-                  projectId
-                    ? eq(libraryChoice.projectId, projectId)
-                    : isNull(libraryChoice.projectId),
-                ),
-              ),
-            ),
-          )
-      : [];
+    const choices = await listLibraryChoicesIn(
+      db,
+      rows.map((r) => r.id),
+      userId,
+      projectId,
+    );
     return {
       ...access,
       choices,
@@ -382,7 +334,7 @@ export function createMCPController(
     const [row] = await db
       .select(MCP_COLUMNS)
       .from(libraryItem)
-      .where(and(visible(userId, projectId), eq(libraryItem.id, libraryId)));
+      .where(and(visibleLibraryWhere("mcp", userId, projectId), eq(libraryItem.id, libraryId)));
     if (!row?.currentContent) throw new CommandError("not-found", "Connection not found");
     return row;
   }
@@ -554,30 +506,7 @@ export function createMCPController(
           throw new CommandError("conflict", "Shared defaults require a shared connection.");
         if (!(entry.currentContent as StoredMCP).roles.includes(input.role))
           throw new CommandError("conflict", "Connection is unavailable for this work type.");
-        const { projectId, userID, condition } = choiceBoundary(input, userId);
-        if (input.state === "inherit") await db.delete(libraryChoice).where(condition);
-        else
-          await db
-            .insert(libraryChoice)
-            .values({
-              id: crypto.randomUUID(),
-              itemId: input.libraryId,
-              scope: input.scope,
-              projectId,
-              userId: userID,
-              role: input.role,
-              state: input.state,
-            })
-            .onConflictDoUpdate({
-              target: [
-                libraryChoice.itemId,
-                libraryChoice.scope,
-                libraryChoice.projectId,
-                libraryChoice.userId,
-                libraryChoice.role,
-              ],
-              set: { state: input.state },
-            });
+        await saveLibraryChoiceIn(db, input, userId);
         await assertChoiceLimit(db, userId, input);
         return { saved: true };
       });

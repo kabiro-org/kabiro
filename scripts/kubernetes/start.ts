@@ -395,9 +395,4 @@ async function startKubernetesInstallation() {
   }
 }
 
-if (import.meta.main) {
-  if (process.argv.includes("--convert-docx")) {
-    const { runDocxCLI } = await import("../../apps/kabiro/src/planning/attachments/conversion");
-    await runDocxCLI();
-  } else await startKubernetesInstallation();
-}
+if (import.meta.main) await startKubernetesInstallation();

@@ -16,6 +16,7 @@ import { initPwaRuntime, resolveKabiroProtocolPath } from "../app/ui/pwa";
 import { notify } from "../app/ui/toast";
 import { rpc } from "../platform/rpc/client";
 import { createChangeEffect } from "../shared/change-effect";
+import { setPreviewDomain } from "../shared/runtime-origins";
 import "../app/styles/tokens.css";
 import "../app/styles/style.css";
 
@@ -92,6 +93,7 @@ export const Route = createRootRoute({
   validateSearch: (search) => rootSearchSchema.parse(search),
   loader: async ({ location }) => {
     const bootstrap = await rpc.getBootstrap({ pathname: location.pathname });
+    setPreviewDomain(bootstrap.previewDomain);
     if (bootstrap.session && !/^\/projects\/[^/]+\/(?:ide|preview)(?:\/|$)/.test(location.pathname))
       void import("../app/desktop/kabiro").catch(() => {});
     return bootstrap;

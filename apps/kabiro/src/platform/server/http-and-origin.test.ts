@@ -231,6 +231,17 @@ describe("static-assets, origin, bounded reads, and compression", () => {
       attemptID: ID,
       channel: "app-forms-api",
     });
+    const crossSite = new URL(
+      appRuntimeOrigin("https://kabiro.example", ID, "app", "kabiro-preview.invalid"),
+    );
+    expect(crossSite.hostname).toBe(`${ID.replaceAll("-", "")}-app.kabiro-preview.invalid`);
+    expect(
+      runtimeAppOriginRoute("https://kabiro.example", crossSite, "kabiro-preview.invalid"),
+    ).toEqual({
+      attemptID: ID,
+      channel: "app",
+    });
+    expect(runtimeAppOriginRoute("https://kabiro.example", crossSite)).toBeUndefined();
     expect(() => isolatedRuntimeOrigin("https://kabiro.example", "bad.label")).toThrow();
     expect(() => appRuntimeOrigin("https://kabiro.example", "bad-id", "app")).toThrow();
 

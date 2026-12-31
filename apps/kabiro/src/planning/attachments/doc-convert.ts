@@ -70,33 +70,14 @@ export async function runDocConvert(
   signal?.throwIfAborted();
   const bin = await converterBinary();
   signal?.throwIfAborted();
-  const aot = resolve("kabiro.aot");
-  const argv =
-    command === "docx"
-      ? [
-          process.execPath,
-          ...(existsSync(aot)
-            ? ["--aot-program-file", aot, "--convert-docx"]
-            : [resolve("apps/kabiro/src/planning/attachments/conversion.ts"), "--convert-docx"]),
-        ]
-      : [bin, command, ...args];
-  const proc = Bun.spawn(argv, {
-    env: command === "docx" ? { KABIRO_DOC_CONVERT_BIN: bin } : { GOMEMLIMIT: "768MiB" },
-    // The DOCX process can spawn image converters; cancellation kills the whole group.
-    detached: command === "docx",
+  const proc = Bun.spawn([bin, command, ...args], {
+    env: { GOMEMLIMIT: "768MiB" },
     stdin: data,
     stdout: "pipe",
     stderr: "pipe",
   });
   let stopReason: unknown;
   const kill = () => {
-    if (command === "docx") {
-      try {
-        process.kill(-proc.pid, "SIGKILL");
-      } catch {
-        /* Already exited. */
-      }
-    }
     proc.kill("SIGKILL");
   };
   const stop = (reason: unknown) => {

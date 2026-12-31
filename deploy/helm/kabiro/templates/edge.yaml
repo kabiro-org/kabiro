@@ -69,7 +69,7 @@ http:
   routers:
     kabiro:
       entryPoints: [websecure]
-      rule: 'Host(`{{ .kabiroHost }}`) || HostRegexp(`^[a-z0-9-]+\.runtime\.{{ .escapedKabiroHost }}$`)'
+      rule: 'Host(`{{ .kabiroHost }}`) || HostRegexp(`^[a-z0-9-]+\.{{ .escapedPreviewHost }}$`)'
       middlewares: [compress]
       service: kabiro
       {{- if eq .tlsMode "acme" }}
@@ -79,7 +79,7 @@ http:
           - main: {{ .kabiroHost | quote }}
             sans:
               - {{ .forgejoHost | quote }}
-              - {{ printf "*.runtime.%s" .kabiroHost | quote }}
+              - {{ printf "*.%s" .previewHost | quote }}
       {{- else }}
       tls: {}
       {{- end }}
@@ -159,6 +159,7 @@ tls:
 {{- $_ := include "kabiro.ingressHosts" . -}}
 {{- $kabiroHost := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.publicURL" .)).host "" -}}
 {{- $forgejoHost := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.forgeURL" .)).host "" -}}
+{{- $previewHost := include "kabiro.previewHost" . -}}
 {{- $edgeImage := include "kabiro.edgeImage" . -}}
 {{- $saAnnotations := default (dict) $edge.serviceAccountAnnotations -}}
 {{- $useRecreate := or (eq $tlsMode "acme") (eq (toString $edge.hostPorts) "true") -}}
@@ -174,7 +175,8 @@ tls:
   "actorEdgeHost" $actorEdgeHost
   "actorGitHost" $actorGitHost
   "kabiroHost" $kabiroHost
-  "escapedKabiroHost" (replace "." "\\." $kabiroHost)
+  "previewHost" $previewHost
+  "escapedPreviewHost" (replace "." "\\." $previewHost)
   "forgejoHost" $forgejoHost
 -}}
 {{- $staticConfig := include "kabiro.edgeStaticConfig" $cfgCtx -}}

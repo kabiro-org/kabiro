@@ -48,6 +48,9 @@ data:
   KABIRO_HOST: "0.0.0.0"
   KABIRO_PORT: "3000"
   KABIRO_BASE_URL: {{ include "kabiro.publicURL" . | quote }}
+  {{- if trim (default "" .Values.previewDomain) }}
+  KABIRO_PREVIEW_DOMAIN: {{ include "kabiro.previewHost" . | quote }}
+  {{- end }}
   KABIRO_AUTH_COOKIE_PREFIX: "kabiro-{{ printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 16 }}"
   KABIRO_FORGEJO_PUBLIC_URL: {{ include "kabiro.forgeURL" . | quote }}
   {{- if include "kabiro.internalActorEdge" . }}

@@ -1,16 +1,15 @@
 # Document conversion
 
 `kabiro-doc-convert` is a short-lived, zero-CGO process. It accepts at most 100 MiB
-of raw input on stdin and returns image bytes (`image`) or JSON (`pdf`,
+of raw input on stdin and returns image bytes (`image`) or JSON (`pdf`, `docx`,
 `still-thumb`) on stdout. Errors go to stderr; a failed conversion exits nonzero.
 The TypeScript caller bounds both output streams, kills cancelled conversions,
 and enforces a 60-second deadline. PDFium has no host filesystem mounts and its
 WASM linear memory is capped at 512 MiB.
 
-DOCX ZIP validation, Mammoth, and Turndown remain bundled in `kabiro.aot`. The
-application's `--convert-docx` mode runs them in a separate, credential-free Bun
-process; cancellation kills its process group, including embedded-image
-converters. No extra JavaScript artifact or runtime dependency tree is shipped.
+DOCX ZIP validation, OOXML Markdown extraction, and embedded WebP preview rendering
+run natively in `kabiro-doc-convert` using Go's standard `archive/zip` and `encoding/xml`
+packages—no JavaScript DOCX conversion stack or extra runtime dependency tree is shipped.
 
 ```sh
 CGO_ENABLED=0 mise exec -- go build -trimpath -o kabiro-doc-convert .

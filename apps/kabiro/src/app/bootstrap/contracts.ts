@@ -24,6 +24,7 @@ export interface BootstrapRouteContext {
 export type Bootstrap = {
   session: Session | null;
   forgeOrigins?: { browser: string; transport: string } | undefined;
+  previewDomain?: string | undefined;
   modelRelayConfigured: boolean;
   personalSandboxEnabled?: boolean | undefined;
   attachmentLimits: BootstrapAttachmentLimits;

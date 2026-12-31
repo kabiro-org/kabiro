@@ -239,13 +239,31 @@ projected:
 {{- end -}}
 {{- end -}}
 
+{{- define "kabiro.previewHost" -}}
+{{- $kabiro := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.publicURL" .)).host "" -}}
+{{- $custom := trim (default "" .Values.previewDomain) -}}
+{{- if $custom -}}
+{{- $host := trimPrefix "*." (trimSuffix "." (lower $custom)) -}}
+{{- if or (gt (len $host) 253) (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$" $host)) -}}
+{{- fail "previewDomain must be a lowercase DNS hostname without scheme or path (e.g. kabiro-preview.example.com)" -}}
+{{- end -}}
+{{- range $label := splitList "." $host -}}
+{{- if gt (len $label) 63 -}}{{- fail "previewDomain DNS labels must not exceed 63 characters" -}}{{- end -}}
+{{- end -}}
+{{- $host -}}
+{{- else -}}
+{{- printf "runtime.%s" $kabiro -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "kabiro.ingressHosts" -}}
 {{- $kabiro := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.publicURL" .)).host "" -}}
 {{- $forge := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.forgeURL" .)).host "" -}}
+{{- $preview := include "kabiro.previewHost" . -}}
 {{- if eq $kabiro $forge -}}
 {{- fail "Managed Ingress TLS requires distinct Kabiro and Forgejo DNS hostnames" -}}
 {{- end -}}
-{{- $hosts := list $kabiro $forge (printf "*.runtime.%s" $kabiro) -}}
+{{- $hosts := list $kabiro $forge (printf "*.%s" $preview) -}}
 {{- range $host := $hosts -}}
 {{- if or (gt (len $host) 253) (not (regexMatch "^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$" $host)) -}}
 {{- fail "Managed Ingress TLS requires lowercase DNS hostnames" -}}
