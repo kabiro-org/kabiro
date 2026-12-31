@@ -275,7 +275,8 @@ export function startKabiroTransport(app: KabiroApplication) {
       counters.http++;
       const { request, url, originApp } = resolveTransportRequest(connectionRequest, parsedOrigin);
       if (BUILD_BROWSER_RE.test(url.pathname)) server.timeout(request, 270);
-      if (/^\/internal\/(kabiro-mcp|mcp-proxy)\//.test(url.pathname)) server.timeout(request, 180);
+      if (/^\/internal\/kabiro-mcp\//.test(url.pathname)) server.timeout(request, 600);
+      else if (/^\/internal\/mcp-proxy\//.test(url.pathname)) server.timeout(request, 180);
       if (request.method === "GET" && url.pathname === "/metrics")
         return isInternalMetricsRequest(connectionRequest, parsedOrigin.hostname)
           ? renderMetrics(counters)

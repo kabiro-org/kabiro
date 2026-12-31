@@ -38,6 +38,7 @@ import {
   requireActiveAccountIn,
   requireSystemManagerIn,
 } from "../access/authority";
+import { workspaceAuthorityIn } from "../access/workspace";
 import { logFailure, reportFailure } from "../server/failure-log";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "./configuration";
 import {
@@ -62,9 +63,13 @@ import {
 import { starterFiles } from "./starter";
 import {
   buildWorkImageDestination,
+  createContextTarGz,
+  extractDockerfileCopyPaths,
   kanikoBuildEgressHosts,
+  MAX_WORKSPACE_CONTEXT_BYTES,
   pinWorkImageDigestInSystemContract,
   readForgejoOciDigest,
+  sanitizeContextPath,
   WORK_IMAGE_DOCKERFILE_PATH,
   type WorkImageDestination,
 } from "./work-image";
@@ -92,6 +97,13 @@ function formatSetupFailure(error: unknown, kind: "starter" | "import"): string 
     : "Repository setup could not finish. Check repository access and try again.";
 }
 
+export type WorkImageBuildExecutionResult = {
+  readonly ok: boolean;
+  readonly exitCode: number;
+  readonly digest?: string | undefined;
+  readonly logTail: string;
+};
+
 export type WorkImageBuildExecutionContext = {
   db: DbExecutor;
   buildID: string;
@@ -103,6 +115,8 @@ export type WorkImageBuildExecutionContext = {
   destination: WorkImageDestination;
   egressHosts: readonly string[];
   registryCredentials: { username: string; password: string };
+  callbackSecret?: string | undefined;
+  contextTarGz?: Uint8Array | undefined;
   isDigestPublished?: (() => Promise<boolean>) | undefined;
 };
 
@@ -113,6 +127,12 @@ export function createProjectSetupController(options: {
   forgeOrigin: string;
   forgePublicURL?: string | undefined;
   forgeActorURL?: string | undefined;
+  runtimeSecret?: string | undefined;
+  readWorkspaceFile?: (
+    workspaceID: string,
+    path: string,
+    maxBytes: number,
+  ) => Promise<Uint8Array | null>;
   importOrigins: readonly string[];
   environments?: ReturnType<typeof createEnvironmentController>;
   environmentSecrets?: EnvironmentSecrets;
@@ -125,7 +145,7 @@ export function createProjectSetupController(options: {
   executeWorkImageBuild?: (
     ctx: WorkImageBuildExecutionContext,
     signal?: AbortSignal,
-  ) => Promise<void>;
+  ) => Promise<WorkImageBuildExecutionResult | undefined>;
   probeFetch?: typeof fetch;
   signingKey?: string;
   ensureHook?: (projectID: string) => Promise<void>;
@@ -556,6 +576,7 @@ export function createProjectSetupController(options: {
               destination,
               egressHosts,
               registryCredentials: credentials,
+              callbackSecret: options.runtimeSecret,
               isDigestPublished: () =>
                 readForgejoOciDigest(
                   destination,
@@ -660,6 +681,58 @@ export function createProjectSetupController(options: {
       ...(setupRun?.ticketID ? { setupTicketID: setupRun.ticketID } : {}),
       ...(setupRun ? { setupStarted: setupRun.started } : {}),
     };
+  }
+
+  async function collectWorkspaceWorkImageContext(
+    workspaceID: string,
+    dockerfilePath: string,
+  ): Promise<Uint8Array | undefined> {
+    const readFile = options.readWorkspaceFile;
+    if (!readFile) return undefined;
+    let remainingBytes = MAX_WORKSPACE_CONTEXT_BYTES;
+    const dfBytes = await readFile(workspaceID, dockerfilePath, remainingBytes);
+    if (!dfBytes) {
+      throw new CommandError(
+        "conflict",
+        `Add ${dockerfilePath} in the workspace before building a work image.`,
+      );
+    }
+    remainingBytes -= dfBytes.byteLength;
+    const dfText = new TextDecoder().decode(dfBytes);
+    const candidatePaths = new Set<string>([
+      ...extractDockerfileCopyPaths(dfText),
+      "package.json",
+      "package-lock.json",
+      "bun.lock",
+      "pnpm-lock.yaml",
+      "yarn.lock",
+      "pyproject.toml",
+      "uv.lock",
+      "requirements.txt",
+      "go.mod",
+      "go.sum",
+      "Cargo.toml",
+      "Cargo.lock",
+      ".kabiro/install.sh",
+    ]);
+    candidatePaths.delete(dockerfilePath);
+    const MAX_WORKSPACE_CONTEXT_FILES = 64;
+    const files: Array<{ path: string; content: Uint8Array }> = [
+      { path: dockerfilePath, content: dfBytes },
+    ];
+    for (const p of [...candidatePaths].slice(0, MAX_WORKSPACE_CONTEXT_FILES - 1)) {
+      if (remainingBytes <= 0) {
+        throw new CommandError(
+          "conflict",
+          "Work-image workspace build context exceeds 8 MiB limit.",
+        );
+      }
+      const bytes = await readFile(workspaceID, p, remainingBytes);
+      if (!bytes) continue;
+      remainingBytes -= bytes.byteLength;
+      files.push({ path: p, content: bytes });
+    }
+    return createContextTarGz(files);
   }
 
   return {
@@ -792,6 +865,142 @@ export function createProjectSetupController(options: {
     ): Promise<ProjectWorkImageBuildView> {
       await projectDevelopmentAuthorityIn(db, uid, projectID);
       return executeProjectWorkImageBuild(projectID, false, signal);
+    },
+    async buildWorkspaceWorkImage(
+      uid: string,
+      projectID: string,
+      input: { workspaceID?: string | undefined; dockerfilePath?: string | undefined } = {},
+      signal?: AbortSignal,
+    ): Promise<
+      | { ok: true; digest: string; image: string; logTail: string }
+      | { ok: false; exitCode: number; error: string; logTail: string }
+    > {
+      await projectDevelopmentAuthorityIn(db, uid, projectID);
+      if (!options.kanikoImage || !options.publication || !options.executeWorkImageBuild) {
+        throw new CommandError(
+          "unavailable",
+          "Automated work-image builds require workImageBuilder.kanikoImage and Forgejo registry access.",
+        );
+      }
+      const kanikoImage = options.kanikoImage;
+      const forgePublicURL = options.forgePublicURL || options.forgeOrigin;
+      const actorArchiveOrigin = (options.forgeActorURL || forgePublicURL).replace(/\/+$/, "");
+      const publication = options.publication;
+      const executeBuild = options.executeWorkImageBuild;
+      const dockerfilePath = sanitizeContextPath(
+        input.dockerfilePath ?? WORK_IMAGE_DOCKERFILE_PATH,
+      );
+      if (
+        !dockerfilePath ||
+        !/(?:^|\/)Dockerfile(?:\.[A-Za-z0-9._-]+)?$|\.dockerfile$/i.test(dockerfilePath)
+      ) {
+        throw new CommandError("invalid", "Invalid Dockerfile path.");
+      }
+      if (input.workspaceID) {
+        const wsAuth = await workspaceAuthorityIn(db, input.workspaceID, uid);
+        if (wsAuth.projectID !== projectID) {
+          throw new CommandError("forbidden", "Workspace does not belong to this Project.");
+        }
+      }
+
+      const [projRow] = await db
+        .select({
+          repositoryUrl: project.repositoryUrl,
+          executionPolicy: project.executionPolicy,
+        })
+        .from(project)
+        .where(eq(project.id, projectID))
+        .limit(1);
+      if (!projRow) throw new CommandError("not-found", "Project not found.");
+      const repository = forgeRepositoryFromURL(projRow.repositoryUrl);
+      const defaultBranch = await options.forge.getDefaultBranch(repository);
+
+      return workImageQueue.run(projectID, async () => {
+        signal?.throwIfAborted();
+        const contextTarGz = input.workspaceID
+          ? await collectWorkspaceWorkImageContext(input.workspaceID, dockerfilePath)
+          : undefined;
+        const buildID = crypto.randomUUID();
+        const tagSeed = buildID.replaceAll("-", "").slice(0, 12);
+        const destination = buildWorkImageDestination(actorArchiveOrigin, projectID, tagSeed);
+        const username = `wi-${buildID.replaceAll("-", "").slice(0, 20)}`;
+        const password = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().slice(0, 8);
+        const egressHosts = kanikoBuildEgressHosts(
+          projRow.executionPolicy?.policy?.egressHosts ?? [],
+        );
+        const archiveURL = `${actorArchiveOrigin}/api/v1/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/archive/${encodeURIComponent(defaultBranch.headSha)}.tar.gz`;
+        let machineAttempted = false;
+        let repoGrantAttempted = false;
+        try {
+          machineAttempted = true;
+          await publication.ensureMachine(username, password);
+          await publication.packageGrant(destination.owner, username);
+          repoGrantAttempted = true;
+          await publication.grantRepoRead(repository, username);
+          const credentials = { username, password };
+          const cb = await executeBuild(
+            {
+              db,
+              buildID,
+              projectID,
+              kanikoImage,
+              commitSha: defaultBranch.headSha,
+              dockerfilePath,
+              archiveURL,
+              destination,
+              egressHosts,
+              registryCredentials: credentials,
+              callbackSecret: options.runtimeSecret,
+              contextTarGz,
+              isDigestPublished: () =>
+                readForgejoOciDigest(
+                  destination,
+                  credentials,
+                  options.probeFetch,
+                  options.forgeOrigin,
+                ).then(
+                  () => true,
+                  () => false,
+                ),
+            },
+            signal,
+          );
+          const digest =
+            cb?.digest ??
+            (await readForgejoOciDigest(
+              destination,
+              credentials,
+              options.probeFetch,
+              options.forgeOrigin,
+            ));
+          return {
+            ok: true as const,
+            digest,
+            image: `${destination.repository}@${digest}`,
+            logTail: cb?.logTail ?? "",
+          };
+        } catch (cause) {
+          if (
+            cause instanceof CommandError &&
+            "exitCode" in cause &&
+            typeof (cause as { exitCode?: unknown }).exitCode === "number"
+          ) {
+            const fail = cause as CommandError & { exitCode: number; logTail?: string };
+            return {
+              ok: false as const,
+              exitCode: fail.exitCode,
+              error: fail.message,
+              logTail: fail.logTail ?? "",
+            };
+          }
+          throw cause;
+        } finally {
+          if (repoGrantAttempted)
+            await publication.revokeRepoRead(repository, username).catch(() => undefined);
+          if (machineAttempted)
+            await publication.revokeMachine(destination.owner, username).catch(() => undefined);
+        }
+      });
     },
     async startFactorySetup(uid: string, projectID: string) {
       await projectDevelopmentAuthorityIn(db, uid, projectID);

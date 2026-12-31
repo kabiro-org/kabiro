@@ -12,10 +12,14 @@ import { probeSmartHttpRepository, readinessStageFor } from "./readiness";
 import { nativeStarterImages, starterFiles } from "./starter";
 import {
   buildWorkImageDestination,
+  createContextTarGz,
+  extractDockerfileCopyPaths,
   kanikoBuildEgressHosts,
+  MAX_WORKSPACE_CONTEXT_BYTES,
   pinWorkImageDigestInSystemContract,
   readForgejoOciDigest,
   renderKanikoBuildActorTemplate,
+  sanitizeContextPath,
   WORK_IMAGE_DOCKERFILE_PATH,
 } from "./work-image";
 
@@ -606,5 +610,87 @@ describe("deterministic setup configuration and starter templates", () => {
     );
     expect(pinnedFresh.runtime?.containers[0]?.image).toBe(`${dest.repository}@${digest}`);
     expect(pinnedFresh.runtime?.volumes[0]?.name).toBe("source");
+  });
+
+  test.each([
+    ["valid dockerfile", ".kabiro/images/work/Dockerfile", ".kabiro/images/work/Dockerfile"],
+    ["strips leading dot-slash", "./package.json", "package.json"],
+    ["rejects parent traversal", "../etc/passwd", null],
+    ["rejects nested traversal", "a/../../secret", null],
+    ["rejects shell metachars", "file;rm -rf /", null],
+    ["rejects empty", "", null],
+  ] as const)("sanitizeContextPath %s", (_label, input, expected) => {
+    expect(sanitizeContextPath(input)).toBe(expected);
+  });
+
+  test("extractDockerfileCopyPaths, createContextTarGz & universal Unix Kaniko defaults", async () => {
+    const df = [
+      "FROM docker.io/library/python:3.13-slim",
+      "COPY --chown=1000:1000 pyproject.toml uv.lock ./",
+      "ADD .kabiro/install.sh /tmp/install.sh",
+      "COPY ../escape /tmp/nope",
+    ].join("\n");
+    expect(extractDockerfileCopyPaths(df)).toEqual([
+      "pyproject.toml",
+      "uv.lock",
+      ".kabiro/install.sh",
+    ]);
+
+    const gz = await createContextTarGz([
+      { path: ".kabiro/images/work/Dockerfile", content: new TextEncoder().encode(df) },
+      { path: "pyproject.toml", content: new TextEncoder().encode("[project]\nname='demo'\n") },
+    ]);
+    const rawTar = new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(gz)));
+    expect(rawTar).toContain("ctx/.kabiro/images/work/Dockerfile");
+    expect(rawTar).toContain("ctx/pyproject.toml");
+
+    await expect(
+      createContextTarGz([{ path: "../etc/passwd", content: new Uint8Array([1]) }]),
+    ).rejects.toThrow("Invalid work-image context path");
+    await expect(
+      createContextTarGz([
+        { path: "huge.bin", content: new Uint8Array(MAX_WORKSPACE_CONTEXT_BYTES + 1) },
+      ]),
+    ).rejects.toThrow("8 MiB");
+
+    const egress = kanikoBuildEgressHosts();
+    for (const host of [
+      "index.docker.io",
+      "dl-cdn.alpinelinux.org",
+      "pypi.org",
+      "files.pythonhosted.org",
+      "proxy.golang.org",
+      "index.crates.io",
+      "sh.rustup.rs",
+      "archive.ubuntu.com",
+      "bun.sh",
+    ]) {
+      expect(egress).toContain(host);
+    }
+
+    const dest = buildWorkImageDestination(
+      "https://kabiro-git-edge.kabiro-local.svc.cluster.local",
+      "01994a7d-0000-7000-8000-000000000001",
+      "abcdef1234567890",
+    );
+    const tpl = renderKanikoBuildActorTemplate({
+      atespace: "proj-test",
+      buildID: "01994a7d-0000-7000-8000-000000000002",
+      kanikoImage: `gcr.io/kaniko-project/executor@sha256:${"a".repeat(64)}`,
+      workerSelector: { pool: "default" },
+      destination: dest,
+      archiveURL: "https://kabiro-edge/internal/work-image-context/id",
+      registryUsername: "wi-u",
+      registryPassword: "wi-p",
+      callbackURL: "https://kabiro-edge/internal/work-image-result/id",
+      callbackToken: "tok",
+    });
+    expect(Number(tpl.resources.limits.cpuMillicores)).toBeGreaterThanOrEqual(4_000);
+    expect(Number(tpl.resources.limits.memoryBytes)).toBeGreaterThanOrEqual(4_096 * 1024 ** 2);
+    const cmd = tpl.containers[0]?.command?.join(" ") ?? "";
+    expect(cmd).toContain("--compressed-caching=false");
+    expect(cmd).toContain("unset KABIRO_KANIKO_DOCKER_CONFIG");
+    expect(cmd).toContain("KABIRO_CALLBACK_TOKEN");
+    expect(cmd).toContain("X-Kabiro-Exit-Code");
   });
 });

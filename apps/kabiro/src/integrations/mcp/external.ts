@@ -56,6 +56,12 @@ export type ExternalMCPServices = {
     scanAdoption(paths: readonly string[]): unknown;
     validateFiles(files: readonly { path: string; content: string }[]): unknown;
     listRepoPaths?: (userID: string, projectID: string) => Promise<string[]>;
+    buildWorkspaceWorkImage?: (
+      userID: string,
+      projectID: string,
+      input: { workspaceID?: string | undefined; dockerfilePath?: string | undefined },
+      signal?: AbortSignal,
+    ) => Promise<unknown>;
   };
 };
 
@@ -152,6 +158,11 @@ const schemas = {
         )
         .min(1)
         .max(10),
+    }),
+    act("build_work_image", {
+      projectID: id,
+      workspaceID: id.optional(),
+      dockerfilePath: z.string().trim().min(1).max(240).optional(),
     }),
   ]),
   workspace: z.discriminatedUnion("action", [
@@ -575,6 +586,16 @@ export function createExternalKabiroMCP(
     const setup = svc(services.setup, "Setup");
     if (input.action === "validate") return setup.validateFiles(input.files);
     await dev(call.userID, input.projectID);
+    if (input.action === "build_work_image") {
+      call.requireWorkScope();
+      if (!setup.buildWorkspaceWorkImage)
+        throw new CommandError("unavailable", "Work-image building is not configured.");
+      const targetWorkspaceID = runtimeActor?.workspaceID ?? input.workspaceID;
+      return setup.buildWorkspaceWorkImage(call.userID, input.projectID, {
+        workspaceID: targetWorkspaceID,
+        dockerfilePath: input.dockerfilePath,
+      });
+    }
     const paths = input.paths?.length
       ? input.paths
       : ((await setup.listRepoPaths?.(call.userID, input.projectID)) ?? []);

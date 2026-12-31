@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { resolveActorEgressRules } from "#domain/runtime";
+import { resolveActorEgressRules, runtimeWorkImageToken } from "#domain/runtime";
 import { compareSystemContractDrift, type SystemContract } from "#domain/system-contract";
+import { createWorkImageExecutor } from "./work-image-executor";
 import { fixtureRuntime } from "../../../../../test/fixtures/substrate";
 import {
   createNativeActorLifecycle,
@@ -133,7 +134,7 @@ test.each([
       trackNativeOperation: p => { tracked++; return p; },
     }));
     mock.module(${JSON.stringify(new URL("./actor-lifecycle.ts", import.meta.url).pathname)}, () => ({
-      createNativeActorLifecycle: () => ({ async create(_ref, template) { calls.push("create"); assert.equal(template.resources.limits.cpuMillicores, "500"); assert.equal(template.resources.limits.memoryBytes, String(512 * 1024 ** 2)); if (${JSON.stringify(state)} === "aborted") abort.abort(); return actor; } }),
+      createNativeActorLifecycle: () => ({ async create(_ref, template) { calls.push("create"); assert.equal(template.resources.limits.cpuMillicores, "4000"); assert.equal(template.resources.limits.memoryBytes, String(4096 * 1024 ** 2)); if (${JSON.stringify(state)} === "aborted") abort.abort(); return actor; } }),
     }));
     mock.module(${JSON.stringify(new URL("../../platform/usage/policy.ts", import.meta.url).pathname)}, () => ({
       async reserveComputeSlot() { calls.push("reserve"); let done = false; return { effective: { computeTier: "small", egressHosts: [] }, release() { if (!done) { done = true; released++; calls.push("release"); } } }; },
@@ -640,4 +641,72 @@ describe("Substrate configuration, tier clamping, egress, and idle defaults", ()
       targetBranch: "main",
     });
   });
+
+  test.each([
+    [
+      "callback GET rejected 405",
+      "callback",
+      "GET",
+      "01994a7d-0000-7000-8000-000000000001",
+      true,
+      405,
+    ],
+    ["callback non-UUID rejected 404", "callback", "POST", "not-a-uuid", true, 404],
+    [
+      "callback wrong token rejected 401",
+      "callback",
+      "POST",
+      "01994a7d-0000-7000-8000-000000000001",
+      false,
+      401,
+    ],
+    [
+      "callback unknown buildID rejected 404",
+      "callback",
+      "POST",
+      "01994a7d-0000-7000-8000-000000000001",
+      true,
+      404,
+    ],
+    [
+      "context POST rejected 405",
+      "context",
+      "POST",
+      "01994a7d-0000-7000-8000-000000000001",
+      true,
+      405,
+    ],
+    [
+      "context wrong token rejected 401",
+      "context",
+      "GET",
+      "01994a7d-0000-7000-8000-000000000001",
+      false,
+      401,
+    ],
+    [
+      "context unknown buildID rejected 404",
+      "context",
+      "GET",
+      "01994a7d-0000-7000-8000-000000000001",
+      true,
+      404,
+    ],
+  ] as const)(
+    "work-image internal endpoints fail closed: %s",
+    async (_label, kind, method, buildID, validToken, expectedStatus) => {
+      const secret = "test-runtime-secret";
+      const exec = createWorkImageExecutor(secret);
+      const token = validToken ? runtimeWorkImageToken(secret, buildID) : "forged-token";
+      const req = new Request(`https://kabiro.test/internal/work-image/${buildID}`, {
+        method,
+        headers: { authorization: `Bearer ${token}` },
+      });
+      const res =
+        kind === "callback"
+          ? await exec.handleCallback(req, buildID)
+          : exec.handleContext(req, buildID);
+      expect(res.status).toBe(expectedStatus);
+    },
+  );
 });

@@ -150,6 +150,14 @@ export function createInternalProtocol(app: KabiroApplication) {
     readonly [RegExp, (req: Request, m: RegExpMatchArray) => Promise<Response>]
   > = [
     [
+      /^\/internal\/work-image-result\/([0-9a-f-]{36})$/,
+      (req, m) => app.workImageExecutor.handleCallback(req, m[1] as string),
+    ],
+    [
+      /^\/internal\/work-image-context\/([0-9a-f-]{36})$/,
+      async (req, m) => app.workImageExecutor.handleContext(req, m[1] as string),
+    ],
+    [
       /^\/internal\/kabiro-mcp\/([0-9a-f-]{36})$/,
       async (req, m) => {
         const workspaceID = m[1] as string;
@@ -180,6 +188,7 @@ export function createInternalProtocol(app: KabiroApplication) {
             tickets: app.services.tickets,
             delivery: app.services.delivery,
             review: app.services.review,
+            setup: app.services.setupMcp,
           },
           {
             userID: actor.userID,

@@ -42,7 +42,7 @@ import { createEnsureWorkspaceReady, createRuntimeDemand } from "../../coding/ru
 import { RuntimeHub } from "../../coding/runtime/hub";
 import { createIdleCompute } from "../../coding/runtime/idle";
 import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-config";
-import { executeKanikoWorkImageBuild } from "../../coding/runtime/work-image-executor";
+import { createWorkImageExecutor } from "../../coding/runtime/api";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
 import { createDeveloperIDERuntime } from "../../coding/workspace/developer-ide-runtime";
 import { createPersonalCoding } from "../../coding/workspace/personal-coding";
@@ -360,6 +360,7 @@ async function createKabiroCore() {
     agent: agentController,
     onRetireTicketWorkspace: runtimeController.retireTicketWorkspaceByTicket,
   });
+  const workImageExecutor = createWorkImageExecutor(runtimeSecret);
   const projectSetup = createProjectSetupController({
     database,
     forge: forgeClient,
@@ -367,13 +368,61 @@ async function createKabiroCore() {
     forgeOrigin: transportOrigin,
     forgePublicURL: publicOrigin,
     forgeActorURL: process.env["KABIRO_FORGEJO_ACTOR_URL"]?.trim() || undefined,
+    runtimeSecret,
+    readWorkspaceFile: async (workspaceID, path, maxBytes) => {
+      if (!runtimeHub.sourceConnected(workspaceID)) return null;
+      const res = await runtimeHub
+        .request(
+          workspaceID,
+          "source",
+          new Request("http://kabiro/source", {
+            method: "POST",
+            headers: { "x-kabiro-source-path": encodeURIComponent(path) },
+          }),
+          `/v1/workspaces/${workspaceID}/read`,
+        )
+        .catch(() => null);
+      if (!res?.ok) return null;
+      const declared = Number(res.headers.get("content-length") ?? "NaN");
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        await res.body?.cancel().catch(() => {});
+        throw new CommandError(
+          "conflict",
+          "Work-image workspace build context exceeds 8 MiB limit.",
+        );
+      }
+      const reader = res.body?.getReader();
+      if (!reader) return new Uint8Array(0);
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new CommandError(
+            "conflict",
+            "Work-image workspace build context exceeds 8 MiB limit.",
+          );
+        }
+        chunks.push(value);
+      }
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) {
+        out.set(c, offset);
+        offset += c.byteLength;
+      }
+      return out;
+    },
     importOrigins: config.gitImportOrigins,
     environments: environmentController,
     environmentSecrets,
     destroyProjectWorkspaces: runtimeController.destroyProjectWorkspaces,
     publication: forgePublication,
     kanikoImage: process.env["KABIRO_KANIKO_IMAGE"]?.trim() || undefined,
-    executeWorkImageBuild: executeKanikoWorkImageBuild,
+    executeWorkImageBuild: workImageExecutor.execute,
     signingKey: runtimeSecret,
     ensureHook: (pid) => wikiSourceUpdates.ensure(pid),
     ensurePreview: (pid, uid) => runtimeController.ensureStaging(pid, uid),
@@ -460,6 +509,12 @@ async function createKabiroCore() {
     }),
     setup: {
       controller: projectSetup,
+    },
+    setupMcp: {
+      scanAdoption: scanRepositoryAdoption,
+      validateFiles: validateAdoptionFiles,
+      listRepoPaths: projectSetup.listRepoPaths,
+      buildWorkspaceWorkImage: projectSetup.buildWorkspaceWorkImage,
     },
     skills: createSkillController(database),
     mcp: createMCPController(database),
@@ -569,9 +624,11 @@ async function createKabiroCore() {
         scanAdoption: scanRepositoryAdoption,
         validateFiles: validateAdoptionFiles,
         listRepoPaths: projectSetup.listRepoPaths,
+        buildWorkspaceWorkImage: projectSetup.buildWorkspaceWorkImage,
       },
     }),
     services,
+    workImageExecutor,
     staticAssets: createStaticAssets(resolve(kabiroBuildDirectory(), "client"), { kabiroOrigin }),
     voiceRoutes: createVoiceRoutes({ url: config.voiceTranscriptionURL }),
     database,

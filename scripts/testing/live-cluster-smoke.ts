@@ -927,6 +927,16 @@ async function main() {
           entry && typeof entry.additions === "number" && entry.additions >= 1,
           `Expected numstat additions >= 1 on package.json, got ${JSON.stringify(entry)}`,
         );
+        // Non-happy path: non-forced rebuild must fail closed (409) when uncommitted edits exist.
+        const blockedRebuild = await client.api(`/api/workspaces/${activeWsID}/runtime/rebuild`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        });
+        assert(
+          blockedRebuild.status === 409,
+          `Expected non-forced rebuild on dirty workspace to return 409, got ${blockedRebuild.status}`,
+        );
       } finally {
         const restoreRes = await client.api(`/api/workspaces/${activeWsID}/source/write`, {
           method: "POST",
@@ -1034,6 +1044,122 @@ async function main() {
         },
       );
     }
+
+    await timed(
+      "Runtime: Kaniko MCP self-build (Non-Happy Fast-Fail + Unix/Python Happy Path)",
+      async () => {
+        const readDf = await client.api(`/api/workspaces/${activeWsID}/source/read`, {
+          method: "POST",
+          headers: { "x-kabiro-source-path": encodeURIComponent(".kabiro/images/work/Dockerfile") },
+        });
+        const origDf = readDf.ok ? await readDf.text() : null;
+        const pat = await client.rpc<{ id: string; token: string }>("createAccessToken", {
+          name: `kaniko-smoke-${crypto.randomUUID().slice(0, 8)}`,
+          scopes: ["kabiro:read", "kabiro:work"],
+          expiresInDays: 1,
+        });
+        const callSetupMcp = async (args: Record<string, unknown>) => {
+          const res = await fetch(`${BASE_URL}/api/mcp`, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${pat.token}`,
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: { name: "setup", arguments: args },
+            }),
+            signal: AbortSignal.timeout(180_000),
+          });
+          const raw = await res.text();
+          assert(res.ok, `MCP setup call failed: ${res.status} ${raw}`);
+          const dataLine = raw
+            .split("\n")
+            .find((l) => l.startsWith("data: "))
+            ?.slice(6);
+          const payload = JSON.parse(dataLine ?? raw) as {
+            result?: { content?: Array<{ text?: string }>; isError?: boolean };
+          };
+          assert(!payload.result?.isError, `MCP tool error: ${raw}`);
+          const text = payload.result?.content?.[0]?.text ?? "";
+          return JSON.parse(text) as Record<string, unknown>;
+        };
+        const writeDf = async (content: string) => {
+          const cur = await client.api(`/api/workspaces/${activeWsID}/source/read`, {
+            method: "POST",
+            headers: {
+              "x-kabiro-source-path": encodeURIComponent(".kabiro/images/work/Dockerfile"),
+            },
+          });
+          const ver = cur.ok
+            ? (cur.headers.get("x-kabiro-source-version") ?? undefined)
+            : undefined;
+          const wr = await client.api(`/api/workspaces/${activeWsID}/source/write`, {
+            method: "POST",
+            headers: {
+              "x-kabiro-source-path": encodeURIComponent(".kabiro/images/work/Dockerfile"),
+              ...(ver ? { "x-kabiro-source-version": ver } : {}),
+            },
+            body: content,
+          });
+          assert(wr.ok, `Failed to write Dockerfile: ${wr.status}`);
+        };
+        try {
+          // 1. Non-happy path: broken Dockerfile must fast-fail with real Kaniko error logTail.
+          await writeDf(
+            [
+              "FROM docker.io/library/alpine:3.21@sha256:a8560b36e8b8210634f77d9f7f9efd7ffa463e380b75e2e74aff4511df3ef88c",
+              "RUN kabiro_nonexistent_cmd_xyz",
+              "",
+            ].join("\n"),
+          );
+          const tFail = performance.now();
+          const bad = await callSetupMcp({
+            action: "build_work_image",
+            projectID: project.id,
+            workspaceID: activeWsID,
+          });
+          const failElapsedS = (performance.now() - tFail) / 1000;
+          assert(
+            bad["ok"] === false &&
+              typeof bad["exitCode"] === "number" &&
+              bad["exitCode"] !== 0 &&
+              String(bad["logTail"] ?? "").includes("kabiro_nonexistent_cmd_xyz"),
+            `Expected Kaniko fast-fail with real logTail, got: ${JSON.stringify(bad)}`,
+          );
+          assert(
+            failElapsedS < 45,
+            `Kaniko fast-fail took too long (${failElapsedS.toFixed(1)}s — expected <45s)`,
+          );
+
+          // 2. Happy path: universal Unix/Python build on Alpine via HTTPS apk.
+          await writeDf(
+            [
+              "FROM docker.io/library/alpine:3.21@sha256:a8560b36e8b8210634f77d9f7f9efd7ffa463e380b75e2e74aff4511df3ef88c",
+              "RUN apk add --no-cache python3 && python3 --version",
+              "",
+            ].join("\n"),
+          );
+          const good = await callSetupMcp({
+            action: "build_work_image",
+            projectID: project.id,
+            workspaceID: activeWsID,
+          });
+          assert(
+            good["ok"] === true &&
+              /^sha256:[a-f0-9]{64}$/.test(String(good["digest"] ?? "")) &&
+              String(good["image"] ?? "").includes("@sha256:"),
+            `Expected Kaniko Unix/Python build success with @sha256 digest, got: ${JSON.stringify(good)}`,
+          );
+        } finally {
+          if (origDf !== null) await writeDf(origDf).catch(() => {});
+          await client.rpc("revokeAccessToken", pat.id).catch(() => {});
+        }
+      },
+    );
 
     const logs = await kexec(["logs", "deployment/kabiro", `--since-time=${startedAt}`]);
     const errorLines = logs

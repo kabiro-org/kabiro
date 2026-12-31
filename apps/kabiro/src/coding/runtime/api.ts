@@ -20,3 +20,4 @@ export { createProjectAppPreviews } from "./previews";
 export { createRuntimeBootstrapEndpoint } from "./substrate-bootstrap";
 export { createSubstrateBrowsers } from "./substrate-browser";
 export { authorizeRuntimeSourceIn } from "./substrate-config";
+export { createWorkImageExecutor } from "./work-image-executor";

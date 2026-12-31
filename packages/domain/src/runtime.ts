@@ -77,6 +77,8 @@ export const runtimeIdentity = (projectID: string, generation = 1) => ({
 
 export const runtimePublicationToken = (secret: string, publicationID: string) =>
   hmacToken(secret, `kabiro-publication:${publicationID}`);
+export const runtimeWorkImageToken = (secret: string, buildID: string) =>
+  hmacToken(secret, `kabiro-work-image:${buildID}`);
 export const runtimeConnectorToken = (secret: string, attemptID: string, generation = 1) =>
   hmacToken(secret, `kabiro-runtime-connector-v1:${attemptID}:${generation}`);
 export const runtimeModelToken = (secret: string, attemptID: string, generation = 1) =>
