@@ -246,7 +246,7 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
     const context = await response.json();
     await route.fulfill({ response, json: { ...context, adHocPorts: discoveredPorts } });
   });
-  await notifyScope(session, projectID, "lifecycle", projectID);
+  await notifyScope(session, projectID, "workspace", workspaceID as string);
   const livePreview = idePane.getByRole("button", { name: "Live preview", exact: true });
   await expect(livePreview).toBeVisible();
   await livePreview.click();
@@ -466,7 +466,7 @@ test("Native Solid 2 IDE boots directly in Kabiro, opens and saves real workspac
   await stopPopupFixture();
   await popup.close();
   discoveredPorts = [5174];
-  await notifyScope(session, projectID, "lifecycle", projectID);
+  await notifyScope(session, projectID, "workspace", workspaceID as string);
   const directPreview = page.getByRole("button", { name: "Live preview", exact: true });
   await expect(directPreview).not.toHaveAttribute("aria-haspopup", "menu");
   await directPreview.click();

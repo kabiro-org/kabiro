@@ -114,6 +114,12 @@ export function createEnvironmentController(
           resourceId: projectID,
           audience: "shared",
         },
+        {
+          projectId: projectID,
+          scope: "workspace",
+          resourceId: projectID,
+          audience: "shared",
+        },
       ]);
     });
     return {

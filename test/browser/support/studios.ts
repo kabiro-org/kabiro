@@ -93,12 +93,24 @@ export async function seedReleaseCandidate(
       ${ticketID}, ${projectID}, 'Delivered release candidate', 'Ready for 1.1.0.', 'done',
       'kabiro/release-candidate', ${candidateSHA}, now(), ${userID}
     )`;
+  const provenanceBundle = {
+    schemaVersion: "kabiro.provenance-bundle/v1",
+    exportedAt: new Date().toISOString(),
+    release: {
+      id: priorReleaseID,
+      version: "1.0.0",
+      commitSha: "0".repeat(40),
+      notes: "Initial release.",
+      publishedAt: new Date(Date.now() - 3_600_000).toISOString(),
+    },
+    deliveries: [],
+  };
   await sql`
     INSERT INTO kabiro.project_release (
-      id, project_id, version, commit_sha, notes, state, created_by, published_at
+      id, project_id, version, commit_sha, notes, state, created_by, published_at, provenance_bundle
     ) VALUES (
       ${priorReleaseID}, ${projectID}, '1.0.0', ${"0".repeat(40)}, 'Initial release.',
-      'published', ${userID}, now() - interval '1 hour'
+      'published', ${userID}, now() - interval '1 hour', ${sql.json(provenanceBundle)}
     )`;
 
   return candidateSHA;

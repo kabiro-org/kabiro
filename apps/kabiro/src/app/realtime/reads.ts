@@ -92,6 +92,8 @@ export function matchesSource(current: ReadSource, payload: InvalidationPayload)
   if (current === "inbox") return payload.scope === "inbox";
   if (current.scope !== payload.scope) return false;
   if (current.scope === "projects") return true;
+  if (current.scope === "workspace" && payload.resourceId === payload.projectId)
+    return current.projectId === payload.projectId;
   return current.projectId === payload.projectId && current.resourceId === payload.resourceId;
 }
 
