@@ -767,6 +767,7 @@ export function createModelsController(
         );
       return {
         modelId,
+        availableModels: settings.models,
         modelConnection: connection,
         provider:
           data.connections.find((c) => c.connectionID === connection?.connectionID)?.provider ??

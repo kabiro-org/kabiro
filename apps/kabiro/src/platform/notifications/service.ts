@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { type createDatabase, runSerializableTransaction } from "#db/client";
 import type { InboxPushEvent } from "#db/invalidation";
 import { authUser, inboxItem, pushSubscription, ticket } from "#db/schema";
@@ -143,10 +143,19 @@ export function createPushNotificationService(
     if (result.status === "gone") {
       await db.delete(pushSubscription).where(eq(pushSubscription.id, row.id));
     } else if (result.status === "sent") {
+      const now = new Date();
       await db
         .update(pushSubscription)
-        .set({ lastUsedAt: new Date() })
-        .where(eq(pushSubscription.id, row.id));
+        .set({ lastUsedAt: now })
+        .where(
+          and(
+            eq(pushSubscription.id, row.id),
+            or(
+              isNull(pushSubscription.lastUsedAt),
+              lt(pushSubscription.lastUsedAt, new Date(now.getTime() - 60 * 60_000)),
+            ),
+          ),
+        );
     }
     return result;
   }

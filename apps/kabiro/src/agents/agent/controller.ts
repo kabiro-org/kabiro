@@ -26,6 +26,7 @@ import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platfor
 import { reportFailure } from "../../platform/server/failure-log";
 import { recordUsageDuration } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { type ActiveRun, activeRuns, ticketOperationQueue } from "../active-runs";
 import { createModelsController } from "../models/api";
 import { connectOpenCodeBrowser, type createBuildBrowserController } from "./browser-controller";
@@ -881,26 +882,24 @@ export function createAgentController(
         .from(ticket)
         .leftJoin(workspace, and(eq(workspace.ticketId, ticket.id), eq(workspace.kind, "ticket")))
         .where(isNotNull(ticket.codingAdmission));
-      await Promise.all(
-        rows.map(async (row) => {
-          if (activeRuns.hasActiveChange(row.changeID)) return;
-          if (row.id) return recoverWorkspace(row.id).catch(reportFailure("Coding recovery"));
-          if (row.admission?.kind !== "review" && row.branchName && !row.headSHA) {
-            // No native work exists. Require an explicit retry by an authorized Developer,
-            // never re-admit under the Ticket creator after losing the commissioning owner.
-            await endUnavailableWorkspace(
-              { changeID: row.changeID, workspaceState: "stopped" },
-              row.admission?.id ?? null,
-              "Coding startup was interrupted before its Workspace was created. Start it again.",
-            );
-          } else {
-            await endUnavailableWorkspace(
-              { changeID: row.changeID, workspaceState: null },
-              row.admission?.id ?? null,
-            );
-          }
-        }),
-      );
+      await runBounded(rows, 8, async (row) => {
+        if (activeRuns.hasActiveChange(row.changeID)) return;
+        if (row.id) return recoverWorkspace(row.id).catch(reportFailure("Coding recovery"));
+        if (row.admission?.kind !== "review" && row.branchName && !row.headSHA) {
+          // No native work exists. Require an explicit retry by an authorized Developer,
+          // never re-admit under the Ticket creator after losing the commissioning owner.
+          await endUnavailableWorkspace(
+            { changeID: row.changeID, workspaceState: "stopped" },
+            row.admission?.id ?? null,
+            "Coding startup was interrupted before its Workspace was created. Start it again.",
+          );
+        } else {
+          await endUnavailableWorkspace(
+            { changeID: row.changeID, workspaceState: null },
+            row.admission?.id ?? null,
+          );
+        }
+      });
     },
     start: (changeID: string, userID: string, codingReasoning?: CodingReasoning, text?: string) =>
       runDirect(changeID, () =>

@@ -243,7 +243,9 @@ export function createKnowledgePages(database: KnowledgeDatabase, repository: Kn
         await tx
           .update(knowledgePage)
           .set({ parentId: scope.parentId, updatedAt: expression`now()` })
-          .where(eq(knowledgePage.parentId, pageID));
+          .where(
+            and(eq(knowledgePage.projectId, scope.projectId), eq(knowledgePage.parentId, pageID)),
+          );
         const [deleted] = await tx
           .delete(knowledgePage)
           .where(eq(knowledgePage.id, pageID))

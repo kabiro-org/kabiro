@@ -41,6 +41,7 @@ export const knowledgePage = kabiroSchema.table(
   },
   (t): PgTableExtraConfigValue[] => [
     index("knowledge_page_parent_order").on(t.projectId, t.parentId, t.sortOrder, t.id),
+    index("knowledge_page_parent_fk_idx").on(t.parentId),
     index("knowledge_research_idx").using(
       "gin",
       sql`research_vector(title, current_body) tsvector_ops`,

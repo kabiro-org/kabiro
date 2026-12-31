@@ -1,4 +1,13 @@
-import { bigint, jsonb, primaryKey, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
+import {
+  bigint,
+  index,
+  jsonb,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uuid,
+} from "drizzle-orm/pg-core";
 import type { ModelProvider } from "#domain/models";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
@@ -33,5 +42,8 @@ export const modelPreference = kabiroSchema.table(
     updatedBy: uuid("updated_by").references(() => authUser.id),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [primaryKey({ columns: [t.scopeType, t.scopeKey], name: "model_preference_pkey" })],
+  (t) => [
+    primaryKey({ columns: [t.scopeType, t.scopeKey], name: "model_preference_pkey" }),
+    index("model_preference_project_fk_idx").on(t.projectId),
+  ],
 );

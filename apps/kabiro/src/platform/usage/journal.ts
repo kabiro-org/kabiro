@@ -235,8 +235,26 @@ async function upsertUsage(
   const nextInput = toBigInt(totals?.input);
   const nextOutput = toBigInt(totals?.output);
   const nextCacheRead = toBigInt(totals?.cacheRead);
-  const projectId = await runInUsageTx(db, async (tx) => {
-    const lockOperation = async () => {
+  const insertZeroRow = (tx: DbExecutor) =>
+    tx
+      .insert(usageOperation)
+      .values({
+        id: op.id,
+        projectId: op.projectID,
+        ticketId: op.ticketID ?? null,
+        runId: op.runID ?? null,
+        userId: op.userID,
+        purpose: op.purpose,
+        provider: op.provider,
+        model: op.model,
+        inputTokens: 0n,
+        outputTokens: 0n,
+        cacheReadTokens: 0n,
+        costMicroUsd: null,
+      })
+      .onConflictDoNothing({ target: usageOperation.id });
+  const lockOrInsertOperation = async (tx: DbExecutor) => {
+    const lock = async () => {
       const [locked] = await tx
         .update(usageOperation)
         .set({ inputTokens: usageOperation.inputTokens })
@@ -244,6 +262,7 @@ async function upsertUsage(
         .returning({
           inputTokens: usageOperation.inputTokens,
           outputTokens: usageOperation.outputTokens,
+          cacheReadTokens: usageOperation.cacheReadTokens,
           costMicroUsd: usageOperation.costMicroUsd,
           projectId: usageOperation.projectId,
           createdAt: usageOperation.createdAt,
@@ -251,36 +270,32 @@ async function upsertUsage(
         });
       return locked;
     };
-    let prev = await lockOperation();
-    if (!prev) {
-      await tx
-        .insert(usageOperation)
-        .values({
-          id: op.id,
-          projectId: op.projectID,
-          ticketId: op.ticketID ?? null,
-          runId: op.runID ?? null,
-          userId: op.userID,
-          purpose: op.purpose,
-          provider: op.provider,
-          model: op.model,
-          inputTokens: 0n,
-          outputTokens: 0n,
-          cacheReadTokens: 0n,
-          costMicroUsd: null,
-        })
-        .onConflictDoNothing({ target: usageOperation.id });
-      prev = await lockOperation();
+    const existing = await lock();
+    if (existing) return existing;
+    await insertZeroRow(tx);
+    return lock();
+  };
+  const projectId = await runInUsageTx(db, async (tx) => {
+    if (!totals) {
+      await insertZeroRow(tx);
+      return op.projectID;
     }
-    if (!totals && prev) return prev.projectId;
+    const prev = await lockOrInsertOperation(tx);
     const prevInput = prev?.inputTokens ?? 0n;
     const prevOutput = prev?.outputTokens ?? 0n;
+    const prevCacheRead = prev?.cacheReadTokens ?? 0n;
     const prevCost = prev?.costMicroUsd ?? 0n;
     const effInput = nextInput > prevInput ? nextInput : prevInput;
     const effOutput = nextOutput > prevOutput ? nextOutput : prevOutput;
+    const effCacheRead = nextCacheRead > prevCacheRead ? nextCacheRead : prevCacheRead;
     const effCost = costMicroUsd !== null && costMicroUsd > prevCost ? costMicroUsd : prevCost;
-    const deltaTokens = effInput + effOutput - (prevInput + prevOutput);
-    const deltaCostMicroUsd = effCost - prevCost;
+    if (
+      effInput === prevInput &&
+      effOutput === prevOutput &&
+      effCacheRead === prevCacheRead &&
+      (costMicroUsd === null || effCost === prevCost)
+    )
+      return prev?.projectId;
     const [row] = await tx
       .update(usageOperation)
       .set({
@@ -300,8 +315,8 @@ async function upsertUsage(
       runID: op.runID,
       createdAt: row?.createdAt ?? prev?.createdAt,
       billingTimezone: prev?.billingTz || undefined,
-      deltaTokens,
-      deltaCostMicroUsd,
+      deltaTokens: effInput + effOutput - (prevInput + prevOutput),
+      deltaCostMicroUsd: effCost - prevCost,
     });
     return row?.projectId ?? prev?.projectId;
   });

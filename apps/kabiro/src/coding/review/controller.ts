@@ -32,6 +32,7 @@ type Database = ReturnType<typeof createDatabase>;
 type FeedbackAnnotation = NonNullable<z.output<typeof feedbackCreateInput>["annotation"]>;
 type Scenario = VisualReview["scenarios"][number];
 
+const MAX_OPEN_THREADS = 200;
 const DEFAULT_RESOLVED_THREADS = 50;
 const MAX_RESOLVED_THREADS = 500;
 const MAX_MESSAGES_PER_THREAD = 100;
@@ -109,7 +110,8 @@ async function feedbackPageIn(
       .from(RF)
       .innerJoin(authUser, eq(authUser.id, RF.authorId))
       .where(and(eq(RF.ticketId, ticketID), eq(RF.state, "open")))
-      .orderBy(asc(RF.createdAt), asc(RF.id)),
+      .orderBy(asc(RF.createdAt), asc(RF.id))
+      .limit(MAX_OPEN_THREADS),
     db
       .select(feedbackThreadColumns)
       .from(RF)

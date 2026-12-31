@@ -44,6 +44,10 @@ export const epic = kabiroSchema.table(
   },
   (t): PgTableExtraConfigValue[] => [
     index("epic_project_parent_idx").on(t.projectId, t.parentId),
+    index("epic_parent_fk_idx").on(t.parentId),
+    index("epic_running_idx")
+      .on(t.projectId, t.runUpdatedAt, t.id)
+      .where(sql`${t.runState} = 'running'::text`),
     index("epic_research_idx").using("gin", sql`research_vector(title, description) tsvector_ops`),
     index("epic_title_trgm_idx").using("gin", sql`lower(title) kabiro.gin_trgm_ops`),
     foreignKey({
@@ -112,9 +116,14 @@ export const ticket = kabiroSchema.table(
   },
   (t): PgTableExtraConfigValue[] => [
     index("ticket_epic_idx").on(t.projectId, t.epicId),
+    index("ticket_epic_fk_idx").on(t.epicId),
     index("ticket_source_ticket_idx")
       .on(t.sourceTicketId)
       .where(sql`${t.sourceTicketId} IS NOT NULL`),
+    index("ticket_project_merge_sha_idx")
+      .on(t.projectId, t.mergeSha)
+      .where(sql`${t.mergeSha} IS NOT NULL`),
+    index("ticket_coding_admission_idx").on(t.id).where(sql`${t.codingAdmission} IS NOT NULL`),
     index("ticket_project_updated_idx").on(t.projectId, t.updatedAt, t.id),
     index("ticket_board_active_idx")
       .on(t.projectId, t.updatedAt, t.id)
@@ -200,6 +209,8 @@ export const ticketDependency = kabiroSchema.table(
       name: "ticket_dependency_pkey",
     }),
     index("ticket_dependency_prerequisite_idx").on(t.projectId, t.prerequisiteId),
+    index("ticket_dependency_ticket_fk_idx").on(t.ticketId),
+    index("ticket_dependency_prerequisite_fk_idx").on(t.prerequisiteId),
     check("ticket_dependency_check", sql`${t.ticketId} <> ${t.prerequisiteId}`),
   ],
 );
@@ -238,5 +249,7 @@ export const inboxItem = kabiroSchema.table(
     index("inbox_item_target_kind_idx")
       .on(t.targetId, t.kind)
       .where(sql`${t.targetId} IS NOT NULL`),
+    index("inbox_item_user_actionable_idx").on(t.userId).where(sql`${t.needsAction} = true`),
+    index("inbox_item_retention_idx").on(t.updatedAt).where(sql`${t.needsAction} = false`),
   ],
 );

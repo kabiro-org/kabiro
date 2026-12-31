@@ -50,6 +50,7 @@ export const projectRelease = kabiroSchema.table(
       .on(t.projectId)
       .where(sql`${t.state} = 'running'::text AND ${t.endedAt} IS NULL`),
     index("project_release_project_published_idx").on(t.projectId, t.publishedAt, t.id),
+    index("project_release_project_created_idx").on(t.projectId, t.createdAt, t.id),
     unique("project_release_project_id_version_key").on(t.projectId, t.version),
   ],
 );

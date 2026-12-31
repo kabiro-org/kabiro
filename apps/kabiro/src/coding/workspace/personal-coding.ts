@@ -509,13 +509,18 @@ export function createPersonalCoding(
     nativeListCache.get(attemptID, 5_000, () => nativeSessions.list(attemptID).catch(() => []));
   const cachedModelMeta = (projectID: string, userID: string) =>
     modelMetaCache.get(`${projectID}:${userID}`, 5_000, async () => {
-      const [catalogue, personalModel] = await Promise.all([
-        models.get(db),
-        models.resolveRole("build", db, { projectID, userID, personal: true }).catch(() => null),
-      ]);
+      const resolved = await models
+        .resolveRole("build", db, { projectID, userID, personal: true })
+        .catch(() => null);
+      if (resolved)
+        return {
+          availableModels: resolved.availableModels,
+          personalModelId: resolved.modelId,
+        };
+      const catalogue = await models.get(db);
       return {
         availableModels: catalogue.models,
-        personalModelId: personalModel?.modelId ?? null,
+        personalModelId: null,
       };
     });
   const invalidateWorkspaceCaches = (workspaceID: string, includeGit = true) => {

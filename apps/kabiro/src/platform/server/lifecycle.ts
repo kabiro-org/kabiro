@@ -1,5 +1,5 @@
-import { inArray, lt, sql } from "drizzle-orm";
-import { authSession, authVerification } from "#db/schema";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { authSession, authVerification, inboxItem } from "#db/schema";
 import { settleStaleConversations } from "../../agents/conversations/api";
 import { drainNativeOperations } from "../../coding/runtime/substrate-config";
 import { closePersistentSubstrateBridges } from "../../coding/runtime/substrate-control";
@@ -29,6 +29,21 @@ async function pruneExpiredAuthRows(app: KabiroApplication) {
     .where(inArray(authVerification.id, expiredVerifications));
 }
 
+async function pruneStaleInboxItems(app: KabiroApplication) {
+  if (typeof app.database?.db?.select !== "function") return;
+  const stale = app.database.db
+    .select({ id: inboxItem.id })
+    .from(inboxItem)
+    .where(
+      and(
+        eq(inboxItem.needsAction, false),
+        lt(inboxItem.updatedAt, sql`now() - interval '90 days'`),
+      ),
+    )
+    .limit(5000);
+  await app.database.db.delete(inboxItem).where(inArray(inboxItem.id, stale));
+}
+
 export function startKabiroLifecycle(app: KabiroApplication) {
   app.observeRecoveredRuntimes();
 
@@ -53,6 +68,7 @@ export function startKabiroLifecycle(app: KabiroApplication) {
     ["Environment secret store renewal failed", async () => app.environmentSecrets.renew?.(), HOUR],
     ["Usage journal retention cleanup failed", () => pruneUsageOperations(app.database), 6 * HOUR],
     ["Expired auth cleanup failed", () => pruneExpiredAuthRows(app), 6 * HOUR],
+    ["Inbox retention cleanup failed", () => pruneStaleInboxItems(app), 6 * HOUR],
     [
       "Stale conversation auto-settle failed",
       () => settleStaleConversations(app.database),

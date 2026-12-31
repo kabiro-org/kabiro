@@ -58,6 +58,7 @@ export const workspace = kabiroSchema.table(
       .on(t.projectId, t.ownerUserId)
       .where(sql`${t.kind} = 'personal'::text`),
     uniqueIndex("workspace_one_ticket_uidx").on(t.ticketId).where(sql`${t.kind} = 'ticket'::text`),
+    index("workspace_ticket_fk_idx").on(t.ticketId),
     unique("workspace_actor_uid_key").on(t.actorUid),
   ],
 );
@@ -86,5 +87,6 @@ export const workspaceCodingSession = kabiroSchema.table(
   },
   (t): PgTableExtraConfigValue[] => [
     index("workspace_coding_session_workspace_idx").on(t.workspaceId, t.updatedAt, t.id),
+    index("workspace_coding_session_admission_idx").on(t.id).where(sql`${t.admission} IS NOT NULL`),
   ],
 );

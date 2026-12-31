@@ -145,41 +145,32 @@ export function createEpicRunController(options: {
     return started;
   }
 
-  async function advanceEpicRunLocked(
-    projectID: string,
-    epicID: string,
-    initiatorUserID: string,
-  ): Promise<string[]> {
-    const [allEpics, pol] = await Promise.all([
+  type ProjectEpicSnapshot = {
+    allEpics: Array<{
+      id: string;
+      parentId: string | null;
+      runState: EpicRunState;
+      runStartedBy: string | null;
+      runUpdatedAt: Date | null;
+    }>;
+    deps: Array<{ ticketId: string; prerequisiteId: string }>;
+    parallelBuilds: number;
+    activeCount: number;
+  };
+
+  async function loadProjectEpicSnapshot(projectID: string): Promise<ProjectEpicSnapshot> {
+    const [allEpics, pol, deps, [activeRow]] = await Promise.all([
       db
         .select({
           id: E.id,
           parentId: E.parentId,
           runState: E.runState,
           runStartedBy: E.runStartedBy,
+          runUpdatedAt: E.runUpdatedAt,
         })
         .from(E)
         .where(eq(E.projectId, projectID)),
       policyIn(db, projectID).catch(() => null),
-    ]);
-    const target = allEpics.find((e) => e.id === epicID);
-    if (target?.runState !== "running") return [];
-    const family = [...epicFamilyIds(allEpics, epicID)];
-    const [familyTickets, deps, [activeRow]] = await Promise.all([
-      db
-        .select({
-          id: T.id,
-          title: T.title,
-          state: T.state,
-          branchName: T.branchName,
-          mergeSha: T.mergeSha,
-          deliveredAt: T.deliveredAt,
-          createdBy: T.createdBy,
-          responsibleUserId: T.responsibleUserId,
-        })
-        .from(T)
-        .where(and(eq(T.projectId, projectID), isNull(T.trashedAt), inArray(T.epicId, family)))
-        .orderBy(asc(T.createdAt), asc(T.id)),
       db
         .select({ ticketId: TD.ticketId, prerequisiteId: TD.prerequisiteId })
         .from(TD)
@@ -198,6 +189,38 @@ export function createEpicRunController(options: {
           ),
         ),
     ]);
+    return {
+      allEpics,
+      deps,
+      parallelBuilds: pol?.effective.parallelBuilds ?? 3,
+      activeCount: Number(activeRow?.count ?? 0),
+    };
+  }
+
+  async function advanceEpicRunLocked(
+    projectID: string,
+    epicID: string,
+    initiatorUserID: string,
+    shared?: ProjectEpicSnapshot,
+  ): Promise<string[]> {
+    const snapshot = shared ?? (await loadProjectEpicSnapshot(projectID));
+    const target = snapshot.allEpics.find((e) => e.id === epicID);
+    if (target?.runState !== "running") return [];
+    const family = [...epicFamilyIds(snapshot.allEpics, epicID)];
+    const familyTickets = await db
+      .select({
+        id: T.id,
+        title: T.title,
+        state: T.state,
+        branchName: T.branchName,
+        mergeSha: T.mergeSha,
+        deliveredAt: T.deliveredAt,
+        createdBy: T.createdBy,
+        responsibleUserId: T.responsibleUserId,
+      })
+      .from(T)
+      .where(and(eq(T.projectId, projectID), isNull(T.trashedAt), inArray(T.epicId, family)))
+      .orderBy(asc(T.createdAt), asc(T.id));
 
     const nonCancelled = familyTickets.filter((t) => t.state !== "cancelled");
     // Empty, all-cancelled, or completely delivered Epics cleanly settle back to idle.
@@ -210,16 +233,18 @@ export function createEpicRunController(options: {
       return [];
     }
 
-    const slots = Math.max(0, (pol?.effective.parallelBuilds ?? 3) - Number(activeRow?.count ?? 0));
+    const slots = Math.max(0, snapshot.parallelBuilds - snapshot.activeCount);
     if (slots <= 0) return [];
-    const candidates = await loadOrderedCandidates(projectID, nonCancelled, deps);
-    return admitWaveCandidates(
+    const candidates = await loadOrderedCandidates(projectID, nonCancelled, snapshot.deps);
+    const started = await admitWaveCandidates(
       projectID,
       epicID,
       target.runStartedBy ?? initiatorUserID,
       candidates,
       slots,
     );
+    snapshot.activeCount += started.length;
+    return started;
   }
 
   const advanceEpicRun = (projectID: string, epicID: string, initiatorUserID: string) =>
@@ -234,14 +259,29 @@ export function createEpicRunController(options: {
         );
 
   async function reconcileProjectRuns(projectID: string, fallbackUserID: string): Promise<void> {
-    const running = await db
-      .select({ id: E.id, runStartedBy: E.runStartedBy })
-      .from(E)
-      .where(and(eq(E.projectId, projectID), eq(E.runState, "running")))
-      .orderBy(asc(E.runUpdatedAt), asc(E.id));
-    for (const row of running) {
-      await advanceEpicRun(projectID, row.id, row.runStartedBy ?? fallbackUserID);
-    }
+    if (isClosed()) return;
+    await spawn(() =>
+      projectQueue.run(projectID, async () => {
+        if (isClosed()) return;
+        const snapshot = await loadProjectEpicSnapshot(projectID);
+        const running = snapshot.allEpics
+          .filter((e) => e.runState === "running")
+          .sort(
+            (a, b) =>
+              (a.runUpdatedAt?.getTime() ?? 0) - (b.runUpdatedAt?.getTime() ?? 0) ||
+              a.id.localeCompare(b.id),
+          );
+        for (const row of running) {
+          if (isClosed()) return;
+          await advanceEpicRunLocked(
+            projectID,
+            row.id,
+            row.runStartedBy ?? fallbackUserID,
+            snapshot,
+          );
+        }
+      }),
+    );
   }
 
   async function notifyNonRunningUnblocked(projectID: string, deliveredTicketID: string) {
