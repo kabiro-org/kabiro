@@ -9,5 +9,6 @@ export {
   readConversation,
   readConversationEntries,
   settleConversation,
+  settleStaleConversations,
   shortTicketRef,
 } from "./store";

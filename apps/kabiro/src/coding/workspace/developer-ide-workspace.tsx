@@ -299,6 +299,7 @@ function WorkspaceIDESession(
     if (d.addedServices.length) parts.push(`+${d.addedServices.join(", ")}`);
     if (d.removedServices.length) parts.push(`-${d.removedServices.join(", ")}`);
     if (d.changedImages.length) parts.push(`image: ${d.changedImages.join(", ")}`);
+    if (d.environmentChanged) parts.push("env/secrets");
     if (d.appsChanged && !parts.length) parts.push("apps");
     return parts.join(" · ") || "runtime";
   };

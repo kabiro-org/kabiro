@@ -12,3 +12,9 @@ These instructions apply to Kabiro coding and review sessions in `/workspace/pro
   your final reply.
 - Run the repository's relevant checks and report real results plainly. Never invent passing checks
   or echo internal IDs in user-facing summaries.
+- System environment (`.kabiro/system.json`): run source-based services (backends, APIs, workers) as
+  `apps[]` inside the `work` container (no new Dockerfile needed). Add infrastructure sidecars
+  (e.g. Postgres, Redis) as digest-pinned (`@sha256:...`) containers under `runtime.containers[]`,
+  and system toolchains/OS dependencies in `.kabiro/images/work/Dockerfile`. When you modify
+  `runtime.containers[]` or images in a Ticket, Kabiro commits your changes after the turn and
+  automatically rebuilds the workspace with the updated services for Verification and follow-up turns.

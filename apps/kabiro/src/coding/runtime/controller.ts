@@ -834,7 +834,6 @@ export function createRuntimeController(
   async function detectEnvironmentDrift(
     workspaceID: string,
   ): Promise<WorkspaceEnvironmentDrift | null> {
-    if (!readConfiguration) return null;
     const [row] = await database.db
       .select({
         kind: workspace.kind,
@@ -842,6 +841,7 @@ export function createRuntimeController(
         spec: workspace.spec,
         repositoryURL: project.repositoryUrl,
         defaultBranch: project.defaultBranch,
+        environments: project.environments,
         ticketBranch: ticketTable.branchName,
         ticketHeadSha: ticketTable.headSha,
       })
@@ -855,9 +855,14 @@ export function createRuntimeController(
       row.kind === "ticket" ? (row.ticketBranch ?? row.defaultBranch) : row.defaultBranch;
     const targetRef =
       row.kind === "ticket" ? (row.ticketHeadSha ?? targetBranch) : row.defaultBranch;
-    const latest = await readLatestBranchContract(row.projectID, row.repositoryURL, targetRef);
+    const latest = readConfiguration
+      ? await readLatestBranchContract(row.projectID, row.repositoryURL, targetRef)
+      : null;
     const current = parseSpecSystemContract(row.spec?.systemContract);
-    return compareSystemContractDrift(current, latest, targetBranch);
+    const desiredEnvVersion = row.environments?.development?.version ?? 0;
+    const activeEnvVersion = row.spec?.environment?.version ?? 0;
+    const environmentChanged = desiredEnvVersion !== activeEnvVersion;
+    return compareSystemContractDrift(current, latest, targetBranch, environmentChanged);
   }
 
   async function assertNoActiveCodingForRebuildIn(db: DbExecutor, row: WorkspaceActorRow) {
@@ -1106,8 +1111,12 @@ export function createRuntimeController(
       return actors.lockOwner(workspaceID, async (db) => {
         const cur = await selectWorkspace(db, workspaceID);
         if (cur?.actorUID) {
+          const desiredEnvVersion = initialProj.environments?.["main-preview"]?.version ?? 0;
+          const activeEnvVersion = cur.spec?.environment?.version ?? 0;
+          const envMatches = desiredEnvVersion === activeEnvVersion;
           const actor =
-            stagingOpts?.revision === undefined || stagingOpts.revision === cur.revision
+            envMatches &&
+            (stagingOpts?.revision === undefined || stagingOpts.revision === cur.revision)
               ? await actors.readActor(cur)
               : null;
           if (

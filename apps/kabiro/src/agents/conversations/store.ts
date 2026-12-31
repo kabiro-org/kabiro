@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase, DbExecutor } from "#db/client";
@@ -15,6 +15,7 @@ import type { JsonObject } from "#domain/schema-primitives";
 import { mentionedPeople } from "#domain/ticket";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { activeRuns } from "../active-runs";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -419,6 +420,33 @@ export async function settleConversation(
   if (settled)
     await resolveInboxItemsIn(database.db, { targetId: conversationID, kind: "question" });
   await notifyConv(database.db, updated, userID);
+}
+
+const DEFAULT_STALE_CONVERSATION_DAYS = 14;
+
+export async function settleStaleConversations(
+  database: Database,
+  maxIdleDays = DEFAULT_STALE_CONVERSATION_DAYS,
+): Promise<number> {
+  if (typeof database?.db?.update !== "function") return 0;
+  const activeIds = activeRuns
+    .all()
+    .map((r) => r.conversationId)
+    .filter((id): id is string => Boolean(id));
+  const cutoff = new Date(Date.now() - maxIdleDays * 24 * 60 * 60_000);
+  const settled = await database.db
+    .update(ticketConversation)
+    .set({ settledAt: sql`now()` })
+    .where(
+      and(
+        isNull(ticketConversation.ticketId),
+        isNull(ticketConversation.settledAt),
+        lt(ticketConversation.updatedAt, cutoff),
+        ...(activeIds.length ? [notInArray(ticketConversation.id, activeIds)] : []),
+      ),
+    )
+    .returning({ id: ticketConversation.id });
+  return settled.length;
 }
 
 export const readConversation = async (

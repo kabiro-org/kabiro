@@ -450,26 +450,16 @@ export type WorkspaceEnvironmentDrift = {
   readonly removedServices: readonly string[];
   readonly changedImages: readonly string[];
   readonly appsChanged: boolean;
+  readonly environmentChanged?: boolean | undefined;
   readonly targetBranch: string;
 };
 
-export function compareSystemContractDrift(
-  current: SystemContract | null | undefined,
-  latest: SystemContract | null | undefined,
-  targetBranch: string,
-): WorkspaceEnvironmentDrift {
-  if (!latest) {
-    return {
-      drifted: false,
-      addedServices: [],
-      removedServices: [],
-      changedImages: [],
-      appsChanged: false,
-      targetBranch,
-    };
-  }
-  const currentContainers = new Map((current?.runtime?.containers ?? []).map((c) => [c.name, c]));
-  const latestContainers = new Map((latest.runtime?.containers ?? []).map((c) => [c.name, c]));
+function diffContainerMaps(
+  current: SystemContract["runtime"] | undefined,
+  latest: SystemContract["runtime"] | undefined,
+) {
+  const currentContainers = new Map((current?.containers ?? []).map((c) => [c.name, c]));
+  const latestContainers = new Map((latest?.containers ?? []).map((c) => [c.name, c]));
   const addedServices: string[] = [];
   const removedServices: string[] = [];
   const changedImages: string[] = [];
@@ -484,24 +474,54 @@ export function compareSystemContractDrift(
   for (const name of currentContainers.keys()) {
     if (!latestContainers.has(name) && name !== "work") removedServices.push(name);
   }
+  return {
+    addedServices: addedServices.sort(),
+    removedServices: removedServices.sort(),
+    changedImages: changedImages.sort(),
+  };
+}
+
+export function compareSystemContractDrift(
+  current: SystemContract | null | undefined,
+  latest: SystemContract | null | undefined,
+  targetBranch: string,
+  environmentChanged = false,
+): WorkspaceEnvironmentDrift {
+  if (!latest) {
+    return {
+      drifted: environmentChanged,
+      addedServices: [],
+      removedServices: [],
+      changedImages: [],
+      appsChanged: false,
+      ...(environmentChanged ? { environmentChanged: true } : {}),
+      targetBranch,
+    };
+  }
+  const { addedServices, removedServices, changedImages } = diffContainerMaps(
+    current?.runtime,
+    latest.runtime,
+  );
   const runtimeChanged =
     Boolean(latest.runtime) &&
     JSON.stringify(current?.runtime ?? null) !== JSON.stringify(latest.runtime);
   const appsChanged =
     JSON.stringify(current?.apps ?? []) !== JSON.stringify(latest.apps ?? []) ||
-    (current?.primaryApp ?? null) !== (latest.primaryApp ?? null);
+    (current?.primaryApp ?? null) !== (latest?.primaryApp ?? null);
   const drifted =
     addedServices.length > 0 ||
     removedServices.length > 0 ||
     changedImages.length > 0 ||
     runtimeChanged ||
-    appsChanged;
+    appsChanged ||
+    environmentChanged;
   return {
     drifted,
-    addedServices: addedServices.sort(),
-    removedServices: removedServices.sort(),
-    changedImages: changedImages.sort(),
+    addedServices,
+    removedServices,
+    changedImages,
     appsChanged,
+    ...(environmentChanged ? { environmentChanged: true } : {}),
     targetBranch,
   };
 }

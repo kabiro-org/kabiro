@@ -433,16 +433,38 @@ export function createAgentController(
       observation: buildTurnObservation(run, "completed", summary),
     });
     trackBg(
-      archives.snapshotTurn({
-        changeID: ticketID,
-        turnID: run.id,
-        runtimeAttemptID: workspaceID,
-        sessionID: intent.sessionID,
-        promptInputs: new Map([
-          [intent.promptID, intent.bootstrap ? null : intent.userText],
-          ...(run.pendingSteers ?? []).map((s): [string, string | null] => [s.id, s.text]),
-        ]),
-      }),
+      archives
+        .snapshotTurn({
+          changeID: ticketID,
+          turnID: run.id,
+          runtimeAttemptID: workspaceID,
+          sessionID: intent.sessionID,
+          promptInputs: new Map([
+            [intent.promptID, intent.bootstrap ? null : intent.userText],
+            ...(run.pendingSteers ?? []).map((s): [string, string | null] => [s.id, s.text]),
+          ]),
+        })
+        .then(async () => {
+          if (
+            closed ||
+            intent.isReview ||
+            !runtime.detectEnvironmentDrift ||
+            !runtime.rebuildWorkspace
+          )
+            return;
+          const drift = await runtime.detectEnvironmentDrift(workspaceID).catch(() => null);
+          if (
+            !drift?.drifted ||
+            (!drift.addedServices.length &&
+              !drift.removedServices.length &&
+              !drift.changedImages.length &&
+              !drift.environmentChanged)
+          )
+            return;
+          await runtime
+            .rebuildWorkspace(run.userId, workspaceID, { force: true })
+            .catch(reportFailure("Post-turn workspace environment rebuild"));
+        }),
     );
   }
 

@@ -1,5 +1,6 @@
 import { inArray, lt, sql } from "drizzle-orm";
 import { authSession, authVerification } from "#db/schema";
+import { settleStaleConversations } from "../../agents/conversations/api";
 import { drainNativeOperations } from "../../coding/runtime/substrate-config";
 import { closePersistentSubstrateBridges } from "../../coding/runtime/substrate-control";
 import { createTaskSupervisor } from "../../shared/supervisor";
@@ -52,6 +53,11 @@ export function startKabiroLifecycle(app: KabiroApplication) {
     ["Environment secret store renewal failed", async () => app.environmentSecrets.renew?.(), HOUR],
     ["Usage journal retention cleanup failed", () => pruneUsageOperations(app.database), 6 * HOUR],
     ["Expired auth cleanup failed", () => pruneExpiredAuthRows(app), 6 * HOUR],
+    [
+      "Stale conversation auto-settle failed",
+      () => settleStaleConversations(app.database),
+      6 * HOUR,
+    ],
   ];
   for (const [failure, run, everyMs] of periodic) {
     const tick = () => {

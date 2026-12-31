@@ -522,8 +522,12 @@ export function createExternalKabiroMCP(
         : i.changeID
           ? await src.ensureChange(i.changeID, c.userID)
           : await src.ensurePersonal(i.projectID as string, c.userID);
+      const environmentDrift = await runtimeController
+        .detectEnvironmentDrift?.(opened.workspaceID)
+        .catch(() => null);
       return {
         ...opened,
+        ...(environmentDrift?.drifted ? { environmentDrift } : {}),
         previews: runtimeHub.ready(opened.workspaceID)
           ? runtimeHub.appChannels(opened.workspaceID).map((name) => ({
               name,
