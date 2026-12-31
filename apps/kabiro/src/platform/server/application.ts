@@ -106,8 +106,8 @@ async function createKabiroCore() {
   });
 
   // 1. Construct services. Constructor callbacks stay dormant until recovery starts.
-  const runtimeHub = new RuntimeHub(async (attemptID, phase, error) => {
-    await runtimeController.status(attemptID, phase, error);
+  const runtimeHub = new RuntimeHub(async (attemptID, phase) => {
+    await runtimeController.status(attemptID);
     try {
       if (phase === "ready" || phase === "failed" || phase === "stopped")
         await deliveryController.reconcileAttempt(attemptID);

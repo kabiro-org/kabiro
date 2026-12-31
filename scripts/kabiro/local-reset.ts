@@ -1,12 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  SUBSTRATE_CONTROL_DEFAULTS as CTRL,
-  createSubstrateControl,
-  SubstrateRPCError,
-} from "../../apps/kabiro/src/coding/runtime/substrate-control";
-import { runBounded } from "../../apps/kabiro/src/shared/run-bounded";
+import { SUBSTRATE_CONTROL_DEFAULTS as CTRL } from "../../apps/kabiro/src/coding/runtime/substrate-control";
 import {
   localBaseURL as baseURL,
   elapsedSeconds,
@@ -33,19 +28,13 @@ try {
   const actors = q.stdout
     .split("\n")
     .map((s) => s.trim())
-    .filter((s) => s.includes("|"));
-  const ctrl = createSubstrateControl(async (method, request, options) => {
-    // The socket and bridge live in the Kabiro container, where its mTLS
-    // credentials are mounted. stdin remains open for the bridge lifetime;
-    // requests go to HTTP /rpc, never to its stdin.
-    const payload = JSON.stringify({
-      endpoint: CTRL.endpoint,
-      caFile: CTRL.caFile,
-      tokenFile: CTRL.tokenFile,
-      timeoutMs: options?.timeoutMs ?? 180_000,
-      method,
-      request,
+    .filter((s) => s.includes("|"))
+    .map((line) => {
+      const [atespace, name, uid] = line.split("|");
+      return { atespace: atespace ?? "", name: name ?? "", uid: uid ?? "" };
     });
+  if (actors.length) {
+    // Reuse ONE persistent substrate-control bridge inside the Kabiro pod for all Actors.
     const code = `
       const fs = await import("node:fs/promises");
       const dir = await fs.mkdtemp("/tmp/kabiro-reset-");
@@ -55,6 +44,22 @@ try {
         stdin: "pipe", stdout: "pipe", stderr: "inherit"
       });
       const startupTimeout = setTimeout(() => child.kill(), 10000);
+      const rpc = async (method, request) => {
+        const res = await fetch("http://localhost/rpc", {
+          unix: sock, method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            endpoint: ${JSON.stringify(CTRL.endpoint)},
+            caFile: ${JSON.stringify(CTRL.caFile)},
+            tokenFile: ${JSON.stringify(CTRL.tokenFile)},
+            timeoutMs: 180000, method, request
+          }),
+          signal: AbortSignal.timeout(185000)
+        });
+        if (!res.ok) throw new Error("Substrate control HTTP " + res.status);
+        const frame = await res.json();
+        if (frame.error) throw Object.assign(new Error(frame.error.message), { code: frame.error.code });
+        return frame.result;
+      };
       try {
         const reader = child.stdout.getReader();
         const decoder = new TextDecoder();
@@ -66,12 +71,25 @@ try {
         }
         clearTimeout(startupTimeout);
         await reader.cancel();
-        const response = await fetch("http://localhost/rpc", {
-          unix: sock, method: "POST", headers: { "content-type": "application/json" },
-          body: ${JSON.stringify(payload)}, signal: AbortSignal.timeout(185000)
-        });
-        if (!response.ok) throw new Error("Substrate control HTTP " + response.status);
-        console.log(await response.text());
+        const targets = ${JSON.stringify(actors)};
+        const failures = [];
+        for (const t of targets) {
+          try {
+            if (!t.atespace || !t.name || !t.uid) throw new Error("Invalid owned Actor reference");
+            const ref = { actor: { atespace: t.atespace, name: t.name } };
+            let current;
+            try { current = await rpc("GetActor", ref); }
+            catch (e) { if (e && e.code === "NotFound") continue; throw e; }
+            const uid = current?.actor?.metadata?.uid ?? current?.metadata?.uid;
+            if (!uid) throw new Error("Substrate returned no usable Actor metadata for cleanup");
+            if (uid !== t.uid) continue;
+            try { await rpc("DeleteActor", ref); }
+            catch (e) { if (!e || e.code !== "NotFound") throw e; }
+          } catch (cause) {
+            failures.push(t.atespace + "/" + t.name + ": " + (cause instanceof Error ? cause.message : String(cause)));
+          }
+        }
+        console.log(JSON.stringify({ failures }));
       } finally {
         clearTimeout(startupTimeout);
         child.stdin.end();
@@ -81,30 +99,14 @@ try {
       }
     `;
     const response = await kubectlBun(code, { captureStderr: true });
-    const frame = JSON.parse(response.stdout) as {
-      result?: unknown;
-      error?: { code: string; message: string };
-    };
-    if (frame.error) throw new SubstrateRPCError(frame.error.code, frame.error.message);
-    return frame.result;
-  });
-  const cleanupErrors: string[] = [];
-  await runBounded(actors, 4, async (line) => {
-    const [atespace, name, uid] = line.split("|");
-    try {
-      if (!atespace || !name || !uid) throw new Error("Invalid owned Actor reference");
-      if (!(await ctrl.deleteActor({ atespace, name }, { uid, throwOnError: true })))
-        throw new Error("Substrate returned no usable Actor metadata for cleanup");
-    } catch (cause) {
-      const message = `${atespace}/${name}: ${cause instanceof Error ? cause.message : String(cause)}`;
+    const { failures } = JSON.parse(response.stdout) as { failures: string[] };
+    for (const message of failures)
       console.error(`[local-reset] Substrate cleanup failed: ${message}`);
-      cleanupErrors.push(message);
-    }
-  });
-  if (cleanupErrors.length)
-    throw new Error(
-      `Substrate cleanup failed for ${cleanupErrors.length} Actor(s). Release was not uninstalled.`,
-    );
+    if (failures.length)
+      throw new Error(
+        `Substrate cleanup failed for ${failures.length} Actor(s). Release was not uninstalled.`,
+      );
+  }
 
   console.log("[local-reset] Uninstalling release and clearing stateful PVCs…");
   await kubectl(

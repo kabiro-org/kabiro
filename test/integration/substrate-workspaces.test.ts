@@ -267,7 +267,7 @@ test(
       f.hub.request = async () => Response.json({ confirmed: true });
       const source = createWorkspaceSourceController(f.database, f.hub);
       try {
-        await runtime.status(started.id, "ready");
+        await runtime.status(started.id);
         const writeReq = () =>
           new Request("https://kabiro.test/source/write", {
             method: "POST",

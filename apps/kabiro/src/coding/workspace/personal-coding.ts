@@ -806,6 +806,25 @@ export function createPersonalCoding(
     recoverWorkspace,
     reportFailure("Personal Coding recovery"),
   );
+  const buildPersonalAdmission = (
+    commandId: string,
+    userId: string,
+    threadModel: Awaited<ReturnType<typeof resolveThreadModel>>,
+    model: Awaited<ReturnType<typeof resolveBuildModel>>,
+    extra: Partial<Pick<CodingAdmission, "mode" | "codingReasoning" | "skillRevisionIds">> = {},
+  ) =>
+    codingAdmissionInput.parse({
+      id: crypto.randomUUID(),
+      commandId,
+      kind: "build",
+      userId,
+      ...threadModel,
+      subagentModelId: model.subagentModelId,
+      subagentModelConnection: model.subagentModelConnection,
+      subagentReasoning: model.subagentReasoning,
+      skillRevisionIds: [],
+      ...extra,
+    });
 
   return {
     recover: () => recoverWorkspace(),
@@ -837,25 +856,11 @@ export function createPersonalCoding(
         skills.resolveAssignment("build", db, { projectID: t.projectID, userID, personal: true }),
       ]);
       await admitTokenUsageIn(db, t.projectID);
-      const { modelId, modelConnection } = await resolveThreadModel(
-        t,
-        existing,
-        model,
-        input.modelId,
-      );
+      const threadModel = await resolveThreadModel(t, existing, model, input.modelId);
       const rowID = existing?.id ?? crypto.randomUUID();
       const sessionID = existing?.opencodeSessionId ?? newId("ses");
-      const admission = codingAdmissionInput.parse({
+      const admission = buildPersonalAdmission(rowID, userID, threadModel, model, {
         mode: input.mode,
-        id: crypto.randomUUID(),
-        commandId: rowID,
-        kind: "build",
-        userId: userID,
-        modelId,
-        modelConnection,
-        subagentModelId: model.subagentModelId,
-        subagentModelConnection: model.subagentModelConnection,
-        subagentReasoning: model.subagentReasoning,
         codingReasoning:
           input.reasoning ??
           existing?.admission?.codingReasoning ??
@@ -1057,19 +1062,8 @@ export function createPersonalCoding(
       const session = await requireSession(wsID, options?.sessionId);
       await admitTokenUsageIn(db, t.projectID);
       const model = await resolveBuildModel(t.projectID, userID);
-      const { modelId, modelConnection } = await resolveThreadModel(t, session, model);
-      const admission = codingAdmissionInput.parse({
-        id: crypto.randomUUID(),
-        commandId: session.id,
-        kind: "build",
-        userId: userID,
-        modelId,
-        modelConnection,
-        subagentModelId: model.subagentModelId,
-        subagentModelConnection: model.subagentModelConnection,
-        subagentReasoning: model.subagentReasoning,
-        skillRevisionIds: [],
-      });
+      const threadModel = await resolveThreadModel(t, session, model);
+      const admission = buildPersonalAdmission(session.id, userID, threadModel, model);
       await admitSession(
         wsID,
         {

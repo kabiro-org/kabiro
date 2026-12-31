@@ -207,9 +207,7 @@ export async function substrateFixture(
     status: { state: "ACTOR_STATE_SUSPENDED" },
   });
   let controller: ReturnType<typeof createRuntimeController> | undefined;
-  const hub = new RuntimeHub(
-    async (id, phase, error) => void (await controller?.status(id, phase, error)),
-  );
+  const hub = new RuntimeHub(async (id) => void (await controller?.status(id)));
   const restoreEnv = applyEnv(ownedRuntimeConfiguration);
 
   return {

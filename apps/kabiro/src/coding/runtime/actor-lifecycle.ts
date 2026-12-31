@@ -328,11 +328,9 @@ export function createActorLifecycle(deps: {
       }),
     );
   }
-  async function stopIn(db: DbExecutor, row: WorkspaceActorRow) {
-    if (row.kind === "personal" || row.kind === "ticket") {
-      if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
-      if (row.kind === "personal") {
-        await db
+  const clearPersonalAdmissionsIn = (db: DbExecutor, row: WorkspaceActorRow) =>
+    row.kind === "personal"
+      ? db
           .update(workspaceCodingSession)
           .set({ admission: null, updatedAt: expression`now()` })
           .where(
@@ -340,8 +338,12 @@ export function createActorLifecycle(deps: {
               eq(workspaceCodingSession.workspaceId, row.id),
               isNotNull(workspaceCodingSession.admission),
             ),
-          );
-      }
+          )
+      : Promise.resolve();
+  async function stopIn(db: DbExecutor, row: WorkspaceActorRow) {
+    if (row.kind === "personal" || row.kind === "ticket") {
+      if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
+      await clearPersonalAdmissionsIn(db, row);
       if (await readActor(row)) await native.suspend(refOfActor(row));
     } else {
       await native.destroy(refOfActor(row));
@@ -369,17 +371,7 @@ export function createActorLifecycle(deps: {
     await notifyRuntimeAttemptById(db, row.id);
   }
   async function destroyAnyIn(db: DbExecutor, row: WorkspaceActorRow) {
-    if (row.kind === "personal") {
-      await db
-        .update(workspaceCodingSession)
-        .set({ admission: null, updatedAt: expression`now()` })
-        .where(
-          and(
-            eq(workspaceCodingSession.workspaceId, row.id),
-            isNotNull(workspaceCodingSession.admission),
-          ),
-        );
-    }
+    await clearPersonalAdmissionsIn(db, row);
     try {
       await native.destroy(refOfActor(row), row.kind === "ticket" || row.kind === "personal");
     } finally {
@@ -476,7 +468,6 @@ export function createActorLifecycle(deps: {
       db: DbExecutor,
       row: WorkspaceActorRow,
       template?: { metadata: { name: string } } & Record<string, unknown>,
-      _wake = true,
       currentStaging?: boolean,
       configuration = installation,
     ) {

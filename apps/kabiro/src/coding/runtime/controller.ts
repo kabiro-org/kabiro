@@ -640,18 +640,10 @@ export function createRuntimeController(
       if (!saved) throw new CommandError("not-found", "Workspace not found");
       return saved;
     });
-    return actors.ensureRunningRow(
-      db,
-      row,
-      template,
-      true,
-      Boolean(p.currentStaging),
-      effectiveInstall,
-    );
+    return actors.ensureRunningRow(db, row, template, Boolean(p.currentStaging), effectiveInstall);
   }
 
   async function checkReusableWorkspace(
-    _db: DbExecutor,
     existing: WorkspaceActorRow | null,
     input: {
       projectID: string;
@@ -748,7 +740,7 @@ export function createRuntimeController(
     const sourceOnly = Boolean(input.sourceOnly);
     return actors.lockOwner(input.workspaceID, async (db) => {
       const existing = await selectWorkspace(db, input.workspaceID);
-      const reusable = await checkReusableWorkspace(db, existing, { ...input, sourceOnly });
+      const reusable = await checkReusableWorkspace(existing, { ...input, sourceOnly });
       if (reusable) return actors.ensureRunningRow(db, reusable);
       return provisionDevelopmentRow(db, existing, input);
     });
@@ -1198,7 +1190,7 @@ export function createRuntimeController(
               "ACTOR_STATE_SUCCEEDED",
             ].includes(actor.status.state)
           )
-            return actors.ensureRunningRow(db, cur, undefined, true, true);
+            return actors.ensureRunningRow(db, cur, undefined, true);
           await actors.stopIn(db, cur);
         }
         const proj = await loadProject(db, projectID);
@@ -1410,7 +1402,7 @@ export function createRuntimeController(
       );
       return { closed: true };
     },
-    async status(workspaceID: string, _phase: string, _error?: string) {
+    async status(workspaceID: string) {
       const [changed] = await database.db
         .select({
           id: workspace.id,

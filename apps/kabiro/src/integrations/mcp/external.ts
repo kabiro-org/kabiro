@@ -48,10 +48,7 @@ export type ExternalMCPServices = {
   monitoring?: Pick<ReturnType<typeof createMonitoringController>, "view">;
   releases?: Pick<ReturnType<typeof createReleaseController>, "view" | "publish">;
   tickets?: Pick<ReturnType<typeof createTicketService>, "detail" | "save" | "implement">;
-  delivery?: Pick<
-    ReturnType<typeof createDeliveryController>,
-    "view" | "getLifecycle" | "listLifecycle"
-  >;
+  delivery?: Pick<ReturnType<typeof createDeliveryController>, "view" | "getLifecycle">;
   review?: Pick<ReturnType<typeof createVisualReviewController>, "get">;
   setup?: {
     scanAdoption(paths: readonly string[]): unknown;
@@ -351,8 +348,10 @@ export function createExternalKabiroMCP(
     const [tickets, wikiPages, workspaces, relView, openIncidents] = await Promise.all([
       listTickets(call.userID, input.projectID, 20),
       listWiki(call.userID, input.projectID, 30),
-      auth.develop && services.delivery
-        ? services.delivery.listLifecycle(input.projectID).then((list) => list.slice(0, 20))
+      auth.develop
+        ? runtimeController
+            .list(input.projectID, call.userID, undefined, { trustedProjectAccess: true })
+            .then((list) => list.slice(0, 20))
         : [],
       services.releases?.view(call.userID, input.projectID).catch(() => null),
       listIncidents(call.userID, input.projectID, 10),
@@ -534,10 +533,11 @@ export function createExternalKabiroMCP(
     if (i.action === "list") {
       await dev(c.userID, i.projectID);
       return {
-        workspaces: (await svc(services.delivery, "Delivery").listLifecycle(i.projectID)).slice(
-          0,
-          i.limit,
-        ),
+        workspaces: (
+          await runtimeController.list(i.projectID, c.userID, undefined, {
+            trustedProjectAccess: true,
+          })
+        ).slice(0, i.limit),
       };
     }
     if (i.action === "open") {
