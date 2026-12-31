@@ -22,15 +22,18 @@ import {
   type WorkspaceKind,
   type WorkspaceSpec,
   workspace,
+  workspaceCodingSession,
 } from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { nativeLifecycleWindowMS, runtimeProjectEntryToken } from "#domain/runtime";
 import {
+  compareSystemContractDrift,
   defaultSystemRuntime,
   parseSystemContract,
   SYSTEM_CONTRACT_PATH,
   type SystemContract,
   SystemContractError,
+  type WorkspaceEnvironmentDrift,
 } from "#domain/system-contract";
 import type { createForgejoClient } from "#forge/forge";
 import {
@@ -802,6 +805,147 @@ export function createRuntimeController(
     };
   }
 
+  const DRIFT_CACHE_TTL_MS = 15_000;
+  const driftCache = new Map<string, { expiresAt: number; contract: SystemContract | null }>();
+  const clearDriftCacheForProject = (projectID: string) => {
+    const prefix = `${projectID}:`;
+    for (const key of driftCache.keys()) if (key.startsWith(prefix)) driftCache.delete(key);
+  };
+
+  async function readLatestBranchContract(
+    projectID: string,
+    repository: string,
+    ref: string,
+  ): Promise<SystemContract | null> {
+    if (!readConfiguration) return null;
+    const key = `${projectID}:${ref}`;
+    const now = Date.now();
+    const cached = driftCache.get(key);
+    if (cached && cached.expiresAt > now) return cached.contract;
+    const contract = await readConfiguration(repository, ref).catch(() => null);
+    if (driftCache.size >= 200) {
+      const oldest = driftCache.keys().next().value;
+      if (oldest) driftCache.delete(oldest);
+    }
+    driftCache.set(key, { expiresAt: now + DRIFT_CACHE_TTL_MS, contract });
+    return contract;
+  }
+
+  async function detectEnvironmentDrift(
+    workspaceID: string,
+  ): Promise<WorkspaceEnvironmentDrift | null> {
+    if (!readConfiguration) return null;
+    const [row] = await database.db
+      .select({
+        kind: workspace.kind,
+        projectID: workspace.projectId,
+        spec: workspace.spec,
+        repositoryURL: project.repositoryUrl,
+        defaultBranch: project.defaultBranch,
+        ticketBranch: ticketTable.branchName,
+        ticketHeadSha: ticketTable.headSha,
+      })
+      .from(workspace)
+      .innerJoin(project, eq(project.id, workspace.projectId))
+      .leftJoin(ticketTable, eq(ticketTable.id, workspace.ticketId))
+      .where(eq(workspace.id, workspaceID))
+      .limit(1);
+    if (!row || (row.kind !== "personal" && row.kind !== "ticket")) return null;
+    const targetBranch =
+      row.kind === "ticket" ? (row.ticketBranch ?? row.defaultBranch) : row.defaultBranch;
+    const targetRef =
+      row.kind === "ticket" ? (row.ticketHeadSha ?? targetBranch) : row.defaultBranch;
+    const latest = await readLatestBranchContract(row.projectID, row.repositoryURL, targetRef);
+    const current = parseSpecSystemContract(row.spec?.systemContract);
+    return compareSystemContractDrift(current, latest, targetBranch);
+  }
+
+  async function assertNoActiveCodingForRebuildIn(db: DbExecutor, row: WorkspaceActorRow) {
+    if (row.kind === "ticket" && row.ticketID) {
+      const [tk] = await db
+        .select({ admission: ticketTable.codingAdmission })
+        .from(ticketTable)
+        .where(eq(ticketTable.id, row.ticketID))
+        .limit(1);
+      if (tk?.admission || activeRuns.byTicket(row.ticketID))
+        throw new CommandError(
+          "conflict",
+          "Wait for the active Coding Agent turn to finish before rebuilding the Workspace.",
+        );
+      return;
+    }
+    if (row.kind === "personal") {
+      const [activeSess] = await db
+        .select({ id: workspaceCodingSession.id })
+        .from(workspaceCodingSession)
+        .where(
+          and(
+            eq(workspaceCodingSession.workspaceId, row.id),
+            isNotNull(workspaceCodingSession.admission),
+          ),
+        )
+        .limit(1);
+      if (activeSess)
+        throw new CommandError(
+          "conflict",
+          "Wait for the active Coding Agent turn to finish before rebuilding the Workspace.",
+        );
+    }
+  }
+
+  async function rebuildWorkspace(
+    userID: string,
+    workspaceID: string,
+    rebuildOpts?: {
+      force?: boolean | undefined;
+      checkGitClean?: () => Promise<{ dirtyFiles: number; unpushedCommits: number }>;
+    },
+  ): Promise<RuntimeAttempt> {
+    const auth = await workspaceWriteAuthorityIn(database.db, workspaceID, userID);
+    if (auth.kind !== "personal" && auth.kind !== "ticket")
+      throw new CommandError("conflict", "Only development Workspaces can be rebuilt.");
+    const pre = await selectWorkspace(database.db, workspaceID);
+    if (!pre || (pre.kind !== "personal" && pre.kind !== "ticket"))
+      throw new CommandError("not-found", "Workspace not found.");
+    await assertNoActiveCodingForRebuildIn(database.db, pre);
+    const assertCleanOrForced = async (actorUID: string | null) => {
+      if (rebuildOpts?.force || !actorUID) return;
+      if (!rebuildOpts?.checkGitClean || !hub.connected(workspaceID)) {
+        throw new CommandError(
+          "conflict",
+          "Reopen the Workspace so Kabiro can verify there are no uncommitted or unpushed changes, or confirm a forced rebuild.",
+        );
+      }
+      const git = await rebuildOpts.checkGitClean();
+      if (git.dirtyFiles > 0 || git.unpushedCommits > 0) {
+        const parts = [
+          ...(git.dirtyFiles > 0 ? [`${git.dirtyFiles} uncommitted file(s)`] : []),
+          ...(git.unpushedCommits > 0 ? [`${git.unpushedCommits} unpushed commit(s)`] : []),
+        ];
+        throw new CommandError(
+          "conflict",
+          `Workspace has ${parts.join(" and ")}. Commit and push first, or confirm a forced rebuild.`,
+        );
+      }
+    };
+    await assertCleanOrForced(pre.actorUID);
+    return actors.lockOwner(workspaceID, async (db) => {
+      const existing = await selectWorkspace(db, workspaceID);
+      if (!existing || (existing.kind !== "personal" && existing.kind !== "ticket"))
+        throw new CommandError("not-found", "Workspace not found.");
+      await assertNoActiveCodingForRebuildIn(db, existing);
+      await assertCleanOrForced(existing.actorUID);
+      if (existing.actorUID) await actors.destroyForRebuildIn(db, existing);
+      clearDriftCacheForProject(existing.projectID);
+      return provisionDevelopmentRow(db, null, {
+        projectID: existing.projectID,
+        workspaceID: existing.id,
+        userID,
+        ...(existing.ticketID ? { ticketID: existing.ticketID } : {}),
+      });
+    });
+  }
+
   const isTerminalTicketState = (
     row: { trashedAt: Date | null; state: string | null } | undefined,
   ) =>
@@ -1056,6 +1200,8 @@ export function createRuntimeController(
       return actors.pause(workspaceID);
     },
     pause: actors.pause,
+    detectEnvironmentDrift,
+    rebuildWorkspace,
     retireTicketWorkspace,
     retireTicketWorkspaceByTicket: (ticketID: string) =>
       retireTicketWorkspace(ticketWorkspaceIdentity(ticketID).workspaceID),

@@ -284,12 +284,52 @@ function WorkspaceIDESession(
     fallbackError: "Workspace is unavailable.",
   });
   const runtimeCtx = runtimeRead.data;
+  const [rebuildingWorkspace, setRebuildingWorkspace] = createSignal(false);
+  const [confirmingRebuild, setConfirmingRebuild] = createSignal(false);
 
   const showNotice = (msg: string, tone: "info" | "success" | "error" = "info") => {
     const clean = plainErrorMessage(msg);
     if (!clean) return;
     notify[tone](clean);
   };
+  const driftSummary = () => {
+    const d = runtimeCtx()?.environmentDrift;
+    if (!d?.drifted) return "";
+    const parts: string[] = [];
+    if (d.addedServices.length) parts.push(`+${d.addedServices.join(", ")}`);
+    if (d.removedServices.length) parts.push(`-${d.removedServices.join(", ")}`);
+    if (d.changedImages.length) parts.push(`image: ${d.changedImages.join(", ")}`);
+    if (d.appsChanged && !parts.length) parts.push("apps");
+    return parts.join(" · ") || "runtime";
+  };
+  const hasDirtyOrUnpushedGit = () => {
+    const st = gitStatus();
+    return Boolean(
+      st && (st.files.length > 0 || (st.ahead ?? 0) > 0 || (st.localOnlyCommits ?? 0) > 0),
+    );
+  };
+  async function rebuildWorkspaceEnvironment(force = false) {
+    if (rebuildingWorkspace()) return;
+    setRebuildingWorkspace(true);
+    setConfirmingRebuild(false);
+    try {
+      const next = await c.rebuildRuntime(force);
+      runtimeRead.mutate(next);
+      directoryReads.clear();
+      gitHeadCache.clear();
+      setState((s) => {
+        s.directoryEntries = {};
+        s.refreshToken += 1;
+      });
+      void filesRead.reload();
+      void gitRead.reload();
+      showNotice(t("workspace.ideEnvironmentRebuilt"), "success");
+    } catch (cause) {
+      showNotice(cause instanceof Error ? cause.message : "Could not rebuild workspace.", "error");
+    } finally {
+      setRebuildingWorkspace(false);
+    }
+  }
   const canWrite = () => runtimeCtx()?.canWrite !== false && runtimeCtx()?.state === "ready";
   const effectiveError = () => {
     const ctx = runtimeCtx();
@@ -2008,6 +2048,79 @@ function WorkspaceIDESession(
                     )}
                   </Show>
                 </div>
+              </Show>
+              <Show
+                when={
+                  runtimeCtx()?.writerState !== "agent" &&
+                  runtimeCtx()?.environmentDrift?.drifted &&
+                  runtimeCtx()?.environmentDrift
+                }
+              >
+                {(drift) => (
+                  <div
+                    role="status"
+                    data-testid="workspace-environment-drift-banner"
+                    class="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-line-accent/40 bg-accent/35 px-3 py-1 text-xs text-ink"
+                  >
+                    <span class="flex min-w-0 items-center gap-2">
+                      <span
+                        class="size-2 flex-none rounded-full bg-river-deep"
+                        aria-hidden="true"
+                      />
+                      <span class="truncate">
+                        {confirmingRebuild() && hasDirtyOrUnpushedGit()
+                          ? t("workspace.ideEnvironmentDriftDirtyWarn")
+                          : t("workspace.ideEnvironmentDriftBanner", {
+                              branch: drift().targetBranch,
+                              summary: driftSummary(),
+                            })}
+                      </span>
+                    </span>
+                    <div class="flex flex-none items-center gap-1.5">
+                      <Show
+                        when={confirmingRebuild()}
+                        fallback={
+                          <Button
+                            variant="quiet"
+                            size="2xs"
+                            disabled={rebuildingWorkspace()}
+                            class="h-5 flex-none px-2 text-2xs font-medium text-ink"
+                            onClick={() => {
+                              if (hasDirtyOrUnpushedGit() || runtimeCtx()?.kind === "personal")
+                                setConfirmingRebuild(true);
+                              else void rebuildWorkspaceEnvironment(false);
+                            }}
+                          >
+                            {rebuildingWorkspace()
+                              ? t("workspace.ideEnvironmentRebuilding")
+                              : t("workspace.ideEnvironmentRebuild")}
+                          </Button>
+                        }
+                      >
+                        <Button
+                          variant="quiet"
+                          size="2xs"
+                          disabled={rebuildingWorkspace()}
+                          class="h-5 flex-none px-2 text-2xs font-medium text-ink"
+                          onClick={() => setConfirmingRebuild(false)}
+                        >
+                          {t("common.cancel")}
+                        </Button>
+                        <Button
+                          variant="quiet"
+                          size="2xs"
+                          disabled={rebuildingWorkspace()}
+                          class="h-5 flex-none px-2 text-2xs font-medium text-warning"
+                          onClick={() => void rebuildWorkspaceEnvironment(hasDirtyOrUnpushedGit())}
+                        >
+                          {hasDirtyOrUnpushedGit()
+                            ? t("workspace.ideEnvironmentRebuildForce")
+                            : t("workspace.ideEnvironmentRebuild")}
+                        </Button>
+                      </Show>
+                    </div>
+                  </div>
+                )}
               </Show>
               <div
                 ref={editorStageEl}

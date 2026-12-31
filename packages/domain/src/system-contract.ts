@@ -443,3 +443,65 @@ export function parseSystemContract(content: string): SystemContract {
   }
   return parsed.data;
 }
+
+export type WorkspaceEnvironmentDrift = {
+  readonly drifted: boolean;
+  readonly addedServices: readonly string[];
+  readonly removedServices: readonly string[];
+  readonly changedImages: readonly string[];
+  readonly appsChanged: boolean;
+  readonly targetBranch: string;
+};
+
+export function compareSystemContractDrift(
+  current: SystemContract | null | undefined,
+  latest: SystemContract | null | undefined,
+  targetBranch: string,
+): WorkspaceEnvironmentDrift {
+  if (!latest) {
+    return {
+      drifted: false,
+      addedServices: [],
+      removedServices: [],
+      changedImages: [],
+      appsChanged: false,
+      targetBranch,
+    };
+  }
+  const currentContainers = new Map((current?.runtime?.containers ?? []).map((c) => [c.name, c]));
+  const latestContainers = new Map((latest.runtime?.containers ?? []).map((c) => [c.name, c]));
+  const addedServices: string[] = [];
+  const removedServices: string[] = [];
+  const changedImages: string[] = [];
+  for (const [name, c] of latestContainers) {
+    const prev = currentContainers.get(name);
+    if (!prev) {
+      if (name !== "work") addedServices.push(name);
+    } else if (prev.image !== c.image) {
+      changedImages.push(name);
+    }
+  }
+  for (const name of currentContainers.keys()) {
+    if (!latestContainers.has(name) && name !== "work") removedServices.push(name);
+  }
+  const runtimeChanged =
+    Boolean(latest.runtime) &&
+    JSON.stringify(current?.runtime ?? null) !== JSON.stringify(latest.runtime);
+  const appsChanged =
+    JSON.stringify(current?.apps ?? []) !== JSON.stringify(latest.apps ?? []) ||
+    (current?.primaryApp ?? null) !== (latest.primaryApp ?? null);
+  const drifted =
+    addedServices.length > 0 ||
+    removedServices.length > 0 ||
+    changedImages.length > 0 ||
+    runtimeChanged ||
+    appsChanged;
+  return {
+    drifted,
+    addedServices: addedServices.sort(),
+    removedServices: removedServices.sort(),
+    changedImages: changedImages.sort(),
+    appsChanged,
+    targetBranch,
+  };
+}

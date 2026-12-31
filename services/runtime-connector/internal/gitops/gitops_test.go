@@ -220,6 +220,14 @@ func TestPersonalAndParentGitSecurityLifecycleAndIntegration(t *testing.T) {
 	repoURL := srv.URL + "/repo.git"
 	testutil.Check(t, mustPersonalStatus(t, ws2, personalGitRequest{Action: "fetch", Branch: "main", ExpectedHead: b2.ExpectedSHA, Repository: repoURL}).Head == b2.ExpectedSHA &&
 		mustPersonalStatus(t, ws2, personalGitRequest{Action: "pull", Branch: "main", ExpectedHead: b2.ExpectedSHA, Repository: repoURL}).Head == remoteHead, "fetch/pull")
+	cleanSt := mustPersonalStatus(t, ws2, personalGitRequest{Action: "status", Branch: "main", SkipEnrich: true})
+	testutil.Check(t, cleanSt.LocalOnlyCommits != nil && *cleanSt.LocalOnlyCommits == 0, "clean localOnlyCommits")
+	mustPersonalStatus(t, ws2, personalGitRequest{Action: "branch-create", Branch: "main", TargetBranch: "feat/unpushed", ExpectedHead: cleanSt.Head})
+	commitFile(t, ws2, "local-only.txt", "unpushed\n")
+	mustPersonalStatus(t, ws2, personalGitRequest{Action: "stage", Branch: "main", Path: "local-only.txt"})
+	mustPersonalStatus(t, ws2, personalGitRequest{Action: "commit", Branch: "main", Message: "local branch commit", AuthorName: "Test", AuthorEmail: "test@kabiro.test", ExpectedHead: cleanSt.Head})
+	unpushedSt := mustPersonalStatus(t, ws2, personalGitRequest{Action: "status", Branch: "main", SkipEnrich: true})
+	testutil.Check(t, unpushedSt.Ahead == 0 && unpushedSt.LocalOnlyCommits != nil && *unpushedSt.LocalOnlyCommits == 1, "unpushed local branch detected")
 
 	t.Setenv("KABIRO_NATIVE_PROJECT", "secret")
 	t.Setenv("GIT_DIR", "/evil")

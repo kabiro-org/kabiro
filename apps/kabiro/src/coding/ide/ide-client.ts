@@ -1,4 +1,5 @@
 import { diffLines } from "diff";
+import type { WorkspaceEnvironmentDrift } from "#domain/system-contract";
 import { nextReconnectDelayMs } from "../../app/realtime/reads";
 import { APIRequestError } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -55,6 +56,7 @@ export type WorkspaceGitStatus = {
   readonly branch: string;
   readonly ahead?: number | undefined;
   readonly behind?: number | undefined;
+  readonly localOnlyCommits?: number | undefined;
   readonly stashCount?: number | undefined;
   readonly defaultBranch?: string | undefined;
   readonly baseSha?: string | undefined;
@@ -84,6 +86,7 @@ export type WorkspaceRuntimeContext = {
   readonly failure: string | null;
   readonly writerState?: "human" | "agent" | "unavailable" | undefined;
   readonly canWrite?: boolean | undefined;
+  readonly environmentDrift?: WorkspaceEnvironmentDrift | null | undefined;
 };
 
 export type RuntimeProcess = {
@@ -490,6 +493,8 @@ export function createWorkspaceIDEClient(workspaceID: string) {
       json<WorkspaceRuntimeContext>("/runtime", { method: "GET", ...(signal ? { signal } : {}) }),
     ensureRuntime: (signal?: AbortSignal) =>
       post<WorkspaceRuntimeContext>("/runtime/ensure", undefined, signal),
+    rebuildRuntime: (force = false, signal?: AbortSignal) =>
+      post<WorkspaceRuntimeContext>("/runtime/rebuild", force ? { force: true } : {}, signal),
     processAction: (proc: string, action: "start" | "stop" | "restart") =>
       post<unknown>(`/runtime/processes/${encodeURIComponent(proc)}/${action}`),
     closeTerminal: (terminalID: string) =>

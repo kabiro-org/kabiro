@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
+import type { WorkspaceEnvironmentDrift } from "#domain/system-contract";
 import { activeRuns } from "../../agents/active-runs";
 import {
   type AuthorizedWorkspaceRow,
@@ -15,7 +16,7 @@ import { createPersonalGit } from "./personal-git";
 const LANGUAGE_ID_RE = "[a-z][a-z0-9-]{0,31}";
 const GIT_ROUTE_RE =
   /^\/api\/workspaces\/([0-9a-f-]{36})\/git\/(status|show|commit-files|stage|unstage|discard|commit|stash-push|stash-pop|fetch|pull|push|branch-create|branch-switch)$/;
-const SEL_ROUTE_RE = /^\/api\/workspaces\/([0-9a-f-]{36})\/runtime(?:\/(ensure))?$/;
+const SEL_ROUTE_RE = /^\/api\/workspaces\/([0-9a-f-]{36})\/runtime(?:\/(ensure|rebuild))?$/;
 const OP_ROUTE_RE =
   /^\/api\/workspaces\/([0-9a-f-]{36})\/runtime\/(processes(?:\/events|\/(app(?:-[a-z][a-z0-9-]{0,26})?)\/(start|stop|restart))|terminals\/([a-zA-Z0-9_-]{1,64}))$/;
 const WS_ROUTE_RE = new RegExp(
@@ -27,10 +28,17 @@ const showSchema = z.strictObject({
 });
 const commitFilesSchema = z.strictObject({ ref: z.string().min(1).max(128) });
 const statusSchema = z.strictObject({ skipEnrich: z.boolean().optional() });
+const rebuildSchema = z.strictObject({ force: z.boolean().optional() });
 
 export function createDeveloperIDERuntime(
   database: ReturnType<typeof createDatabase>,
   runtimes: Pick<ReturnType<typeof createRuntimeController>, "processAction" | "closeTerminal"> &
+    Partial<
+      Pick<
+        ReturnType<typeof createRuntimeController>,
+        "detectEnvironmentDrift" | "rebuildWorkspace"
+      >
+    > &
     WorkspaceWakeRuntime,
   hub: RuntimeHub,
   git: ReturnType<typeof createPersonalGit> = createPersonalGit(database, hub),
@@ -43,6 +51,7 @@ export function createDeveloperIDERuntime(
       failure: string | null;
     },
     activeCodingTurn = false,
+    environmentDrift: WorkspaceEnvironmentDrift | null = null,
   ) =>
     !row.available
       ? {
@@ -63,19 +72,24 @@ export function createDeveloperIDERuntime(
           availableLanguages: hub.availableLanguages(workspaceID),
           languageServerExtensions: hub.languageServerExtensions(workspaceID),
           adHocPorts: hub.adHocPorts(workspaceID),
+          ...(environmentDrift?.drifted ? { environmentDrift } : {}),
         };
 
   async function resolveContext(workspaceID: string, userID: string, write = false) {
     const row = await resolveAuthorizedWorkspaceIn(database.db, { workspaceID, userID }, { write });
-    const compute = await (runtimes.get
-      ? runtimes.get(workspaceID)
-      : readWorkspaceCompute(database.db, workspaceID));
+    const [compute, environmentDrift] = await Promise.all([
+      runtimes.get ? runtimes.get(workspaceID) : readWorkspaceCompute(database.db, workspaceID),
+      row.available && runtimes.detectEnvironmentDrift
+        ? runtimes.detectEnvironmentDrift(workspaceID).catch(() => null)
+        : Promise.resolve(null),
+    ]);
     return {
       row,
       context: toContext(
         workspaceID,
         { ...row, state: compute?.state ?? "unknown", failure: compute?.failure ?? null },
         Boolean(row.available && row.changeID && activeRuns.byTicket(row.changeID)),
+        environmentDrift,
       ),
     };
   }
@@ -129,6 +143,35 @@ export function createDeveloperIDERuntime(
     return compressedJson(req, await git.mutate(wsID, userID, action, body.value));
   }
 
+  async function handleRebuild(wsID: string, req: Request, userID: string) {
+    if (!runtimes.rebuildWorkspace)
+      throw new CommandError("unavailable", "Workspace rebuild is not configured.");
+    let force = false;
+    if (req.body !== null && req.headers.get("content-length") !== "0") {
+      const body = await readBody(req);
+      if (!body.ok) {
+        if (body.response.status !== 400) return body.response;
+      } else force = rebuildSchema.parse(body.value).force === true;
+    }
+    await runtimes.rebuildWorkspace(userID, wsID, {
+      force,
+      checkGitClean: async () => {
+        const st = await git.read(wsID, userID, undefined, { skipEnrich: true });
+        if (!("files" in st) || st.localOnlyCommits === undefined) {
+          throw new CommandError(
+            "conflict",
+            "Could not verify that all local branches are pushed. Push your work or confirm a forced rebuild.",
+          );
+        }
+        return {
+          dirtyFiles: st.files.length,
+          unpushedCommits: Math.max(st.ahead ?? 0, st.localOnlyCommits),
+        };
+      },
+    });
+    return json((await resolveContext(wsID, userID)).context, 200);
+  }
+
   async function handleSelection(
     wsID: string,
     sub: string | undefined,
@@ -140,6 +183,7 @@ export function createDeveloperIDERuntime(
         ? json((await resolveContext(wsID, userID)).context)
         : new Response(null, { status: 405 });
     if (req.method !== "POST") return new Response(null, { status: 405 });
+    if (sub === "rebuild") return handleRebuild(wsID, req, userID);
     await ensureReady(wsID, userID, { sourceOnly: true, signal: req.signal });
     return json((await resolveContext(wsID, userID)).context, 202);
   }

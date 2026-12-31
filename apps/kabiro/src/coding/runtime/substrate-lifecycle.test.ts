@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { resolveActorEgressRules } from "#domain/runtime";
+import { compareSystemContractDrift, type SystemContract } from "#domain/system-contract";
 import { fixtureRuntime } from "../../../../../test/fixtures/substrate";
 import {
   createNativeActorLifecycle,
@@ -512,4 +513,109 @@ describe("Substrate configuration, tier clamping, egress, and idle defaults", ()
       10 * 60_000,
     ]);
   });
+
+  const workContainer = {
+    name: "work",
+    image: `registry.example/work@sha256:${"a".repeat(64)}`,
+    volumeMounts: [{ name: "source", mountPath: "/workspace" }],
+  };
+  const baseRuntime = {
+    volumes: [{ name: "source", durableDir: {} }],
+    containers: [workContainer],
+  };
+  const baseContract: SystemContract = {
+    version: 1,
+    apps: [
+      {
+        id: "web",
+        label: "Web",
+        command: ["bun", "run", "dev"],
+        port: 3000,
+        healthPath: "/health",
+      },
+    ],
+    primaryApp: "web",
+    runtime: baseRuntime,
+  };
+  const driftCases: ReadonlyArray<
+    readonly [string, SystemContract, boolean, string[], string[], string[], boolean]
+  > = [
+    ["identical", baseContract, false, [], [], [], false],
+    [
+      "added postgres service",
+      {
+        ...baseContract,
+        runtime: {
+          ...baseRuntime,
+          containers: [
+            ...baseRuntime.containers,
+            {
+              name: "postgres",
+              image: `registry.example/postgres@sha256:${"b".repeat(64)}`,
+              command: ["postgres"],
+            },
+          ],
+        },
+      },
+      true,
+      ["postgres"],
+      [],
+      [],
+      false,
+    ],
+    [
+      "updated work image",
+      {
+        ...baseContract,
+        runtime: {
+          ...baseRuntime,
+          containers: [
+            {
+              ...workContainer,
+              image: `registry.example/work@sha256:${"c".repeat(64)}`,
+            },
+          ],
+        },
+      },
+      true,
+      [],
+      [],
+      ["work"],
+      false,
+    ],
+    [
+      "added backend app",
+      {
+        ...baseContract,
+        apps: [
+          ...baseContract.apps,
+          {
+            id: "api",
+            label: "API",
+            command: ["bun", "run", "api"],
+            port: 4000,
+            healthPath: "/ok",
+          },
+        ],
+      },
+      true,
+      [],
+      [],
+      [],
+      true,
+    ],
+  ];
+  test.each(driftCases)(
+    "compareSystemContractDrift detects %s",
+    (_label, latest, drifted, addedServices, removedServices, changedImages, appsChanged) => {
+      expect(compareSystemContractDrift(baseContract, latest, "main")).toEqual({
+        drifted,
+        addedServices,
+        removedServices,
+        changedImages,
+        appsChanged,
+        targetBranch: "main",
+      });
+    },
+  );
 });

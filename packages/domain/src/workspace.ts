@@ -18,6 +18,7 @@ export const personalGitStatus = z.strictObject({
   branch: z.string(),
   ahead: z.number().int().min(0).optional(),
   behind: z.number().int().min(0).optional(),
+  localOnlyCommits: z.number().int().min(0).optional(),
   stashCount: z.number().int().min(0).optional(),
   files: z.array(gitFileEntry).max(1000),
   branches: z.array(z.string()).max(500).optional(),

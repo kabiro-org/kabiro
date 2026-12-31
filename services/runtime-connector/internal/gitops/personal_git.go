@@ -62,15 +62,16 @@ type PorcelainStatus struct {
 }
 
 type personalGitStatus struct {
-	Head       string              `json:"head"`
-	Branch     string              `json:"branch"`
-	Ahead      int                 `json:"ahead,omitempty"`
-	Behind     int                 `json:"behind,omitempty"`
-	StashCount int                 `json:"stashCount,omitempty"`
-	Files      []PersonalGitFile   `json:"files"`
-	Branches   []string            `json:"branches,omitempty"`
-	BaseFiles  []PersonalGitFile   `json:"baseFiles,omitempty"`
-	Commits    []PersonalGitCommit `json:"commits,omitempty"`
+	Head             string              `json:"head"`
+	Branch           string              `json:"branch"`
+	Ahead            int                 `json:"ahead,omitempty"`
+	Behind           int                 `json:"behind,omitempty"`
+	LocalOnlyCommits *int                `json:"localOnlyCommits,omitempty"`
+	StashCount       int                 `json:"stashCount,omitempty"`
+	Files            []PersonalGitFile   `json:"files"`
+	Branches         []string            `json:"branches,omitempty"`
+	BaseFiles        []PersonalGitFile   `json:"baseFiles,omitempty"`
+	Commits          []PersonalGitCommit `json:"commits,omitempty"`
 }
 
 func workspaceGitOptions(workspace string, discardErr bool) (RunOptions, error) {
@@ -361,6 +362,13 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 	headMatches := protocol.ValidCommitSHA(input.ExpectedHead) && status.Head == input.ExpectedHead
 	switch input.Action {
 	case "status":
+		if refs, rErr := git("for-each-ref", "--count=1", "refs/remotes/"); rErr == nil && strings.TrimSpace(refs) != "" {
+			if out, cErr := git("rev-list", "--count", "--branches", "HEAD", "--not", "--remotes"); cErr == nil {
+				if n, pErr := strconv.Atoi(strings.TrimSpace(out)); pErr == nil && n >= 0 {
+					status.LocalOnlyCommits = &n
+				}
+			}
+		}
 	case "commit-files":
 		if !protocol.ValidCommitSHA(input.Ref) {
 			return "", errors.New("Invalid Git revision")

@@ -368,6 +368,31 @@ export function createActorLifecycle(deps: {
       .where(and(eq(workspace.id, row.id), eq(workspace.actorName, row.actorName)));
     await notifyRuntimeAttemptById(db, row.id);
   }
+  async function destroyForRebuildIn(db: DbExecutor, row: WorkspaceActorRow) {
+    if (row.kind !== "ticket" && row.kind !== "personal") return;
+    if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
+    if (row.kind === "personal") {
+      await db
+        .update(workspaceCodingSession)
+        .set({ admission: null, updatedAt: expression`now()` })
+        .where(
+          and(
+            eq(workspaceCodingSession.workspaceId, row.id),
+            isNotNull(workspaceCodingSession.admission),
+          ),
+        );
+    }
+    try {
+      await native.destroy(refOfActor(row), true);
+    } finally {
+      hub.revoke(row.id);
+    }
+    await db
+      .update(workspace)
+      .set({ actorUid: null, updatedAt: expression`now()` })
+      .where(and(eq(workspace.id, row.id), eq(workspace.actorName, row.actorName)));
+    await notifyRuntimeAttemptById(db, row.id);
+  }
   const single = <T>(id: string, op: () => Promise<T>) =>
     withRuntimeSingleflight(`runtime:${id}`, op);
   const allow = (row: WorkspaceActorRow, actor: NativeActor) => {
@@ -461,7 +486,7 @@ export function createActorLifecycle(deps: {
         try {
           actor = await native.create(
             refOfActor(row),
-            row.kind === "ticket"
+            row.kind === "ticket" || row.kind === "personal"
               ? { ...template, metadata: { ...template.metadata, name: row.actorName } }
               : template,
             configuration.workerSelector ?? substrateActorSelector(secret, row.id),
@@ -484,6 +509,7 @@ export function createActorLifecycle(deps: {
     },
     stopIn,
     retireIn,
+    destroyForRebuildIn,
     suspendIn,
     pause(id: string) {
       return single(id, async () => {
