@@ -51,36 +51,41 @@ export type { PersonalCodingView } from "./contracts";
 const ALLOWED_IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
 const formBase = { sessionId: z.string().min(1).optional(), formID: z.string().min(1) };
 
-export const personalCodingPromptInput = z.strictObject({
-  text: z.string().trim().min(1).max(32_000),
-  mode: z.enum(["build", "plan"]).default("build"),
-  reasoning: z.enum(["low", "medium", "high"]).optional(),
-  modelId: z.string().trim().min(1).max(200).optional(),
-  files: z.array(z.string().trim().min(1).max(400)).max(8).optional(),
-  contextItems: z.array(contextItemInput).max(6).optional(),
-  images: z
-    .array(
-      z.strictObject({
-        dataUrl: z
-          .string()
-          .min(1)
-          .max(500_000)
-          .regex(
-            ALLOWED_IMAGE_DATA_URL,
-            "Only PNG, JPEG, WebP, or GIF base64 image data URLs are allowed",
-          ),
-        name: z.string().trim().min(1).max(120).optional(),
-      }),
-    )
-    .max(4)
-    .refine(
-      (imgs) => imgs.reduce((sum, img) => sum + img.dataUrl.length, 0) <= 1_600_000,
-      "Total image attachments must stay under 1.6 MB",
-    )
-    .optional(),
-  sessionId: z.uuid().optional(),
-  delivery: z.enum(["steer", "queue"]).optional(),
-});
+export const personalCodingPromptInput = z
+  .strictObject({
+    text: z.string().trim().max(32_000),
+    mode: z.enum(["build", "plan"]).default("build"),
+    reasoning: z.enum(["low", "medium", "high"]).optional(),
+    modelId: z.string().trim().min(1).max(200).optional(),
+    files: z.array(z.string().trim().min(1).max(400)).max(8).optional(),
+    contextItems: z.array(contextItemInput).max(6).optional(),
+    images: z
+      .array(
+        z.strictObject({
+          dataUrl: z
+            .string()
+            .min(1)
+            .max(500_000)
+            .regex(
+              ALLOWED_IMAGE_DATA_URL,
+              "Only PNG, JPEG, WebP, or GIF base64 image data URLs are allowed",
+            ),
+          name: z.string().trim().min(1).max(120).optional(),
+        }),
+      )
+      .max(4)
+      .refine(
+        (imgs) => imgs.reduce((sum, img) => sum + img.dataUrl.length, 0) <= 1_600_000,
+        "Total image attachments must stay under 1.6 MB",
+      )
+      .optional(),
+    sessionId: z.uuid().optional(),
+    delivery: z.enum(["steer", "queue"]).optional(),
+  })
+  .refine(
+    (v) => v.text.length > 0 || (v.images?.length ?? 0) > 0,
+    "Enter a message or attach an image.",
+  );
 export const personalCodingRevertInput = z.strictObject({
   sessionId: z.uuid().optional(),
   messageId: z.string().min(1).max(200).optional(),
@@ -287,7 +292,8 @@ function composeCodingPromptText(input: z.output<typeof personalCodingPromptInpu
         .map((c) => `- [${c.kind}] ${c.label}${c.subtitle ? ` (${c.subtitle})` : ""} (id: ${c.id})`)
         .join("\n")}`,
     );
-  return sections.length ? `${sections.join("\n\n")}\n\n${input.text}` : input.text;
+  const body = input.text || (input.images?.length ? "See attached image." : "");
+  return sections.length ? `${sections.join("\n\n")}\n\n${body}` : body;
 }
 
 const withOptimisticUserMessage = (

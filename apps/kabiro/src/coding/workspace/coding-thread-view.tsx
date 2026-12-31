@@ -150,6 +150,10 @@ export function CodingThreadView(props: {
   const [textareaEl, setTextareaEl] = createSignal<HTMLTextAreaElement | undefined>();
   const [autoFocusedKey, setAutoFocusedKey] = createSignal("");
   const [flushing, setFlushing] = createSignal(false);
+  const [flushError, setFlushError] = createSignal<string>(() => {
+    props.coding.sessionKey();
+    return "";
+  });
   const [dismissedActiveFile, setDismissedActiveFile] = createSignal<string | undefined>(() => {
     props.activeFile;
     return undefined;
@@ -260,14 +264,15 @@ export function CodingThreadView(props: {
   };
 
   function submitText(text: string) {
-    if (!text || !props.coding.isAvailable() || flushing()) return;
+    const prevImages = pastedImages();
+    if ((!text && !prevImages.length) || !props.coding.isAvailable() || flushing()) return;
+    setFlushError("");
     const startSessionKey = props.coding.sessionKey();
     const delivery = props.coding.isWorking() ? "steer" : undefined;
     const mode = props.coding.mode();
     const reasoning = props.coding.reasoning();
     const contextItems = composerContextEntries().map((e) => e.item);
     const prevPinned = pinnedContext();
-    const prevImages = pastedImages();
     const images = prevImages.map(({ dataUrl, name }) => ({
       dataUrl,
       ...(name ? { name } : {}),
@@ -293,8 +298,13 @@ export function CodingThreadView(props: {
       } finally {
         setFlushing(false);
       }
-      if (!flushed || props.coding.sessionKey() !== startSessionKey) {
+      if (props.coding.sessionKey() !== startSessionKey) {
         restore();
+        return;
+      }
+      if (!flushed) {
+        restore();
+        setFlushError(t("workspace.ideFlushBeforeSendError"));
         return;
       }
       const sent = await props.coding.sendPrompt(
@@ -585,7 +595,8 @@ export function CodingThreadView(props: {
           workType: "build",
           scope: props.coding.sessionKey(),
         }}
-        error={props.coding.composerError() || undefined}
+        allowEmptySubmit={pastedImages().length > 0}
+        error={flushError() || props.coding.composerError() || undefined}
         topBanner={
           <Show
             when={

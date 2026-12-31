@@ -443,7 +443,11 @@ export function AssistantPanel(p: {
       } finally {
         setFlushingIDE(false);
       }
-      if (!flushed || companionDraftScope(s) !== scopeAtStart) return;
+      if (companionDraftScope(s) !== scopeAtStart) return;
+      if (!flushed) {
+        s.setError(t("workspace.ideFlushBeforeSendError"));
+        return;
+      }
       surface.submit(rawText, {
         isBuild: buildFlag,
         isStartBuild: startBuildFlag,

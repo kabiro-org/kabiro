@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack } from "solid-js";
 import type { ContextItem } from "#domain/conversation";
 import type { SkillRole } from "#domain/skills-and-mcp";
 import { ChatSkillPicker, type SlashQuickAction } from "../../agents/skills/chat-picker";
@@ -51,6 +51,15 @@ const extractAtQuery = (text: string, caret: number) => {
     ? { start: caret - m[1].length - 1, end: caret, query: m[1] }
     : undefined;
 };
+
+function abortFileReaders(readers: Set<FileReader>) {
+  for (const reader of readers) {
+    try {
+      reader.abort();
+    } catch {}
+  }
+  readers.clear();
+}
 
 function readPastedImages(
   files: readonly File[],
@@ -162,30 +171,31 @@ export function KabiroComposer(p: {
   onKeyDownExtra?: Opt<(e: KeyboardEvent) => boolean>;
   onTextareaRef?: Opt<(el: HTMLTextAreaElement) => void>;
 }) {
+  const mentionListId = createUniqueId();
+  const mentionAria = () => {
+    const open = mentionMatches().length > 0;
+    return {
+      controls: open ? mentionListId : undefined,
+      expanded: open || undefined,
+      activeDescendant: open ? `${mentionListId}-opt-${atIndex()}` : undefined,
+    };
+  };
   const [composerEl, setComposerEl] = createSignal<HTMLDivElement | undefined>();
   const [textareaEl, setTextareaEl] = createSignal<HTMLTextAreaElement | undefined>();
   const [interim, setInterim] = createSignal("");
   const [pasteError, setPasteError] = createSignal("");
   const activeReaders = new Set<FileReader>();
   let composerDisposed = false;
-  const abortPasteReaders = () => {
-    for (const reader of activeReaders) {
-      try {
-        reader.abort();
-      } catch {}
-    }
-    activeReaders.clear();
-  };
   createChangeEffect(
     () => p.images?.scopeKey,
     () => {
-      abortPasteReaders();
+      abortFileReaders(activeReaders);
       setPasteError("");
     },
   );
   onCleanup(() => {
     composerDisposed = true;
-    abortPasteReaders();
+    abortFileReaders(activeReaders);
   });
   const [atQuery, setAtQuery] = createSignal<{ start: number; end: number; query: string }>();
   const [atIndex, setAtIndex] = createSignal(0);
@@ -432,6 +442,7 @@ export function KabiroComposer(p: {
     >
       <Show when={mentionMatches().length > 0}>
         <div
+          id={mentionListId}
           class="glass-menu absolute inset-x-2 bottom-full z-30 mb-1.5 grid max-h-56 overflow-y-auto rounded-md border border-glass-border-strong shadow-float"
           role="listbox"
           aria-label={t("desktop.composerMentionAria")}
@@ -439,6 +450,7 @@ export function KabiroComposer(p: {
           <For each={mentionMatches()} keyed={contextItemKey}>
             {(item, idx) => (
               <button
+                id={`${mentionListId}-opt-${idx()}`}
                 type="button"
                 role="option"
                 aria-selected={idx() === atIndex() ? "true" : "false"}
@@ -446,8 +458,8 @@ export function KabiroComposer(p: {
                 class="flex w-full cursor-pointer items-center gap-2 rounded-menu-item border-0 bg-transparent px-2 py-1.5 text-left text-xs text-ink transition-colors hover:bg-row-hover data-[selected=true]:bg-accent data-[selected=true]:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none"
                 onMouseDown={(e) => {
                   e.preventDefault();
-                  pickMention(item());
                 }}
+                onClick={() => pickMention(item())}
               >
                 <Icon name={contextItemIcon(item().kind)} />
                 <span class="min-w-0 flex-1 truncate font-medium">{item().label}</span>
@@ -681,6 +693,9 @@ export function KabiroComposer(p: {
               replaceClass
               class={`${COMPOSER_TEXTAREA_CLASS} [grid-area:input]`}
               ariaLabel={p.ariaLabel}
+              ariaControls={mentionAria().controls}
+              ariaExpanded={mentionAria().expanded}
+              ariaActiveDescendant={mentionAria().activeDescendant}
               placeholder={p.placeholder}
               disabled={p.disabled}
               value={activeDraft()}

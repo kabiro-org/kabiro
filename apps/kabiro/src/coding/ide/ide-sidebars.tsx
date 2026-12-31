@@ -206,12 +206,14 @@ export function IDESearchSidebar() {
           <>
             <Show when={results().length > 0}>
               <span class="me-1 font-mono text-3xs tabular-nums text-ink-faint">
-                {results().reduce((s, f) => s + f.matches.length, 0)} hits
+                {t("workspace.ideSearchHits", {
+                  count: results().reduce((s, f) => s + f.matches.length, 0),
+                })}
               </span>
             </Show>
             <Show when={ide.canWrite()}>
               <IDETinyBtn
-                tip="Toggle replace"
+                tip={t("workspace.ideToggleReplace")}
                 active={showReplace()}
                 pressed={showReplace()}
                 class={showReplace() ? undefined : "text-ink-faint"}

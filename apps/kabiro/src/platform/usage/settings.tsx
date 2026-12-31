@@ -172,7 +172,7 @@ const SANDBOX_TOKEN_PRESETS = [
   { value: "2000000", label: "2,000,000" },
   { value: "5000000", label: "5,000,000" },
   { value: "10000000", label: "10,000,000" },
-  { value: "unlimited", label: "Unlimited" },
+  { value: "unlimited", label: "" },
 ] as const;
 
 function PersonalSandboxPolicyCard(props: { active: boolean }) {
@@ -280,7 +280,10 @@ function PersonalSandboxPolicyCard(props: { active: boolean }) {
                       : String(cfg().policy.monthlyTokens)
                   }
                   disabled={!cfg().enabled || saveAction.busy()}
-                  options={SANDBOX_TOKEN_PRESETS.map((p) => ({ value: p.value, label: p.label }))}
+                  options={SANDBOX_TOKEN_PRESETS.map((p) => ({
+                    value: p.value,
+                    label: p.value === "unlimited" ? t("common.unlimited") : p.label,
+                  }))}
                   onChange={(raw) =>
                     patch({
                       ...cfg(),

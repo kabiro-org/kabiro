@@ -554,7 +554,9 @@ function MonacoEditorSurface(props: {
           when={imgMime() && props.tab}
           fallback={
             <div class="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-xs text-ink-muted">
-              <p class="m-0">Binary file cannot be edited as text ({props.tab?.path}).</p>
+              <p class="m-0">
+                {t("workspace.ideBinaryFileNotice", { path: props.tab?.path ?? "" })}
+              </p>
               <Button
                 variant="pill"
                 size="xs"
@@ -575,13 +577,13 @@ function MonacoEditorSurface(props: {
       </Show>
       <Show when={props.tab && props.tab.loadState === "failed"}>
         <div class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-subpane/90 px-4 text-center text-xs text-ink-muted">
-          <p class="m-0 max-w-md text-ink">{props.tab?.error ?? "Could not read file."}</p>
+          <p class="m-0 max-w-md text-ink">{props.tab?.error ?? t("workspace.ideReadFileError")}</p>
           <Button
             variant="quiet"
             size="sm"
             onClick={() => props.tab && void ide.reloadFile(props.tab.path)}
           >
-            Retry
+            {t("common.retry")}
           </Button>
         </div>
       </Show>
@@ -591,7 +593,7 @@ function MonacoEditorSurface(props: {
         }
       >
         <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-subpane/60 text-xs text-ink-muted">
-          Loading {baseName(props.tab?.path ?? "")}…
+          {t("workspace.ideLoadingFile", { name: baseName(props.tab?.path ?? "") })}
         </div>
       </Show>
     </div>

@@ -357,6 +357,9 @@ export function ChatInput(p: {
   class?: string | undefined;
   replaceClass?: boolean | undefined;
   ariaLabel: string;
+  ariaControls?: string | undefined;
+  ariaExpanded?: boolean | undefined;
+  ariaActiveDescendant?: string | undefined;
   placeholder: string;
   disabled?: boolean | undefined;
   value: string;
@@ -396,6 +399,9 @@ export function ChatInput(p: {
       name={p.name ?? "message"}
       class={p.replaceClass ? (p.class ?? "") : joinClass(COMPOSER_TEXTAREA_CLASS, p.class)}
       aria-label={p.ariaLabel}
+      aria-controls={p.ariaControls}
+      aria-expanded={p.ariaExpanded !== undefined ? (p.ariaExpanded ? "true" : "false") : undefined}
+      aria-activedescendant={p.ariaActiveDescendant}
       placeholder={p.placeholder}
       disabled={p.disabled}
       value={displayValue()}
