@@ -20,6 +20,7 @@ import { createAttachmentTools } from "../../planning/attachments/api";
 import type { codeReadInput } from "../../planning/knowledge/contracts";
 import { canDevelopIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
+import { resolveImageDigest, searchWeb, webSearchEnabled } from "../../platform/setup/web-tools";
 import { admitTokenUsageIn, recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
@@ -236,6 +237,18 @@ async function assembleTurnTools(ctx: {
               state.codeRead = true;
               return res;
             },
+            ...(knowledge.codeGrep && {
+              grep: async (args: {
+                query: string;
+                pathPrefix?: string | undefined;
+                caseSensitive?: boolean | undefined;
+                limit?: number | undefined;
+              }) => {
+                const res = await knowledge.codeGrep?.(command.projectId, args, command.createdBy);
+                state.codeRead = true;
+                return res ?? { commitSha: "", matches: [], searchedFiles: 0, truncated: false };
+              },
+            }),
             read: async (value: z.infer<typeof codeReadInput>) => {
               const res = await knowledge.code(command.projectId, value, command.createdBy);
               state.codeRead = true;
@@ -243,7 +256,11 @@ async function assembleTurnTools(ctx: {
               return res;
             },
           },
+          resolveImageDigest: (imageRef: string) => resolveImageDigest(imageRef, { signal }),
         }),
+      ...(webSearchEnabled() && {
+        webSearch: (query: string, numResults?: number) => searchWeb(query, { numResults, signal }),
+      }),
     },
   };
 }

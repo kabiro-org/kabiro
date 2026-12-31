@@ -63,6 +63,8 @@ export type ExternalMCPServices = {
       input: { workspaceID?: string | undefined; dockerfilePath?: string | undefined },
       signal?: AbortSignal,
     ) => Promise<unknown>;
+    webSearch?: (query: string, numResults?: number) => Promise<unknown>;
+    resolveImageDigest?: (imageRef: string) => Promise<unknown>;
   };
 };
 
@@ -164,6 +166,13 @@ const schemas = {
       projectID: id,
       workspaceID: id.optional(),
       dockerfilePath: z.string().trim().min(1).max(240).optional(),
+    }),
+    act("web_search", {
+      query: z.string().trim().min(1).max(300),
+      numResults: z.number().int().min(1).max(8).optional(),
+    }),
+    act("resolve_image_digest", {
+      imageRef: z.string().trim().min(1).max(240),
     }),
   ]),
   workspace: z.discriminatedUnion("action", [
@@ -588,6 +597,16 @@ export function createExternalKabiroMCP(
   async function runSetup(input: z.output<typeof schemas.setup>, call: CallContext) {
     const setup = svc(services.setup, "Setup");
     if (input.action === "validate") return setup.validateFiles(input.files);
+    if (input.action === "web_search") {
+      if (!setup.webSearch)
+        throw new CommandError("unavailable", "Built-in web search is not enabled.");
+      return setup.webSearch(input.query, input.numResults);
+    }
+    if (input.action === "resolve_image_digest") {
+      if (!setup.resolveImageDigest)
+        throw new CommandError("unavailable", "OCI image digest lookup is not configured.");
+      return setup.resolveImageDigest(input.imageRef);
+    }
     await dev(call.userID, input.projectID);
     if (input.action === "build_work_image") {
       call.requireWorkScope();

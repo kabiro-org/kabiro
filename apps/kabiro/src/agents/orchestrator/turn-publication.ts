@@ -62,7 +62,8 @@ export type WorkerCoordinator = {
 export type ProjectKnowledgeTools = Pick<
   ReturnType<typeof createKnowledgeController>,
   "codePaths" | "code"
->;
+> &
+  Partial<Pick<ReturnType<typeof createKnowledgeController>, "codeGrep">>;
 
 type ProjectCommandBase = {
   commandId: string;

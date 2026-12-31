@@ -15,8 +15,11 @@ These instructions apply to Kabiro coding and review sessions in `/workspace/pro
 - System environment (`.kabiro/system.json`): run source-based services (backends, APIs, workers) as
   `apps[]` inside the `work` container (no new Dockerfile needed). Add infrastructure sidecars
   (e.g. Postgres, Redis) as digest-pinned (`@sha256:...`) containers under `runtime.containers[]`.
+- Web & OCI lookups: use Kabiro MCP tool `setup` with `action: "web_search"` for up-to-date package/docs
+  references (runs server-side without requiring container internet egress) and `action: "resolve_image_digest"`
+  to resolve any public image tag (e.g. `redis:7-alpine`, `python:3.13-alpine`) to its immutable `@sha256:` digest.
 - Custom Unix toolchains & OS dependencies (`.kabiro/images/work/Dockerfile`): when a task needs new
-  system packages or runtimes (Python, Go, Rust, Bun, ffmpeg, etc.), edit `.kabiro/images/work/Dockerfile`
+  system packages or runtimes (Python, Go, Rust, Bun, jq, etc.), edit `.kabiro/images/work/Dockerfile`
   (use HTTPS package sources because Substrate egress is TLS-only—prefer base images with `ca-certificates`
   like Alpine, `node:26-trixie`, `python:3.13`, `golang:1.24`, or `rust:1.85`) and call the Kabiro MCP
   tool `setup` with `action: "build_work_image"` to build and test it directly from your workspace. If the

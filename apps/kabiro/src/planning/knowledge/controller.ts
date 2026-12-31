@@ -15,6 +15,7 @@ export function createKnowledgeController(
 
   return {
     codePaths: repository.codePaths,
+    codeGrep: repository.codeGrep,
     code: repository.code,
     documents: repository.documents,
     document: repository.document,

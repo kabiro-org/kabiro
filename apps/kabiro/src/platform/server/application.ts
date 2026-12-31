@@ -80,6 +80,7 @@ import { kabiroProcedures } from "../rpc/procedures";
 import { createRpcEndpoint } from "../rpc/server";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "../setup/configuration";
 import { createProjectSetupController } from "../setup/controller";
+import { resolveImageDigest, searchWeb, webSearchEnabled } from "../setup/web-tools";
 import { createUsagePolicy } from "../usage/policy";
 import { kabiroBuildDirectory } from "./build-directory";
 import { readServerConfig } from "./config";
@@ -515,6 +516,10 @@ async function createKabiroCore() {
       validateFiles: validateAdoptionFiles,
       listRepoPaths: projectSetup.listRepoPaths,
       buildWorkspaceWorkImage: projectSetup.buildWorkspaceWorkImage,
+      ...(webSearchEnabled()
+        ? { webSearch: (q: string, n?: number) => searchWeb(q, { numResults: n }) }
+        : {}),
+      resolveImageDigest: (imageRef: string) => resolveImageDigest(imageRef),
     },
     skills: createSkillController(database),
     mcp: createMCPController(database),
@@ -625,6 +630,10 @@ async function createKabiroCore() {
         validateFiles: validateAdoptionFiles,
         listRepoPaths: projectSetup.listRepoPaths,
         buildWorkspaceWorkImage: projectSetup.buildWorkspaceWorkImage,
+        ...(webSearchEnabled()
+          ? { webSearch: (q: string, n?: number) => searchWeb(q, { numResults: n }) }
+          : {}),
+        resolveImageDigest: (imageRef: string) => resolveImageDigest(imageRef),
       },
     }),
     services,

@@ -1108,6 +1108,19 @@ async function main() {
           assert(wr.ok, `Failed to write Dockerfile: ${wr.status}`);
         };
         try {
+          // 0. OCI digest resolver via MCP (resolves real public image tag -> @sha256: digest!)
+          const resolvedImg = await callSetupMcp({
+            action: "resolve_image_digest",
+            imageRef: "alpine:3.21",
+          });
+          assert(
+            /^sha256:[a-f0-9]{64}$/.test(String(resolvedImg["digest"] ?? "")) &&
+              String(resolvedImg["image"] ?? "").startsWith(
+                "docker.io/library/alpine:3.21@sha256:",
+              ),
+            `Expected valid OCI digest resolution for alpine:3.21, got: ${JSON.stringify(resolvedImg)}`,
+          );
+
           // 1. Non-happy path: broken Dockerfile must fast-fail with real Kaniko error logTail.
           await writeDf(
             [

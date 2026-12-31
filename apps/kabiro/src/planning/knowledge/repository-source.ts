@@ -4,6 +4,7 @@ import { project as P } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { projectDevelopmentAuthorityIn as requireDev } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import {
   findReadableCodePaths as findCodePaths,
   maximumReadableCodeBytes as MAX_CODE_BYTES,
@@ -42,6 +43,26 @@ function createAsyncCache<T>(maxEntries: number) {
     if (entries.size > maxEntries) entries.delete(entries.keys().next().value as string);
     return p;
   };
+}
+
+function collectLineMatches(
+  path: string,
+  content: string,
+  cmpNeedle: string,
+  caseSensitive: boolean,
+  remaining: number,
+): { hits: Array<{ path: string; line: number; preview: string }>; truncated: boolean } {
+  const hay = caseSensitive ? content : content.toLowerCase();
+  if (!hay.includes(cmpNeedle)) return { hits: [], truncated: false };
+  const hits: Array<{ path: string; line: number; preview: string }> = [];
+  const lines = content.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const lineText = lines[i] ?? "";
+    if (!(caseSensitive ? lineText : lineText.toLowerCase()).includes(cmpNeedle)) continue;
+    if (hits.length >= remaining) return { hits, truncated: true };
+    hits.push({ path, line: i + 1, preview: lineText.trim().slice(0, 220) });
+  }
+  return { hits, truncated: false };
 }
 
 export function createKnowledgeRepository(database: KnowledgeDatabase, reader: RepositoryReader) {
@@ -112,6 +133,71 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
     async codePaths(projectID: string, query: string, userID: string, commitSha?: string) {
       const cur = await devInventory(projectID, userID, commitSha);
       return { commitSha: cur.commitSha, ...findCodePaths(cur.files, query) };
+    },
+    async codeGrep(
+      projectID: string,
+      input: {
+        query: string;
+        pathPrefix?: string | undefined;
+        caseSensitive?: boolean | undefined;
+        limit?: number | undefined;
+        commitSha?: string | undefined;
+      },
+      userID: string,
+    ) {
+      const needle = input.query.trim();
+      const cur = await devInventory(projectID, userID, input.commitSha);
+      if (!needle) {
+        return { commitSha: cur.commitSha, matches: [], searchedFiles: 0, truncated: false };
+      }
+      const prefix = input.pathPrefix?.trim().replace(/^\/+/, "") || "";
+      const limit = Math.min(50, Math.max(1, Math.trunc(input.limit ?? 30)));
+      const caseSensitive = input.caseSensitive === true;
+      const cmpNeedle = caseSensitive ? needle : needle.toLowerCase();
+      const skipRe =
+        /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|.*\.min\.(?:js|css))$/;
+      const candidates = cur.files
+        .filter(
+          (f) =>
+            f.size <= MAX_CODE_BYTES &&
+            readableCodePath(f.path) &&
+            !skipRe.test(f.path) &&
+            (!prefix || f.path.startsWith(prefix)),
+        )
+        .slice(0, 150);
+      const matches: Array<{ path: string; line: number; preview: string }> = [];
+      let truncated = false;
+      let searchedFiles = 0;
+      await runBounded(candidates, 8, async (entry) => {
+        if (matches.length >= limit) {
+          truncated = true;
+          return;
+        }
+        searchedFiles += 1;
+        const content = await readBlob(cur, entry.path, entry.sha, {
+          maxBytes: Math.max(250_000, entry.size),
+          rejectNull: true,
+        }).catch(() => null);
+        if (!content) return;
+        const found = collectLineMatches(
+          entry.path,
+          content,
+          cmpNeedle,
+          caseSensitive,
+          limit - matches.length,
+        );
+        if (found.truncated) truncated = true;
+        for (const h of found.hits) {
+          if (matches.length < limit) matches.push(h);
+          else truncated = true;
+        }
+      });
+      return {
+        commitSha: cur.commitSha,
+        matches: matches.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line),
+        searchedFiles,
+        truncated: truncated || cur.files.length > 150,
+      };
     },
     async code(
       projectID: string,

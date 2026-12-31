@@ -10,6 +10,7 @@ import {
 import { createProjectSetupController } from "./controller";
 import { probeSmartHttpRepository, readinessStageFor } from "./readiness";
 import { nativeStarterImages, starterFiles } from "./starter";
+import { parsePublicImageReference, resolveImageDigest, searchWeb } from "./web-tools";
 import {
   buildWorkImageDestination,
   createContextTarGz,
@@ -692,5 +693,81 @@ describe("deterministic setup configuration and starter templates", () => {
     expect(cmd).toContain("unset KABIRO_KANIKO_DOCKER_CONFIG");
     expect(cmd).toContain("KABIRO_CALLBACK_TOKEN");
     expect(cmd).toContain("X-Kabiro-Exit-Code");
+  });
+
+  test("parsePublicImageReference, resolveImageDigest & searchWeb enforce allowlists and handle errors cleanly", async () => {
+    expect(parsePublicImageReference("redis:7-alpine")).toEqual({
+      canonical: "docker.io",
+      apiHost: "registry-1.docker.io",
+      repository: "library/redis",
+      tag: "7-alpine",
+    });
+    expect(parsePublicImageReference("ghcr.io/org/tool:2.1")).toEqual({
+      canonical: "ghcr.io",
+      apiHost: "ghcr.io",
+      repository: "org/tool",
+      tag: "2.1",
+    });
+    expect(() => parsePublicImageReference("127.0.0.1:5000/internal:latest")).toThrow(
+      "Unsupported",
+    );
+    expect(() => parsePublicImageReference("evil.example/app:latest")).toThrow("Unsupported");
+    expect(() => parsePublicImageReference("redis@sha256:abc")).toThrow("without @sha256");
+
+    // Rejects non-allowlisted Bearer token realm (SSRF guard)
+    const ssrfFetch = (async () =>
+      new Response(null, {
+        status: 401,
+        headers: {
+          "www-authenticate": 'Bearer realm="https://169.254.169.254/token",service="evil"',
+        },
+      })) as unknown as typeof fetch;
+    await expect(resolveImageDigest("redis:7-alpine", { fetchImpl: ssrfFetch })).rejects.toThrow(
+      "allowlist",
+    );
+
+    // Happy path 401 Bearer token exchange -> immutable @sha256 digest
+    const digest = `sha256:${"d".repeat(64)}`;
+    let calls = 0;
+    const okFetch = (async (url: string | URL) => {
+      calls += 1;
+      const s = String(url);
+      if (s.includes("/v2/library/redis/manifests/7-alpine") && calls === 1) {
+        return new Response(null, {
+          status: 401,
+          headers: {
+            "www-authenticate":
+              'Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:library/redis:pull"',
+          },
+        });
+      }
+      if (s.startsWith("https://auth.docker.io/token")) {
+        return new Response(JSON.stringify({ token: "anon-tok" }), { status: 200 });
+      }
+      return new Response(null, {
+        status: 200,
+        headers: { "docker-content-digest": digest },
+      });
+    }) as unknown as typeof fetch;
+    const resolved = await resolveImageDigest("redis:7-alpine", { fetchImpl: okFetch });
+    expect(resolved.image).toBe(`docker.io/library/redis:7-alpine@${digest}`);
+    expect(resolved.digest).toBe(digest);
+
+    // searchWeb parses SSE data line cleanly and degrades gracefully on HTTP failure
+    const sseFetch = (async () =>
+      new Response(
+        `event: message\ndata: ${JSON.stringify({ result: { content: [{ text: "Result: Hono v4" }] } })}\n\n`,
+        { status: 200 },
+      )) as unknown as typeof fetch;
+    expect(await searchWeb("hono framework", { fetchImpl: sseFetch })).toEqual({
+      ok: true,
+      query: "hono framework",
+      results: "Result: Hono v4",
+    });
+
+    const errFetch = (async () =>
+      new Response("rate limited", { status: 429 })) as unknown as typeof fetch;
+    const failed = await searchWeb("hono", { fetchImpl: errFetch });
+    expect(failed.ok).toBe(false);
   });
 });
