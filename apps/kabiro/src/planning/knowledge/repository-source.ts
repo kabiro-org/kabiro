@@ -65,9 +65,56 @@ function collectLineMatches(
   return { hits, truncated: false };
 }
 
+const MAX_BLOB_CACHE_BYTES = 16 * 1024 * 1024;
+const MAX_CACHEABLE_BLOB_BYTES = 1 * 1024 * 1024;
+const MAX_GREP_FILE_BYTES = 256 * 1024;
+const MAX_GREP_TOTAL_BYTES = 4 * 1024 * 1024;
+
 export function createKnowledgeRepository(database: KnowledgeDatabase, reader: RepositoryReader) {
   const inventories = createAsyncCache<RepositoryFile[]>(32);
-  const contents = createAsyncCache<string>(256);
+  const contentEntries = new Map<string, { content: string; bytes: number }>();
+  const contentInflight = new Map<string, Promise<string>>();
+  let contentCacheBytes = 0;
+
+  const cacheContent = (key: string, load: () => Promise<string>): Promise<string> => {
+    const hit = contentEntries.get(key);
+    if (hit) {
+      contentEntries.delete(key);
+      contentEntries.set(key, hit);
+      return Promise.resolve(hit.content);
+    }
+    const existing = contentInflight.get(key);
+    if (existing) return existing;
+    const p = load()
+      .then((content) => {
+        const bytes = Buffer.byteLength(content, "utf8");
+        if (bytes <= MAX_CACHEABLE_BLOB_BYTES) {
+          const prev = contentEntries.get(key);
+          if (prev) {
+            contentCacheBytes -= prev.bytes;
+            contentEntries.delete(key);
+          }
+          while (
+            contentEntries.size > 0 &&
+            (contentEntries.size >= 256 || contentCacheBytes + bytes > MAX_BLOB_CACHE_BYTES)
+          ) {
+            const oldestKey = contentEntries.keys().next().value as string | undefined;
+            if (!oldestKey) break;
+            const oldest = contentEntries.get(oldestKey);
+            contentEntries.delete(oldestKey);
+            if (oldest) contentCacheBytes -= oldest.bytes;
+          }
+          contentEntries.set(key, { content, bytes });
+          contentCacheBytes += bytes;
+        }
+        return content;
+      })
+      .finally(() => {
+        contentInflight.delete(key);
+      });
+    contentInflight.set(key, p);
+    return p;
+  };
 
   async function inventory(projectID: string, commitSha?: string) {
     const [value] = await database.db
@@ -118,7 +165,7 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
     opts?: { maxBytes?: number; rejectNull?: boolean },
   ) => {
     const limit = opts?.maxBytes ?? 250_000;
-    return contents(`${cur.project.repositoryURL}:${sha}:${limit}`, async () => {
+    return cacheContent(`${cur.project.repositoryURL}:${sha}:${limit}`, async () => {
       const { content } = await reader.getFileInfo(cur.project.repository, path, cur.commitSha);
       if (opts?.rejectNull && content.includes("\0"))
         throw new Error("Code source contains binary null bytes");
@@ -156,17 +203,25 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
       const cmpNeedle = caseSensitive ? needle : needle.toLowerCase();
       const skipRe =
         /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|.*\.min\.(?:js|css))$/;
-      const candidates = cur.files
-        .filter(
-          (f) =>
-            f.size <= MAX_CODE_BYTES &&
-            readableCodePath(f.path) &&
-            !skipRe.test(f.path) &&
-            (!prefix || f.path.startsWith(prefix)),
-        )
-        .slice(0, 150);
-      const matches: Array<{ path: string; line: number; preview: string }> = [];
+      const eligible = cur.files.filter(
+        (f) =>
+          f.size <= Math.min(MAX_CODE_BYTES, MAX_GREP_FILE_BYTES) &&
+          readableCodePath(f.path) &&
+          !skipRe.test(f.path) &&
+          (!prefix || f.path.startsWith(prefix)),
+      );
+      const candidates: typeof eligible = [];
+      let plannedBytes = 0;
       let truncated = false;
+      for (const f of eligible) {
+        if (candidates.length >= 150 || plannedBytes + f.size > MAX_GREP_TOTAL_BYTES) {
+          truncated = true;
+          break;
+        }
+        plannedBytes += f.size;
+        candidates.push(f);
+      }
+      const matches: Array<{ path: string; line: number; preview: string }> = [];
       let searchedFiles = 0;
       await runBounded(candidates, 8, async (entry) => {
         if (matches.length >= limit) {
@@ -175,7 +230,7 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
         }
         searchedFiles += 1;
         const content = await readBlob(cur, entry.path, entry.sha, {
-          maxBytes: Math.max(250_000, entry.size),
+          maxBytes: MAX_GREP_FILE_BYTES,
           rejectNull: true,
         }).catch(() => null);
         if (!content) return;
@@ -196,7 +251,7 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
         commitSha: cur.commitSha,
         matches: matches.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line),
         searchedFiles,
-        truncated: truncated || cur.files.length > 150,
+        truncated,
       };
     },
     async code(

@@ -10,7 +10,12 @@ import {
 import { createProjectSetupController } from "./controller";
 import { probeSmartHttpRepository, readinessStageFor } from "./readiness";
 import { nativeStarterImages, starterFiles } from "./starter";
-import { parsePublicImageReference, resolveImageDigest, searchWeb } from "./web-tools";
+import {
+  createWebLookupLimiter,
+  parsePublicImageReference,
+  resolveImageDigest,
+  searchWeb,
+} from "./web-tools";
 import {
   buildWorkImageDestination,
   createContextTarGz,
@@ -769,5 +774,25 @@ describe("deterministic setup configuration and starter templates", () => {
       new Response("rate limited", { status: 429 })) as unknown as typeof fetch;
     const failed = await searchWeb("hono", { fetchImpl: errFetch });
     expect(failed.ok).toBe(false);
+
+    // Concurrency cap: per-user limit of 2 blocks 3rd concurrent lookup cleanly
+    const limiter = createWebLookupLimiter();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const slowFetch = (async () => {
+      await gate;
+      return new Response(JSON.stringify({ result: { content: [{ text: "ok" }] } }), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+    const p1 = limiter.searchWeb("q1", { userID: "u1", fetchImpl: slowFetch });
+    const p2 = limiter.searchWeb("q2", { userID: "u1", fetchImpl: slowFetch });
+    await expect(limiter.searchWeb("q3", { userID: "u1", fetchImpl: slowFetch })).rejects.toThrow(
+      "Too many concurrent",
+    );
+    release();
+    expect((await Promise.all([p1, p2])).every((r) => r.ok)).toBe(true);
   });
 });

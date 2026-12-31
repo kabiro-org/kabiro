@@ -63,8 +63,8 @@ export type ExternalMCPServices = {
       input: { workspaceID?: string | undefined; dockerfilePath?: string | undefined },
       signal?: AbortSignal,
     ) => Promise<unknown>;
-    webSearch?: (query: string, numResults?: number) => Promise<unknown>;
-    resolveImageDigest?: (imageRef: string) => Promise<unknown>;
+    webSearch?: (query: string, numResults?: number, userID?: string) => Promise<unknown>;
+    resolveImageDigest?: (imageRef: string, userID?: string) => Promise<unknown>;
   };
 };
 
@@ -168,10 +168,12 @@ const schemas = {
       dockerfilePath: z.string().trim().min(1).max(240).optional(),
     }),
     act("web_search", {
+      projectID: id.optional(),
       query: z.string().trim().min(1).max(300),
       numResults: z.number().int().min(1).max(8).optional(),
     }),
     act("resolve_image_digest", {
+      projectID: id.optional(),
       imageRef: z.string().trim().min(1).max(240),
     }),
   ]),
@@ -594,27 +596,34 @@ export function createExternalKabiroMCP(
     );
   }
 
+  const requireSetupProjectID = (inputProjectID: string | undefined, action: string) => {
+    const targetProjectID = runtimeActor?.projectID ?? inputProjectID;
+    if (!targetProjectID) throw new CommandError("invalid", `projectID is required for ${action}.`);
+    return targetProjectID;
+  };
+
   async function runSetup(input: z.output<typeof schemas.setup>, call: CallContext) {
     const setup = svc(services.setup, "Setup");
     if (input.action === "validate") return setup.validateFiles(input.files);
     if (input.action === "web_search") {
       if (!setup.webSearch)
         throw new CommandError("unavailable", "Built-in web search is not enabled.");
-      return setup.webSearch(input.query, input.numResults);
+      await member(call.userID, requireSetupProjectID(input.projectID, "web_search"));
+      return setup.webSearch(input.query, input.numResults, call.userID);
     }
     if (input.action === "resolve_image_digest") {
       if (!setup.resolveImageDigest)
         throw new CommandError("unavailable", "OCI image digest lookup is not configured.");
-      return setup.resolveImageDigest(input.imageRef);
+      await dev(call.userID, requireSetupProjectID(input.projectID, "resolve_image_digest"));
+      return setup.resolveImageDigest(input.imageRef, call.userID);
     }
     await dev(call.userID, input.projectID);
     if (input.action === "build_work_image") {
       call.requireWorkScope();
       if (!setup.buildWorkspaceWorkImage)
         throw new CommandError("unavailable", "Work-image building is not configured.");
-      const targetWorkspaceID = runtimeActor?.workspaceID ?? input.workspaceID;
       return setup.buildWorkspaceWorkImage(call.userID, input.projectID, {
-        workspaceID: targetWorkspaceID,
+        workspaceID: runtimeActor?.workspaceID ?? input.workspaceID,
         dockerfilePath: input.dockerfilePath,
       });
     }

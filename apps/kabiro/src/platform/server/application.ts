@@ -80,7 +80,7 @@ import { kabiroProcedures } from "../rpc/procedures";
 import { createRpcEndpoint } from "../rpc/server";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "../setup/configuration";
 import { createProjectSetupController } from "../setup/controller";
-import { resolveImageDigest, searchWeb, webSearchEnabled } from "../setup/web-tools";
+import { createWebLookupLimiter, webSearchEnabled } from "../setup/web-tools";
 import { createUsagePolicy } from "../usage/policy";
 import { kabiroBuildDirectory } from "./build-directory";
 import { readServerConfig } from "./config";
@@ -361,6 +361,7 @@ async function createKabiroCore() {
     agent: agentController,
     onRetireTicketWorkspace: runtimeController.retireTicketWorkspaceByTicket,
   });
+  const webLookups = createWebLookupLimiter();
   const workImageExecutor = createWorkImageExecutor(runtimeSecret);
   const projectSetup = createProjectSetupController({
     database,
@@ -517,9 +518,13 @@ async function createKabiroCore() {
       listRepoPaths: projectSetup.listRepoPaths,
       buildWorkspaceWorkImage: projectSetup.buildWorkspaceWorkImage,
       ...(webSearchEnabled()
-        ? { webSearch: (q: string, n?: number) => searchWeb(q, { numResults: n }) }
+        ? {
+            webSearch: (q: string, n?: number, userID?: string) =>
+              webLookups.searchWeb(q, { numResults: n, userID }),
+          }
         : {}),
-      resolveImageDigest: (imageRef: string) => resolveImageDigest(imageRef),
+      resolveImageDigest: (imageRef: string, userID?: string) =>
+        webLookups.resolveImageDigest(imageRef, { userID }),
     },
     skills: createSkillController(database),
     mcp: createMCPController(database),
@@ -631,9 +636,13 @@ async function createKabiroCore() {
         listRepoPaths: projectSetup.listRepoPaths,
         buildWorkspaceWorkImage: projectSetup.buildWorkspaceWorkImage,
         ...(webSearchEnabled()
-          ? { webSearch: (q: string, n?: number) => searchWeb(q, { numResults: n }) }
+          ? {
+              webSearch: (q: string, n?: number, userID?: string) =>
+                webLookups.searchWeb(q, { numResults: n, userID }),
+            }
           : {}),
-        resolveImageDigest: (imageRef: string) => resolveImageDigest(imageRef),
+        resolveImageDigest: (imageRef: string, userID?: string) =>
+          webLookups.resolveImageDigest(imageRef, { userID }),
       },
     }),
     services,

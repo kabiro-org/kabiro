@@ -1108,9 +1108,10 @@ async function main() {
           assert(wr.ok, `Failed to write Dockerfile: ${wr.status}`);
         };
         try {
-          // 0. OCI digest resolver via MCP (resolves real public image tag -> @sha256: digest!)
+          // 0. OCI digest resolver + web_search via MCP (project-authorized, rate/concurrency bounded!)
           const resolvedImg = await callSetupMcp({
             action: "resolve_image_digest",
+            projectID: project.id,
             imageRef: "alpine:3.21",
           });
           assert(
@@ -1119,6 +1120,16 @@ async function main() {
                 "docker.io/library/alpine:3.21@sha256:",
               ),
             `Expected valid OCI digest resolution for alpine:3.21, got: ${JSON.stringify(resolvedImg)}`,
+          );
+          const webRes = await callSetupMcp({
+            action: "web_search",
+            projectID: project.id,
+            query: "SolidJS reactive primitives documentation",
+            numResults: 3,
+          });
+          assert(
+            webRes["ok"] === true && String(webRes["results"] ?? "").length > 30,
+            `Expected live web_search results (Exa or DuckDuckGo fallback), got: ${JSON.stringify(webRes)}`,
           );
 
           // 1. Non-happy path: broken Dockerfile must fast-fail with real Kaniko error logTail.
