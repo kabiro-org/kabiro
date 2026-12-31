@@ -329,16 +329,22 @@ function WorkspaceIDESession(
   );
   const gitStatus = gitRead.data;
   const directoryReads = new Map<string, Promise<SourceEntry[]>>();
+  const directoryRevisions = new Map<string, number>();
   const loadDirectory = (rawPath: string) => {
     const path = normalizePath(rawPath);
     const revision = state.refreshToken;
-    const cacheKey = `${revision}\0${path}`;
+    const dirRev = directoryRevisions.get(path) ?? 0;
+    const cacheKey = `${revision}:${dirRev}\0${path}`;
     const pending = directoryReads.get(cacheKey);
     if (pending) return pending;
     const request = c
       .list(path)
       .then((entries) => {
-        if (!rt.disposed && state.refreshToken === revision)
+        if (
+          !rt.disposed &&
+          state.refreshToken === revision &&
+          (directoryRevisions.get(path) ?? 0) === dirRev
+        )
           setState((s) => {
             s.directoryEntries[path] = entries;
           });
@@ -703,19 +709,54 @@ function WorkspaceIDESession(
     };
   });
 
+  const [savedTabsChecked, setSavedTabsChecked] = createSignal(false);
+
+  createChangeEffect(
+    () => filesRead.data(),
+    (listed) => {
+      if (!listed) return;
+      void loadPackageScripts(listed.files);
+      if (untrack(tabsRestored) || untrack(savedTabsChecked)) return;
+      setSavedTabsChecked(true);
+      if (props.navigation || state.tabs.length) {
+        setTabsRestored(true);
+        return;
+      }
+      const saved = readJSON<{ openTabs?: string[]; primaryPath?: string }>(
+        `${TABS_PREFIX}${c.workspaceID}`,
+        {},
+      );
+      const existing = new Set(listed.files);
+      const toRestore = (saved.openTabs ?? [])
+        .filter((p) => listed.truncated || existing.has(p))
+        .slice(0, 12);
+      if (!toRestore.length) return;
+      const active =
+        saved.primaryPath && toRestore.includes(saved.primaryPath)
+          ? saved.primaryPath
+          : (toRestore[0] as string);
+      setState((s) => {
+        s.tabs = toRestore.map((p) => makeFileTab(p, p !== active));
+        s.primaryTabIds = [...toRestore];
+        s.primaryTabId = active;
+        s.focusedPane = "primary";
+      });
+      setTabsRestored(true);
+      void fetchFileTab(active);
+    },
+  );
+
   createChangeEffect(
     () =>
-      filesRead.data() && (gitRead.data() !== undefined || gitRead.error())
+      !tabsRestored() && filesRead.data() && (gitRead.data() !== undefined || gitRead.error())
         ? filesRead.data()
         : undefined,
     (listed) => {
       if (!listed) return;
-      void loadPackageScripts(listed.files);
       const ac = new AbortController();
-      if (!untrack(tabsRestored))
-        void restoreInitialTabs(listed.files, listed.truncated, ac.signal).then(() => {
-          if (!ac.signal.aborted && !rt.disposed) setTabsRestored(true);
-        });
+      void restoreInitialTabs(listed.files, listed.truncated, ac.signal).then(() => {
+        if (!ac.signal.aborted && !rt.disposed) setTabsRestored(true);
+      });
       return () => ac.abort();
     },
   );
@@ -834,24 +875,38 @@ function WorkspaceIDESession(
     const idx = clean.lastIndexOf("/");
     return idx >= 0 ? clean.slice(0, idx) : "";
   };
-  const invalidateDirectory = (path: string, removeSubtree: boolean) => {
-    const parent = parentDirOf(path);
-    const target = normalizePath(path);
+  const invalidateDirectories = (
+    items: ReadonlyArray<{ path: string; removeSubtree: boolean }>,
+  ) => {
+    const affectedParents = new Set<string>();
+    const subtreeTargets: string[] = [];
+    for (const item of items) {
+      const parent = parentDirOf(item.path);
+      const target = normalizePath(item.path);
+      affectedParents.add(parent);
+      directoryRevisions.set(parent, (directoryRevisions.get(parent) ?? 0) + 1);
+      if (item.removeSubtree && target !== "") subtreeTargets.push(target);
+    }
     const matchesSubtree = (dir: string) =>
-      removeSubtree && target !== "" && (dir === target || dir.startsWith(`${target}/`));
+      subtreeTargets.some((target) => dir === target || dir.startsWith(`${target}/`));
     for (const key of [...directoryReads.keys()]) {
       const sep = key.indexOf("\0");
       const dir = sep >= 0 ? key.slice(sep + 1) : key;
-      if (dir === parent || matchesSubtree(dir)) directoryReads.delete(key);
+      if (affectedParents.has(dir) || matchesSubtree(dir)) directoryReads.delete(key);
     }
     setState((s) => {
       const next = { ...s.directoryEntries };
-      delete next[parent];
-      if (removeSubtree && target) {
-        for (const key of Object.keys(next)) if (matchesSubtree(key)) delete next[key];
+      for (const parent of affectedParents) delete next[parent];
+      if (subtreeTargets.length) {
+        for (const key of Object.keys(next)) {
+          if (matchesSubtree(key)) {
+            delete next[key];
+            directoryRevisions.set(key, (directoryRevisions.get(key) ?? 0) + 1);
+          }
+        }
       }
       s.directoryEntries = next;
-      s.refreshToken += 1;
+      s.dirtyDirs = { seq: (s.dirtyDirs?.seq ?? 0) + 1, dirs: [...affectedParents] };
     });
   };
   const pendingTreeTargets = new Map<
@@ -865,11 +920,13 @@ function WorkspaceIDESession(
       refreshFilesAndGit();
       return;
     }
-    let needsFullReload = false;
-    for (const item of batch) {
-      invalidateDirectory(item.path, item.isDir && item.kind === "deleted");
-      if (item.isDir) needsFullReload = true;
-    }
+    const needsFullReload = batch.some((item) => item.isDir);
+    invalidateDirectories(
+      batch.map((item) => ({
+        path: item.path,
+        removeSubtree: item.isDir && item.kind === "deleted",
+      })),
+    );
     const currentFiles = filesRead.data();
     if (needsFullReload || !currentFiles) {
       void filesRead.reload();

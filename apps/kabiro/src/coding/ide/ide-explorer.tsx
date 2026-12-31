@@ -140,13 +140,12 @@ export function IDEExplorer() {
     }
   }
 
-  const refreshAll = () =>
-    Promise.all([
-      loadCompanions(),
-      ...Object.entries(expanded())
-        .filter(([, open]) => open)
-        .map(([k]) => loadDir(k)),
-    ]);
+  const refreshAll = async () => {
+    const openDirs = Object.entries(expanded())
+      .filter(([, open]) => open)
+      .map(([k]) => k);
+    await Promise.all([loadCompanions(), runBounded(openDirs, 4, (k) => loadDir(k))]);
+  };
 
   async function revealPath(rawTarget: string, isDirectory = false) {
     const target = normalizePath(rawTarget);
@@ -173,6 +172,14 @@ export function IDEExplorer() {
   createChangeEffect(
     () => ide.state.refreshToken,
     () => void refreshAll(),
+  );
+  createChangeEffect(
+    () => ide.state.dirtyDirs?.seq,
+    () => {
+      const targets = (ide.state.dirtyDirs?.dirs ?? []).filter((d) => expanded()[d]);
+      if (targets.length) void runBounded(targets, 4, (k) => loadDir(k));
+    },
+    { defer: true },
   );
   createChangeEffect(
     () => ide.state.revealRequest?.seq,

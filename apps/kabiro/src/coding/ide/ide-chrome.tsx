@@ -94,6 +94,7 @@ export type IDEWorkspaceState = {
   searchSeed: string;
   themeRevision: number;
   refreshToken: number;
+  dirtyDirs?: { readonly seq: number; readonly dirs: readonly string[] } | undefined;
   revealRequest: { readonly seq: number; readonly path: string } | undefined;
   agentDraftRequest:
     | {

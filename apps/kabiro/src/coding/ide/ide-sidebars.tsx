@@ -119,7 +119,7 @@ export function IDESearchSidebar() {
   const buildReplaceRegex = (q: string) => {
     try {
       const base = regex() ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return new RegExp(wholeWord() ? `\\b(?:${base})\\b` : base, matchCase() ? "g" : "gi");
+      return new RegExp(wholeWord() ? `\\b(?:${base})\\b` : base, matchCase() ? "gm" : "gim");
     } catch {
       ide.showNotice("Invalid search regular expression.", "error");
       return undefined;
@@ -262,8 +262,12 @@ export function IDESearchSidebar() {
                 <Button
                   variant="quiet"
                   size="xs"
-                  disabled={replacing() || !results().length}
-                  data-tip="Replace across all matching files"
+                  disabled={replacing() || !results().length || truncated()}
+                  data-tip={
+                    truncated()
+                      ? "Narrow search below 200 matches before replacing across all files"
+                      : "Replace across all matching files"
+                  }
                   data-tip-speed="quick"
                   class="h-6 min-h-0 flex-none px-2 text-2xs"
                   onClick={() => setConfirmReplaceAll(true)}
@@ -346,7 +350,7 @@ export function IDESearchSidebar() {
                     <IDETinyBtn
                       tip={`Replace in ${baseName(file().path)}`}
                       disabled={replacing()}
-                      class="hidden px-1 text-river-deep group-hover/sfile:inline-flex"
+                      class="inline-flex px-1 text-river-deep opacity-0 transition-opacity focus-visible:opacity-100 group-hover/sfile:opacity-100 group-focus-within/sfile:opacity-100"
                       onClick={() => void replaceInFiles([file().path])}
                     >
                       Replace
@@ -450,7 +454,7 @@ function GitFileRow(props: {
             icon="file"
             label={`Open ${props.path}`}
             tip="Open file"
-            class="hidden group-hover/git:inline-grid"
+            class="inline-grid opacity-0 transition-opacity focus-visible:opacity-100 group-hover/git:opacity-100 group-focus-within/git:opacity-100"
             onClick={() => open()()}
           />
         )}
