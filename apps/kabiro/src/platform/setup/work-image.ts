@@ -213,6 +213,9 @@ export function renderKanikoBuildActorTemplate(input: {
   const script = [
     "set -u",
     "mkdir -p /kaniko/.docker /kaniko/.work/ctx /kaniko/.work/cache",
+    // Preserve busybox inside /kaniko/.work (protected from Kaniko rootfs unpacking) so post-build
+    // logging and the completion callback remain available regardless of base-image filesystem layout.
+    "cp /busybox/busybox /kaniko/.work/busybox && chmod +x /kaniko/.work/busybox",
     'printf "%s" "$KABIRO_KANIKO_DOCKER_CONFIG" > /kaniko/.docker/config.json',
     "chmod 0600 /kaniko/.docker/config.json",
     ...(input.caPem
@@ -221,19 +224,19 @@ export function renderKanikoBuildActorTemplate(input: {
     "rc=0",
     "(",
     "  set -eu",
-    '  wget -q --header="Authorization: Basic $KABIRO_ARCHIVE_BASIC" -O /kaniko/.work/context.tar.gz "$KABIRO_ARCHIVE_URL"',
-    "  tar -xzf /kaniko/.work/context.tar.gz --strip-components=1 -C /kaniko/.work/ctx",
-    "  rm -f /kaniko/.work/context.tar.gz",
+    '  /kaniko/.work/busybox wget -q --header="Authorization: Basic $KABIRO_ARCHIVE_BASIC" -O /kaniko/.work/context.tar.gz "$KABIRO_ARCHIVE_URL"',
+    "  /kaniko/.work/busybox tar -xzf /kaniko/.work/context.tar.gz --strip-components=1 -C /kaniko/.work/ctx",
+    "  /kaniko/.work/busybox rm -f /kaniko/.work/context.tar.gz",
     "  unset KABIRO_KANIKO_DOCKER_CONFIG KABIRO_ARCHIVE_BASIC KABIRO_ARCHIVE_URL KABIRO_CA_PEM KABIRO_CALLBACK_URL KABIRO_CALLBACK_TOKEN",
-    `  /kaniko/executor --context=dir:///kaniko/.work/ctx --dockerfile="/kaniko/.work/ctx/${dockerfilePath}" --destination="${input.destination.taggedRef}" --digest-file=/kaniko/.work/digest --cache=true --cache-dir=/kaniko/.work/cache --compressed-caching=false --snapshot-mode=redo --use-new-run --cleanup`,
+    `  /kaniko/executor --context=dir:///kaniko/.work/ctx --dockerfile="/kaniko/.work/ctx/${dockerfilePath}" --destination="${input.destination.taggedRef}" --digest-file=/kaniko/.work/digest --cache=true --cache-dir=/kaniko/.work/cache --compressed-caching=false --snapshot-mode=redo --use-new-run`,
     ") > /kaniko/.work/kaniko.log 2>&1 || rc=$?",
-    "cat /kaniko/.work/kaniko.log >&2 || true",
+    "/kaniko/.work/busybox cat /kaniko/.work/kaniko.log >&2 || true",
     'digest=""',
-    '[ -f /kaniko/.work/digest ] && digest="$(tr -d "\\r\\n" < /kaniko/.work/digest)"',
-    "tail -c 8192 /kaniko/.work/kaniko.log > /kaniko/.work/tail.log 2>/dev/null || : > /kaniko/.work/tail.log",
+    '[ -f /kaniko/.work/digest ] && digest="$(/kaniko/.work/busybox tr -d "\\r\\n" < /kaniko/.work/digest)"',
+    "/kaniko/.work/busybox tail -c 8192 /kaniko/.work/kaniko.log > /kaniko/.work/tail.log 2>/dev/null || : > /kaniko/.work/tail.log",
     ...(input.callbackURL && input.callbackToken
       ? [
-          'wget -q -O /dev/null --header="Authorization: Bearer $KABIRO_CALLBACK_TOKEN" --header="X-Kabiro-Exit-Code: $rc" --header="X-Kabiro-Digest: $digest" --header="Content-Type: text/plain; charset=utf-8" --post-file=/kaniko/.work/tail.log "$KABIRO_CALLBACK_URL" || true',
+          '/kaniko/.work/busybox wget -q -O /dev/null --header="Authorization: Bearer $KABIRO_CALLBACK_TOKEN" --header="X-Kabiro-Exit-Code: $rc" --header="X-Kabiro-Digest: $digest" --header="Content-Type: text/plain; charset=utf-8" --post-file=/kaniko/.work/tail.log "$KABIRO_CALLBACK_URL" || true',
         ]
       : []),
     'exit "$rc"',

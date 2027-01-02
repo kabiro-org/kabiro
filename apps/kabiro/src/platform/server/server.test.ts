@@ -9,6 +9,7 @@ import {
 } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { createBoundedSet, runBounded } from "../../shared/run-bounded";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
@@ -360,6 +361,77 @@ describe("server config and static security headers", () => {
         );
         expect(response.headers.get("x-frame-options")).toBe("DENY");
         expect(response.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
+      }),
+  );
+
+  test.each(["identity", "br", "gzip", "br;q=0, gzip;q=0"])(
+    "cached HTML preloads Inter with consistent CSP and compression (%s)",
+    (acceptEncoding) =>
+      withTempDir("kabiro-font-preload-", async (root) => {
+        const font = "inter-latin-wght-normal-abcdefgh.woff2";
+        const script = "window.ready = true;";
+        const original = `<html><head></head><body><script>${script}</script></body></html>`;
+        await mkdir(resolve(root, "assets"));
+        await writeFile(resolve(root, "assets", font), "font");
+        await writeFile(
+          resolve(root, "assets", "inter-latin-ext-wght-normal-abcdefgh.woff2"),
+          "other",
+        );
+        await writeFile(resolve(root, "index.html"), original);
+        // Stale build-time representations must not bypass the runtime preload.
+        await writeFile(resolve(root, "index.html.br"), "stale");
+        await writeFile(resolve(root, "index.html.gz"), "stale");
+        const serve = createStaticAssets(root);
+        const headers = { accept: "text/html", "accept-encoding": acceptEncoding };
+        const response = await serve(
+          new Request("https://kabiro.test/projects/example", { headers }),
+        );
+        const body = Buffer.from(await response.arrayBuffer());
+        const encoding = response.headers.get("content-encoding");
+        const html = (
+          encoding === "br"
+            ? brotliDecompressSync(body)
+            : encoding === "gzip"
+              ? gunzipSync(body)
+              : body
+        ).toString();
+        expect(encoding).toBe(
+          acceptEncoding === "br" || acceptEncoding === "gzip" ? acceptEncoding : null,
+        );
+        expect(response.headers.get("content-length")).toBe(String(body.byteLength));
+        expect(response.headers.get("vary")).toBe("Accept-Encoding");
+        expect(html).toContain(
+          `<link rel="preload" as="font" type="font/woff2" href="/assets/${font}" crossorigin></head>`,
+        );
+        expect(html.match(/rel="preload"/g)).toHaveLength(1);
+        expect(response.headers.get("content-security-policy")).toContain(
+          `'sha256-${new Bun.CryptoHasher("sha256").update(script).digest("base64")}'`,
+        );
+        const head = await serve(new Request("https://kabiro.test/", { method: "HEAD", headers }));
+        expect(await head.text()).toBe("");
+        expect(head.headers.get("content-length")).toBe(response.headers.get("content-length"));
+        expect(head.headers.get("content-encoding")).toBe(encoding);
+        expect(await (await serve(new Request("https://kabiro.test/"))).text()).toBe(html);
+      }),
+  );
+
+  test.each(["missing-assets", "other-font", "already-preloaded"])(
+    "font preload leaves absent or already-preloaded Inter alone (%s)",
+    (kind) =>
+      withTempDir("kabiro-font-preload-", async (root) => {
+        const font = "inter-latin-wght-normal-abcdefgh.woff2";
+        const preload = `<link href='/assets/${font}' as='font' rel='preload' crossorigin>`;
+        const original = `<html><head>${kind === "already-preloaded" ? preload : ""}</head></html>`;
+        await writeFile(resolve(root, "index.html"), original);
+        if (kind !== "missing-assets") {
+          await mkdir(resolve(root, "assets"));
+          await writeFile(
+            resolve(root, "assets", kind === "other-font" ? "other.woff2" : font),
+            "font",
+          );
+        }
+        const response = await createStaticAssets(root)(new Request("https://kabiro.test/"));
+        expect(await response.text()).toBe(original);
       }),
   );
 

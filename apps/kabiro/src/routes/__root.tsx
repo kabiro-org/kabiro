@@ -9,7 +9,7 @@ import "@fontsource-variable/inter/wght.css";
 import "@fontsource/sansita/latin-400-italic.css";
 import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/latin-500.css";
-import { Kabiro, OpeningFallback } from "../app/desktop/kabiro-entry";
+import { Kabiro, OpeningFallback, prefetchKabiroShell } from "../app/desktop/kabiro-entry";
 import { t } from "../app/i18n/client";
 import { isUuid, rootSearchSchema, ticketReference } from "../app/navigation/params";
 import { initPwaRuntime, resolveKabiroProtocolPath } from "../app/ui/pwa";
@@ -92,10 +92,9 @@ function RootShell() {
 export const Route = createRootRoute({
   validateSearch: (search) => rootSearchSchema.parse(search),
   loader: async ({ location }) => {
+    prefetchKabiroShell(location.pathname);
     const bootstrap = await rpc.getBootstrap({ pathname: location.pathname });
     setPreviewDomain(bootstrap.previewDomain);
-    if (bootstrap.session && !/^\/projects\/[^/]+\/(?:ide|preview)(?:\/|$)/.test(location.pathname))
-      void import("../app/desktop/kabiro").catch(() => {});
     return bootstrap;
   },
   staleTime: Number.POSITIVE_INFINITY,

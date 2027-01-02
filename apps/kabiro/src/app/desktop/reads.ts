@@ -26,6 +26,7 @@ export function createPrimaryDesktopQueries(input: {
     TicketDetail,
     { projectId: string; ticketId: string }
   >({
+    dedupeKey: ({ projectId, ticketId }) => `ticket-detail:${projectId}:${ticketId}`,
     fallbackError: t("desktop.errTicketUpdatesUnavailable"),
     scope: () => {
       const [projectId, ticketId] = [input.selectedProjectID(), input.selectedTicketID()];
@@ -140,6 +141,8 @@ export function createConversationRead(input: {
           signal,
         )) ?? undefined;
       for (
+        // The server cursor includes invisible entries; neither page size nor the last visible
+        // entry can safely predict whether another catch-up request is necessary.
         let cursor = next?.nextAfterOrdinal;
         cursor !== undefined;
         cursor = next?.nextAfterOrdinal
@@ -341,8 +344,10 @@ export function createDesktopReads(deps: {
   }
 
   async function refreshLifecycleState() {
-    await c.lifecycleQuery.reload();
+    // Existing scopes can refresh immediately. If lifecycle changes a scope, createAsyncRead
+    // automatically fetches its new target rather than waiting for a second refresh wave.
     await Promise.all([
+      c.lifecycleQuery.reload(),
       c.deliveryQuery.reload(),
       agentSummaryQuery.reload(),
       chatAgentQuery.reload(),

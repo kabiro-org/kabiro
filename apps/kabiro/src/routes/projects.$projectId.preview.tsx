@@ -1,12 +1,8 @@
 import { createFileRoute, useLoaderData } from "@tanstack/solid-router";
 import { Show } from "solid-js";
+import { StandalonePreviewShell } from "../app/desktop/kabiro-entry";
 import { isUuid, previewSearchSchema } from "../app/navigation/params";
-import { definePanel } from "../app/ui/feedback";
 import { UnavailableRouteView } from "./$";
-
-const StandalonePreviewShell = definePanel(
-  async () => (await import("../coding/workspace/standalone-preview-shell")).StandalonePreviewShell,
-);
 
 function StandalonePreviewRouteView() {
   const [params, search, bootstrap] = [

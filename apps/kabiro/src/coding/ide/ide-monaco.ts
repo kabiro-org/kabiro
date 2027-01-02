@@ -1,6 +1,40 @@
 import type * as MonacoNS from "monaco-editor";
 
 let monacoPromise: Promise<typeof MonacoNS> | undefined;
+let diffPromise: Promise<void> | undefined;
+let quickAccessPromise: Promise<void> | undefined;
+
+// These providers register globally and can safely arrive after code editors exist.
+export function loadMonacoQuickAccess(): Promise<void> {
+  quickAccessPromise ??= Promise.all([
+    import("monaco-editor/editor/standalone/browser/quickAccess/standaloneGotoLineQuickAccess.js"),
+    import(
+      "monaco-editor/editor/standalone/browser/quickAccess/standaloneGotoSymbolQuickAccess.js"
+    ),
+  ])
+    .then(() => undefined)
+    .catch((cause) => {
+      quickAccessPromise = undefined;
+      throw cause;
+    });
+  return quickAccessPromise;
+}
+
+export function loadMonacoDiff(): Promise<void> {
+  diffPromise ??= loadMonaco()
+    .then(() =>
+      Promise.all([
+        import("monaco-editor/editor/browser/widget/diffEditor/diffEditor.contribution.js"),
+        import("monaco-editor/editor/contrib/diffEditorBreadcrumbs/browser/contribution.js"),
+      ]),
+    )
+    .then(() => undefined)
+    .catch((cause) => {
+      diffPromise = undefined;
+      throw cause;
+    });
+  return diffPromise;
+}
 
 const JSON_MONARCH: MonacoNS.languages.IMonarchLanguage = {
   tokenizer: {
@@ -32,7 +66,6 @@ export function loadMonaco(): Promise<typeof MonacoNS> {
       // container LSP provides diagnostics, completion, hover, rename, and formatting).
       import("monaco-editor/editor/browser/coreCommands.js"),
       import("monaco-editor/editor/browser/widget/codeEditor/codeEditorWidget.js"),
-      import("monaco-editor/editor/browser/widget/diffEditor/diffEditor.contribution.js"),
       import("monaco-editor/editor/contrib/bracketMatching/browser/bracketMatching.js"),
       import("monaco-editor/editor/contrib/clipboard/browser/clipboard.js"),
       import("monaco-editor/editor/contrib/codeAction/browser/codeActionContributions.js"),
@@ -40,7 +73,6 @@ export function loadMonaco(): Promise<typeof MonacoNS> {
       import("monaco-editor/editor/contrib/comment/browser/comment.js"),
       import("monaco-editor/editor/contrib/contextmenu/browser/contextmenu.js"),
       import("monaco-editor/editor/contrib/cursorUndo/browser/cursorUndo.js"),
-      import("monaco-editor/editor/contrib/diffEditorBreadcrumbs/browser/contribution.js"),
       import("monaco-editor/editor/contrib/documentSymbols/browser/documentSymbols.js"),
       import("monaco-editor/editor/contrib/find/browser/findController.js"),
       import("monaco-editor/editor/contrib/folding/browser/folding.js"),
@@ -65,12 +97,6 @@ export function loadMonaco(): Promise<typeof MonacoNS> {
       import("monaco-editor/editor/contrib/suggest/browser/suggestController.js"),
       import("monaco-editor/editor/contrib/wordHighlighter/browser/wordHighlighter.js"),
       import("monaco-editor/editor/contrib/wordOperations/browser/wordOperations.js"),
-      import(
-        "monaco-editor/editor/standalone/browser/quickAccess/standaloneGotoLineQuickAccess.js"
-      ),
-      import(
-        "monaco-editor/editor/standalone/browser/quickAccess/standaloneGotoSymbolQuickAccess.js"
-      ),
       import(
         "monaco-editor/editor/standalone/browser/referenceSearch/standaloneReferenceSearch.js"
       ),
@@ -105,6 +131,11 @@ export function loadMonaco(): Promise<typeof MonacoNS> {
       });
       m.languages.setMonarchTokensProvider("json", JSON_MONARCH);
     }
+    // Editor-local controllers (sticky scroll, colors, references) must register
+    // before editor creation; only global quick-access providers can warm later.
+    const warmQuickAccess = () => void loadMonacoQuickAccess().catch(() => {});
+    if (typeof requestIdleCallback === "function") requestIdleCallback(warmQuickAccess);
+    else setTimeout(warmQuickAccess, 0);
     return m;
   })().catch((cause) => {
     monacoPromise = undefined;

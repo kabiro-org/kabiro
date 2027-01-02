@@ -1,5 +1,9 @@
 import { type Accessor, createMemo, createSignal, onCleanup, untrack } from "solid-js";
-import { createAsyncRead, createKeyedListProjection } from "../../app/realtime/reads";
+import {
+  createAsyncRead,
+  createKeyedListProjection,
+  useKabiroReadStatus,
+} from "../../app/realtime/reads";
 import { rpc } from "../../platform/rpc/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorFor, plainErrorMessage } from "../../shared/command-error";
@@ -12,6 +16,8 @@ import type {
 } from "./contracts";
 import type { WikiDocSnapshot } from "./draft";
 
+const visitedPages = new WeakMap<object, Map<string, { epoch: number; pageID: string }>>();
+
 export function createKnowledgeState(options: {
   projectID: Accessor<string | undefined>;
   pageID: Accessor<string | undefined>;
@@ -19,6 +25,11 @@ export function createKnowledgeState(options: {
   mutate(operation: () => Promise<unknown>): Promise<unknown>;
   onError(message: string): void;
 }) {
+  const reads = useKabiroReadStatus();
+  const remembered = reads
+    ? (visitedPages.get(reads) ?? new Map<string, { epoch: number; pageID: string }>())
+    : new Map<string, { epoch: number; pageID: string }>();
+  if (reads) visitedPages.set(reads, remembered);
   const drafts = new Map<string, WikiDocSnapshot>();
   const accessScope = createMemo(() => `${options.projectID() ?? ""}:${options.canDevelop()}`);
 
@@ -38,6 +49,7 @@ export function createKnowledgeState(options: {
 
   const outlineQuery = createAsyncRead<PlanningKnowledgeOutlineSnapshot, string>({
     scope: options.projectID,
+    dedupeKey: (id) => `wiki:outline:${id}`,
     readSource: (id) => ({ projectId: id, scope: "knowledge", resourceId: id }),
     fetch: (id, signal) => rpc.getPlanningKnowledgeOutline(id, signal),
     fallbackError: "Unable to load planning data.",
@@ -104,7 +116,15 @@ export function createKnowledgeState(options: {
     if (document()) return undefined;
     const routed = options.pageID();
     if (routed) return routed;
-    const list = pages() ?? [];
+    const projectID = options.projectID();
+    const previous = projectID ? remembered.get(projectID) : undefined;
+    const list = pages();
+    if (
+      previous?.epoch === (reads?.sessionEpoch() ?? 0) &&
+      (list === undefined || list.some((page) => page.id === previous.pageID))
+    )
+      return previous.pageID;
+    if (!list) return undefined;
     return (list.find((p) => !p.parentId) ?? list[0])?.id;
   });
 
@@ -117,10 +137,22 @@ export function createKnowledgeState(options: {
       return projectId && pageId ? { projectId, pageId } : undefined;
     },
     readSource: (t) => ({ projectId: t.projectId, scope: "knowledge", resourceId: t.pageId }),
+    dedupeKey: (t) => `wiki:page:${t.projectId}:${t.pageId}`,
     fetch: (t, signal) =>
       rpc.getPlanningKnowledgePage({ projectId: t.projectId, id: t.pageId }, signal),
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
+    onSuccess: (page, scope) => {
+      if (!page) {
+        if (remembered.get(scope.projectId)?.pageID === scope.pageId)
+          remembered.delete(scope.projectId);
+        return;
+      }
+      remembered.delete(scope.projectId);
+      remembered.set(scope.projectId, { epoch: reads?.sessionEpoch() ?? 0, pageID: page.id });
+      const oldest = remembered.keys().next().value;
+      if (remembered.size > 64 && oldest !== undefined) remembered.delete(oldest);
+    },
   });
   const page = () => pageQuery.data() ?? undefined;
 
@@ -143,7 +175,7 @@ export function createKnowledgeState(options: {
     pageQuery,
     pages,
     page,
-    loading: () => outlineQuery.loading() || Boolean(selectedPageID() && pageQuery.loading()),
+    loading: () => (selectedPageID() ? pageQuery.loading() : outlineQuery.loading()),
     documents: () => documentsQuery.data() ?? [],
     document,
     results,

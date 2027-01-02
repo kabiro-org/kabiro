@@ -42,6 +42,27 @@ import {
 const MAX_BOOT_AUTO_RETRIES = 5;
 const AuthenticatedKabiro = definePanel(async () => (await import("./kabiro")).AuthenticatedKabiro);
 const SignIn = definePanel(async () => (await import("../../platform/access/sign-in")).SignIn);
+export const StandaloneIDEShell = definePanel(
+  async () => (await import("../../coding/workspace/standalone-ide-shell")).StandaloneIDEShell,
+);
+export const StandalonePreviewShell = definePanel(
+  async () =>
+    (await import("../../coding/workspace/standalone-preview-shell")).StandalonePreviewShell,
+);
+
+// Only load static code here; rendering and reads remain behind the bootstrap session guard.
+export function prefetchKabiroShell(pathname: string) {
+  const standalone = /^\/projects\/[^/]+\/(ide|preview)(?:\/|$)/.exec(pathname)?.[1];
+  const shell =
+    standalone === "ide"
+      ? StandaloneIDEShell
+      : standalone === "preview"
+        ? StandalonePreviewShell
+        : /^\/(?:sign-in|sign-out)(?:\/|$)/.test(pathname)
+          ? undefined
+          : AuthenticatedKabiro;
+  void shell?.preload().catch(() => {});
+}
 
 export function OpeningFallback(props: {
   cause?: unknown;

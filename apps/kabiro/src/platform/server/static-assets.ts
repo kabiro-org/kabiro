@@ -1,5 +1,6 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import { parseKabiroOrigin } from "./http";
 
 function acceptsPrecompressed(header: string | null, enc: "br" | "gzip"): boolean {
@@ -71,14 +72,41 @@ const matchesEtag = (request: Request, tag: string) =>
 export function createStaticAssets(directory: string, securityHeaders?: { kabiroOrigin: string }) {
   const root = resolve(directory);
   const indexPath = resolve(root, "index.html");
-  const scriptHashes = statFile(indexPath)
-    ? [...readFileSync(indexPath, "utf8").matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)]
-        .filter((match) => !/\bsrc\s*=/i.test(match[1] ?? ""))
-        .map(
-          (match) =>
-            `'sha256-${new Bun.CryptoHasher("sha256").update(match[2] ?? "").digest("base64")}'`,
-        )
-    : [];
+  let indexHtml = statFile(indexPath) ? readFileSync(indexPath, "utf8") : undefined;
+  if (indexHtml !== undefined) {
+    const assetsPath = resolve(root, "assets");
+    const font = statSync(assetsPath, { throwIfNoEntry: false })?.isDirectory()
+      ? readdirSync(assetsPath)
+          .sort()
+          .find((name) => /^inter-latin-wght-normal-[\w-]+\.woff2$/.test(name))
+      : undefined;
+    const fontPreloaded =
+      font &&
+      [...indexHtml.matchAll(/<link\b[^>]*>/gi)].some(
+        ([link]) =>
+          /\brel=["']preload["']/i.test(link) &&
+          (link.includes(`href="/assets/${font}"`) || link.includes(`href='/assets/${font}'`)),
+      );
+    if (font && !fontPreloaded)
+      indexHtml = indexHtml.replace(
+        /<\/head\s*>/i,
+        `<link rel="preload" as="font" type="font/woff2" href="/assets/${font}" crossorigin></head>`,
+      );
+  }
+  // Cache all representations of the same HTML; build-time compressed files predate injection.
+  const index = indexHtml !== undefined ? Buffer.from(indexHtml) : undefined;
+  const compressedIndex = index
+    ? { br: brotliCompressSync(index), gzip: gzipSync(index) }
+    : undefined;
+  const scriptHashes =
+    indexHtml !== undefined
+      ? [...indexHtml.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)]
+          .filter((match) => !/\bsrc\s*=/i.test(match[1] ?? ""))
+          .map(
+            (match) =>
+              `'sha256-${new Bun.CryptoHasher("sha256").update(match[2] ?? "").digest("base64")}'`,
+          )
+      : [];
   const csp = [
     "default-src 'self'",
     `script-src 'self' ${scriptHashes.join(" ")} 'wasm-unsafe-eval'`,
@@ -101,19 +129,25 @@ export function createStaticAssets(directory: string, securityHeaders?: { kabiro
   }
 
   const serveIndex = (request: Request): Response => {
-    const picked = pickPrecompressed(indexPath, request.headers.get("accept-encoding"));
-    if (!picked) return new Response("Kabiro client build is missing", { status: 503 });
-    const [encoding, served] = picked;
+    if (!index || !compressedIndex)
+      return new Response("Kabiro client build is missing", { status: 503 });
+    const acceptEncoding = request.headers.get("accept-encoding");
+    const encoding = acceptsPrecompressed(acceptEncoding, "br")
+      ? "br"
+      : acceptsPrecompressed(acceptEncoding, "gzip")
+        ? "gzip"
+        : "identity";
+    const served = encoding === "identity" ? index : compressedIndex[encoding];
     const headers = new Headers({
       "content-type": "text/html; charset=utf-8",
       vary: "Accept-Encoding",
-      "content-length": String(served.size),
+      "content-length": String(served.byteLength),
     });
     if (encoding !== "identity") headers.set("content-encoding", encoding);
     for (const [k, v] of HTML_HEADERS) headers.set(k, v);
     headers.set("content-security-policy", csp);
     if (isHttps) headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
-    return new Response(request.method === "HEAD" ? null : Bun.file(served.path), { headers });
+    return new Response(request.method === "HEAD" ? null : served, { headers });
   };
 
   const resolveSafeFile = (rel: string) => {

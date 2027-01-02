@@ -28,6 +28,7 @@ import {
 } from "./ide-client";
 import { detectLanguage, imageMimeType, isMarkdownPath, isSvgPath } from "./ide-languages";
 import { toWorkspaceURI } from "./ide-lsp";
+import { loadMonacoDiff, loadMonacoQuickAccess } from "./ide-monaco";
 import { monacoThemeName } from "./ide-theme";
 
 const TAB_DRAG_MIME = "application/x-kabiro-ide-tab";
@@ -209,7 +210,7 @@ function MonacoEditorSurface(props: {
   const [editorReady, setEditorReady] = createSignal(false);
   const [diffReady, setDiffReady] = createSignal(false);
 
-  const activeEd = () => (props.tab?.diff ? diffEditor?.getModifiedEditor() : editor);
+  const activeEd = () => (props.tab?.diff && diffEditor ? diffEditor.getModifiedEditor() : editor);
   const reveal = (ed: MonacoNS.editor.ICodeEditor | undefined, line: number, column: number) => {
     if (!ed) return false;
     ed.revealLineInCenter(line);
@@ -239,12 +240,25 @@ function MonacoEditorSurface(props: {
     },
     goToLine: () => {
       const target = activeEd();
-      target?.focus();
-      target?.trigger("status-bar", "editor.action.gotoLine", undefined);
+      if (!target) return;
+      void loadMonacoQuickAccess()
+        .then(() => {
+          if (activeEd() !== target) return;
+          target.focus();
+          target.trigger("status-bar", "editor.action.gotoLine", undefined);
+        })
+        .catch((cause) =>
+          ide.showNotice(
+            cause instanceof Error ? cause.message : "Could not load Go to Line.",
+            "error",
+          ),
+        );
     },
     jumpTo: (tabId, line, column = 1) => {
       pendingJump =
-        activeTabId === tabId && reveal(activeEd(), line, column)
+        activeTabId === tabId &&
+        (!props.tab?.diff || diffReady()) &&
+        reveal(activeEd(), line, column)
           ? undefined
           : { tabId, line, column };
     },
@@ -377,23 +391,38 @@ function MonacoEditorSurface(props: {
     () => (props.tab?.diff ? ide.monaco() : undefined),
     (m) => {
       if (!m || !diffHost) return;
-      const diff = m.editor.createDiffEditor(diffHost, {
-        ...BASE_OPTS,
-        theme: monacoThemeName(ide.theme()),
-        readOnly:
-          !ide.canWrite() ||
-          Boolean(props.tab && isCompanionRepoPath(props.tab.path)) ||
-          Boolean(props.tab?.diff?.readOnly),
-        renderSideBySide: !props.inlineDiff,
-        wordWrap: ide.prefs.wordWrap ? "on" : "off",
-      });
-      const subs = attachListeners(m, diff.getModifiedEditor());
-      diffEditor = diff;
-      setDiffReady(true);
+      let disposed = false;
+      let diff: MonacoNS.editor.IStandaloneDiffEditor | undefined;
+      let subs: MonacoNS.IDisposable[] = [];
+      void loadMonacoDiff()
+        .then(() => {
+          if (disposed || !diffHost) return;
+          diff = m.editor.createDiffEditor(diffHost, {
+            ...BASE_OPTS,
+            theme: monacoThemeName(ide.theme()),
+            readOnly:
+              !ide.canWrite() ||
+              Boolean(props.tab && isCompanionRepoPath(props.tab.path)) ||
+              Boolean(props.tab?.diff?.readOnly),
+            renderSideBySide: !props.inlineDiff,
+            wordWrap: ide.prefs.wordWrap ? "on" : "off",
+          });
+          subs = attachListeners(m, diff.getModifiedEditor());
+          diffEditor = diff;
+          setDiffReady(true);
+        })
+        .catch((cause) => {
+          if (!disposed)
+            ide.showNotice(
+              cause instanceof Error ? cause.message : "Could not load diff editor.",
+              "error",
+            );
+        });
       return () => {
+        disposed = true;
         for (const s of subs) s.dispose();
         clearDiffModels();
-        diff.dispose();
+        diff?.dispose();
         diffEditor = undefined;
         setDiffReady(false);
       };
@@ -427,8 +456,14 @@ function MonacoEditorSurface(props: {
       nextMod = roModModel;
     }
     const cur = diffEditor.getModel();
-    if (!cur || cur.original !== origModel || cur.modified !== nextMod)
+    if (!cur || cur.original !== origModel || cur.modified !== nextMod) {
       diffEditor.setModel({ original: origModel, modified: nextMod });
+      const position = editor?.getModel() === liveModel ? editor?.getPosition() : undefined;
+      if (position) {
+        diffEditor.getModifiedEditor().setPosition(position);
+        diffEditor.getModifiedEditor().revealLineInCenter(position.lineNumber);
+      }
+    }
     if (oldReadOnly && oldReadOnly !== nextMod) {
       roModModel = undefined;
       oldReadOnly.dispose();
@@ -451,6 +486,18 @@ function MonacoEditorSurface(props: {
     applyGutter(m, ide.state.gutterHunks[tab.path]);
     emitCursor(editor);
     queueMicrotask(() => editor?.layout());
+  };
+
+  const bindLoadedTab = (
+    m: typeof MonacoNS,
+    tab: OpenEditorTab,
+    codeReady: boolean,
+    dReady: boolean,
+  ) => {
+    const liveModel = tab.kind === "file" ? ide.ensureModel(tab.path) : undefined;
+    if (tab.diff && dReady) bindDiffTab(m, tab, liveModel);
+    else if (liveModel && codeReady) bindCodeTab(m, tab, liveModel);
+    else if (tab.kind === "diff") editor?.setModel(null);
   };
 
   createChangeEffect(
@@ -484,10 +531,9 @@ function MonacoEditorSurface(props: {
         viewStates.set(activeTabId, editor.saveViewState());
       activeTabId = tab.id;
       activePath = tab.path;
-      const liveModel = tab.kind === "file" ? ide.ensureModel(tab.path) : undefined;
-      if (tab.diff && dReady) bindDiffTab(m, tab, liveModel);
-      else if (!tab.diff && liveModel && codeReady) bindCodeTab(m, tab, liveModel);
-      if (pendingJump?.tabId === tab.id && reveal(activeEd(), pendingJump.line, pendingJump.column))
+      bindLoadedTab(m, tab, codeReady, dReady);
+      const jumpEditor = tab.diff ? diffEditor?.getModifiedEditor() : editor;
+      if (pendingJump?.tabId === tab.id && reveal(jumpEditor, pendingJump.line, pendingJump.column))
         pendingJump = undefined;
     },
   );
@@ -518,12 +564,19 @@ function MonacoEditorSurface(props: {
       <div
         ref={codeHost}
         class="absolute inset-0"
-        hidden={!props.tab || props.tab.binary || Boolean(props.tab.diff) || props.previewOpen}
+        hidden={
+          props.tab?.kind !== "file" ||
+          props.tab.binary ||
+          (Boolean(props.tab.diff) && diffReady()) ||
+          props.previewOpen
+        }
       />
       <div
         ref={diffHost}
         class="absolute inset-0"
-        hidden={!props.tab || props.tab.binary || !props.tab.diff || props.previewOpen}
+        hidden={
+          !props.tab || props.tab.binary || !props.tab.diff || !diffReady() || props.previewOpen
+        }
       />
       <Show when={props.previewOpen && props.tab && !props.tab.binary ? props.tab : undefined}>
         {(tab) => (

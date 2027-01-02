@@ -67,6 +67,46 @@ async function runReactiveDesktopTest(script: string) {
   expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
 }
 
+test.each(["success", "lifecycle-error", "delivery-error", "agent-error"])(
+  "desktop refreshes existing scopes concurrently and propagates errors (%s)",
+  async (kind) => {
+    await runReactiveDesktopTest(`
+      import assert from "node:assert/strict";
+      import { mock } from "bun:test";
+      import { createRoot } from "solid-js";
+      const started = [], pending = [];
+      const read = name => ({ data: () => undefined, error: () => ${JSON.stringify(kind)} === name + "-error" ? name : "", reload: () => { started.push(name); return new Promise(resolve => pending.push(resolve)); } });
+      mock.module(${JSON.stringify(new URL("../realtime/reads.ts", import.meta.url).pathname)}, () => ({ createAsyncRead: () => read("agent") }));
+      const { createDesktopReads } = await import(${JSON.stringify(new URL("./reads.ts", import.meta.url).pathname)});
+      const { reads, dispose } = createRoot(dispose => ({ dispose, reads: createDesktopReads({ core: { lifecycleQuery: read("lifecycle"), deliveryQuery: read("delivery") }, agentState: {}, presentation: {} }) }));
+      const refresh = reads.refreshLifecycleState();
+      assert.deepEqual(started, ["lifecycle", "delivery", "agent", "agent"]);
+      pending.forEach(resolve => resolve());
+      ${kind === "success" ? "await refresh;" : `await assert.rejects(refresh, { message: ${JSON.stringify(kind.replace("-error", ""))} });`}
+      dispose();
+    `);
+  },
+);
+
+test.each(["ticket", "delivery"])(
+  "desktop %s dedupe keys include both resource and project",
+  async (kind) => {
+    await runReactiveDesktopTest(`
+    import assert from "node:assert/strict";
+    import { mock } from "bun:test";
+    const options = [];
+    mock.module(${JSON.stringify(new URL("../realtime/reads.ts", import.meta.url).pathname)}, () => ({ createAsyncRead: option => { options.push(option); return { data: () => undefined }; } }));
+    const { createPrimaryDesktopQueries } = await import(${JSON.stringify(new URL("./reads.ts", import.meta.url).pathname)});
+    createPrimaryDesktopQueries({ selectedProjectID: () => "p", selectedTicketID: () => "t", panes: {}, recordRecentTicket() {} });
+    const key = options[${kind === "ticket" ? 0 : 2}].dedupeKey;
+    const scope = { projectId: "p", ticketId: "t", changeId: "t" };
+    assert.equal(key(scope), key({ ...scope }));
+    assert.notEqual(key(scope), key({ ...scope, projectId: "other" }));
+    assert.notEqual(key(scope), key({ ...scope, ticketId: "other", changeId: "other" }));
+  `);
+  },
+);
+
 test.each(["ticket", "session"])(
   "stream admission is reactive and owned by its %s scope",
   async (kind) => {

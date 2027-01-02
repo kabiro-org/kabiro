@@ -1,12 +1,8 @@
 import { createFileRoute, useLoaderData } from "@tanstack/solid-router";
 import { Show } from "solid-js";
+import { StandaloneIDEShell } from "../app/desktop/kabiro-entry";
 import { ideSearchSchema, isUuid } from "../app/navigation/params";
-import { definePanel } from "../app/ui/feedback";
 import { UnavailableRouteView } from "./$";
-
-const StandaloneIDEShell = definePanel(
-  async () => (await import("../coding/workspace/standalone-ide-shell")).StandaloneIDEShell,
-);
 
 function StandaloneIdeRouteView() {
   const [params, search, bootstrap] = [

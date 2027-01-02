@@ -695,6 +695,8 @@ describe("deterministic setup configuration and starter templates", () => {
     expect(Number(tpl.resources.limits.memoryBytes)).toBeGreaterThanOrEqual(3_072 * 1024 ** 2);
     const cmd = tpl.containers[0]?.command?.join(" ") ?? "";
     expect(cmd).toContain("--compressed-caching=false");
+    expect(cmd).not.toContain("--cleanup");
+    expect(cmd).toContain("/kaniko/.work/busybox wget");
     expect(cmd).toContain("unset KABIRO_KANIKO_DOCKER_CONFIG");
     expect(cmd).toContain("KABIRO_CALLBACK_TOKEN");
     expect(cmd).toContain("X-Kabiro-Exit-Code");

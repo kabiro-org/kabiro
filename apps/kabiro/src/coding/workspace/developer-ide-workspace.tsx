@@ -217,7 +217,12 @@ function WorkspaceIDESession(
   const patchState = (p: Partial<IDEWorkspaceState>) => setState((s) => Object.assign(s, p));
   const [ensuredBoot, setEnsuredBoot] = createSignal(false);
 
-  type FileDoc = { saved: string; pending?: string; saving?: Promise<boolean> | undefined };
+  type FileDoc = {
+    saved: string;
+    pending?: string;
+    saving?: Promise<boolean> | undefined;
+    diffRequest?: object | undefined;
+  };
   const docs = new Map<string, FileDoc>();
   const getDoc = (path: string): FileDoc => {
     const existing = docs.get(path);
@@ -264,22 +269,21 @@ function WorkspaceIDESession(
     { workspaceID: string; projectID: string | undefined }
   >({
     scope: () =>
-      props.active && props.allowed
-        ? { workspaceID: props.workspaceID, projectID: props.projectID }
-        : undefined,
+      props.allowed ? { workspaceID: props.workspaceID, projectID: props.projectID } : undefined,
     readSource: ({ projectID, workspaceID }) =>
       projectID
         ? { projectId: projectID, scope: "workspace" as const, resourceId: workspaceID }
         : null,
     fetch: async (_sc, signal) => {
       const ctx = await c.getRuntime(signal);
+      if (ctx.state !== "unavailable" && props.active && props.allowed && !props.monaco)
+        props.onEnsureMonaco();
       if (
         ["ready", "starting", "reconnecting", "unavailable"].includes(ctx.state) ||
         untrack(ensuredBoot)
       )
         return ctx;
       setEnsuredBoot(true);
-      if (props.active && props.allowed && !props.monaco) props.onEnsureMonaco();
       return c.ensureRuntime(signal);
     },
     fallbackError: "Workspace is unavailable.",
@@ -712,18 +716,6 @@ function WorkspaceIDESession(
       await openFile(firstChanged.path, false, { openDiff: firstChanged.status !== "??" });
   }
 
-  const canPreloadMonaco = () => {
-    const st = runtimeCtx()?.state;
-    return (
-      props.active &&
-      props.allowed &&
-      (st === "ready" || st === "starting" || st === "paused" || st === "reconnecting")
-    );
-  };
-  createChangeEffect(canPreloadMonaco, (shouldLoad) => {
-    if (shouldLoad && !props.monaco) props.onEnsureMonaco();
-  });
-
   createChangeEffect(isReady, (ready) => {
     if (!ready) return;
     if (props.active && props.allowed && !props.monaco) props.onEnsureMonaco();
@@ -863,10 +855,7 @@ function WorkspaceIDESession(
   );
 
   createChangeEffect(
-    () =>
-      !tabsRestored() && filesRead.data() && (gitRead.data() !== undefined || gitRead.error())
-        ? filesRead.data()
-        : undefined,
+    () => (!tabsRestored() ? filesRead.data() : undefined),
     (listed) => {
       if (!listed) return;
       const ac = new AbortController();
@@ -1078,6 +1067,29 @@ function WorkspaceIDESession(
   };
 
   createChangeEffect(
+    () => props.active,
+    (active, prev) => {
+      if (active && prev === false && isReady()) {
+        // Reconcile events missed while hidden without resetting runtime readiness.
+        directoryReads.clear();
+        gitHeadCache.clear();
+        setState((s) => {
+          s.directoryEntries = {};
+          s.refreshToken += 1;
+        });
+        void filesRead.reload();
+        void gitRead.reload().then(() => {
+          if (!rt.disposed) void refreshOpenDiffTabs();
+        });
+        for (const tab of state.tabs)
+          if (tab.kind === "file" && !tab.dirty && !tab.binary && tab.loadState === "ready")
+            void reloadFile(tab.path, true);
+      }
+    },
+    { defer: true },
+  );
+
+  createChangeEffect(
     () => Boolean(props.active && runtimeCtx()?.state === "ready"),
     (live) => {
       if (!live) return;
@@ -1088,6 +1100,8 @@ function WorkspaceIDESession(
       );
       return () => {
         clearTimer("sse-tree");
+        clearTimer("git");
+        pendingTreeTargets.clear();
         stopFiles();
         stopProcs();
       };
@@ -1325,14 +1339,23 @@ function WorkspaceIDESession(
 
   async function fetchFileTab(path: string, opts?: { openDiff?: boolean; diffScope?: DiffScope }) {
     const doc = getDoc(path);
+    const diffRequest = opts?.openDiff ? {} : undefined;
+    doc.diffRequest = diffRequest;
     doc.saved = "";
     try {
       const file = await c.readFile(path);
       if (!ownsDoc(path, doc)) return;
-      const diff = opts?.openDiff ? await loadDiff(path, opts.diffScope) : undefined;
-      if (!ownsDoc(path, doc)) return;
       applyFileContent(path, file);
-      if (diff) updateTab(path, (tab) => applyDiff(tab, diff));
+      if (diffRequest && doc.diffRequest === diffRequest && !file.binary)
+        void loadDiff(path, opts?.diffScope)
+          .then((diff) => {
+            if (ownsDoc(path, doc) && doc.diffRequest === diffRequest)
+              updateTab(path, (tab) => applyDiff(tab, diff));
+          })
+          .catch((cause) => {
+            if (ownsDoc(path, doc) && doc.diffRequest === diffRequest)
+              showNotice(cause instanceof Error ? cause.message : "Could not load diff.", "error");
+          });
       if (!file.binary) {
         openTabInLsp(rt.lsp, path);
         void refreshGutter(path);
@@ -1403,6 +1426,7 @@ function WorkspaceIDESession(
       return;
     }
     const existing = findTab(path);
+    getDoc(path).diffRequest = undefined;
     let pendingLoad: Promise<void> | undefined;
     if (!existing) {
       let inserted = false;
@@ -1425,8 +1449,11 @@ function WorkspaceIDESession(
     if (pendingLoad) return pendingLoad;
     if (opts?.openDiff) {
       const doc = getDoc(path);
+      const diffRequest = {};
+      doc.diffRequest = diffRequest;
       const diff = await loadDiff(path, opts.diffScope, opts.deleted);
-      if (ownsDoc(path, doc)) updateTab(path, (t) => applyDiff(t, diff));
+      if (ownsDoc(path, doc) && doc.diffRequest === diffRequest)
+        updateTab(path, (t) => applyDiff(t, diff));
     } else if (existing?.diff) updateTab(path, clearDiff);
   }
 
@@ -1695,11 +1722,14 @@ function WorkspaceIDESession(
   async function toggleDiff(tabId: string) {
     const tab = findTab(tabId);
     if (tab?.kind !== "file") return;
+    const doc = getDoc(tab.path);
+    doc.diffRequest = undefined;
     if (tab.loadState === "unloaded") return ensureTabLoaded(tabId, { openDiff: true });
     if (tab.diff) return updateTab(tabId, clearDiff);
-    const doc = getDoc(tab.path);
+    const diffRequest = {};
+    doc.diffRequest = diffRequest;
     const diff = await loadDiff(tab.path);
-    if (ownsDoc(tab.path, doc))
+    if (ownsDoc(tab.path, doc) && doc.diffRequest === diffRequest)
       updateTab(tabId, (t) => ({ ...applyDiff(t, diff), autoOpened: false, previewOpen: false }));
   }
 

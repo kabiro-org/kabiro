@@ -117,6 +117,18 @@ export default defineConfig(() => ({
               test: /node_modules\/(?:@tiptap\/|prosemirror-[^/]+\/)/,
             },
             {
+              name: "ide-monaco-diff",
+              test: /node_modules\/monaco-editor\/esm\/vs\/editor\/(?:browser\/widget\/diffEditor\/diffEditor\.contribution\.js|contrib\/diffEditorBreadcrumbs\/)/,
+              includeDependenciesRecursively: false,
+              minSize: 0,
+            },
+            {
+              name: "ide-monaco-quick-access",
+              test: /node_modules\/monaco-editor\/esm\/vs\/editor\/(?:standalone\/browser\/quickAccess\/|contrib\/quickAccess\/)/,
+              includeDependenciesRecursively: false,
+              minSize: 0,
+            },
+            {
               name: "ide-monaco",
               test: /node_modules\/monaco-editor\/(?!esm\/vs\/languages\/definitions\/[^/]+\/(?!register\.js$))/,
               includeDependenciesRecursively: false,

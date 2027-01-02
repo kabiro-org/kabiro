@@ -13,7 +13,7 @@ import {
   untrack,
   useContext,
 } from "solid-js";
-import { shallowEqual } from "../../shared/change-effect";
+import { createChangeEffect, shallowEqual } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 
@@ -50,6 +50,8 @@ export type ReadScope = {
 type ReadSource = ReadScope | "inbox" | null;
 type InvalidationPayload = { projectId: string; scope: string; resourceId: string };
 type Observer = {
+  key(): string | undefined;
+  active(): boolean;
   matches(p: InvalidationPayload): boolean;
   invalidate(seq?: number): void;
   resync(seq?: number): Promise<void>;
@@ -62,13 +64,19 @@ export type KabiroReadsContextValue = {
     source: Accessor<ReadSource>,
     onInvalidate: (seq?: number) => void,
     onResync?: (seq?: number) => Promise<void>,
+    key?: Accessor<string | undefined>,
   ): () => void;
   fetchShared<T>(
     key: string,
     signal: AbortSignal,
     fetch: (signal: AbortSignal) => Promise<T>,
     minSeq?: number,
+    source?: ReadSource,
   ): Promise<T>;
+  settled<T>(key: string, touch?: boolean): { value: T; stale: boolean } | undefined;
+  mutateSettled<T>(key: string, value: T | undefined, source: ReadSource): void;
+  clearSettledReadCache(): void;
+  sessionEpoch: Accessor<number>;
   bumpReadSeq(): number;
   retry(): void;
   connection: Accessor<ReadConnectionState>;
@@ -138,30 +146,93 @@ export function createKabiroReadsContext(
   let stopStream: (() => void) | undefined;
   const inFlight = new Map<
     string,
-    { promise: Promise<unknown>; controller: AbortController; subscribers: number; seq: number }
+    {
+      promise: Promise<unknown>;
+      controller: AbortController;
+      subscribers: number;
+      seq: number;
+      source: ReadSource;
+      invalidatedSeq: number;
+    }
   >();
   let readSeq = 0;
   let resyncGen = 0;
   let resyncWork: Promise<void> | undefined;
+  const [sessionEpoch, setSessionEpoch] = createSignal(0);
+  const settled = new Map<
+    string,
+    { value: unknown; source: ReadSource; stale: boolean; seq: number }
+  >();
+  const trimSettled = () => {
+    const oldest = settled.keys().next().value;
+    if (settled.size > 64 && oldest !== undefined) settled.delete(oldest);
+  };
+  const invalidateReads = (payload: InvalidationPayload) => {
+    const seq = ++readSeq;
+    for (const entry of settled.values()) {
+      if (!matchesSource(entry.source, payload)) continue;
+      entry.stale = true;
+    }
+    for (const entry of inFlight.values())
+      if (matchesSource(entry.source, payload)) entry.invalidatedSeq = seq;
+    for (const obs of observers) if (obs.matches(payload)) obs.invalidate(seq);
+  };
+  const clearSettledReadCache = () => {
+    settled.clear();
+    for (const entry of inFlight.values()) entry.controller.abort();
+    inFlight.clear();
+    setSessionEpoch((epoch) => epoch + 1);
+  };
+  if (typeof options.userId === "function") {
+    const identity = options.userId;
+    createChangeEffect(identity, (next) => {
+      if (next === authId) return;
+      clearSettledReadCache();
+      authId = next;
+      if (!next) markNeedsAuth();
+      else {
+        needsAuth = false;
+        if (!reconnectStream?.()) resyncAll();
+      }
+    });
+  }
 
   const resyncAll = () => {
     const seq = ++readSeq;
+    for (const entry of settled.values()) entry.stale = true;
     const generation = ++resyncGen;
     const previous = resyncWork;
     resyncWork = (async () => {
       await previous;
       if (needsAuth || generation !== resyncGen) return;
-      await runBounded([...observers], 4, (obs) => obs.resync(seq), {
-        shouldStop: () => needsAuth || generation !== resyncGen,
-      });
+      const groups = new Map<string | Observer, Observer[]>();
+      for (const obs of observers) {
+        if (!obs.active()) continue;
+        const key = obs.key() ?? obs;
+        const group = groups.get(key) ?? [];
+        group.push(obs);
+        groups.set(key, group);
+      }
+      await runBounded(
+        [...groups.values()],
+        4,
+        async (group) => {
+          await Promise.all(group.map((obs) => obs.resync(seq)));
+        },
+        {
+          shouldStop: () => needsAuth || generation !== resyncGen,
+        },
+      );
     })().catch(() => {});
   };
   onCleanup(() => {
     resyncGen++;
     for (const entry of inFlight.values()) entry.controller.abort();
     inFlight.clear();
+    settled.clear();
   });
   const markNeedsAuth = () => {
+    clearSettledReadCache();
     needsAuth = true;
     authId = undefined;
     stopStream?.();
@@ -194,7 +265,10 @@ export function createKabiroReadsContext(
       if (!active() || probe.signal.aborted) return;
       if (res === "unauth") return markNeedsAuth();
       if (res) {
-        if (authId !== undefined && authId !== res) forceResync = true;
+        if (authId !== undefined && authId !== res) {
+          clearSettledReadCache();
+          forceResync = true;
+        }
         authId = res;
       }
       setConnection({ name: "error", reason: "stream-closed" });
@@ -223,13 +297,11 @@ export function createKabiroReadsContext(
       cur.addEventListener("invalidate", (ev) => {
         const payload =
           active(cur) && ev instanceof MessageEvent ? parseInvalidation(ev.data) : undefined;
-        if (payload) {
-          const seq = ++readSeq;
-          for (const obs of observers) if (obs.matches(payload)) obs.invalidate(seq);
-        }
+        if (payload) invalidateReads(payload);
       });
       cur.addEventListener("error", () => {
         if (!active(cur)) return;
+        for (const entry of settled.values()) entry.stale = true;
         if (cur.readyState !== EventSource.CLOSED)
           return setConnection(
             isOnline()
@@ -295,20 +367,61 @@ export function createKabiroReadsContext(
   });
 
   return {
+    sessionEpoch,
+    clearSettledReadCache,
+    mutateSettled(key, value, source) {
+      settled.delete(key);
+      if (value === undefined) return;
+      settled.set(key, { value, source, stale: source === null, seq: ++readSeq });
+      trimSettled();
+    },
+    settled<T>(key: string, touch = false) {
+      const entry = settled.get(key);
+      if (!entry) return undefined;
+      if (touch) {
+        settled.delete(key);
+        settled.set(key, entry);
+      }
+      return { value: entry.value as T, stale: entry.stale };
+    },
     bumpReadSeq: () => ++readSeq,
     fetchShared<T>(
       key: string,
       signal: AbortSignal,
       fetch: (signal: AbortSignal) => Promise<T>,
       minSeq = 0,
+      source: ReadSource = null,
     ) {
       let entry = inFlight.get(key);
       if (!entry || entry.seq < minSeq) {
         const controller = new AbortController();
         const promise = Promise.resolve().then(() => fetch(controller.signal));
-        entry = { promise, controller, subscribers: 0, seq: Math.max(readSeq, minSeq) };
+        entry = {
+          promise,
+          controller,
+          subscribers: 0,
+          seq: Math.max(readSeq, minSeq),
+          source,
+          invalidatedSeq: 0,
+        };
         inFlight.set(key, entry);
         const current = entry;
+        const epoch = untrack(sessionEpoch);
+        void promise
+          .then((value) => {
+            if (controller.signal.aborted || epoch !== untrack(sessionEpoch)) return;
+            const previous = settled.get(key);
+            if (previous && previous.seq > current.seq) return;
+            settled.delete(key);
+            settled.set(key, {
+              value,
+              source,
+              seq: current.seq,
+              stale: source === null || current.invalidatedSeq > current.seq,
+            });
+            trimSettled();
+          })
+          .catch(() => {});
         void promise
           .finally(() => {
             if (inFlight.get(key) === current) inFlight.delete(key);
@@ -330,7 +443,7 @@ export function createKabiroReadsContext(
         signal.removeEventListener("abort", detach),
       );
     },
-    subscribe(source, onInvalidate, onResync) {
+    subscribe(source, onInvalidate, onResync, key) {
       let dirty = false;
       let dirtySeq = 0;
       const fire = (seq?: number) => {
@@ -345,6 +458,8 @@ export function createKabiroReadsContext(
         onInvalidate(seq);
       };
       const reg: Observer = {
+        key: () => key && untrack(key),
+        active: () => untrack(() => Boolean(source())),
         matches: (p) => untrack(() => matchesSource(source(), p)),
         invalidate: (seq) => fire(seq),
         resync: async (seq) => {
@@ -434,6 +549,7 @@ export const runOptimistic = <T, R>(
   })();
 
 type ReadSnap<T, Scope> = {
+  readonly epoch: number;
   readonly scope: Scope | undefined;
   readonly value: T | undefined;
   readonly error: string;
@@ -451,32 +567,48 @@ export function createAsyncRead<T, Scope = string>(
   const stableScope = createMemo(options.scope, { equals: shallowEqual });
   const isNeedsAuth = createMemo(() => owner?.connection().name === "needs-auth");
   let [disposed, initialConsumed] = [false, false];
+  const reloadControllers = new Set<AbortController>();
   onCleanup(() => {
     disposed = true;
+    for (const controller of reloadControllers) controller.abort();
+    reloadControllers.clear();
   });
 
-  const targetState = createMemo<{ scope: Scope | undefined }>(
-    () => ({ scope: isNeedsAuth() ? undefined : stableScope() }),
-    { equals: (a, b) => shallowEqual(a.scope, b.scope) },
+  const targetState = createMemo<{ scope: Scope | undefined; epoch: number }>(
+    () => ({ scope: isNeedsAuth() ? undefined : stableScope(), epoch: owner?.sessionEpoch() ?? 0 }),
+    { equals: (a, b) => a.epoch === b.epoch && shallowEqual(a.scope, b.scope) },
   );
-  const empty: ReadSnap<T, Scope> = { scope: undefined, value: undefined, error: "" };
+  const empty: ReadSnap<T, Scope> = { scope: undefined, value: undefined, error: "", epoch: -1 };
   const initTarget = untrack(targetState);
+  const initialCache =
+    initTarget.scope !== undefined
+      ? owner?.settled<T>(options.dedupeKey?.(initTarget.scope) ?? "", true)
+      : undefined;
   const initValue =
     initTarget.scope !== undefined && options.initialData
       ? untrack(() => options.initialData?.(initTarget.scope as Scope))
       : undefined;
+  let successSeq = 0;
   const emitSuccess = (value: T, target: Scope) => {
     if (!options.onSuccess) return;
+    const seq = ++successSeq;
+    const activation = untrack(targetState);
     queueMicrotask(() => {
-      if (disposed || !shallowEqual(untrack(targetState).scope, target)) return;
+      if (
+        disposed ||
+        seq !== successSeq ||
+        activation !== untrack(targetState) ||
+        !shallowEqual(activation.scope, target)
+      )
+        return;
       try {
         options.onSuccess?.(value, target);
       } catch {}
     });
   };
-  const emitError = (cause: unknown, target: Scope) => {
+  const emitError = (cause: unknown, target: Scope, epoch: number) => {
     queueMicrotask(() => {
-      if (disposed) return;
+      if (disposed || epoch !== untrack(targetState).epoch) return;
       if (isUnauth(cause)) owner?.markNeedsAuth();
       if (!shallowEqual(untrack(targetState).scope, target)) return;
       try {
@@ -491,103 +623,167 @@ export function createAsyncRead<T, Scope = string>(
   }
   let skipInit = initValue !== undefined;
   const initSnap: ReadSnap<T, Scope> =
-    initValue !== undefined ? { scope: initTarget.scope, value: initValue, error: "" } : empty;
+    initValue !== undefined || initialCache
+      ? {
+          scope: initTarget.scope,
+          value: initValue ?? initialCache?.value,
+          error: "",
+          epoch: initTarget.epoch,
+        }
+      : empty;
   const [override, setOverride] = createSignal<{
     target: ReturnType<typeof targetState>;
     value: T | undefined;
+    error: string;
   }>();
 
   const errSnap = (target: Scope, prev: ReadSnap<T, Scope>, cause: unknown): ReadSnap<T, Scope> => {
-    emitError(cause, target);
+    emitError(cause, target, untrack(targetState).epoch);
     const keep = !isUnauth(cause) && prev.scope !== undefined && shallowEqual(prev.scope, target);
     const error = options.formatError
       ? options.formatError(cause)
       : cause instanceof Error
         ? plainErrorMessage(cause.message)
         : options.fallbackError;
-    return { scope: target, value: keep ? prev.value : undefined, error };
+    return {
+      scope: target,
+      value: keep && prev.epoch === untrack(targetState).epoch ? prev.value : undefined,
+      error,
+      epoch: untrack(targetState).epoch,
+    };
   };
 
   let inFlightCount = 0;
   let refreshQueued = false;
   let queuedMinSeq = 0;
   let pendingMinSeq = 0;
+  let requestSeq = 0;
+  let queuedTarget: ReturnType<typeof targetState> | undefined;
+  let queuedWaiters: (() => void)[] = [];
   const triggerSseRefresh = (minSeq?: number) => {
-    if (disposed || untrack(targetState).scope === undefined) return;
+    if (disposed || untrack(targetState).scope === undefined) return Promise.resolve();
     const seq = minSeq ?? owner?.bumpReadSeq() ?? 0;
-    if (options.noAbortOnInvalidate && inFlightCount > 0) {
+    if (inFlightCount > 0) {
       refreshQueued = true;
+      queuedTarget = untrack(targetState);
       queuedMinSeq = Math.max(queuedMinSeq, seq);
-      return;
+      return new Promise<void>((resolve) => queuedWaiters.push(resolve));
     }
     initialConsumed = true;
     pendingMinSeq = Math.max(pendingMinSeq, seq);
     setOverride(undefined);
-    void refresh(resource);
+    return refresh(resource);
   };
   const finishInFlight = () => {
     inFlightCount = Math.max(0, inFlightCount - 1);
     if (inFlightCount > 0 || !refreshQueued || disposed) return;
     refreshQueued = false;
     const seq = queuedMinSeq;
+    const target = queuedTarget;
+    const waiters = queuedWaiters;
+    queuedWaiters = [];
     queuedMinSeq = 0;
-    queueMicrotask(() => triggerSseRefresh(seq));
+    queueMicrotask(() => {
+      const work = target === untrack(targetState) ? triggerSseRefresh(seq) : Promise.resolve();
+      void work.finally(() => {
+        for (const resolve of waiters) resolve();
+      });
+    });
   };
 
+  const reuseSettled = (
+    key: string | undefined,
+    target: Scope,
+    prev: ReadSnap<T, Scope>,
+    minSeq: number,
+    epoch: number,
+  ): ReadSnap<T, Scope> | undefined => {
+    const cached = key !== undefined ? owner?.settled<T>(key, true) : undefined;
+    if (!cached || minSeq !== 0) return undefined;
+    if (!shallowEqual(prev.scope, target)) emitSuccess(cached.value, target);
+    return cached.stale ? undefined : { scope: target, value: cached.value, error: "", epoch };
+  };
+  const fetchValue = (target: Scope, controller: AbortController, minSeq: number) =>
+    untrack(() => {
+      const key = options.dedupeKey?.(target);
+      return key !== undefined && owner
+        ? owner.fetchShared(
+            key,
+            controller.signal,
+            (signal) => options.fetch(target, signal),
+            minSeq,
+            options.readSource?.(target) ?? null,
+          )
+        : options.fetch(target, controller.signal);
+    });
   const resource = createDeferred<ReadSnap<T, Scope>>(
     (prev = initSnap) => {
       const currentTarget = targetState();
       const { scope: target } = currentTarget;
       const ov = override();
       if (target === undefined) return empty;
-      if (ov && ov.target === currentTarget) return { scope: target, value: ov.value, error: "" };
-      if (skipInit && shallowEqual(target, initTarget.scope)) {
+      if (ov && ov.target === currentTarget)
+        return { scope: target, value: ov.value, error: ov.error, epoch: currentTarget.epoch };
+      if (
+        skipInit &&
+        currentTarget.epoch === initTarget.epoch &&
+        shallowEqual(target, initTarget.scope)
+      ) {
         skipInit = false;
         return initSnap;
       }
       skipInit = false;
-      if (!initialConsumed && options.initialData) {
+      if (!initialConsumed && currentTarget.epoch === initTarget.epoch && options.initialData) {
         const seeded = untrack(() => options.initialData?.(target));
         initialConsumed = true;
         if (seeded !== undefined) {
           emitSuccess(seeded, target);
-          return { scope: target, value: seeded, error: "" };
+          return { scope: target, value: seeded, error: "", epoch: currentTarget.epoch };
         }
       }
 
       const minSeq = pendingMinSeq;
       pendingMinSeq = 0;
+      const key = untrack(() => options.dedupeKey?.(target));
+      const cached = reuseSettled(key, target, prev, minSeq, currentTarget.epoch);
+      if (cached) return cached;
       const controller = new AbortController();
-      onCleanup(() => controller.abort());
+      const seq = ++requestSeq;
       inFlightCount += 1;
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        finishInFlight();
+      };
+      onCleanup(() => {
+        controller.abort();
+        finish();
+      });
       let work: Promise<T>;
       try {
-        work = untrack(() => {
-          const key = options.dedupeKey?.(target);
-          return key !== undefined && owner
-            ? owner.fetchShared(
-                key,
-                controller.signal,
-                (signal) => options.fetch(target, signal),
-                minSeq,
-              )
-            : options.fetch(target, controller.signal);
-        });
+        work = fetchValue(target, controller, minSeq);
       } catch (cause) {
-        finishInFlight();
+        finish();
         return errSnap(target, prev, cause);
       }
       return work.then(
         (value): ReadSnap<T, Scope> => {
-          finishInFlight();
-          if (controller.signal.aborted || disposed) return prev;
+          finish();
+          if (
+            controller.signal.aborted ||
+            disposed ||
+            seq !== requestSeq ||
+            currentTarget !== untrack(targetState)
+          )
+            return prev;
           emitSuccess(value, target);
-          return { scope: target, value, error: "" };
+          return { scope: target, value, error: "", epoch: currentTarget.epoch };
         },
         (cause): ReadSnap<T, Scope> => {
-          finishInFlight();
+          finish();
           if (controller.signal.aborted || disposed) {
-            if (!disposed && isUnauth(cause)) emitError(cause, target);
+            if (!disposed && isUnauth(cause)) emitError(cause, target, currentTarget.epoch);
             return prev;
           }
           return errSnap(target, prev, cause);
@@ -606,11 +802,35 @@ export function createAsyncRead<T, Scope = string>(
     coalesceSeq = 0;
     refreshQueued = false;
     queuedMinSeq = 0;
-    if (disposed || untrack(targetState).scope === undefined) return;
+    for (const resolve of queuedWaiters.splice(0)) resolve();
+    const target = untrack(targetState);
+    if (disposed || target.scope === undefined) return;
     initialConsumed = true;
-    pendingMinSeq = Math.max(pendingMinSeq, seq ?? owner?.bumpReadSeq() ?? 0);
-    setOverride(undefined);
-    await refresh(resource);
+    const minSeq = seq ?? owner?.bumpReadSeq() ?? 0;
+    const request = ++requestSeq;
+    const controller = new AbortController();
+    reloadControllers.add(controller);
+    try {
+      const value = await fetchValue(target.scope, controller, minSeq);
+      if (
+        disposed ||
+        controller.signal.aborted ||
+        target !== untrack(targetState) ||
+        request !== requestSeq
+      )
+        return;
+      emitSuccess(value, target.scope);
+      setOverride({ target, value, error: "" });
+    } catch (cause) {
+      if (disposed || controller.signal.aborted || target.epoch !== untrack(targetState).epoch)
+        return;
+      if (isUnauth(cause)) emitError(cause, target.scope, target.epoch);
+      if (target !== untrack(targetState) || request !== requestSeq) return;
+      const snap = errSnap(target.scope, untrack(resource), cause);
+      setOverride({ target, value: snap.value, error: snap.error });
+    } finally {
+      reloadControllers.delete(controller);
+    }
   };
   if (options.readSource) {
     owner?.subscribe(
@@ -629,32 +849,59 @@ export function createAsyncRead<T, Scope = string>(
           triggerSseRefresh(nextSeq);
         }, 32);
       },
-      reload,
+      async (seq) => {
+        clearTimeout(coalesceTimer);
+        coalesceTimer = undefined;
+        coalesceSeq = 0;
+        await triggerSseRefresh(seq);
+      },
+      () => {
+        const target = stableScope();
+        return target !== undefined ? options.dedupeKey?.(target) : undefined;
+      },
     );
   }
 
   const [view, setView] = createOptimistic(() => resource());
-  const matches = (candidate: Scope | undefined) => {
-    const target = targetState().scope;
-    return target !== undefined && candidate !== undefined && shallowEqual(candidate, target);
+  const matches = (candidate: ReadSnap<T, Scope>) => {
+    const target = targetState();
+    return (
+      target.epoch === candidate.epoch &&
+      target.scope !== undefined &&
+      candidate.scope !== undefined &&
+      shallowEqual(candidate.scope, target.scope)
+    );
   };
   const isActive = () => targetState().scope !== undefined;
-  const loading: Accessor<boolean> = () => isActive() && !matches(resource().scope);
+  const cachedView = () => {
+    const target = targetState().scope;
+    const key = target !== undefined ? options.dedupeKey?.(target) : undefined;
+    return key !== undefined ? owner?.settled<T>(key) : undefined;
+  };
+  const loading: Accessor<boolean> = () => isActive() && !matches(resource()) && !cachedView();
 
   return {
     realtime: Boolean(owner && options.readSource),
-    data: () => (isActive() && matches(view().scope) ? view().value : undefined),
-    error: () => (isActive() && matches(resource().scope) ? resource().error : ""),
+    data: () => (isActive() ? (matches(view()) ? view().value : cachedView()?.value) : undefined),
+    error: () => (isActive() && matches(resource()) ? resource().error : ""),
     loading,
     reload,
     mutate(next) {
+      successSeq++;
+      requestSeq++;
       const cur = untrack(targetState);
-      if (!disposed && cur.scope !== undefined) setOverride({ target: cur, value: next });
+      if (!disposed && cur.scope !== undefined) {
+        const key = options.dedupeKey?.(cur.scope);
+        if (key !== undefined)
+          owner?.mutateSettled(key, next, options.readSource?.(cur.scope) ?? null);
+        setOverride({ target: cur, value: next, error: "" });
+      }
     },
     optimistic(next) {
+      successSeq++;
       const cur = untrack(targetState);
       if (!disposed && cur.scope !== undefined)
-        setView({ scope: cur.scope, value: next, error: "" });
+        setView({ scope: cur.scope, value: next, error: "", epoch: cur.epoch });
     },
   };
 }

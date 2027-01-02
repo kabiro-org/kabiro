@@ -56,6 +56,138 @@ import {
 } from "../runtime/runtime-workspace-state";
 
 describe("IDE tab document lifetime", () => {
+  test.each([true, false])("runtime scope survives pane visibility %s", async (active) => {
+    const source = await Bun.file(`${import.meta.dir}/developer-ide-workspace.tsx`).text();
+    const closure = source.slice(
+      source.indexOf("  const runtimeRead ="),
+      source.indexOf("  const runtimeCtx ="),
+    );
+    const code = new Bun.Transpiler({ loader: "ts" }).transformSync(closure);
+    const props = { active, allowed: true, workspaceID: "w", projectID: "p" };
+    const read = new Function("createAsyncRead", "props", `${code}; return runtimeRead;`)(
+      (config: unknown) => config,
+      props,
+    );
+    expect(read.scope()).toEqual({ workspaceID: "w", projectID: "p" });
+    props.allowed = false;
+    expect(read.scope()).toBeUndefined();
+  });
+
+  test.each(["ready", "closed", "failed", "reopened as code", "newer scope"])(
+    "file paints before deferred diff is %s",
+    async (scenario) => {
+      const source = await Bun.file(`${import.meta.dir}/developer-ide-workspace.tsx`).text();
+      const closure = source.slice(
+        source.indexOf("  async function fetchFileTab("),
+        source.indexOf("  function ensureTabLoaded("),
+      );
+      const code = new Bun.Transpiler({ loader: "ts" }).transformSync(closure);
+      const deferred = Promise.withResolvers<{ original: string }>();
+      const events: string[] = [];
+      const doc: { diffRequest?: object | undefined } = {};
+      let owned = true;
+      const fetch = new Function(
+        "getDoc",
+        "c",
+        "ownsDoc",
+        "applyFileContent",
+        "loadDiff",
+        "updateTab",
+        "applyDiff",
+        "openTabInLsp",
+        "rt",
+        "refreshGutter",
+        "showNotice",
+        "plainErrorMessage",
+        `${code}; return fetchFileTab;`,
+      )(
+        () => doc,
+        { readFile: async () => ({ content: "code", binary: false }) },
+        () => owned,
+        () => events.push("file"),
+        () => deferred.promise,
+        () => events.push("diff"),
+        () => {},
+        () => {},
+        {},
+        async () => {},
+        () => events.push("notice"),
+        (message: string) => message,
+      );
+      await fetch("file.ts", { openDiff: true });
+      expect(events).toEqual(["file"]);
+      if (scenario === "closed") owned = false;
+      if (scenario === "reopened as code") doc.diffRequest = undefined;
+      if (scenario === "newer scope") doc.diffRequest = {};
+      if (scenario === "failed") deferred.reject(new Error("diff unavailable"));
+      else deferred.resolve({ original: "before" });
+      await deferred.promise.catch(() => {});
+      await Promise.resolve();
+      expect(events).toEqual(
+        scenario === "ready"
+          ? ["file", "diff"]
+          : scenario === "failed"
+            ? ["file", "notice"]
+            : ["file"],
+      );
+    },
+  );
+
+  test("landing selection does not wait for Git status", async () => {
+    const source = await Bun.file(`${import.meta.dir}/developer-ide-workspace.tsx`).text();
+    expect(source).toContain("() => (!tabsRestored() ? filesRead.data() : undefined)");
+    expect(source).not.toContain("filesRead.data() && (gitRead.data()");
+  });
+
+  test.each(["file", "diff"])(
+    "pending diff editor never exposes a stale %s buffer",
+    async (kind) => {
+      const source = await Bun.file(`${import.meta.dir}/../ide/ide-editor.tsx`).text();
+      const start = source.indexOf("  const bindLoadedTab =");
+      const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
+        source.slice(
+          start,
+          source.indexOf(
+            "  createChangeEffect(",
+            source.indexOf("  createChangeEffect(", start) + 1,
+          ),
+        ),
+      );
+      const events: unknown[] = [];
+      const tab = {
+        id: "next",
+        path: "next.ts",
+        kind,
+        loadState: "ready",
+        diff: { original: "before" },
+      };
+      new Function(
+        "context",
+        `const {createChangeEffect, props, ide, editor, viewStates, clearDiffModels, bindDiffTab, bindCodeTab, reveal, activeEd, editorReady, diffReady} = context; let activeTabId = "previous", activePath = "previous.ts", pendingJump, diffEditor; ${code}`,
+      )({
+        createChangeEffect: (read: () => unknown, change: (value: unknown) => void) =>
+          change(read()),
+        props: { tab },
+        ide: { monaco: () => ({}), ensureModel: () => "next-model" },
+        editor: {
+          getModel: () => "previous-model",
+          saveViewState: () => ({}),
+          setModel: (model: unknown) => events.push(model),
+        },
+        viewStates: new Map(),
+        clearDiffModels: () => {},
+        bindDiffTab: () => events.push("diff"),
+        bindCodeTab: (_monaco: unknown, _tab: unknown, model: unknown) => events.push(model),
+        reveal: () => false,
+        activeEd: () => undefined,
+        editorReady: () => true,
+        diffReady: () => false,
+      });
+      expect(events).toEqual(kind === "file" ? ["next-model"] : [null]);
+      expect(source).toContain('props.tab?.kind !== "file"');
+    },
+  );
+
   test.each([
     ["@repos", true],
     ["@repos/lib/src/file.ts", true],
