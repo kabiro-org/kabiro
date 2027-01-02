@@ -417,8 +417,8 @@ test.each(["original", "replacement"])(
 );
 const WORKLOAD_IMAGE = `registry.test/native@sha256:${"a".repeat(64)}`;
 
-test.each(["present", "absent", "shared", "failure"] as const)(
-  "native retirement deletes owned templates idempotently (%s)",
+test.each(["present", "absent", "failure"] as const)(
+  "native retirement deletes the Actor while retaining shared Golden templates (%s)",
   async (state) => {
     const deleted: string[] = [];
     const control = createSubstrateControl(async (method) => {
@@ -426,14 +426,10 @@ test.each(["present", "absent", "shared", "failure"] as const)(
         if (state === "absent") throw new SubstrateRPCError("NotFound", "absent");
         return {
           metadata: { name: "actor", uid: "uid", version: "1" },
-          actorTemplate: { atespace: "project", name: state === "shared" ? "shared" : "actor" },
+          actorTemplate: { atespace: "project", name: "tpl-shared" },
           status: { state: "ACTOR_STATE_SUSPENDED" },
         };
       }
-      if (method === "ListActors")
-        return { actors: [{ actorTemplate: { atespace: "project", name: "shared" } }] };
-      if (method === "GetActorTemplate")
-        return { metadata: { name: "actor", uid: "template", version: "1" } };
       if (method === "DeleteActor" && state === "failure")
         throw new SubstrateRPCError("Unavailable", "offline");
       deleted.push(method);
@@ -444,17 +440,11 @@ test.each(["present", "absent", "shared", "failure"] as const)(
       control,
       {} as Parameters<typeof createNativeActorLifecycle>[2],
     );
-    const retiring = native.destroy({ atespace: "project", name: "actor" }, true);
+    const retiring = native.destroy({ atespace: "project", name: "actor" });
     if (state === "failure") await expect(retiring).rejects.toThrow("offline");
     else {
       await retiring;
-      expect(deleted).toEqual(
-        state === "absent"
-          ? ["DeleteActorTemplate"]
-          : state === "shared"
-            ? ["DeleteActor"]
-            : ["DeleteActor", "DeleteActorTemplate"],
-      );
+      expect(deleted).toEqual(state === "absent" ? [] : ["DeleteActor"]);
     }
   },
 );

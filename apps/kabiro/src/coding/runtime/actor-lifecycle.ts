@@ -254,6 +254,7 @@ export function createNativeActorLifecycle(
       );
     return actor;
   };
+  const ensuredAtespaces = new Set<string>();
   return {
     get,
     activate,
@@ -264,8 +265,27 @@ export function createNativeActorLifecycle(
       signal?: AbortSignal,
     ) {
       const opts = signal ? { signal } : undefined;
-      await owner.ensureAtespace(ref.atespace, installation.editorPrincipal, opts);
-      await editor.ensureActorTemplateExists(template, opts);
+      const spaceKey = `${ref.atespace}\0${installation.editorPrincipal}`;
+      if (!ensuredAtespaces.has(spaceKey)) {
+        await owner.ensureAtespace(ref.atespace, installation.editorPrincipal, opts);
+        if (ensuredAtespaces.size >= 256) ensuredAtespaces.clear();
+        ensuredAtespaces.add(spaceKey);
+      }
+      try {
+        await editor.ensureActorTemplateExists(template, opts);
+      } catch (cause) {
+        if (
+          cause instanceof SubstrateRPCError &&
+          (cause.code === "NotFound" || cause.code === "PermissionDenied")
+        ) {
+          ensuredAtespaces.delete(spaceKey);
+          await owner.ensureAtespace(ref.atespace, installation.editorPrincipal, opts);
+          ensuredAtespaces.add(spaceKey);
+          await editor.ensureActorTemplateExists(template, opts);
+        } else {
+          throw cause;
+        }
+      }
       return observed(
         await trackNativeOperation(
           editor.ensureActor(
@@ -283,22 +303,9 @@ export function createNativeActorLifecycle(
     async suspend(ref: { atespace: string; name: string }) {
       return observed(await trackNativeOperation(editor.suspendActor(ref)));
     },
-    async destroy(ref: { atespace: string; name: string }, deleteTemplate = false) {
-      const actor = deleteTemplate ? await get(ref) : null;
+    async destroy(ref: { atespace: string; name: string }) {
       if (!(await trackNativeOperation(editor.deleteActor(ref, { throwOnError: true }))))
         throw new Error("Substrate Actor deletion was not confirmed");
-      if (deleteTemplate) {
-        const template = actor?.actorTemplate ?? ref;
-        // Older Workspaces may share a content-addressed template. Never remove another
-        // Workspace's template; new Ticket Actors use dedicated, Actor-named templates.
-        const shared =
-          template.name !== ref.name &&
-          (await editor.listActors(ref.atespace)).some(
-            (other) => other.actorTemplate?.name === template.name,
-          );
-        if (!shared && !(await editor.deleteActorTemplate(template, { throwOnError: true })))
-          throw new Error("Substrate ActorTemplate deletion was not confirmed");
-      }
       return true;
     },
   };
@@ -326,19 +333,31 @@ export function createActorLifecycle(deps: {
     await notifyRuntimeAttemptById(db, row.id);
     return updated;
   }
-  async function ensureEgress(row: WorkspaceActorRow, configuration = installation) {
+  const ensuredEgress = new Map<string, string>();
+  async function ensureEgress(
+    row: WorkspaceActorRow,
+    actorUID: string,
+    configuration = installation,
+  ) {
     const endpoint = new URL(configuration.connectorURL);
-    await editor.ensureActorEgressPolicy(
-      refOfActor(row),
-      resolveActorEgressRules({
-        connectorHost: endpoint.hostname,
-        connectorPort: Number(endpoint.port || 443),
-        egressHosts: configuration.egressHosts,
-        openRegistryEgress: configuration.openRegistryEgress,
-        isolated: row.kind === "publication",
-      }),
-    );
+    const rules = resolveActorEgressRules({
+      connectorHost: endpoint.hostname,
+      connectorPort: Number(endpoint.port || 443),
+      egressHosts: configuration.egressHosts,
+      openRegistryEgress: configuration.openRegistryEgress,
+      isolated: row.kind === "publication",
+    });
+    const key = `${row.atespace}/${row.actorName}/${actorUID}`;
+    const sig = JSON.stringify(rules);
+    if (ensuredEgress.get(key) === sig) return;
+    await editor.ensureActorEgressPolicy(refOfActor(row), rules);
+    if (ensuredEgress.size >= 512) ensuredEgress.clear();
+    ensuredEgress.set(key, sig);
   }
+  const forgetEgress = (row: WorkspaceActorRow) => {
+    const prefix = `${row.atespace}/${row.actorName}/`;
+    for (const k of ensuredEgress.keys()) if (k.startsWith(prefix)) ensuredEgress.delete(k);
+  };
   const clearPersonalAdmissionsIn = (db: DbExecutor, row: WorkspaceActorRow) =>
     row.kind === "personal"
       ? db
@@ -356,8 +375,10 @@ export function createActorLifecycle(deps: {
       if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
       await clearPersonalAdmissionsIn(db, row);
       if (await readActor(row)) await native.suspend(refOfActor(row));
+      forgetEgress(row);
     } else {
       await native.destroy(refOfActor(row));
+      forgetEgress(row);
       await db
         .update(workspace)
         .set({ actorUid: null, updatedAt: expression`now()` })
@@ -371,8 +392,9 @@ export function createActorLifecycle(deps: {
     if (row.kind !== "ticket") return;
     if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
     try {
-      await native.destroy(refOfActor(row), true);
+      await native.destroy(refOfActor(row));
     } finally {
+      forgetEgress(row);
       hub.revoke(row.id);
     }
     await db
@@ -384,8 +406,9 @@ export function createActorLifecycle(deps: {
   async function destroyAnyIn(db: DbExecutor, row: WorkspaceActorRow) {
     await clearPersonalAdmissionsIn(db, row);
     try {
-      await native.destroy(refOfActor(row), row.kind === "ticket" || row.kind === "personal");
+      await native.destroy(refOfActor(row));
     } finally {
+      forgetEgress(row);
       hub.revoke(row.id);
     }
     await db
@@ -422,7 +445,7 @@ export function createActorLifecycle(deps: {
     if (!actor)
       throw new CommandError("unavailable", "The original native Actor is no longer available.");
     workspaceActor(row, actor);
-    await ensureEgress(row, configuration);
+    await ensureEgress(row, actor.metadata.uid, configuration);
     const slot =
       actor.status.state === "ACTOR_STATE_SUSPENDED"
         ? await reserveComputeSlot(db, row.projectID, editor, row.actorName)
@@ -439,6 +462,7 @@ export function createActorLifecycle(deps: {
   const suspendIn = async (db: DbExecutor, row: WorkspaceActorRow) => {
     if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
     const paused = await native.suspend(refOfActor(row));
+    forgetEgress(row);
     hub.revoke(row.id);
     await notifyRuntimeAttemptById(db, row.id);
     return toRuntimeAttempt(row, paused, undefined, false);
@@ -481,8 +505,14 @@ export function createActorLifecycle(deps: {
       template?: { metadata: { name: string } } & Record<string, unknown>,
       currentStaging?: boolean,
       configuration = installation,
+      observedActor?: NativeActor | null,
     ) {
-      let actor = !row.actorUID && template ? null : await readActor(row);
+      let actor =
+        observedActor !== undefined
+          ? observedActor
+          : !row.actorUID && template
+            ? null
+            : await readActor(row);
       if (!actor && row.actorUID)
         throw new CommandError("unavailable", "The original native Actor is no longer available.");
       if (!actor) {
@@ -495,9 +525,7 @@ export function createActorLifecycle(deps: {
         try {
           actor = await native.create(
             refOfActor(row),
-            row.kind === "ticket" || row.kind === "personal"
-              ? { ...template, metadata: { ...template.metadata, name: row.actorName } }
-              : template,
+            template,
             configuration.workerSelector ?? substrateActorSelector(secret, row.id),
           );
         } finally {

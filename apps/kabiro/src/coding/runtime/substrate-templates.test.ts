@@ -4,10 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { systemRuntimeSchema } from "#domain/system-contract";
 import example from "../../../../../test/fixtures/native-project/actor-template.json";
-import {
-  nativeProjectBootstrap,
-  nativeProjectDefinition,
-} from "../../../../../test/fixtures/native-project";
+import { nativeProjectDefinition } from "../../../../../test/fixtures/native-project";
 import { nativeRuntimeArchitecture } from "./substrate-control";
 import {
   renderSubstrateBrowserTemplate,
@@ -15,28 +12,30 @@ import {
   substrateBootstrapCA,
   substrateProjectSource,
   substrateTemplateSHA256,
+  validateSubstrateBrowserApps,
 } from "./substrate-template";
 
 const WORKLOAD_IMAGE = `registry.test/native@sha256:${"a".repeat(64)}`;
 const BROWSER_IMAGE = `registry.test/browser@sha256:${"b".repeat(64)}`;
 
 describe("native Actor & Browser template rendering", () => {
-  test("renders control + Project containers, transport env, trust mounts, and deterministic SHA256", () => {
-    const bootstrap = nativeProjectBootstrap();
+  test("renders shared Golden Project containers, transport env, trust mounts, and deterministic SHA256", () => {
     const t1 = renderSubstrateTemplate(
       "proj-1",
       { workloadImage: WORKLOAD_IMAGE, workerSelector: { pool: "owned" } },
-      bootstrap,
       nativeProjectDefinition,
     );
     const t2 = renderSubstrateTemplate(
       "proj-1",
       { workloadImage: WORKLOAD_IMAGE, workerSelector: { pool: "owned" } },
-      bootstrap,
       nativeProjectDefinition,
     );
     expect(substrateTemplateSHA256(t1)).toBe(substrateTemplateSHA256(t2));
     expect(t1.metadata.name).toMatch(/^tpl-[a-f0-9]{16}$/);
+    expect(t1.snapshotConfig).toEqual({
+      preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
+      goldenSnapshotConfig: { mode: "GOLDEN_SNAPSHOT_MODE_ENABLED" },
+    });
     expect(t1.containers.map((c) => c.name)).toEqual(["work", "database"]);
     expect(t1.containers[0]?.wakeupProbe).toEqual({
       httpGet: { path: "/readyz", port: 80 },
@@ -49,31 +48,19 @@ describe("native Actor & Browser template rendering", () => {
     });
   });
 
-  test("fails closed on missing tokens, reserved volumes, shadowing mounts, and private CA keys", () => {
+  test("fails closed on reserved volumes, shadowing mounts, and private CA keys", () => {
     const baseCfg = { workloadImage: WORKLOAD_IMAGE, workerSelector: { pool: "owned" } };
-    expect(() =>
-      renderSubstrateTemplate(
-        "proj-1",
-        baseCfg,
-        { ...nativeProjectBootstrap(), entryTokens: {} },
-        nativeProjectDefinition,
-      ),
-    ).toThrow(/entry token/);
 
     const badVol = structuredClone(nativeProjectDefinition);
     badVol.volumes.push({ name: "kabiro-skills", durableDir: {} });
-    expect(() =>
-      renderSubstrateTemplate("proj-1", baseCfg, nativeProjectBootstrap(), badVol),
-    ).toThrow(/Kabiro control/);
+    expect(() => renderSubstrateTemplate("proj-1", baseCfg, badVol)).toThrow(/Kabiro control/);
 
     const shadow = structuredClone(nativeProjectDefinition);
     shadow.containers[0]?.volumeMounts?.push({
       name: "source",
       mountPath: "/opt/kabiro-tools/bin",
     });
-    expect(() =>
-      renderSubstrateTemplate("proj-1", baseCfg, nativeProjectBootstrap(), shadow),
-    ).toThrow(/overlap/);
+    expect(() => renderSubstrateTemplate("proj-1", baseCfg, shadow)).toThrow(/overlap/);
 
     const dir = mkdtempSync(join(tmpdir(), "kabiro-ca-test-"));
     try {
@@ -88,42 +75,33 @@ describe("native Actor & Browser template rendering", () => {
     }
   });
 
-  test("renders Browser Actor template and rejects unadmitted targets or duplicates", () => {
-    const sessionId = crypto.randomUUID();
+  test("renders shared Golden Browser Actor template and rejects unadmitted targets or duplicates", () => {
     const base = {
       atespace: "proj-1",
       image: BROWSER_IMAGE,
       workerSelector: { pool: "owned" },
-      runtimeAttemptId: crypto.randomUUID(),
-      sessionId,
-      turnId: crypto.randomUUID(),
-      agentSessionId: "ses_1",
-      ownerId: "a".repeat(64),
-      token: "b".repeat(64),
-      appProxyUrl: `https://kabiro.internal/internal/browser-app/${sessionId}`,
-      apps: [{ name: "app", kind: "app" as const, target: "http://127.0.0.1:3000/" }],
     };
     const rendered = renderSubstrateBrowserTemplate(base);
-    expect(rendered.metadata.name).toBe(`browser-${sessionId.replaceAll("-", "")}`);
+    expect(rendered.metadata.name).toMatch(/^browser-tpl-[a-f0-9]{16}$/);
+    expect(rendered.snapshotConfig).toEqual({
+      preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
+      goldenSnapshotConfig: { mode: "GOLDEN_SNAPSHOT_MODE_ENABLED" },
+    });
     expect(rendered.containers[0]?.wakeupProbe).toEqual({
       httpGet: { path: "/readyz", port: 80 },
       timeoutSeconds: 120,
     });
     expect(() => renderSubstrateBrowserTemplate({ ...base, image: "browser:latest" })).toThrow();
     expect(() =>
-      renderSubstrateBrowserTemplate({
-        ...base,
-        apps: [{ name: "app", kind: "app", target: "http://evil.test:3000/" }],
-      }),
+      validateSubstrateBrowserApps([
+        { name: "app", kind: "app", target: "http://evil.test:3000/" },
+      ]),
     ).toThrow();
     expect(() =>
-      renderSubstrateBrowserTemplate({
-        ...base,
-        apps: [
-          { name: "app", kind: "app", target: "http://127.0.0.1:3000/" },
-          { name: "app-2", kind: "app", target: "http://127.0.0.1:3000/" },
-        ],
-      }),
+      validateSubstrateBrowserApps([
+        { name: "app", kind: "app", target: "http://127.0.0.1:3000/" },
+        { name: "app-2", kind: "app", target: "http://127.0.0.1:3000/" },
+      ]),
     ).toThrow(/unique/);
   });
 

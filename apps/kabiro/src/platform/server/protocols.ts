@@ -147,7 +147,6 @@ export function createInternalProtocol(app: KabiroApplication) {
     forgeConfig,
     kabiroOrigin,
     relayModel,
-    runtimeBootstrapEndpoint,
     substrateBrowsers,
   } = app;
   const releaseController = app.services?.releases;
@@ -305,7 +304,6 @@ export function createInternalProtocol(app: KabiroApplication) {
   ];
 
   return wrapProtocolHandler(kabiroOrigin, async (request, { pathname }) => {
-    if (pathname === "/internal/runtime-bootstrap") return runtimeBootstrapEndpoint(request);
     for (const [pattern, handler] of routes) {
       const m = pathname.match(pattern);
       if (m) return handler(request, m);

@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { runtimeProjectEntryToken } from "#domain/runtime";
 import { defaultExecutionPolicy } from "#domain/usage";
 import type { WorkspaceSpec } from "#db/schema";
-import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
+import { createRuntimeAssignmentResolver } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import {
   authorizeRuntimeSourceIn,
   substrateStagingOwner,
@@ -211,10 +210,7 @@ test(
       });
       expect([store.creates.get("Atespace"), store.creates.get("Actor")]).toEqual([1, 1]);
 
-      const [row] = await f.database.client<
-        { uid: string }[]
-      >`SELECT actor_uid AS uid FROM kabiro.workspace WHERE id=${started.id}`;
-      const endpoint = createRuntimeBootstrapEndpoint(
+      const resolveAssignment = createRuntimeAssignmentResolver(
         f.database,
         {
           configured: false,
@@ -227,18 +223,7 @@ test(
         secret,
         config,
       );
-      const res = await endpoint(
-        new Request("https://kabiro.test/internal/runtime-bootstrap", {
-          headers: {
-            authorization: `Bearer ${runtimeProjectEntryToken(secret, f.projectID, "work")}`,
-            "X-Kabiro-Project-ID": f.projectID,
-            "X-Kabiro-Runtime-Actor-UID": row?.uid ?? "",
-            "X-Kabiro-Runtime-Container": "work",
-          },
-        }),
-      );
-      expect(res.status, await res.clone().text()).toBe(200);
-      const body = (await res.json()) as {
+      const body = (await resolveAssignment(started.id)) as {
         assignment: {
           runtimeAttemptId: string;
           channels: Array<{ name: string }>;
@@ -258,9 +243,7 @@ test(
           ),
         }),
       );
-      expect(
-        (await endpoint(new Request("https://kabiro.test/internal/runtime-bootstrap"))).status,
-      ).toBe(401);
+      expect(await resolveAssignment(uid())).toBeNull();
 
       // Personal Source RBAC.
       f.hub.sourceConnected = () => true;
@@ -323,7 +306,10 @@ test(
       const runtime = makeSubstrateRuntime(f, config, store.call);
       const attempt1 = substrateStagingOwner(f.projectID);
       await expect(runtime.ensureStaging(f.projectID, uid())).rejects.toThrow();
-      await expect(runtime.ensureStaging(f.projectID, f.userID)).rejects.toBe(resumeFailure);
+      await expect(runtime.ensureStaging(f.projectID, f.userID)).rejects.toMatchObject({
+        code: "unavailable",
+        message: expect.stringContaining("enough free CPU or memory"),
+      });
       expect((await runtime.get(attempt1))?.state).toBe("paused");
       expect((await runtime.stop(attempt1))?.state).toBe("stopped");
       resumeFailure = undefined;

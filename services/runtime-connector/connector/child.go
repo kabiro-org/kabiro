@@ -69,12 +69,14 @@ type actorServer struct {
 	procs           *processes.Manager
 	terminals       *terminal.Manager
 	languages       *language.Manager
+	source          atomic.Pointer[http.Handler]
 	ready           atomic.Bool
 	readyPhase      atomic.Value
 	readyErr        atomic.Value
 	gitWriteMu      sync.Mutex
 	lazyMu          sync.Mutex
 	lazyFlight      map[string]*lazyChannelFlight
+	readyGen        map[string]<-chan struct{}
 	sshExecSem      chan struct{}
 	sshTCPSem       chan struct{}
 	sshActive       atomic.Int32
@@ -91,8 +93,11 @@ type lazyChannelFlight struct {
 	err  error
 }
 
-func NewActorHandler(ctx context.Context, a protocol.Assignment, token string) (http.Handler, func()) {
+func NewActorHandler(ctx context.Context, a protocol.Assignment, token string, source ...http.Handler) (http.Handler, func()) {
 	s := newActorServer(ctx, a, token)
+	if len(source) > 0 && source[0] != nil {
+		s.setNativeSource(source[0])
+	}
 	s.setPhase("ready", "")
 	return s, s.close
 }
@@ -101,6 +106,7 @@ func newActorServer(ctx context.Context, a protocol.Assignment, token string) *a
 	s := &actorServer{
 		ctx: ctx, assignment: a, token: token,
 		lazyFlight: map[string]*lazyChannelFlight{},
+		readyGen:   map[string]<-chan struct{}{},
 		sshExecSem: make(chan struct{}, 8), sshTCPSem: make(chan struct{}, 64),
 		subs:          map[chan protocol.Message]struct{}{},
 		discoverPorts: ports.DiscoverPorts,
@@ -222,8 +228,8 @@ func (s *actorServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/operation":
 		s.serveOperation(w, r)
 	case strings.HasPrefix(r.URL.Path, "/source"):
-		if h := s.assignment.NativeSource(); h != nil {
-			http.StripPrefix("/source", h).ServeHTTP(w, r)
+		if p := s.source.Load(); p != nil && *p != nil {
+			http.StripPrefix("/source", *p).ServeHTTP(w, r)
 		} else {
 			http.Error(w, "source channel unavailable", http.StatusNotFound)
 		}
@@ -356,7 +362,7 @@ func (s *actorServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	var scan <-chan time.Time
 	if s.assignment.Interactive {
-		portTicker := time.NewTicker(3 * time.Second)
+		portTicker := time.NewTicker(350 * time.Millisecond)
 		defer portTicker.Stop()
 		scan = portTicker.C
 	}
@@ -398,12 +404,52 @@ func (s *actorServer) applyChannelAuth(dst http.Header, ch protocol.Channel, app
 	}
 }
 
+type bytesBufferPool struct{ pool sync.Pool }
+
+func (p *bytesBufferPool) Get() []byte {
+	if buf, ok := p.pool.Get().(*[]byte); ok {
+		return *buf
+	}
+	return make([]byte, 32<<10)
+}
+
+func (p *bytesBufferPool) Put(b []byte) {
+	if cap(b) >= 32<<10 {
+		buf := b[:32<<10]
+		p.pool.Put(&buf)
+	}
+}
+
+var proxyBufferPool = &bytesBufferPool{}
+
+func (s *actorServer) isChannelGenReady(name string) bool {
+	state, _, processDone := s.procs.State(name)
+	if state != "running" || processDone == nil {
+		return false
+	}
+	s.lazyMu.Lock()
+	ok := s.readyGen[name] == processDone
+	s.lazyMu.Unlock()
+	return ok
+}
+
 func (s *actorServer) ensureLazyChannel(ctx context.Context, ch protocol.Channel) error {
-	if ch.Name != "agent" && !slices.ContainsFunc(s.assignment.Processes, func(p protocol.Process) bool { return p.Name == ch.Name && !p.ShouldAutoStart() }) {
+	isLazy := ch.Name == "agent" || slices.ContainsFunc(s.assignment.Processes, func(p protocol.Process) bool { return p.Name == ch.Name && !p.ShouldAutoStart() })
+	isAutoApp := !isLazy && ch.Kind == "app" && slices.ContainsFunc(s.assignment.Processes, func(p protocol.Process) bool { return p.Name == ch.Name && p.ShouldAutoStart() })
+	if !isLazy && !isAutoApp {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if s.isChannelGenReady(ch.Name) {
+		return nil
+	}
+	if isAutoApp {
+		state, _, _ := s.procs.State(ch.Name)
+		if state != "running" && state != "starting" {
+			return nil
+		}
 	}
 	s.lazyMu.Lock()
 	flight := s.lazyFlight[ch.Name]
@@ -412,7 +458,11 @@ func (s *actorServer) ensureLazyChannel(ctx context.Context, ch protocol.Channel
 		s.lazyFlight[ch.Name] = flight
 		go func() {
 			// A caller leaving must not cancel startup for the other callers.
-			flight.err = s.startLazyChannel(ch)
+			if isLazy {
+				flight.err = s.startLazyChannel(ch)
+			} else {
+				flight.err = s.waitAutoAppReady(ch)
+			}
 			s.lazyMu.Lock()
 			delete(s.lazyFlight, ch.Name)
 			close(flight.done)
@@ -426,6 +476,32 @@ func (s *actorServer) ensureLazyChannel(ctx context.Context, ch protocol.Channel
 	case <-flight.done:
 		return flight.err
 	}
+}
+
+func (s *actorServer) waitAutoAppReady(ch protocol.Channel) error {
+	state, _, processDone := s.procs.State(ch.Name)
+	if (state != "running" && state != "starting") || processDone == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
+	defer cancel()
+	go func() {
+		select {
+		case <-processDone:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if err := s.probeChannelReady(ctx, ch, 15*time.Second); err != nil {
+		return err
+	}
+	state, _, currentDone := s.procs.State(ch.Name)
+	if state == "running" && currentDone == processDone {
+		s.lazyMu.Lock()
+		s.readyGen[ch.Name] = processDone
+		s.lazyMu.Unlock()
+	}
+	return nil
 }
 
 func (s *actorServer) startLazyChannel(ch protocol.Channel) error {
@@ -454,6 +530,9 @@ func (s *actorServer) startLazyChannel(ch protocol.Channel) error {
 	if state != "running" || currentDone != processDone {
 		return errors.New("channel process exited during readiness probe")
 	}
+	s.lazyMu.Lock()
+	s.readyGen[ch.Name] = processDone
+	s.lazyMu.Unlock()
 	return nil
 }
 
@@ -489,6 +568,7 @@ func (s *actorServer) serveChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	(&httputil.ReverseProxy{
 		Transport:     transport,
+		BufferPool:    proxyBufferPool,
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.URL.Path, pr.Out.URL.RawPath, pr.Out.URL.RawQuery = target.Scheme, target.Host, targetPath, "", r.URL.RawQuery
@@ -608,6 +688,7 @@ func (s *actorServer) probeChannelReady(ctx context.Context, ch protocol.Channel
 	if err != nil || u.Host == "" {
 		return errors.New("invalid target")
 	}
+	delay := 15 * time.Millisecond
 	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -633,41 +714,20 @@ func (s *actorServer) probeChannelReady(ctx context.Context, ch protocol.Channel
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(150 * time.Millisecond):
+		case <-time.After(delay):
+			delay = min(delay*2, 100*time.Millisecond)
 		}
 	}
 	return errors.New("channel target did not become ready")
 }
 
-type swappableHandler struct{ target atomic.Pointer[http.Handler] }
-
-func (s *swappableHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if h := s.target.Load(); h != nil {
-		(*h).ServeHTTP(w, r)
-		return
-	}
-	w.WriteHeader(http.StatusServiceUnavailable)
+func (s *actorServer) setNativeSource(h http.Handler) {
+	s.source.Store(&h)
+	s.setPhase("source-ready", "")
 }
 
-func runConnector(ctx context.Context, a protocol.Assignment, token string, listener net.Listener, swap *swappableHandler, preparation *nativeProjectPreparation) error {
-	if err := a.Validate(); err != nil {
-		return err
-	}
-	srv := newActorServer(ctx, a, token)
-	defer srv.close()
-	if a.NativeSource() != nil {
-		srv.setPhase("source-ready", "")
-	}
-	errCh := make(chan error, 1)
-	if swap != nil {
-		var h http.Handler = srv
-		swap.target.Store(&h)
-	} else {
-		httpSrv := &http.Server{Handler: srv, ReadHeaderTimeout: actorReadHeaderTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: actorMaxHeaderBytes}
-		go func() { errCh <- httpSrv.Serve(listener) }()
-		defer context.AfterFunc(ctx, func() { _ = httpSrv.Close() })()
-	}
-
+func runAssignedConnector(ctx context.Context, srv *actorServer, preparation *nativeProjectPreparation) error {
+	a := srv.assignment
 	for _, step := range []func() error{
 		func() error { return runPreparation(ctx, a, preparation) },
 		srv.procs.StartAll,
@@ -701,11 +761,6 @@ func runConnector(ctx context.Context, a protocol.Assignment, token string, list
 			srv.setPhase("failed", err.Error())
 		}
 		return err
-	case err := <-errCh:
-		if ctx.Err() != nil {
-			return nil
-		}
-		return err
 	}
 }
 
@@ -714,30 +769,61 @@ func (s *actorServer) waitChannelsReady(ctx context.Context) error {
 	if a.Interactive || len(a.Channels) == 0 {
 		return nil
 	}
-	for deadline := time.Now().Add(180 * time.Second); ; {
-		if err := procs.StartupFailure(a); err != nil {
-			return err
+	var targets []protocol.Channel
+	for _, ch := range a.Channels {
+		if ch.Target == "" || ch.Kind == "agent" || slices.ContainsFunc(a.Processes, func(p protocol.Process) bool { return p.Name == ch.Name && !p.ShouldAutoStart() }) {
+			continue
 		}
-		allReady := true
-		for _, ch := range a.Channels {
-			if ch.Target == "" || ch.Kind == "agent" || slices.ContainsFunc(a.Processes, func(p protocol.Process) bool { return p.Name == ch.Name && !p.ShouldAutoStart() }) {
-				continue
-			}
-			if s.probeChannelReady(ctx, ch, 250*time.Millisecond) != nil {
-				allReady = false
-				break
-			}
-		}
-		if allReady {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return errors.New("assigned runtime channels did not become ready")
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(150 * time.Millisecond):
-		}
+		targets = append(targets, ch)
 	}
+	if len(targets) == 0 {
+		return nil
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
+	defer cancel()
+	var (
+		wg       sync.WaitGroup
+		firstErr error
+		errOnce  sync.Once
+	)
+	for _, ch := range targets {
+		wg.Go(func() {
+			delay := 15 * time.Millisecond
+			for {
+				if err := procs.StartupFailure(a); err != nil {
+					errOnce.Do(func() {
+						firstErr = err
+						cancel()
+					})
+					return
+				}
+				_, _, genDone := procs.State(ch.Name)
+				if s.probeChannelReady(waitCtx, ch, 250*time.Millisecond) == nil {
+					if state, _, curDone := procs.State(ch.Name); state == "running" && genDone != nil && curDone == genDone {
+						s.lazyMu.Lock()
+						s.readyGen[ch.Name] = curDone
+						s.lazyMu.Unlock()
+					}
+					return
+				}
+				if waitCtx.Err() != nil {
+					errOnce.Do(func() {
+						if ctx.Err() != nil {
+							firstErr = ctx.Err()
+						} else {
+							firstErr = errors.New("assigned runtime channels did not become ready")
+						}
+					})
+					return
+				}
+				select {
+				case <-waitCtx.Done():
+				case <-time.After(delay):
+					delay = min(delay*2, 100*time.Millisecond)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return firstErr
 }

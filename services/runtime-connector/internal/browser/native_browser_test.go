@@ -364,3 +364,37 @@ func TestNativeBrowserUpstreamProxyAndConfinement(t *testing.T) {
 	_, eNil := newBrowserAppProxy(context.Background(), makeApps(1), nil)
 	testutil.Check(t, rEsc.StatusCode == 403 && escaped.Load() == 0 && recDeny.Code == 403 && recGone.Code == 410 && e8 == nil && e9 != nil && eNil != nil, "proxy")
 }
+
+func TestAssignableBrowserGatewayLifecycle(t *testing.T) {
+	gw := &assignableBrowserGateway{ctx: t.Context()}
+	defer gw.close()
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	testutil.Check(t, rec.Code == http.StatusOK, rec.Code)
+
+	rec = httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/operation", nil))
+	testutil.Check(t, rec.Code == http.StatusPreconditionRequired, rec.Code)
+
+	boot := unitBootstrap()
+	boot.AppProxyURL = "https://kabiro.test/internal/browser-app/" + boot.Scope.SessionID
+	boot.Token = "tok-a"
+	body, err := json.Marshal(boot)
+	testutil.Must(t, err)
+
+	rec = httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/assign", bytes.NewReader(body)))
+	testutil.Check(t, rec.Code == http.StatusOK, rec.Code, rec.Body.String())
+
+	// Same session + token is idempotent.
+	rec = httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/assign", bytes.NewReader(body)))
+	testutil.Check(t, rec.Code == http.StatusOK, rec.Code)
+
+	// Different token conflicts.
+	boot.Token = "tok-b"
+	body2, _ := json.Marshal(boot)
+	rec = httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/assign", bytes.NewReader(body2)))
+	testutil.Check(t, rec.Code == http.StatusConflict, rec.Code)
+}

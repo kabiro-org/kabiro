@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { systemRuntimeSchema } from "#domain/system-contract";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
-import type { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import template from "./native-project/actor-template.json";
 
 const content = `${JSON.stringify(template, null, 2)}\n`;
@@ -11,16 +10,6 @@ export const nativeProjectTemplate = {
   sha256: createHash("sha256").update(content).digest("hex"),
 };
 export const nativeProjectDefinition = systemRuntimeSchema.parse(template);
-type Bootstrap = Parameters<typeof renderSubstrateTemplate>[2];
-
-export const nativeProjectBootstrap = (input: Partial<Bootstrap> = {}): Bootstrap => ({
-  version: 2,
-  projectId: "owned-project",
-  controlUrl: "https://kabiro.test/internal/runtime-ready",
-  kabiroCA: "-----BEGIN CERTIFICATE-----\nowned-public-ca\n-----END CERTIFICATE-----\n",
-  entryTokens: { work: "owned-work-entry-v2", database: "owned-database-entry-v2" },
-  ...input,
-});
 
 export const ownedRuntimeConfiguration = {
   KABIRO_BROWSER_TOOLS_IMAGE: `example.invalid/owned-browser@sha256:${"d".repeat(64)}`,

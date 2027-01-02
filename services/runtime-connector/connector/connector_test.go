@@ -255,10 +255,8 @@ func TestActorServerHTTPChannelsSourceSSEOperationsAndTerminal(t *testing.T) {
 	a.Channels = []protocol.Channel{
 		{Name: "app", Kind: "app", Target: appSrv.URL},
 	}
-	a.SetNativeSource(svc)
-
 	const tok = "actor-secret-token"
-	handler, cleanup := NewActorHandler(ctx, a, tok)
+	handler, cleanup := NewActorHandler(ctx, a, tok, svc)
 	defer cleanup()
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
@@ -549,4 +547,40 @@ func TestActorShutdownClosesHijackedRelays(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAssignableHandlerLifecycle(t *testing.T) {
+	assigned := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	})
+	var calls int
+	h := &assignableHandler{
+		onAssign: func(payload runtimeAssignPayload) (http.Handler, error) {
+			calls++
+			if payload.Token == "" {
+				return nil, fmt.Errorf("missing token")
+			}
+			return assigned, nil
+		},
+	}
+	for _, tc := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{http.MethodGet, "/readyz", "", http.StatusOK},
+		{http.MethodGet, "/events", "", http.StatusPreconditionRequired},
+		{http.MethodPost, "/assign", `{bad`, http.StatusBadRequest},
+		{http.MethodPost, "/assign", `{"assignment":{"version":1,"runtimeAttemptId":"a1","controlUrl":"https://kabiro.test","workspaceFolder":"/workspace/project","repositoryUrl":"https://kabiro.test/r","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}`, http.StatusBadRequest},
+		{http.MethodPost, "/assign", `{"token":"tok","assignment":{"version":1,"runtimeAttemptId":"a1","controlUrl":"https://kabiro.test","workspaceFolder":"/workspace/project","repositoryUrl":"https://kabiro.test/r","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}`, http.StatusOK},
+		{http.MethodPost, "/assign", `{"token":"tok","assignment":{"version":1,"runtimeAttemptId":"a1","controlUrl":"https://kabiro.test","workspaceFolder":"/workspace/project","repositoryUrl":"https://kabiro.test/r","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}`, http.StatusOK},
+		{http.MethodPost, "/assign", `{"token":"tok2","assignment":{"version":1,"runtimeAttemptId":"a1","controlUrl":"https://kabiro.test","workspaceFolder":"/workspace/project","repositoryUrl":"https://kabiro.test/r","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}`, http.StatusConflict},
+		{http.MethodPost, "/assign", `{"token":"tok","assignment":{"version":1,"runtimeAttemptId":"a2","controlUrl":"https://kabiro.test","workspaceFolder":"/workspace/project","repositoryUrl":"https://kabiro.test/r","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}`, http.StatusConflict},
+		{http.MethodGet, "/events", "", http.StatusAccepted},
+		{http.MethodGet, "/readyz", "", http.StatusOK},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+		testutil.Check(t, rec.Code == tc.want, tc.method, tc.path, rec.Code, tc.want)
+	}
+	testutil.Check(t, calls == 1, calls)
 }

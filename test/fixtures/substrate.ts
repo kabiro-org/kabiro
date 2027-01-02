@@ -6,7 +6,7 @@ import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
-import { runtimeConnectorToken, runtimeProjectEntryToken } from "#domain/runtime";
+import { runtimeConnectorToken } from "#domain/runtime";
 import { type SystemContract, systemContract, systemRuntimeSchema } from "#domain/system-contract";
 import { createForgejoClient } from "#forge/forge";
 import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
@@ -37,7 +37,6 @@ import {
 } from "./integration-helpers";
 import {
   nativeInstallationFixture,
-  nativeProjectBootstrap,
   nativeProjectDefinition,
   nativeProjectTemplate,
   ownedRuntimeConfiguration,
@@ -364,21 +363,9 @@ export function nativeAdapterTemplate(
   input: Record<AdapterKeys, string> & { workerSelector: Record<string, string> },
 ) {
   const proj = systemRuntimeSchema.parse(JSON.parse(input.runtimeContent));
-  const boot = nativeProjectBootstrap({
-    projectId: input.projectID,
-    controlUrl: input.connectorURL,
-    kabiroCA: input.kabiroCA,
-    entryTokens: Object.fromEntries(
-      proj.containers.map(({ name }) => [
-        name,
-        runtimeProjectEntryToken(input.secret, input.projectID, name),
-      ]),
-    ),
-  });
   const template = renderSubstrateTemplate(
     input.atespace,
     { workloadImage: input.workloadImage, workerSelector: input.workerSelector },
-    boot,
     proj,
   );
   template.snapshotConfig.preferredFidelity = "SNAPSHOT_FIDELITY_ROOTFS";

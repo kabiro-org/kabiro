@@ -13,7 +13,12 @@ import { reserveComputeSlot } from "../../platform/usage/policy";
 import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 import { createNativeActorLifecycle } from "./actor-lifecycle";
-import { postActorOperation, resolveRouterEndpoint, waitForActorRouter } from "./app-headers";
+import {
+  postActorOperation,
+  requestActorHTTP,
+  resolveRouterEndpoint,
+  waitForActorRouter,
+} from "./app-headers";
 import { appRuntimeSocketContext, type RuntimeHub } from "./hub";
 import {
   cachedPersistentControl,
@@ -35,6 +40,7 @@ import {
   substrateActorSelector,
   substrateBootstrapCA,
   substrateBrowserResources,
+  validateSubstrateBrowserApps,
 } from "./substrate-template";
 
 const [HTTP_HISTORY_SIZE, HTTP_PAGE_SIZE, HTTP_PAGE_MAX_BYTES] = [64, 8, 24 << 10];
@@ -63,6 +69,7 @@ export type SubstrateBrowserConfiguration = {
   actorUID: string;
   sessionId: string;
   token: string;
+  assignment?: Record<string, unknown> | undefined;
 };
 
 type SubstrateBrowserOperation = {
@@ -159,6 +166,16 @@ export async function connectSubstrateBrowser(
     ]);
 
   await waitForActorRouter(endpoint, signal);
+  if (config.assignment) {
+    const res = await requestActorHTTP(endpoint, "/assign", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(config.assignment),
+      signal: callSignalFor(15_000, signal),
+    });
+    await res.body?.cancel().catch(() => {});
+    if (!res.ok) throw new Error(`Native Browser assignment failed (${res.status})`);
+  }
 
   return {
     async operation(operation: SubstrateBrowserOperation, callSignal?: AbortSignal) {
@@ -255,7 +272,7 @@ export function createSubstrateBrowsers(
       name: provisioned?.actorName ?? `browser-${sessionId.replaceAll("-", "")}`,
     };
     const inUse = [...connections.values()].some((c) => c.actorName === target.name);
-    const completed = !inUse && (await actors.destroy(target, true));
+    const completed = !inUse && (await actors.destroy(target));
     if (completed) {
       provisionedActors.delete(sessionId);
       await notifyRuntimeAttemptById(database.db, attemptID);
@@ -291,7 +308,7 @@ export function createSubstrateBrowsers(
         .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
       await locked(sessionId, async () => {
         if ([...connections.values()].some((connection) => connection.actorName === name)) return;
-        await actors.destroy({ atespace, name }, true);
+        await actors.destroy({ atespace, name });
         provisionedActors.delete(sessionId);
       });
     });
@@ -368,19 +385,22 @@ export function createSubstrateBrowsers(
           const connectorParsed = new URL(installation.connectorURL);
           const kabiroCA = substrateBootstrapCA(installation.kabiroCAFile);
           const ref = { atespace, name: actorName };
+          validateSubstrateBrowserApps(apps);
           const template = renderSubstrateBrowserTemplate({
             atespace,
-            actorName,
             image,
             workerSelector: actorSelector,
             resources,
+          });
+          const assignment = {
+            version: 1,
             runtimeAttemptId: scope.attemptID,
-            ...wireScope(scope),
+            scope: wireScope(scope),
+            apps,
             token: sessionToken,
             appProxyUrl: `${connectorParsed.origin}/internal/browser-app/${scope.id}`,
             ...(kabiroCA ? { kabiroCA } : {}),
-            apps,
-          });
+          };
           const retained = await control.getActor(ref, { signal });
           const slot = !retained
             ? await reserveComputeSlot(database.db, projectID, control, actorName)
@@ -420,6 +440,7 @@ export function createSubstrateBrowsers(
               actorUID: actor.metadata.uid,
               sessionId: scope.id,
               token: sessionToken,
+              assignment,
             },
             signal,
           );

@@ -86,12 +86,4 @@ export const runtimeModelToken = (secret: string, attemptID: string, generation 
 export const runtimeBuildBrowserToken = (secret: string, attemptID: string, generation = 1) =>
   hmacToken(secret, `kabiro-build-browser-runtime-v1:${attemptID}:${generation}`);
 
-export function runtimeProjectEntryToken(secret: string, projectID: string, container: string) {
-  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(projectID))
-    throw new Error("Invalid native Project identity");
-  if (!/^[a-z][a-z0-9-]{0,62}$/.test(container))
-    throw new Error("Invalid native Project container name");
-  return hmacToken(secret, `kabiro-project-entry-v2:${projectID}:${container}`);
-}
-
 export const nativeLifecycleWindowMS = 420_000;

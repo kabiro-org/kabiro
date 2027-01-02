@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"path/filepath"
@@ -65,11 +64,7 @@ type Assignment struct {
 	EnvironmentVersion *uint64                       `json:"environmentVersion,omitempty"`
 	RuntimeEnvironment map[string]string             `json:"-"`
 	LanguageServers    map[string]LanguageServerSpec `json:"languageServers,omitempty"`
-	nativeSource       http.Handler
 }
-
-func (a Assignment) NativeSource() http.Handler      { return a.nativeSource }
-func (a *Assignment) SetNativeSource(h http.Handler) { a.nativeSource = h }
 
 type Channel struct {
 	Name       string `json:"name"`

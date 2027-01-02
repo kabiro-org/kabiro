@@ -92,29 +92,16 @@ const store = createMockSubstrateStore(fixtureRuntime, {
 
 async function startActor(key: string, actor: NativeActor) {
   const entry = procs.get(key);
-  const tpl = store
-    .bucket(actor.actorTemplate?.atespace ?? "")
-    .get(`ActorTemplate:${actor.actorTemplate?.name ?? ""}`) as
-    | { containers?: Array<{ name?: string; env?: Array<{ name: string; value: string }> }> }
-    | undefined;
-  if (!entry || !tpl || entry.proc) return;
+  if (!entry || entry.proc) return;
   const epoch = ++entry.epoch;
   await initWorktree(entry.dir);
   const current = store.bucket(actor.metadata.atespace ?? "").get(`Actor:${actor.metadata.name}`) as
     | NativeActor
     | undefined;
   if (entry.epoch !== epoch || current?.status.state !== "ACTOR_STATE_RUNNING") return;
-  const envVal = tpl.containers
-    ?.find((c) => c.name === "work")
-    ?.env?.find((e) => e.name === "KABIRO_NATIVE_PROJECT")?.value;
-  const parsed = envVal ? (JSON.parse(envVal) as { projectId?: string; entryToken?: string }) : {};
   const proc = Bun.spawn([connectorBin], {
     stdin: new TextEncoder().encode(
       JSON.stringify({
-        controlUrl: kabiroBase,
-        projectId: parsed.projectId ?? "",
-        entryToken: parsed.entryToken ?? "",
-        actorUid: actor.metadata.uid,
         workspaceDir: entry.dir,
         listenAddr: entry.listenAddr,
       }),

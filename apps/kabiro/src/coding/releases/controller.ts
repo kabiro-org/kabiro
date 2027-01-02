@@ -660,6 +660,11 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         throw new CommandError("not-found", "Release not found");
       await reconcileOne(id);
     },
+    async reconcileAttempt(attemptID: string) {
+      const row = await record(attemptID);
+      if (row?.state !== "running") return;
+      await reconcileOne(attemptID);
+    },
     end: (userID: string, projectID: string, id: string) =>
       lock(id, async (exec) => {
         await authorize(exec, userID, projectID);

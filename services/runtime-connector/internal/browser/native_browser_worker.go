@@ -91,24 +91,75 @@ func RunBrowserWorker(_ context.Context) error {
 	return syscall.Exec(agentBrowserBinary, []string{agentBrowserBinary, "mcp", "--tools", "all"}, os.Environ())
 }
 
+type assignableBrowserGateway struct {
+	ctx    context.Context
+	mu     sync.Mutex
+	worker *nativeBrowserWorker
+}
+
+func (g *assignableBrowserGateway) close() {
+	g.mu.Lock()
+	w := g.worker
+	g.worker = nil
+	g.mu.Unlock()
+	if w != nil {
+		w.close()
+	}
+}
+
+func (g *assignableBrowserGateway) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/readyz" {
+		rw.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/assign" {
+		var bootstrap nativeBrowserBootstrap
+		if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&bootstrap) != nil || bootstrap.validate() != nil {
+			http.Error(rw, "invalid native Browser bootstrap", http.StatusBadRequest)
+			return
+		}
+		g.mu.Lock()
+		if g.worker != nil {
+			same := g.worker.scope.SessionID == bootstrap.Scope.SessionID && g.worker.token == bootstrap.Token
+			g.mu.Unlock()
+			if same {
+				rw.WriteHeader(http.StatusOK)
+				return
+			}
+			http.Error(rw, "native Browser already assigned", http.StatusConflict)
+			return
+		}
+		w, err := newNativeBrowserGateway(g.ctx, bootstrap)
+		if err != nil {
+			g.mu.Unlock()
+			http.Error(rw, err.Error(), http.StatusBadRequest)
+			return
+		}
+		g.worker = w
+		g.mu.Unlock()
+		rw.WriteHeader(http.StatusOK)
+		return
+	}
+	g.mu.Lock()
+	w := g.worker
+	g.mu.Unlock()
+	if w == nil {
+		http.Error(rw, "native Browser awaiting assignment", http.StatusPreconditionRequired)
+		return
+	}
+	w.ServeHTTP(rw, r)
+}
+
 func RunNativeBrowserGateway(ctx context.Context) error {
-	text := os.Getenv("KABIRO_NATIVE_BROWSER_BOOTSTRAP")
-	_ = os.Unsetenv("KABIRO_NATIVE_BROWSER_BOOTSTRAP")
-	if os.Getpid() != 1 || os.Geteuid() != 0 || os.Getegid() != 0 || len(text) > 64<<10 {
+	if os.Getpid() != 1 || os.Geteuid() != 0 || os.Getegid() != 0 {
 		return errors.New("native Browser gateway requires its fixed root Actor entry")
 	}
-	var bootstrap nativeBrowserBootstrap
-	if json.Unmarshal([]byte(text), &bootstrap) != nil || bootstrap.validate() != nil {
-		return errors.New("invalid native Browser bootstrap")
-	}
-	gw, err := newNativeBrowserGateway(ctx, bootstrap)
-	if err != nil {
-		return err
-	}
+	gw := &assignableBrowserGateway{ctx: ctx}
 	defer gw.close()
 	server := &http.Server{Addr: ":80", Handler: gw, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}
 	defer context.AfterFunc(ctx, func() { _ = server.Close() })()
-	if err = server.ListenAndServe(); ctx.Err() != nil {
+	err := server.ListenAndServe()
+	if ctx.Err() != nil {
 		return nil
 	}
 	return err

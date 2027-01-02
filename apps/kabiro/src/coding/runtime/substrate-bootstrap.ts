@@ -1,5 +1,4 @@
 import { and, eq, sql as expression, isNotNull, isNull } from "drizzle-orm";
-import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
   modelConnection,
@@ -15,12 +14,10 @@ import {
   runtimeBuildBrowserToken,
   runtimeConnectorToken,
   runtimeModelToken,
-  runtimeProjectEntryToken,
   runtimePublicationToken,
 } from "#domain/runtime";
-import { activeRuns, timingSafeEqualString } from "../../agents/active-runs";
+import { activeRuns } from "../../agents/active-runs";
 import { createModelsController, modelEnvironment, readModelEnv } from "../../agents/models/api";
-import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { type EnvironmentSecrets, emptyEnvironment } from "../environments/openbao";
@@ -40,6 +37,7 @@ import {
   parseSpecSystemContract,
   type SubstrateAssignmentChannel,
   type SubstrateAssignmentProcess,
+  substrateBootstrapCA,
   substrateProjectSource,
 } from "./substrate-template";
 
@@ -57,43 +55,12 @@ type ActorAssignmentRecord = {
   createdBy?: string;
 };
 
-const uuidSchema = z.uuid();
-const containerNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
-const noStore = { "cache-control": "no-store" } as const;
-const noStoreText = (body: string, status: number) =>
-  new Response(body, { status, headers: noStore });
 const AGENT_CHANNEL: SubstrateAssignmentChannel = {
   name: "agent",
   kind: "agent",
   target: "http://127.0.0.1:4096",
   healthPath: "/api/info",
 };
-
-function parseActorAuthHeaders(
-  request: Request,
-  expectedToken: (projectID: string, container: string) => string,
-) {
-  if (request.method !== "GET") return null;
-  const token = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1];
-  const projectID = request.headers.get("X-Kabiro-Project-ID") ?? "";
-  const actorUID = request.headers.get("X-Kabiro-Runtime-Actor-UID") ?? "";
-  const container = request.headers.get("X-Kabiro-Runtime-Container") ?? "";
-  if (
-    !token ||
-    !uuidSchema.safeParse(projectID).success ||
-    !uuidSchema.safeParse(actorUID).success ||
-    !containerNameSchema.safeParse(container).success
-  )
-    return null;
-  try {
-    const expected = expectedToken(projectID, container);
-    return expected && timingSafeEqualString(token, expected)
-      ? { projectID, actorUID, container }
-      : null;
-  } catch {
-    return null;
-  }
-}
 
 async function loadSelectedBundle(
   secrets: EnvironmentSecrets,
@@ -284,12 +251,10 @@ async function buildWorkloadIn(
   };
 }
 
-async function resolveActorBootstrapIn(
+async function resolveWorkspaceAssignmentIn(
   tx: DbExecutor,
   secret: string,
-  projectID: string,
-  actorUID: string,
-  container: string,
+  workspaceID: string,
   models: ReturnType<typeof createModelsController>,
   providedInstallation?: SubstrateInstallationConfiguration,
 ) {
@@ -310,35 +275,26 @@ async function resolveActorBootstrapIn(
     .innerJoin(project, eq(project.id, workspace.projectId))
     .where(
       and(
-        eq(workspace.projectId, projectID),
-        eq(workspace.actorUid, actorUID),
+        eq(workspace.id, workspaceID),
+        isNotNull(workspace.actorUid),
         isNotNull(workspace.spec),
         expression`NULLIF(${workspace.spec}->'environment', 'null'::jsonb) IS NOT NULL`,
       ),
     )
     .limit(1);
-  if (!ws?.spec?.environment) return { ok: false as const, status: 404 as const };
+  if (!ws?.spec?.environment) return null;
   const environment = ws.spec.environment;
   const row: ActorAssignmentRecord = { ...ws, spec: ws.spec };
   const installation = providedInstallation ?? configuredSubstrateInstallation();
   if (!installation) throw new CommandError("forbidden", "Native runtime configuration is missing");
   const tpl = parseSpecSystemContract(row.spec.systemContract)?.runtime;
   if (!tpl) throw new CommandError("forbidden", "Native Project runtime contract is invalid");
-  if (!tpl.containers.some((e) => e.name === container))
-    return { ok: false as const, status: 403 as const };
   const baseAssignment = {
     version: 1 as const,
     runtimeAttemptId: row.id,
     controlUrl: installation.connectorURL,
     environmentVersion: Number(environment.version ?? 0),
   };
-  if (container !== "work")
-    return {
-      ok: true as const,
-      verification: row.kind === "verification",
-      environmentPayload: environment,
-      assignment: baseAssignment,
-    };
   const sourceMount = substrateProjectSource(tpl);
   const workload = await buildWorkloadIn(tx, secret, row, installation, models);
   const repositoryURL = buildRuntimeSourceURL(installation.connectorURL, row.id);
@@ -365,11 +321,12 @@ async function resolveActorBootstrapIn(
       branch,
     };
   });
+  const kabiroCA = substrateBootstrapCA(installation.kabiroCAFile);
   return {
-    ok: true as const,
     verification: row.kind === "verification",
     environmentPayload: environment,
     token: runtimeConnectorToken(secret, row.id),
+    ...(kabiroCA ? { kabiroCA } : {}),
     source: {
       workspaceId: row.id,
       projectId: row.projectID,
@@ -406,54 +363,42 @@ async function resolveActorBootstrapIn(
   };
 }
 
-export function createRuntimeBootstrapEndpoint(
+export function createRuntimeAssignmentResolver(
   database: Database,
   secrets: EnvironmentSecrets,
   secret: string,
   installation?: SubstrateInstallationConfiguration,
   models = createModelsController(database),
 ) {
-  return async (request: Request): Promise<Response> => {
-    const auth = parseActorAuthHeaders(request, (pid, container) =>
-      runtimeProjectEntryToken(secret, pid, container),
+  return async (
+    workspaceID: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown> | null> => {
+    const entry = await resolveWorkspaceAssignmentIn(
+      database.db,
+      secret,
+      workspaceID,
+      models,
+      installation,
     );
-    if (!auth) return noStoreText("Unauthorized", 401);
-    try {
-      const entry = await resolveActorBootstrapIn(
-        database.db,
-        secret,
-        auth.projectID,
-        auth.actorUID,
-        auth.container,
-        models,
-        installation,
-      );
-      if (!entry.ok)
-        return noStoreText(entry.status === 404 ? "Not found" : "Forbidden", entry.status);
-      const resolved = await loadSelectedBundle(
-        secrets,
-        entry.verification,
-        entry.environmentPayload,
-        AbortSignal.timeout(5_000),
-      );
-      if (!resolved) return json({ error: "Runtime bootstrap is unavailable" }, 503, noStore);
-      if (resolved.selected.variables.some((v) => isForbiddenTransportVar(v.name)))
-        return noStoreText("Forbidden", 403);
-      return json(
-        {
-          environment: { version: resolved.version, bundle: resolved.selected },
-          assignment: entry.assignment,
-          ...(entry.token ? { token: entry.token } : {}),
-          ...(entry.source ? { source: entry.source } : {}),
-        },
-        200,
-        noStore,
-      );
-    } catch (cause) {
-      return cause instanceof CommandError &&
-        ["forbidden", "not-found", "conflict", "invalid"].includes(cause.code)
-        ? noStoreText(cause.message, 403)
-        : json({ error: "Runtime bootstrap is unavailable" }, 503, noStore);
-    }
+    if (!entry) return null;
+    const timeout = AbortSignal.timeout(5_000);
+    const resolved = await loadSelectedBundle(
+      secrets,
+      entry.verification,
+      entry.environmentPayload,
+      signal ? AbortSignal.any([signal, timeout]) : timeout,
+    );
+    if (!resolved)
+      throw new CommandError("unavailable", "Runtime environment bundle is unavailable");
+    if (resolved.selected.variables.some((v) => isForbiddenTransportVar(v.name)))
+      throw new CommandError("forbidden", "Forbidden transport variable in runtime environment");
+    return {
+      environment: { version: resolved.version, bundle: resolved.selected },
+      assignment: entry.assignment,
+      token: entry.token,
+      source: entry.source,
+      ...(entry.kabiroCA ? { kabiroCA: entry.kabiroCA } : {}),
+    };
   };
 }

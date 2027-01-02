@@ -9,7 +9,7 @@ import {
   parseSystemContract,
   SYSTEM_CONTRACT_PATH,
 } from "#domain/system-contract";
-import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/api";
+import { createRuntimeAssignmentResolver } from "../../apps/kabiro/src/coding/runtime/api";
 import { runtimeSourceCapability } from "../../apps/kabiro/src/coding/runtime/git-http";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import { nativeRuntime } from "../../apps/kabiro/src/coding/runtime/substrate-config";
@@ -168,11 +168,8 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
                   spec=${JSON.stringify({ environment: { environment: "development", version: 0, secretKey: null }, systemContract })}::text::jsonb,
                   updated_at=now()
               WHERE id=${f.attemptID}`;
-            const internal = createInternalProtocol({
-              database: f.database,
-              kabiroOrigin,
-              forgeConfig: localForge.forgeConfig,
-              runtimeBootstrapEndpoint: createRuntimeBootstrapEndpoint(
+            f.hub.configureAssigner(
+              createRuntimeAssignmentResolver(
                 f.database,
                 {
                   configured: false,
@@ -184,6 +181,11 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
                 },
                 secret,
               ),
+            );
+            const internal = createInternalProtocol({
+              database: f.database,
+              kabiroOrigin,
+              forgeConfig: localForge.forgeConfig,
             } as unknown as Parameters<typeof createInternalProtocol>[0]);
             server = Bun.serve<RuntimeSocketData>({
               hostname: "0.0.0.0",
@@ -193,7 +195,6 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
                 const path = new URL(request.url).pathname;
                 if (
                   path.startsWith("/internal/runtime-source/") ||
-                  path === "/internal/runtime-bootstrap" ||
                   path === "/internal/runtime-ready"
                 ) {
                   if (path === "/internal/runtime-ready") {

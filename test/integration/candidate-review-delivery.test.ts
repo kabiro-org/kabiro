@@ -69,11 +69,11 @@ test.each(["ticket", "personal"] as const)(
     withOwnedResource(
       () => substrateFixture(sha("a"), kind),
       async (f) => {
-        let failTemplateCleanup = false;
+        let failActorCleanup = false;
         const store = createMockSubstrateStore(undefined, {
           before: (method) => {
-            if (failTemplateCleanup && method === "DeleteActorTemplate")
-              throw new SubstrateRPCError("Unavailable", "Template cleanup failed");
+            if (failActorCleanup && method === "DeleteActor")
+              throw new SubstrateRPCError("Unavailable", "Actor cleanup failed");
           },
         });
         const control = createSubstrateControl(store.call);
@@ -101,9 +101,9 @@ test.each(["ticket", "personal"] as const)(
           owner: control,
         });
         if (kind === "ticket") {
-          failTemplateCleanup = true;
+          failActorCleanup = true;
           await expect(lifecycle.retireIn(f.database.db, row)).rejects.toThrow(
-            "Template cleanup failed",
+            "Actor cleanup failed",
           );
           expect((await selectWorkspace(f.database.db, f.workspaceID))?.actorUID).toBe(
             row.actorUID,
@@ -123,7 +123,7 @@ test.each(["ticket", "personal"] as const)(
           } finally {
             trash.close();
           }
-          failTemplateCleanup = false;
+          failActorCleanup = false;
         }
         await lifecycle.retireIn(f.database.db, row);
         await runtime.retireTicketWorkspace(f.workspaceID);
@@ -135,9 +135,7 @@ test.each(["ticket", "personal"] as const)(
           );
         } else {
           expect(store.methods.filter((method) => method === "DeleteActor")).toHaveLength(1);
-          expect(store.methods.filter((method) => method === "DeleteActorTemplate")).toHaveLength(
-            1,
-          );
+          expect(store.methods).not.toContain("DeleteActorTemplate");
           expect((await selectWorkspace(f.database.db, f.workspaceID))?.actorUID).toBeNull();
           expect(f.hub.connected(f.workspaceID)).toBe(false);
           const trash = createTicketTrashController(
@@ -761,7 +759,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
           expect([merges, retired]).toEqual([evidence === "unmerged-approved" ? 1 : 0, 1]);
           expect(stagingRevisions).toEqual([f.commit]);
           expect(store.methods).toContain("DeleteActor");
-          expect(store.methods).toContain("DeleteActorTemplate");
+          expect(store.methods).not.toContain("DeleteActorTemplate");
           expect((await selectWorkspace(f.database.db, f.workspaceID))?.actorUID).toBeNull();
         } finally {
           await controller.close();

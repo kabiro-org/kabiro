@@ -8,7 +8,10 @@ const ROOT = process.cwd();
 const NODE_MODULES = path.join(ROOT, "node_modules");
 const DIST = path.join(ROOT, "dist");
 const STAGING = path.join(ROOT, ".build-entries");
-const AOT_OUT = path.join(ROOT, "opencode-server-glibc.aot");
+const aotOnlyIndex = process.argv.indexOf("--aot-only");
+const aotOnlyLibc = aotOnlyIndex >= 0 ? process.argv[aotOnlyIndex + 1] : undefined;
+const AOT_LIBC = aotOnlyLibc === "musl" ? "musl" : "glibc";
+const AOT_OUT = path.join(ROOT, `opencode-server-${AOT_LIBC}.aot`);
 
 const PROVIDER_SUBPATHS = [
   "providers/openai/responses",
@@ -60,9 +63,78 @@ const AOT_EXTERNAL_FLAGS = [
 const UNUSED_OPTIONAL_RE =
   /^(@anthropic-ai\/claude-agent-sdk|@openai\/codex-sdk|@google\/gemini-cli-core|@number0\/iroh(?:\/.*|-.*)?|playwright(?:-core)?|electron|fsevents)$/;
 
+await rm(AOT_OUT, { force: true });
+
+if (aotOnlyLibc) {
+  const aotProc = spawn(
+    process.execPath,
+    [
+      "compile",
+      path.join(ROOT, "server.mjs"),
+      "--no-compile-runtime",
+      "--aot-allow-code-from-disk",
+      "--outfile",
+      AOT_OUT,
+      ...AOT_EXTERNAL_FLAGS,
+    ],
+    { cwd: ROOT, stdio: "inherit" },
+  );
+  const aotCode = await new Promise((resolve) => aotProc.once("exit", resolve));
+  if (aotCode !== 0) {
+    throw new Error(
+      `bun compile --no-compile-runtime (${AOT_LIBC}) failed with exit code ${aotCode}`,
+    );
+  }
+  const probeDB = path.join(ROOT, `.probe-${AOT_LIBC}.db`);
+  const seedPassword = "kabiro-build-seed-password";
+  const child = spawn(process.execPath, ["--aot-program-file", AOT_OUT], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      KABIRO_NATIVE_LIBC: AOT_LIBC,
+      KABIRO_OPENCODE_CONFIG_DIR: path.join(ROOT, "config"),
+      OPENCODE_DB: probeDB,
+      OPENCODE_PASSWORD: seedPassword,
+      OPENCODE_DISABLE_MODELS_FETCH: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  let stderr = "";
+  child.stderr.on("data", (chunk) => {
+    stderr += String(chunk);
+  });
+  const auth = `Basic ${Buffer.from(`opencode:${seedPassword}`).toString("base64")}`;
+  const deadline = Date.now() + 20_000;
+  let ready = false;
+  while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
+    try {
+      const res = await fetch("http://127.0.0.1:4096/api/info", {
+        headers: { authorization: auth },
+      });
+      if (res.ok) {
+        ready = true;
+        break;
+      }
+    } catch {}
+    await Bun.sleep(20);
+  }
+  if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+  await exited;
+  await rm(probeDB, { force: true });
+  await rm(`${probeDB}-wal`, { force: true });
+  await rm(`${probeDB}-shm`, { force: true });
+  if (!ready) {
+    throw new Error(
+      `AOT opencode-server (${AOT_LIBC}) failed build-time readiness proof:\n${stderr}`,
+    );
+  }
+  console.log(`Built Bun 1.5 AOT opencode-server-${AOT_LIBC}.aot`);
+  process.exit(0);
+}
+
 await rm(DIST, { recursive: true, force: true });
 await rm(STAGING, { recursive: true, force: true });
-await rm(AOT_OUT, { force: true });
 await mkdir(STAGING, { recursive: true });
 
 // 1. Bundle server.mjs + all 5 @opencode/ai/providers/* into a shared dist/ splitting graph

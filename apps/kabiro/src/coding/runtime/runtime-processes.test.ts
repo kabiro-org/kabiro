@@ -4,14 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { authUser, modelConnection, project, ticket, workspace } from "#db/schema";
-import { runtimeProjectEntryToken } from "#domain/runtime";
 import { defaultSystemRuntime } from "#domain/system-contract";
 import {
   openCodeModelConfiguration,
   runtimeAgentProcess,
   runtimeVerificationProcess,
 } from "./agent-process";
-import { createRuntimeBootstrapEndpoint, workspaceAgentConfigIn } from "./substrate-bootstrap";
+import { createRuntimeAssignmentResolver, workspaceAgentConfigIn } from "./substrate-bootstrap";
 import {
   authorizedCompanionIn,
   readDefaultBranchCompanionSlugs,
@@ -31,11 +30,7 @@ test.each([
 ])(
   "bootstrap resolves companion branch heads and checks access: %j",
   async ({ kind, authorized, branch, approved }) => {
-    const [projectID, actorUID, id] = [
-      crypto.randomUUID(),
-      crypto.randomUUID(),
-      crypto.randomUUID(),
-    ];
+    const [projectID, id] = [crypto.randomUUID(), crypto.randomUUID()];
     const revision = "b".repeat(40);
     let headReads = 0;
     const forge = Bun.serve({
@@ -116,7 +111,7 @@ test.each([
       await withEnv(
         { KABIRO_FORGEJO_API_URL: `${forge.url.origin}/api/v1`, KABIRO_FORGEJO_TOKEN: "token" },
         async () => {
-          const endpoint = createRuntimeBootstrapEndpoint(
+          const resolveAssignment = createRuntimeAssignmentResolver(
             {
               db: { ...tx, transaction: async (run: (inner: unknown) => unknown) => run(tx) },
             } as never,
@@ -135,23 +130,17 @@ test.each([
               }),
             } as never,
           );
-          const response = await endpoint(
-            new Request("https://kabiro.test/internal/runtime-bootstrap", {
-              headers: {
-                authorization: `Bearer ${runtimeProjectEntryToken("secret", projectID, "work")}`,
-                "X-Kabiro-Project-ID": projectID,
-                "X-Kabiro-Runtime-Actor-UID": actorUID,
-                "X-Kabiro-Runtime-Container": "work",
-              },
-            }),
-          );
           const admitted = kind === "staging" || (authorized && (kind === "personal" || approved));
-          expect(response.status).toBe(admitted ? 200 : 403);
-          if (response.status === 200) {
-            const payload = await response.json();
+          if (!admitted) {
+            await expect(resolveAssignment(id)).rejects.toThrow();
+          } else {
+            const payload = (await resolveAssignment(id)) as {
+              source: Record<string, unknown>;
+              assignment: { processes: Array<{ name: string; env?: Record<string, string> }> };
+            };
             if (kind === "staging") expect(payload.source).not.toHaveProperty("companions");
             else
-              expect(payload.source.companions).toEqual([
+              expect(payload.source["companions"]).toEqual([
                 {
                   alias: "lib",
                   projectId: "companion",
@@ -164,9 +153,9 @@ test.each([
             if (kind === "personal" || kind === "ticket")
               expect(
                 JSON.parse(
-                  payload.assignment.processes.find(
-                    (process: { name: string }) => process.name === "agent",
-                  ).env.KABIRO_COMPANION_REPOS,
+                  payload.assignment.processes.find((process) => process.name === "agent")?.env?.[
+                    "KABIRO_COMPANION_REPOS"
+                  ] ?? "null",
                 ),
               ).toEqual([{ alias: "lib", path: "/workspace/repos/lib", projectSlug: "library" }]);
           }
@@ -455,7 +444,6 @@ test.each([
   "bootstrap serializes LSP overrides only in the Go assignment %j",
   async (languageServers) => {
     const projectID = "01994a7d-0000-7000-8000-000000000001";
-    const actorUID = "01994a7d-0000-7000-8000-000000000002";
     const row = {
       id: "01994a7d-0000-7000-8000-000000000003",
       projectID,
@@ -485,25 +473,17 @@ test.each([
         transaction: async (run: (tx: unknown) => unknown) => run({ select: () => query }),
       },
     };
-    const endpoint = createRuntimeBootstrapEndpoint(
+    const resolveAssignment = createRuntimeAssignmentResolver(
       database as never,
       {} as never,
       "secret",
       { connectorURL: "https://kabiro.test" } as never,
       {} as never,
     );
-    const response = await endpoint(
-      new Request("https://kabiro.test/internal/bootstrap", {
-        headers: {
-          authorization: `Bearer ${runtimeProjectEntryToken("secret", projectID, "work")}`,
-          "X-Kabiro-Project-ID": projectID,
-          "X-Kabiro-Runtime-Actor-UID": actorUID,
-          "X-Kabiro-Runtime-Container": "work",
-        },
-      }),
-    );
-    expect(response.status).toBe(200);
-    const payload = await response.json();
+    const payload = (await resolveAssignment(row.id)) as {
+      assignment: { languageServers?: unknown };
+      source: Record<string, unknown>;
+    };
     expect(payload.assignment.languageServers).toEqual(languageServers);
     expect(payload.source).not.toHaveProperty("languageServers");
     const child = Bun.spawn(

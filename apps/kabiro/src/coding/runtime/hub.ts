@@ -86,6 +86,7 @@ type WorkspaceRuntimeRecord = {
   };
   listenURL?: string;
   sseAbort?: AbortController;
+  sseWake?: (() => void) | undefined;
   processes: Map<string, RuntimeProcessSnapshot>;
   appChannels: Set<string>;
   adHocPorts: readonly number[];
@@ -177,6 +178,9 @@ export class RuntimeHub {
   readonly #onStatus: (id: string, phase: string, error?: string) => Promise<void>;
   readonly #now: () => number;
   #routerConfig: ActorRouteConfig | undefined;
+  #assigner:
+    | ((workspaceID: string, signal?: AbortSignal) => Promise<Record<string, unknown> | null>)
+    | undefined;
   #idleWatcher:
     | { idleMS: number; quietMS: number; onIdle: (id: string) => Promise<boolean> }
     | undefined;
@@ -193,6 +197,15 @@ export class RuntimeHub {
 
   configureRouter(config: ActorRouteConfig) {
     this.#routerConfig = config;
+  }
+
+  configureAssigner(
+    assigner: (
+      workspaceID: string,
+      signal?: AbortSignal,
+    ) => Promise<Record<string, unknown> | null>,
+  ) {
+    this.#assigner = assigner;
   }
 
   #runtime(id: string): WorkspaceRuntimeRecord {
@@ -247,11 +260,10 @@ export class RuntimeHub {
     if (auth.atespace && auth.actorName) {
       const cfg = this.#routerConfig;
       if (!cfg) throw new Error("Runtime Actor router is unavailable");
-      const { baseURL, tls, targetActor } = await resolveRouterEndpoint(
-        cfg,
-        { atespace: auth.atespace, actorName: auth.actorName },
-        this.#now,
-      );
+      const { baseURL, tls, targetActor } = await resolveRouterEndpoint(cfg, {
+        atespace: auth.atespace,
+        actorName: auth.actorName,
+      });
       headers["ate-target-actor"] = targetActor;
       return { baseURL, headers, tls };
     }
@@ -343,7 +355,11 @@ export class RuntimeHub {
   connect(id: string) {
     if (this.#closed) return;
     const r = this.#runtimes.get(id);
-    if (!r?.authority?.token || (!r.authority.atespace && !r.listenURL) || r.sseAbort) return;
+    if (!r?.authority?.token || (!r.authority.atespace && !r.listenURL)) return;
+    if (r.sseAbort) {
+      r.sseWake?.();
+      return;
+    }
     r.activity ??= { lastUse: this.#now(), terminalsIdle: true, terminalObservedAt: this.#now() };
     this.#startEventStream(id, r);
   }
@@ -382,6 +398,32 @@ export class RuntimeHub {
     }
   }
 
+  async #sleepReconnect(r: WorkspaceRuntimeRecord, abort: AbortController, backoffMS: number) {
+    const sleepCtrl = new AbortController();
+    r.sseWake = () => sleepCtrl.abort();
+    try {
+      await waitAbortable(AbortSignal.any([abort.signal, sleepCtrl.signal]), backoffMS);
+    } finally {
+      r.sseWake = undefined;
+    }
+    return sleepCtrl.signal.aborted;
+  }
+
+  async #assignActor(id: string, ep: Parameters<typeof requestActorHTTP>[0], signal: AbortSignal) {
+    if (!this.#assigner) throw new Error("Runtime assigner is not configured");
+    const payload = await this.#assigner(id, signal);
+    if (!payload) throw new Error("Runtime assignment unavailable");
+    const assignRes = await requestActorHTTP(ep, "/assign", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    await assignRes.body?.cancel().catch(() => {});
+    if (!assignRes.ok && assignRes.status !== 409)
+      throw new Error(`Runtime assign failed (${assignRes.status})`);
+  }
+
   #startEventStream(id: string, r: WorkspaceRuntimeRecord) {
     if (this.#closed) return;
     r.sseAbort?.abort();
@@ -390,28 +432,32 @@ export class RuntimeHub {
     const isActive = () =>
       !this.#closed && !abort.signal.aborted && Boolean(r.authority) && r.sseAbort === abort;
     const work = (async () => {
-      let backoffMS = 250;
+      let backoffMS = 25;
       try {
         while (isActive()) {
           try {
             const ep = await this.#endpoint(id);
-            const res = await requestActorHTTP(ep, "/events", {
-              signal: abort.signal,
-            });
+            let res = await requestActorHTTP(ep, "/events", { signal: abort.signal });
+            if (res.status === 428) {
+              await res.body?.cancel().catch(() => {});
+              await this.#assignActor(id, ep, abort.signal);
+              res = await requestActorHTTP(ep, "/events", { signal: abort.signal });
+            }
             if (!res.ok || !res.body) throw new Error(`SSE failed (${res.status})`);
-            backoffMS = 250;
+            backoffMS = 25;
             await this.#pumpSSE(id, r, res.body);
           } catch {
             if (!isActive()) break;
           }
           if (!isActive()) break;
           this.#markDisconnected(id, r);
-          await waitAbortable(abort.signal, backoffMS);
-          backoffMS = Math.min(backoffMS * 2, 5_000);
+          const woken = await this.#sleepReconnect(r, abort, backoffMS);
+          backoffMS = woken ? 25 : Math.min(backoffMS * 2, 5_000);
         }
       } finally {
         if (r.sseAbort === abort) {
           delete r.sseAbort;
+          delete r.sseWake;
           this.#markDisconnected(id, r);
           this.#gcRuntime(id);
         }
@@ -462,7 +508,7 @@ export class RuntimeHub {
           port < 1024 ||
           port > 65535 ||
           !Number.isInteger(port) ||
-          [4096, 18081, 18082].includes(port)
+          [4096, 18081, 18082, 18083].includes(port)
         )
           return [];
         // A declared app may use the same name; its target identifies that case.

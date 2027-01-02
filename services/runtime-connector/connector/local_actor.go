@@ -1,72 +1,34 @@
 package connector
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net"
 	"net/http"
 	"path/filepath"
+	"sync"
 	"time"
 
-	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 // LocalActorConfig configures a host-local work Actor backed by the real runtime connector.
 type LocalActorConfig struct {
-	ControlURL   string `json:"controlUrl"`
-	ProjectID    string `json:"projectId"`
-	EntryToken   string `json:"entryToken"`
-	ActorUID     string `json:"actorUid"`
 	WorkspaceDir string `json:"workspaceDir"`
 	ListenAddr   string `json:"listenAddr,omitempty"`
 }
 
-// RunLocalActor bootstraps a host-local work Actor from Kabiro and runs the real connector loop.
+// RunLocalActor serves a host-local work Actor awaiting push assignment over POST /assign.
 func RunLocalActor(ctx context.Context, cfg LocalActorConfig) error {
-	if cfg.ControlURL == "" || cfg.ProjectID == "" || cfg.EntryToken == "" || cfg.ActorUID == "" || !filepath.IsAbs(cfg.WorkspaceDir) {
+	if !filepath.IsAbs(cfg.WorkspaceDir) {
 		return errors.New("local actor config is invalid")
-	}
-	entry := nativeProject{
-		Version:         2,
-		ProjectID:       cfg.ProjectID,
-		Container:       "work",
-		ControlURL:      cfg.ControlURL,
-		EntryToken:      cfg.EntryToken,
-		WorkspaceFolder: cfg.WorkspaceDir,
-	}
-	client := &http.Client{
-		Timeout:       15 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	reqCtx, cancelReq := context.WithTimeout(ctx, 30*time.Second)
-	resp, err := fetchRuntimeBootstrap(reqCtx, entry, cfg.ActorUID, client)
-	cancelReq()
-	if err != nil {
-		return err
-	}
-	sourceInit, err := protocol.DecodeStrictJSON[workspacefiles.Initialization](bytes.NewReader(resp.Source))
-	if err != nil {
-		return errors.New("local actor source initialization is invalid")
 	}
 	src, err := workspacefiles.Open(cfg.WorkspaceDir)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = src.Close() }()
-	svc, err := workspacefiles.NewService(src, sourceInit.WorkspaceID)
-	if err != nil {
-		return err
-	}
-	defer svc.Revoke()
 
-	resp.Assignment.ControlURL = cfg.ControlURL
-	resp.Assignment.WorkspaceFolder = cfg.WorkspaceDir
-	resp.Assignment.Interactive = true
-	resp.Assignment.Processes = nil
-	resp.Assignment.Channels = nil
-	resp.Assignment.SetNativeSource(svc)
 	addr := cfg.ListenAddr
 	if addr == "" {
 		addr = "127.0.0.1:0"
@@ -76,5 +38,61 @@ func RunLocalActor(ctx context.Context, cfg LocalActorConfig) error {
 		return err
 	}
 	defer listener.Close()
-	return runConnector(ctx, resp.Assignment, resp.Token, listener, nil, nil)
+
+	doneCh := make(chan error, 1)
+	var (
+		cleanupMu sync.Mutex
+		activeSrv *actorServer
+		activeSvc *workspacefiles.Service
+	)
+	handler := &assignableHandler{
+		onAssign: func(payload runtimeAssignPayload) (http.Handler, error) {
+			svc, sErr := workspacefiles.NewService(src, payload.Assignment.RuntimeAttemptID)
+			if sErr != nil {
+				return nil, sErr
+			}
+			payload.Assignment.WorkspaceFolder = cfg.WorkspaceDir
+			payload.Assignment.Interactive = true
+			payload.Assignment.Processes = nil
+			payload.Assignment.Channels = nil
+			srv := newActorServer(ctx, payload.Assignment, payload.Token)
+			srv.setNativeSource(svc)
+			cleanupMu.Lock()
+			activeSvc = svc
+			activeSrv = srv
+			cleanupMu.Unlock()
+			go func() {
+				doneCh <- runAssignedConnector(ctx, srv, nil)
+			}()
+			return srv, nil
+		},
+	}
+
+	httpSrv := &http.Server{Handler: handler, ReadHeaderTimeout: actorReadHeaderTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: actorMaxHeaderBytes}
+	serveErrCh := make(chan error, 1)
+	go func() { serveErrCh <- httpSrv.Serve(listener) }()
+	defer func() {
+		_ = httpSrv.Close()
+		cleanupMu.Lock()
+		srv, svc := activeSrv, activeSvc
+		cleanupMu.Unlock()
+		if srv != nil {
+			srv.close()
+		}
+		if svc != nil {
+			svc.Revoke()
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-doneCh:
+		return err
+	case err := <-serveErrCh:
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
 }

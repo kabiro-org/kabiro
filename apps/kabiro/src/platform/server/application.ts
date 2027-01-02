@@ -34,7 +34,7 @@ import { createReviewMedia, createReviewMediaRoutes } from "../../coding/review/
 import {
   createProjectAppPreviews,
   createRequestScopedActorLister,
-  createRuntimeBootstrapEndpoint,
+  createRuntimeAssignmentResolver,
   createSubstrateBrowsers,
 } from "../../coding/runtime/api";
 import { createRuntimeController } from "../../coding/runtime/controller";
@@ -110,7 +110,10 @@ async function createKabiroCore() {
     await runtimeController.status(attemptID);
     try {
       if (phase === "ready" || phase === "failed" || phase === "stopped")
-        await deliveryController.reconcileAttempt(attemptID);
+        await Promise.all([
+          deliveryController.reconcileAttempt(attemptID),
+          releaseController.reconcileAttempt(attemptID),
+        ]);
       if (phase === "ready") await buildBrowserController.recover(attemptID);
     } catch (cause) {
       logFailure("Runtime work reconciliation needs another observation", cause, {
@@ -565,6 +568,9 @@ async function createKabiroCore() {
   };
 
   // 2. Attach cross-service callbacks before any recovered work can run.
+  runtimeHub.configureAssigner(
+    createRuntimeAssignmentResolver(database, environmentSecrets, runtimeSecret, undefined, models),
+  );
   agentController.onCandidateCommitted(reconcileDelivery);
   workspaceSubmission.onCommitted(reconcileDelivery);
 
@@ -579,13 +585,6 @@ async function createKabiroCore() {
     runtimeSecret,
     environmentSecrets,
     runtimeHub,
-    runtimeBootstrapEndpoint: createRuntimeBootstrapEndpoint(
-      database,
-      environmentSecrets,
-      runtimeSecret,
-      undefined,
-      models,
-    ),
     relayModel: createModelRelay(
       database,
       runtimeSecret,

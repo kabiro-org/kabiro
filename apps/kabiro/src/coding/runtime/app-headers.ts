@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { RuntimeParentOperationError } from "#domain/runtime";
 import { kabiroRequestURL } from "../../platform/server/http";
@@ -12,20 +13,21 @@ export type RouterTLS = {
   serverName: string;
 };
 
-const routerTLSCache = new Map<string, { value: RouterTLS; loadedAt: number }>();
-const TLS_CACHE_TTL_MS = 60_000;
+const routerTLSCache = new Map<string, { sig: string; value: RouterTLS }>();
 
 const routerHttpURL = (routerURL: string) =>
   routerURL.replace(/^ws(s?):/, "http$1:").replace(/\/$/, "");
 
-async function loadRouterTLS(
-  caFile: string,
-  credentialFile: string,
-  now = Date.now,
-): Promise<RouterTLS> {
+function fileFingerprint(path: string): string {
+  const s = statSync(path);
+  return `${s.ino}:${s.size}:${s.mtimeMs}`;
+}
+
+async function loadRouterTLS(caFile: string, credentialFile: string): Promise<RouterTLS> {
   const key = `${caFile}\0${credentialFile}`;
+  const sig = `${fileFingerprint(caFile)}\0${fileFingerprint(credentialFile)}`;
   const cached = routerTLSCache.get(key);
-  if (cached && now() - cached.loadedAt < TLS_CACHE_TTL_MS) return cached.value;
+  if (cached && cached.sig === sig) return cached.value;
   const [ca, cred] = await Promise.all([readFile(caFile), readFile(credentialFile)]);
   const value: RouterTLS = {
     ca,
@@ -34,7 +36,7 @@ async function loadRouterTLS(
     rejectUnauthorized: true,
     serverName: "atenet-router.ate-system.svc",
   };
-  routerTLSCache.set(key, { value, loadedAt: now() });
+  routerTLSCache.set(key, { sig, value });
   if (routerTLSCache.size > 64) {
     const oldest = routerTLSCache.keys().next().value;
     if (oldest !== undefined) routerTLSCache.delete(oldest);
@@ -45,11 +47,10 @@ async function loadRouterTLS(
 export async function resolveRouterEndpoint(
   config: { routerURL: string; caFile: string; credentialFile: string },
   target: { atespace: string; actorName: string },
-  now = Date.now,
 ) {
   return {
     baseURL: routerHttpURL(config.routerURL),
-    tls: await loadRouterTLS(config.caFile, config.credentialFile, now),
+    tls: await loadRouterTLS(config.caFile, config.credentialFile),
     targetActor: `${target.atespace}/${target.actorName}`,
   };
 }

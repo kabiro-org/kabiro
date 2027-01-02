@@ -76,7 +76,7 @@ func callWithCache(ctx context.Context, c command, cache *connCache) (proto.Mess
 	if c.Endpoint == "" || c.CAFile == "" || c.TokenFile == "" {
 		return nil, invalidArg("explicit endpoint and projected CA/token files required")
 	}
-	trimmedToken, err := readToken(c.TokenFile)
+	trimmedToken, err := cache.readToken(c.TokenFile)
 	if err != nil {
 		return nil, err
 	}

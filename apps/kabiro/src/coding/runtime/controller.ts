@@ -25,7 +25,7 @@ import {
   workspaceCodingSession,
 } from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
-import { nativeLifecycleWindowMS, runtimeProjectEntryToken } from "#domain/runtime";
+import { nativeLifecycleWindowMS } from "#domain/runtime";
 import {
   compareSystemContractDrift,
   defaultSystemRuntime,
@@ -81,7 +81,6 @@ import {
   type ProjectConfigurationReader,
   parseSpecSystemContract,
   renderSubstrateTemplate,
-  substrateBootstrapCA,
 } from "./substrate-template";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -589,23 +588,7 @@ export function createRuntimeController(
     const nativeProject = contract.runtime;
     if (!nativeProject) throw new CommandError("invalid", "Native Project runtime is missing");
     const atespace = projectAtespaceName(p.projectID);
-    const template = renderSubstrateTemplate(
-      atespace,
-      effectiveInstall,
-      {
-        version: 2,
-        projectId: p.projectID,
-        controlUrl: effectiveInstall.connectorURL,
-        kabiroCA: substrateBootstrapCA(effectiveInstall.kabiroCAFile),
-        entryTokens: Object.fromEntries(
-          nativeProject.containers.map(({ name }) => [
-            name,
-            runtimeProjectEntryToken(connectorSecret, p.projectID, name),
-          ]),
-        ),
-      },
-      nativeProject,
-    );
+    const template = renderSubstrateTemplate(atespace, effectiveInstall, nativeProject);
     const mutable = {
       ...(shared ? { ownerUserId: p.userID } : {}),
       branch: p.branch,
@@ -675,10 +658,11 @@ export function createRuntimeController(
       );
     });
 
+    let observedActor: Awaited<ReturnType<typeof actors.readActor>> | undefined;
     let crashed = false;
     if (!input.sourceOnly && existing?.actorUID && !hub.connected(existing.id)) {
-      const observed = await actors.readActor(existing);
-      if (observed?.status.state === "ACTOR_STATE_CRASHED") {
+      observedActor = await actors.readActor(existing);
+      if (observedActor?.status.state === "ACTOR_STATE_CRASHED") {
         crashed = true;
       }
     }
@@ -687,7 +671,7 @@ export function createRuntimeController(
         "unavailable",
         "The original native Actor crashed. Its workspace files remain preserved.",
       );
-    return existing && existing.actorUID !== null ? existing : null;
+    return existing && existing.actorUID !== null ? { row: existing, observedActor } : null;
   }
 
   async function provisionDevelopmentRow(
@@ -741,7 +725,15 @@ export function createRuntimeController(
     return actors.lockOwner(input.workspaceID, async (db) => {
       const existing = await selectWorkspace(db, input.workspaceID);
       const reusable = await checkReusableWorkspace(existing, { ...input, sourceOnly });
-      if (reusable) return actors.ensureRunningRow(db, reusable);
+      if (reusable)
+        return actors.ensureRunningRow(
+          db,
+          reusable.row,
+          undefined,
+          undefined,
+          undefined,
+          reusable.observedActor,
+        );
       return provisionDevelopmentRow(db, existing, input);
     });
   }
@@ -1190,7 +1182,7 @@ export function createRuntimeController(
               "ACTOR_STATE_SUCCEEDED",
             ].includes(actor.status.state)
           )
-            return actors.ensureRunningRow(db, cur, undefined, true);
+            return actors.ensureRunningRow(db, cur, undefined, true, undefined, actor);
           await actors.stopIn(db, cur);
         }
         const proj = await loadProject(db, projectID);

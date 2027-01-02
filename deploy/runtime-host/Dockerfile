@@ -80,9 +80,24 @@ LABEL org.opencontainers.image.version="0.1.0"
 ENTRYPOINT ["/usr/local/bin/kabiro-runtime-connector"]
 CMD []
 
+FROM runtime-host-base AS opencode-server-musl
+ARG TARGETARCH
+WORKDIR /opt/kabiro/opencode/server
+COPY --from=bun-tool /opt/kabiro/opencode/musl/bun /usr/local/bin/bun
+COPY deploy/opencode-server/package.json deploy/opencode-server/bun.lock ./
+RUN --mount=type=cache,target=/root/.bun/install/cache \
+  cpu=x64; if [ "$TARGETARCH" = arm64 ]; then cpu=arm64; fi; bun install --frozen-lockfile --ignore-scripts --production --os=linux --libc=musl --cpu="$cpu"
+COPY deploy/opencode-server/server.mjs deploy/opencode-server/build.mjs ./
+COPY deploy/opencode-server/config ./config
+RUN bun ./build.mjs --aot-only musl \
+  && chmod 0444 /opt/kabiro/opencode/server/opencode-server-musl.aot
+
 FROM runtime-host-base AS runtime-host
 COPY --from=language-tools /opt/kabiro/language-tools/node_modules /opt/kabiro/language-tools/node_modules
 COPY --from=opencode-server /opt/kabiro/opencode/server /opt/kabiro/opencode/server
+COPY --from=opencode-server-musl /opt/kabiro/opencode/server/opencode-server-musl.aot /opt/kabiro/opencode/server/opencode-server-musl.aot
 COPY --from=bun-tool /opt/kabiro/opencode/glibc/bun /opt/kabiro/opencode/glibc/bun
 COPY --from=bun-tool /opt/kabiro/opencode/musl/bun /opt/kabiro/opencode/musl/bun
 COPY --from=verification-tool /usr/local/bin/forgejo-runner /usr/local/bin/forgejo-runner
+# Prove the merged musl AOT binary and pruned provider chunks load cleanly on the final Alpine filesystem.
+RUN /opt/kabiro/opencode/musl/bun --config=/dev/null --no-env-file --no-install -e 'const fs=require("fs"),cp=require("child_process");const cwd="/opt/kabiro/opencode/server";for(const sub of ["providers/openai/responses","providers/openai/chat","providers/anthropic","providers/deepseek","providers/google"]){const mod=await import(cwd+"/node_modules/@opencode/ai/"+sub+".js");if(typeof mod.model!=="function")throw new Error("Missing "+sub);}const db="/tmp/musl-proof.db",pw="proof";const child=cp.spawn("/opt/kabiro/opencode/musl/bun",["--aot-program-file",cwd+"/opencode-server-musl.aot"],{cwd,env:{...process.env,KABIRO_NATIVE_LIBC:"musl",KABIRO_OPENCODE_CONFIG_DIR:cwd+"/config",OPENCODE_DB:db,OPENCODE_PASSWORD:pw,OPENCODE_DISABLE_MODELS_FETCH:"1"}});const auth="Basic "+Buffer.from("opencode:"+pw).toString("base64");let ok=false;for(let i=0;i<500&&child.exitCode===null;i++){try{const r=await fetch("http://127.0.0.1:4096/api/info",{headers:{authorization:auth}});if(r.ok){ok=true;break;}}catch{}await Bun.sleep(20);}child.kill("SIGTERM");for(const p of [db,db+"-wal",db+"-shm"])fs.rmSync(p,{force:true});if(!ok)throw new Error("Final-image musl AOT proof failed");'

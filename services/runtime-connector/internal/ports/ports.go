@@ -14,7 +14,7 @@ import (
 // Allowed excludes privileged, connector-internal, and non-HTTP datastore sidecar listeners.
 func Allowed(port int) bool {
 	switch port {
-	case 3306, 4096, 5432, 5672, 6379, 9092, 11211, 18081, 18082, 27017:
+	case 3306, 4096, 5432, 5672, 6379, 9092, 11211, 18081, 18082, 18083, 27017:
 		return false
 	default:
 		return port >= 1024 && port <= 65535

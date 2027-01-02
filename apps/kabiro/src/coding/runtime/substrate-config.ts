@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { and, eq, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
@@ -140,14 +140,36 @@ export function applyActorEdgeConfiguration(
   };
 }
 
+const CONFIG_ENV_KEYS = [
+  "KABIRO_ACTOR_CONNECTOR_URL",
+  "KABIRO_FORGEJO_ACTOR_URL",
+  "KABIRO_ACTOR_CA_FILE",
+  "KABIRO_BASE_URL",
+  "KABIRO_NAMESPACE",
+  "KABIRO_SERVICE_ACCOUNT",
+  "KABIRO_RUNTIME_ARTIFACTS",
+] as const;
+
+let cachedInstallation:
+  | {
+      readonly key: string;
+      readonly value: SubstrateInstallationConfiguration;
+    }
+  | undefined;
+
 export function configuredSubstrateInstallation() {
   const file = process.env["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
-  return file
-    ? substrateInstallationConfiguration({
-        openRegistryEgress: true,
-        ...applyActorEdgeConfiguration(JSON.parse(readFileSync(file, "utf8"))),
-      })
-    : undefined;
+  if (!file) return undefined;
+  const stat = statSync(file);
+  const envKey = CONFIG_ENV_KEYS.map((k) => process.env[k] ?? "").join("\0");
+  const key = `${file}\0${stat.mtimeMs}\0${stat.size}\0${stat.ino}\0${envKey}`;
+  if (cachedInstallation?.key === key) return cachedInstallation.value;
+  const value = substrateInstallationConfiguration({
+    openRegistryEgress: true,
+    ...applyActorEdgeConfiguration(JSON.parse(readFileSync(file, "utf8"))),
+  });
+  cachedInstallation = { key, value };
+  return value;
 }
 
 export function applyProjectExecutionPolicy(

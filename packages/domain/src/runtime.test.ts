@@ -30,11 +30,7 @@ test("runtimeIdentity and domain-separated HMAC capability tokens", () => {
     RT.runtimeConnectorToken(sec, att),
     RT.runtimeModelToken(sec, att),
     RT.runtimeBuildBrowserToken(sec, att),
-    RT.runtimeProjectEntryToken(sec, pid, "work"),
-    RT.runtimeProjectEntryToken(sec, pid, "database"),
   ];
-  expect(new Set(tokens).size).toBe(5);
-  expect(() => RT.runtimeProjectEntryToken("", pid, "work")).toThrow("secret");
-  expect(() => RT.runtimeProjectEntryToken(sec, "BAD_PROJECT", "work")).toThrow("Project");
-  expect(() => RT.runtimeProjectEntryToken(sec, pid, "BAD_CONTAINER")).toThrow("container");
+  expect(new Set(tokens).size).toBe(3);
+  expect(() => RT.runtimeConnectorToken("", att)).toThrow("secret");
 });

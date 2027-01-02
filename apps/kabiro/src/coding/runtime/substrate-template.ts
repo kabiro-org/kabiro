@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { canonicalJSON } from "#domain/schema-primitives";
 import {
   isForbiddenTransportVar,
@@ -51,17 +51,19 @@ const actorIdentityVolume = (name: string) => ({
   },
 });
 const capDropAll = (add: string[]) => ({ capabilities: { drop: ["ALL"], add } });
-const caFileCache = new Map<string, string>();
+const caFileCache = new Map<string, { sig: string; pem: string }>();
 
 export function substrateBootstrapCA(kabiroCAFile?: string) {
   const publicCA = (file: string) => {
+    const s = statSync(file);
+    const sig = `${s.ino}:${s.size}:${s.mtimeMs}`;
     const cached = caFileCache.get(file);
-    if (cached !== undefined) return cached;
+    if (cached && cached.sig === sig) return cached.pem;
     const pem = readFileSync(file, "utf8");
     if (!pem.includes("-----BEGIN CERTIFICATE-----") || pem.includes("PRIVATE KEY"))
       throw new Error("Native bootstrap trust must contain public certificates only");
     if (caFileCache.size >= 16) caFileCache.clear();
-    caFileCache.set(file, pem);
+    caFileCache.set(file, { sig, pem });
     return pem;
   };
   const kabiroCA = kabiroCAFile ? publicCA(kabiroCAFile) : "";
@@ -101,15 +103,7 @@ export function renderSubstrateTemplate(
     workerSelector: Record<string, string>;
     resources?: ComputeSize | undefined;
   },
-  bootstrap: {
-    version: 2;
-    projectId: string;
-    controlUrl: string;
-    kabiroCA: string;
-    entryTokens: Record<string, string>;
-  },
   project: SystemRuntime,
-  templateName?: string,
 ) {
   if (project.volumes.some((v) => RESERVED_NAMES.has(v.name)))
     throw new Error("Kabiro tools and Skills volumes belong to Kabiro control");
@@ -117,9 +111,9 @@ export function renderSubstrateTemplate(
   if (!sourceVol || !("durableDir" in sourceVol))
     throw new Error("Project source volume must be a durable directory");
   const projectCheckout = `${substrateProjectSource(project)}/project`;
+  const sidecars = project.containers.filter((c) => c.name !== "work").map((c) => c.name);
+  const hasSidecars = sidecars.length > 0;
   const containers = project.containers.map(({ command, args, env, volumeMounts, ...c }) => {
-    const entryToken = bootstrap.entryTokens[c.name];
-    if (!entryToken) throw new Error(`Native Project entry token is missing: ${c.name}`);
     if (
       volumeMounts?.some(({ mountPath }) =>
         [TOOLS_PATH, SKILLS_PATH].some((p) => pathsOverlap(mountPath, p)),
@@ -136,16 +130,13 @@ export function renderSubstrateTemplate(
         {
           name: "KABIRO_NATIVE_PROJECT",
           value: JSON.stringify({
-            version: 2 as const,
-            projectId: bootstrap.projectId,
+            version: 1 as const,
             container: c.name,
-            controlUrl: bootstrap.controlUrl,
-            entryToken,
-            kabiroCA: bootstrap.kabiroCA,
             ...(work
               ? {
                   workspaceFolder: projectCheckout,
                   ...(command ? { preparation: { command: argv } } : {}),
+                  ...(hasSidecars ? { sidecars } : {}),
                 }
               : { command: argv }),
           }),
@@ -172,7 +163,7 @@ export function renderSubstrateTemplate(
     snapshotConfig: {
       preferredFidelity: project.snapshotConfig?.preferredFidelity ?? "SNAPSHOT_FIDELITY_MEMORY",
       goldenSnapshotConfig: {
-        mode: project.snapshotConfig?.goldenSnapshotMode ?? "GOLDEN_SNAPSHOT_MODE_DISABLED",
+        mode: project.snapshotConfig?.goldenSnapshotMode ?? "GOLDEN_SNAPSHOT_MODE_ENABLED",
       },
     },
     volumes: [
@@ -199,37 +190,24 @@ export function renderSubstrateTemplate(
   return {
     metadata: {
       atespace,
-      name: templateName ?? `tpl-${substrateTemplateSHA256(spec).slice(0, 16)}`,
+      name: `tpl-${substrateTemplateSHA256(spec).slice(0, 16)}`,
     },
     ...spec,
   };
 }
 
-export function renderSubstrateBrowserTemplate(v: {
-  atespace: string;
-  actorName?: string | undefined;
-  image: string;
-  workerSelector: Record<string, string>;
-  resources?: ComputeSize | undefined;
-  runtimeAttemptId: string;
-  sessionId: string;
-  turnId: string;
-  agentSessionId: string;
-  ownerId: string;
-  token: string;
-  appProxyUrl: string;
-  kabiroCA?: string | undefined;
+export function validateSubstrateBrowserApps(
   apps: ReadonlyArray<{
     name: string;
     kind: "app";
     target: string;
     healthPath?: string | undefined;
-  }>;
-}) {
-  if (!/@sha256:[a-f0-9]{64}$/.test(v.image) || !v.apps.length || v.apps.length > 8)
-    throw new Error("Native Browser requires a digest-pinned image and unique declared local Apps");
+  }>,
+) {
+  if (!apps.length || apps.length > 8)
+    throw new Error("Native Browser requires unique declared local Apps");
   const [names, ports] = [new Set<string>(), new Set<string>()];
-  for (const app of v.apps) {
+  for (const app of apps) {
     const t = new URL(app.target);
     if (
       t.protocol !== "http:" ||
@@ -243,47 +221,41 @@ export function renderSubstrateBrowserTemplate(v: {
     names.add(app.name);
     ports.add(t.port);
   }
-  return {
-    metadata: {
-      atespace: v.atespace,
-      name: v.actorName ?? `browser-${v.sessionId.replaceAll("-", "")}`,
-    },
+}
+
+export function renderSubstrateBrowserTemplate(v: {
+  atespace: string;
+  image: string;
+  workerSelector: Record<string, string>;
+  resources?: ComputeSize | undefined;
+}) {
+  if (!/@sha256:[a-f0-9]{64}$/.test(v.image))
+    throw new Error("Native Browser requires a digest-pinned image");
+  const spec = {
     workerSelector: { matchLabels: { ...v.workerSelector } },
     resources: actorResourceLimits(v.resources ?? substrateBrowserResources),
     snapshotConfig: {
-      preferredFidelity: "SNAPSHOT_FIDELITY_ROOTFS",
-      goldenSnapshotConfig: { mode: "GOLDEN_SNAPSHOT_MODE_DISABLED" },
+      preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
+      goldenSnapshotConfig: { mode: "GOLDEN_SNAPSHOT_MODE_ENABLED" },
     },
     containers: [
       {
         name: "browser",
         image: v.image,
         command: ["/usr/local/bin/kabiro-native-browser"],
-        env: [
-          {
-            name: "KABIRO_NATIVE_BROWSER_BOOTSTRAP",
-            value: JSON.stringify({
-              version: 1,
-              runtimeAttemptId: v.runtimeAttemptId,
-              scope: {
-                sessionId: v.sessionId,
-                turnId: v.turnId,
-                agentSessionId: v.agentSessionId,
-                ownerId: v.ownerId,
-              },
-              apps: v.apps,
-              token: v.token,
-              appProxyUrl: v.appProxyUrl,
-              ...(v.kabiroCA ? { kabiroCA: v.kabiroCA } : {}),
-            }),
-          },
-        ],
         securityContext: capDropAll(["SETUID", "SETGID", "CHOWN", "KILL", "NET_BIND_SERVICE"]),
         wakeupProbe: { httpGet: { path: "/readyz", port: 80 }, timeoutSeconds: 120 },
         volumeMounts: [{ name: "identity", mountPath: "/run/ate/identity" }],
       },
     ],
     volumes: [actorIdentityVolume("identity")],
+  };
+  return {
+    metadata: {
+      atespace: v.atespace,
+      name: `browser-tpl-${substrateTemplateSHA256(spec).slice(0, 16)}`,
+    },
+    ...spec,
   };
 }
 

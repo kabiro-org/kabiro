@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
-import { runtimeConnectorToken, runtimeProjectEntryToken } from "#domain/runtime";
 import { type ActiveRun, activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
 import {
-  createRuntimeBootstrapEndpoint,
+  createRuntimeAssignmentResolver,
   createSubstrateBrowsers,
 } from "../../apps/kabiro/src/coding/runtime/api";
 import { substrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
@@ -68,7 +67,8 @@ test.each(["recover", "recover-workspace", "close"])(
           });
         else await native.recover(mode === "recover-workspace" ? f.workspaceID : undefined);
         expect(await control.getActor({ atespace: f.atespace, name })).toBeNull();
-        expect(store.spaces.get(f.atespace)?.has(`ActorTemplate:${name}`)).toBe(false);
+        // Shared Golden Browser ActorTemplates remain cached after individual Browser Actors close.
+        expect(store.spaces.get(f.atespace)?.has(`ActorTemplate:${name}`)).toBe(true);
         expect(
           await control.getActor({ atespace: f.atespace, name: "workspace-actor" }),
         ).not.toBeNull();
@@ -78,7 +78,7 @@ test.each(["recover", "recover-workspace", "close"])(
 );
 
 test(
-  "native v2 entry enforces container/capability/UID auth, frozen env, transport-override blocklist, disconnect, and stop",
+  "native push-on-assign resolves frozen env, transport-override blocklist, and missing secrets",
   () =>
     withOwnedResource(
       () => substrateFixture(sha("a"), "personal"),
@@ -137,7 +137,7 @@ test(
         VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${sha("a")},${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${workspaceID.replaceAll("-", "")}`},${actorUID},${spec}::text::jsonb,${f.userID})
         ON CONFLICT (id) DO UPDATE SET actor_uid=EXCLUDED.actor_uid, spec=EXCLUDED.spec, updated_at=now()`;
 
-        const endpoint = createRuntimeBootstrapEndpoint(
+        const resolveAssignment = createRuntimeAssignmentResolver(
           f.database,
           secrets,
           secret,
@@ -146,33 +146,17 @@ test(
             workerSelector: { pool: "owned" },
           }),
         );
-        const call = (overrides: Record<string, string | null> = {}, method = "GET") => {
-          const headers = new Headers({
-            authorization: `Bearer ${runtimeProjectEntryToken(secret, f.projectID, "work")}`,
-            "X-Kabiro-Project-ID": f.projectID,
-            "X-Kabiro-Runtime-Actor-UID": actorUID,
-            "X-Kabiro-Runtime-Container": "work",
-          });
-          for (const [k, v] of Object.entries(overrides))
-            if (v === null) headers.delete(k);
-            else headers.set(k, v);
-          return endpoint(
-            new Request("https://kabiro.test/internal/runtime-bootstrap", {
-              method,
-              headers,
-            }),
-          );
-        };
 
-        const ok = await call();
-        expect([ok.status, ok.headers.get("cache-control")]).toEqual([200, "no-store"]);
         const expected = { version: 1, bundle: { variables: variables.filter((v) => v.runtime) } };
-        const payload = await ok.json();
+        const payload = (await resolveAssignment(workspaceID)) as {
+          environment: unknown;
+          assignment: {
+            processes: Array<{ name: string; env?: Record<string, string> }>;
+          };
+        };
         expect(payload.environment).toEqual(expected);
-        const agent = payload.assignment.processes.find(
-          (p: { name: string }) => p.name === "agent",
-        );
-        const nativeConfig = JSON.parse(agent.env.KABIRO_OPENCODE_CONFIG);
+        const agent = payload.assignment.processes.find((p) => p.name === "agent");
+        const nativeConfig = JSON.parse(agent?.env?.["KABIRO_OPENCODE_CONFIG"] ?? "{}");
         expect(nativeConfig.providers.kabiro.models["personal-claude"].package).toBe(
           "@opencode/ai/providers/anthropic",
         );
@@ -182,33 +166,22 @@ test(
         expect(JSON.stringify(nativeConfig)).not.toContain("personal-test-connection");
 
         const before = reads;
-        const token = runtimeConnectorToken(secret, workspaceID, 1);
-        for (const over of [
-          { authorization: null },
-          { authorization: `Bearer ${token}` },
-          { "X-Kabiro-Runtime-Container": "database" },
-        ])
-          expect((await call(over)).status).toBe(401);
-        expect((await call({ "X-Kabiro-Runtime-Actor-UID": uid() })).status).toBe(404);
-        expect(
-          (
-            await call({
-              "X-Kabiro-Runtime-Container": "not-admitted",
-              authorization: `Bearer ${runtimeProjectEntryToken(secret, f.projectID, "not-admitted")}`,
-            })
-          ).status,
-        ).toBe(403);
+        expect(await resolveAssignment(uid())).toBeNull();
         expect(reads).toBe(before);
 
         const secretKey = [...stored.keys()][0];
         const orig = secretKey ? stored.get(secretKey) : undefined;
         if (!secretKey || !orig) throw new Error("Missing secret");
         stored.delete(secretKey);
-        expect((await call()).status).toBe(503);
+        await expect(resolveAssignment(workspaceID)).rejects.toMatchObject({
+          code: "unavailable",
+        });
         stored.set(secretKey, orig);
 
         await sql`UPDATE kabiro.workspace SET spec=spec - 'systemContract' WHERE id=${workspaceID}`;
-        expect((await call()).status).toBe(403);
+        await expect(resolveAssignment(workspaceID)).rejects.toMatchObject({
+          code: "forbidden",
+        });
 
         await environments.save(f.projectID, f.userID, "development", {
           version: 1,
@@ -224,11 +197,9 @@ test(
         const actor2 = uid();
         const spec2 = buildSpec(await readEnvIntent());
         await sql`UPDATE kabiro.workspace SET actor_uid=${actor2}, spec=${spec2}::text::jsonb WHERE id=${workspaceID}`;
-        const blocked = await call({ "X-Kabiro-Runtime-Actor-UID": actor2 });
-        expect([blocked.status, (await blocked.text()).includes("never-admit")]).toEqual([
-          403,
-          false,
-        ]);
+        await expect(resolveAssignment(workspaceID)).rejects.toMatchObject({
+          code: "forbidden",
+        });
       },
     ),
   30_000,
@@ -337,6 +308,11 @@ test(
             },
             async connect(cfg, signal) {
               expect(cfg).not.toHaveProperty("image");
+              expect(cfg.assignment).toMatchObject({
+                version: 1,
+                runtimeAttemptId: f.attemptID,
+                token: cfg.token,
+              });
               signal?.throwIfAborted();
               sessionToken = cfg.token;
               return {
@@ -416,10 +392,10 @@ test(
           }
           await closing;
           const isBrowser = (name: string) => /^browser-/.test(name);
-          expect([
-            [...actors.values()].find((a) => isBrowser(a.metadata.name)),
-            [...templates.values()].find((t) => isBrowser(t.metadata.name)),
-          ]).toEqual([undefined, undefined]);
+          expect([...actors.values()].find((a) => isBrowser(a.metadata.name))).toBeUndefined();
+          expect(
+            [...templates.values()].find((t) => /^browser-tpl-/.test(t.metadata.name)),
+          ).toBeDefined();
         } finally {
           await controller.closeTurn(turn.id);
         }
