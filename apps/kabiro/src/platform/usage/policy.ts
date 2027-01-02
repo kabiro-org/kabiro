@@ -334,9 +334,53 @@ function tokenReservationFloor(
   return { tokens, costMicroUsd: hasUsdCap && pricedCost < 1n ? 1n : pricedCost };
 }
 
+type PolicySnapshot = Awaited<ReturnType<typeof policyIn>>;
+
+function tokenUsageScope(
+  policy: PolicySnapshot,
+  projectID: string | null,
+  options?: {
+    runID?: string | null | undefined;
+    provider?: string | null | undefined;
+    model?: string | null | undefined;
+    estimatedInputTokens?: number;
+  },
+) {
+  const globalTokensCap = policy.kabiro.monthlyTokens;
+  const projectTokensCap = projectID ? policy.effective.monthlyTokens : null;
+  const globalUsdCap = policy.kabiro.monthlyUsd;
+  const projectUsdCap = projectID ? policy.effective.monthlyUsd : null;
+  const runTokensCap = options?.runID ? policy.effective.perRunTokens : null;
+  const runUsdCap = options?.runID ? policy.effective.perRunUsd : null;
+  const needGlobal = globalTokensCap !== null || globalUsdCap !== null;
+  const needProject = Boolean(projectID && (projectTokensCap !== null || projectUsdCap !== null));
+  const needRun = Boolean(options?.runID && (runTokensCap !== null || runUsdCap !== null));
+  const lockKey = needGlobal
+    ? "tokens:global"
+    : needProject && projectID
+      ? `tokens:project:${projectID}`
+      : needRun && options?.runID
+        ? `tokens:run:${options.runID}`
+        : null;
+  return {
+    globalTokensCap,
+    projectTokensCap,
+    globalUsdCap,
+    projectUsdCap,
+    runTokensCap,
+    runUsdCap,
+    needGlobal,
+    needProject,
+    needRun,
+    lockKey,
+  };
+}
+
 async function checkTokenUsageIn(
   sql: DbExecutor,
   projectID: string | null,
+  policy: PolicySnapshot,
+  scope: ReturnType<typeof tokenUsageScope>,
   options?: {
     runID?: string | null | undefined;
     provider?: string | null | undefined;
@@ -345,13 +389,17 @@ async function checkTokenUsageIn(
   },
   reserve = false,
 ): Promise<QuotaTotals> {
-  const policy = await policyIn(sql, projectID);
-  const globalTokensCap = policy.kabiro.monthlyTokens;
-  const projectTokensCap = projectID ? policy.effective.monthlyTokens : null;
-  const globalUsdCap = policy.kabiro.monthlyUsd;
-  const projectUsdCap = projectID ? policy.effective.monthlyUsd : null;
-  const runTokensCap = options?.runID ? policy.effective.perRunTokens : null;
-  const runUsdCap = options?.runID ? policy.effective.perRunUsd : null;
+  const {
+    globalTokensCap,
+    projectTokensCap,
+    globalUsdCap,
+    projectUsdCap,
+    runTokensCap,
+    runUsdCap,
+    needGlobal,
+    needProject,
+    needRun,
+  } = scope;
   const usdOnly = (usd: number | null, tokens: number | null) => usd !== null && tokens === null;
   const hasUsdOnlyMonthly =
     usdOnly(globalUsdCap, globalTokensCap) || usdOnly(projectUsdCap, projectTokensCap);
@@ -375,9 +423,6 @@ async function checkTokenUsageIn(
       "unpriced_usd_cap",
       `Spend caps cannot be enforced for unpriced model "${options.model}". Set a token cap in Limits & policies or choose a priced model.`,
     );
-  const needGlobal = globalTokensCap !== null || globalUsdCap !== null;
-  const needProject = Boolean(projectID && (projectTokensCap !== null || projectUsdCap !== null));
-  const needRun = Boolean(options?.runID && (runTokensCap !== null || runUsdCap !== null));
   const floor = tokenReservationFloor(
     reserve,
     options?.estimatedInputTokens,
@@ -421,20 +466,26 @@ async function checkTokenUsageIn(
 export async function admitTokenUsageIn(
   sql: DbExecutor,
   projectID: string | null,
-  options?: Parameters<typeof checkTokenUsageIn>[2],
+  options?: Parameters<typeof checkTokenUsageIn>[4],
 ): Promise<void> {
-  await admission.queue.run("tokens", async () => {
-    await checkTokenUsageIn(sql, projectID, options);
+  const policy = await policyIn(sql, projectID);
+  const scope = tokenUsageScope(policy, projectID, options);
+  if (!scope.lockKey) return;
+  await admission.queue.run(scope.lockKey, async () => {
+    await checkTokenUsageIn(sql, projectID, policy, scope, options);
   });
 }
 
-export function reserveTokenUsageIn(
+export async function reserveTokenUsageIn(
   sql: DbExecutor,
   projectID: string | null,
-  options?: Parameters<typeof checkTokenUsageIn>[2],
+  options?: Parameters<typeof checkTokenUsageIn>[4],
 ) {
-  return admission.queue.run("tokens", async () => {
-    const totals = await checkTokenUsageIn(sql, projectID, options, true);
+  const policy = await policyIn(sql, projectID);
+  const scope = tokenUsageScope(policy, projectID, options);
+  if (!scope.lockKey) return { release: () => {} };
+  return admission.queue.run(scope.lockKey, async () => {
+    const totals = await checkTokenUsageIn(sql, projectID, policy, scope, options, true);
     const lease = { projectID, runID: options?.runID, totals };
     admission.tokens.add(lease);
     return {
@@ -503,29 +554,36 @@ export async function policyIn(sql: DbExecutor, projectID: string | null) {
 async function checkComputeSlot(
   sql: DbExecutor,
   projectID: string | null,
+  policy: PolicySnapshot,
   control?: Pick<ReturnType<typeof cachedPersistentControl>, "listActors">,
 ) {
-  const policy = await policyIn(sql, projectID);
   const kLim = policy.kabiro.sandboxes;
   const pLim = projectID ? policy.effective.sandboxes : null;
   if (kLim === null && pLim === null) return policy.effective;
+  const projectOnly = kLim === null && projectID !== null;
   const rows = await sql
     .selectDistinct({ atespace: workspace.atespace, projectID: workspace.projectId })
     .from(workspace)
-    .where(isNotNull(workspace.actorUid));
+    .where(
+      projectOnly
+        ? and(isNotNull(workspace.actorUid), eq(workspace.projectId, projectID))
+        : isNotNull(workspace.actorUid),
+    );
   const projectSpace = projectID ? projectAtespaceName(projectID) : null;
   const projectSpaces = new Set(
     rows.filter((row) => row.projectID === projectID).map((row) => row.atespace),
   );
   if (projectSpace) projectSpaces.add(projectSpace);
-  const spaces = [
-    ...new Set([
-      ...rows.map((row) => row.atespace),
-      ...(projectSpace ? [projectSpace] : []),
-      ...[...admission.computeLeases].map((lease) => lease.atespace),
-      ...admission.actorAtespaces,
-    ]),
-  ];
+  const spaces = projectOnly
+    ? [...projectSpaces]
+    : [
+        ...new Set([
+          ...rows.map((row) => row.atespace),
+          ...(projectSpace ? [projectSpace] : []),
+          ...[...admission.computeLeases].map((lease) => lease.atespace),
+          ...admission.actorAtespaces,
+        ]),
+      ];
   const installation = configuredSubstrateInstallation();
   const native =
     control ?? (installation ? cachedPersistentControl(installation.connection) : null);
@@ -565,27 +623,35 @@ async function checkComputeSlot(
   return policy.effective;
 }
 
-export function reserveComputeSlot(
+export async function reserveComputeSlot(
   sql: DbExecutor,
   projectID: string,
   control?: Pick<ReturnType<typeof cachedPersistentControl>, "listActors">,
   actorName?: string,
 ) {
-  return admission.queue.run("global", async () => {
-    const effective = await checkComputeSlot(sql, projectID, control);
+  const policy = await policyIn(sql, projectID);
+  const kLim = policy.kabiro.sandboxes;
+  const pLim = policy.effective.sandboxes;
+  const register = () => {
     const atespace = projectAtespaceName(projectID);
     const lease = { projectID, atespace, actorName };
     admission.computeLeases.add(lease);
     admission.actorAtespaces.add(atespace);
     let released = false;
     return {
-      effective,
+      effective: policy.effective,
       release: () => {
         if (released) return;
         released = true;
         admission.computeLeases.delete(lease);
       },
     };
+  };
+  if (kLim === null && pLim === null) return register();
+  const lockKey = kLim !== null ? "compute:global" : `compute:project:${projectID}`;
+  return admission.queue.run(lockKey, async () => {
+    await checkComputeSlot(sql, projectID, policy, control);
+    return register();
   });
 }
 

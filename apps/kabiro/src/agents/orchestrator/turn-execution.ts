@@ -363,6 +363,20 @@ async function prepareTurnExecutionContext(
   };
 }
 
+function buildObservationState(
+  history: readonly ConversationEntry[],
+  ticketId: string | null,
+): TurnObservationState {
+  const observedSources = new Set(history.flatMap((e) => e.citations.map(citationSourceKey)));
+  if (ticketId) observedSources.add(`ticket:${ticketId}`);
+  return {
+    codeRead: history.some(
+      (e) =>
+        e.payload["visibility"] === "developer" || e.citations.some((c) => c.source === "code"),
+    ),
+    observedSources,
+  };
+}
 function stopIfAborted(abort: AbortController, live: LiveTurnState, fallback: string): boolean {
   if (!abort.signal.aborted) return false;
   live.outcome = {
@@ -370,6 +384,36 @@ function stopIfAborted(abort: AbortController, live: LiveTurnState, fallback: st
     summary: abort.signal.reason instanceof CommandError ? abort.signal.reason.message : fallback,
   };
   return true;
+}
+
+type PlanningMCPResult = Awaited<ReturnType<typeof connectPlanningMCPs>>;
+
+function resolvePlanningMCP(
+  deps: ProjectTurnExecutionDeps,
+  command: ProjectTurnCommand,
+  signal: AbortSignal,
+): Promise<PlanningMCPResult> {
+  return createMCPController(deps.database)
+    .resolveAssignment("planning", deps.database.db, {
+      projectID: command.projectId,
+      userID: command.createdBy,
+      personal: command.kind === "project-message" && command.ticketId === null && !command.intent,
+    })
+    .catch(() => {
+      reportFailure("Orchestrator MCP assignments unavailable", {
+        projectId: command.projectId,
+      })(new Error("Connection choices could not be resolved"));
+      return [];
+    })
+    .then((entries) => connectPlanningMCPs(entries, signal));
+}
+
+function discardPlanningMCP(pending: Promise<PlanningMCPResult> | undefined) {
+  if (!pending) return;
+  void pending.then(
+    (remote) => Promise.allSettled(remote.clients.map((r) => r.client.close())),
+    () => {},
+  );
 }
 
 export async function executeProjectTurn(
@@ -381,11 +425,17 @@ export async function executeProjectTurn(
 ) {
   if (deps.isClosed()) return;
   const { command, authority } = owner;
+  const eagerMcpPromise =
+    command.kind === "project-message" && command.intent !== "requirements-interview"
+      ? resolvePlanningMCP(deps, command, abort.signal)
+      : undefined;
+  eagerMcpPromise?.catch(() => {});
 
   let prepared: Awaited<ReturnType<typeof prepareTurnExecutionContext>>;
   try {
     prepared = await prepareTurnExecutionContext(deps, owner, live);
   } catch (cause) {
+    discardPlanningMCP(eagerMcpPromise);
     live.outcome = {
       state: "failed",
       summary:
@@ -395,27 +445,24 @@ export async function executeProjectTurn(
     };
     throw cause;
   }
-  if (!prepared) return;
+  if (!prepared) {
+    discardPlanningMCP(eagerMcpPromise);
+    return;
+  }
 
   const input = prepared.history.find((e) => e.payload["commandId"] === command.commandId);
   if (!input) {
+    discardPlanningMCP(eagerMcpPromise);
     live.outcome = { state: "failed", summary: "The admitted Project input could not be found." };
     throw new Error("Admitted Project input missing");
   }
 
   if (deps.isClosed()) abort.abort();
-  if (stopIfAborted(abort, live, "Turn stopped before dispatch.")) return;
-  const observedSources = new Set(
-    prepared.history.flatMap((e) => e.citations.map(citationSourceKey)),
-  );
-  if (command.ticketId) observedSources.add(`ticket:${command.ticketId}`);
-  const state: TurnObservationState = {
-    codeRead: prepared.history.some(
-      (e) =>
-        e.payload["visibility"] === "developer" || e.citations.some((c) => c.source === "code"),
-    ),
-    observedSources,
-  };
+  if (stopIfAborted(abort, live, "Turn stopped before dispatch.")) {
+    discardPlanningMCP(eagerMcpPromise);
+    return;
+  }
+  const state = buildObservationState(prepared.history, command.ticketId);
 
   const { requirementsInterview } = prepared;
   const remoteClients: Awaited<ReturnType<typeof connectRemoteMCP>>[] = [];
@@ -432,22 +479,11 @@ export async function executeProjectTurn(
     const responseLocale = resolveResponseLocale(command, prepared.history);
     const mcpTools: ExecutableTool[] = [];
     if (!requirementsInterview) {
-      const entries = await createMCPController(deps.database)
-        .resolveAssignment("planning", deps.database.db, {
-          projectID: command.projectId,
-          userID: command.createdBy,
-          personal:
-            command.kind === "project-message" && command.ticketId === null && !command.intent,
-        })
-        .catch(() => {
-          reportFailure("Orchestrator MCP assignments unavailable", {
-            projectId: command.projectId,
-          })(new Error("Connection choices could not be resolved"));
-          return [];
-        });
-      const remote = await connectPlanningMCPs(entries, abort.signal);
+      const remote = await (eagerMcpPromise ?? resolvePlanningMCP(deps, command, abort.signal));
       remoteClients.push(...remote.clients);
       mcpTools.push(...remote.tools);
+    } else {
+      discardPlanningMCP(eagerMcpPromise);
     }
     output = await generateProjectResponse({
       mcpTools,

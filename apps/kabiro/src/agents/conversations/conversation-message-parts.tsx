@@ -12,8 +12,8 @@ import {
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { CopyButton } from "../../app/ui/feedback";
 import {
+  createStreamingMarkdownBlocks,
   markdownHTML,
-  streamingMarkdownBlocks,
   streamingMarkdownHTML,
 } from "../../planning/editor/markdown";
 import { createChangeEffect } from "../../shared/change-effect";
@@ -293,9 +293,14 @@ export function ChatMessageBubble(props: {
   onCleanup(() => {
     if (streamFrame !== undefined) cancelAnimationFrame(streamFrame);
   });
-  const streamBlocks = createMemo(() =>
-    props.streaming ? streamingMarkdownBlocks(streamText()) : { settled: [], active: "" },
-  );
+  const streamSplitter = createStreamingMarkdownBlocks();
+  const streamBlocks = createMemo(() => {
+    if (!props.streaming) {
+      streamSplitter.reset();
+      return { settled: [], active: "" };
+    }
+    return streamSplitter.push(streamText());
+  });
   const rendered = createMemo(() => {
     if (props.contentOverride !== undefined) return "";
     if (props.streaming) return "";

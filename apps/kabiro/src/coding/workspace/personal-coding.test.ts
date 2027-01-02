@@ -344,6 +344,58 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
       if (kind === "ticket-skills") expect(installs[0]?.["replace"]).toBeUndefined();
     },
   );
+  test.each([false, true] as const)(
+    "workspace dispatch skips redundant setup on warm actor and re-reconciles on disconnect=%s",
+    async (disconnect) => {
+      const paths: string[] = [];
+      let listener:
+        | ((id: string, ev: "connected" | "ready" | "source-ready" | "disconnected") => void)
+        | undefined;
+      const hub = {
+        onConnectivityChange: (
+          fn: (id: string, ev: "connected" | "ready" | "source-ready" | "disconnected") => void,
+        ) => {
+          listener = fn;
+          return () => {
+            listener = undefined;
+            return undefined;
+          };
+        },
+        parentOperation: async () => ({ data: "" }),
+        request: async (_id: string, _channel: string, _req: Request, path: string) => {
+          paths.push(path);
+          if (path === "/api/location")
+            return Response.json({ directory: "/workspace", project: { directory: "/workspace" } });
+          if (path === "/api/mcp") return Response.json({ data: [] });
+          if (path.startsWith("/api/experimental/mcp/")) return new Response(null, { status: 204 });
+          if (path === "/api/experimental/config") return new Response(null, { status: 204 });
+          return Response.json({ data: [{ providerID: "kabiro", id: "model" }] });
+        },
+      };
+      const sessions = { ensure: async () => {}, prompt: async () => {} } as unknown as ReturnType<
+        typeof createOpenCodeSessions
+      >;
+      const dispatch = createWorkspaceDispatch({ db: {} } as unknown as Database, hub, sessions);
+      const runTurn = (id: string) =>
+        dispatch({
+          workspaceID: WORKSPACE_ID,
+          workspaceActorUID: "actor-epoch-1",
+          mode: "plan",
+          subagentModelID: "fast",
+          signal: AbortSignal.timeout(1_000),
+          authorized: () => true,
+          session: { sessionID: OC_SESSION_ID, title: "Coding", modelID: "model", permissions: [] },
+          prompt: { sessionID: OC_SESSION_ID, id, text: "Inspect" },
+          usage: { operationID: id, projectID: PROJECT_ID, userID: USER_ID, modelID: "model" },
+        });
+      await runTurn("turn-1");
+      const firstCount = paths.length;
+      expect(firstCount).toBeGreaterThanOrEqual(4);
+      if (disconnect) listener?.(WORKSPACE_ID, "disconnected");
+      await runTurn("turn-2");
+      expect(paths.length).toBe(disconnect ? firstCount * 2 : firstCount);
+    },
+  );
   test.each(["queued", "concurrent", "no-apps", "no-admission"] as const)(
     "native personal browser admission: %s",
     async (scenario) => {
@@ -841,7 +893,7 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
         );
         expect(ensured.every((s) => s.location?.directory === "/workspace")).toBe(true);
         expect(nativeCalls.filter((p) => p === "/api/location")).toHaveLength(
-          browserState === "cold-start" ? 5 : 4,
+          browserState === "cold-start" ? 3 : 2,
         );
         expect(nativeCalls.some((p) => p.includes("/mcp/kabiro_browser"))).toBe(
           browserState === "connected" ||

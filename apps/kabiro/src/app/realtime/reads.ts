@@ -627,7 +627,7 @@ export function createAsyncRead<T, Scope = string>(
           const nextSeq = coalesceSeq;
           coalesceSeq = 0;
           triggerSseRefresh(nextSeq);
-        }, 80);
+        }, 32);
       },
       reload,
     );

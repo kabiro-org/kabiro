@@ -232,29 +232,78 @@ function compactKey(value: readonly unknown[]): string {
 
 const STREAM_FENCE_RE = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/gm;
 
+const REF_DEF_RE = /^ {0,3}\[[^\]\n]+\]:/m;
+const REF_LINK_RE = /\[(?!\^)[^\]\n]+\](?!\()/;
+
+function collectSettledTail(
+  tail: string,
+  baseOffset: number,
+): { blocks: { key: number; text: string }[]; consumed: number } {
+  const blocks: { key: number; text: string }[] = [];
+  let localStart = 0;
+  let localEnd = 0;
+  for (const token of reader.lexer(tail)) {
+    localEnd += token.raw.length;
+    if (token.type !== "code" && REF_LINK_RE.test(token.raw)) break;
+    if (
+      token.type !== "code" &&
+      token.raw.endsWith("\n\n") &&
+      tail.slice(localStart, localEnd).trim()
+    ) {
+      blocks.push({ key: baseOffset + localStart, text: tail.slice(localStart, localEnd) });
+      localStart = localEnd;
+    }
+  }
+  return { blocks, consumed: localStart };
+}
+
+/** Incremental tail-only streaming block splitter. O(N) across the full stream. */
+export function createStreamingMarkdownBlocks() {
+  let prev = "";
+  let settledOffset = 0;
+  let settled: { key: number; text: string }[] = [];
+  let hasRefDef = false;
+
+  const reset = () => {
+    prev = "";
+    settledOffset = 0;
+    settled = [];
+    hasRefDef = false;
+  };
+
+  const push = (raw: string): { settled: { key: number; text: string }[]; active: string } => {
+    const markdown = raw.includes("\r") ? raw.replace(/\r\n?/g, "\n") : raw;
+    if (!markdown) {
+      reset();
+      return { settled: [], active: "" };
+    }
+    if (!prev || !markdown.startsWith(prev)) {
+      reset();
+      hasRefDef = REF_DEF_RE.test(markdown);
+    } else if (!hasRefDef && markdown.length > prev.length) {
+      const lineStart = markdown.lastIndexOf("\n", Math.max(0, prev.length - 1)) + 1;
+      hasRefDef = REF_DEF_RE.test(markdown.slice(lineStart));
+    }
+    prev = markdown;
+    if (hasRefDef) return { settled: [], active: markdown };
+
+    const { blocks, consumed } = collectSettledTail(markdown.slice(settledOffset), settledOffset);
+    if (blocks.length > 0) {
+      settled = [...settled, ...blocks];
+      settledOffset += consumed;
+    }
+    return { settled, active: markdown.slice(settledOffset) };
+  };
+
+  return { push, reset };
+}
+
 /** Only settle blank-line boundaries outside fenced code. Offsets are stable stream keys. */
 export function streamingMarkdownBlocks(markdown: string): {
   settled: { key: number; text: string }[];
   active: string;
 } {
-  markdown = markdown.replace(/\r\n?/g, "\n");
-  // Marked stores reference definitions separately from token.raw, and they can
-  // affect earlier blocks. Keep that uncommon document shape together.
-  if (/^ {0,3}\[[^\]\n]+\]:/m.test(markdown)) return { settled: [], active: markdown };
-  const settled: { key: number; text: string }[] = [];
-  let start = 0;
-  let end = 0;
-  // Top-level tokens keep lists, quotes, and fenced blocks intact across blank lines.
-  // Reference-style links can depend on definitions arriving later: leave those active.
-  for (const token of reader.lexer(markdown)) {
-    end += token.raw.length;
-    if (/\[(?!\^)[^\]\n]+\](?!\()/.test(token.raw) && token.type !== "code") break;
-    if (token.type !== "code" && token.raw.endsWith("\n\n") && markdown.slice(start, end).trim()) {
-      settled.push({ key: start, text: markdown.slice(start, end) });
-      start = end;
-    }
-  }
-  return { settled, active: markdown.slice(start) };
+  return createStreamingMarkdownBlocks().push(markdown);
 }
 
 export function streamingMarkdownHTML(markdown: string, codeControls = false): string {

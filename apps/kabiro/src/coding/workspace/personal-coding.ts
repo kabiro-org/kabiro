@@ -467,6 +467,7 @@ export function createPersonalCoding(
     session: Awaited<ReturnType<typeof loadSessions>>[number] | undefined,
     fallback: Awaited<ReturnType<typeof resolveBuildModel>>,
     selected?: string,
+    nativeSession?: Awaited<ReturnType<typeof nativeSessions.get>> | null,
   ) {
     const { models: approved } = await models.get(db);
     if (
@@ -476,12 +477,14 @@ export function createPersonalCoding(
       throw new CommandError("conflict", "Choose a model from the approved catalogue");
     const current =
       session?.admission?.modelId ??
-      (session
-        ? await nativeSessions.get(t.attemptID, session.opencodeSessionId).then(
-            (s) => s.model?.id,
-            () => undefined,
-          )
-        : undefined);
+      (nativeSession !== undefined
+        ? nativeSession?.model?.id
+        : session
+          ? await nativeSessions.get(t.attemptID, session.opencodeSessionId).then(
+              (s) => s.model?.id,
+              () => undefined,
+            )
+          : undefined);
     const modelId =
       selected ?? (current && approved.includes(current) ? current : fallback.modelId);
     if (!approved.includes(modelId))
@@ -861,8 +864,19 @@ export function createPersonalCoding(
           : loadSessions(wsID).then((rows) => rows[0]),
         skills.resolveAssignment("build", db, { projectID: t.projectID, userID, personal: true }),
       ]);
-      await admitTokenUsageIn(db, t.projectID);
-      const threadModel = await resolveThreadModel(t, existing, model, input.modelId);
+      const [, existingNative] = await Promise.all([
+        admitTokenUsageIn(db, t.projectID),
+        existing
+          ? nativeSessions.get(t.attemptID, existing.opencodeSessionId).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const threadModel = await resolveThreadModel(
+        t,
+        existing,
+        model,
+        input.modelId,
+        existingNative,
+      );
       const rowID = existing?.id ?? crypto.randomUUID();
       const sessionID = existing?.opencodeSessionId ?? newId("ses");
       const admission = buildPersonalAdmission(rowID, userID, threadModel, model, {
@@ -877,12 +891,7 @@ export function createPersonalCoding(
       const promptID = inputID(admission);
       const clean = input.text.replace(/\s+/g, " ").trim();
       const title =
-        (existing
-          ? await nativeSessions.get(t.attemptID, sessionID).then(
-              (s) => s.title,
-              () => null,
-            )
-          : null) ||
+        existingNative?.title ||
         existing?.offlineTitle ||
         (clean.length > 56 ? `${clean.slice(0, 55)}…` : clean || "Session");
       await admitSession(

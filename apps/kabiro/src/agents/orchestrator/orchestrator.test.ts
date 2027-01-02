@@ -21,6 +21,7 @@ import type { ConversationEntry } from "../conversations/store";
 import { installationPlanningConnection } from "../models/api";
 import {
   addRemoteMCPTools,
+  createStreamingOutputMessageExtractor,
   extractStreamingOutputMessage,
   generateProjectResponse,
   ProjectAgentOutputError,
@@ -29,6 +30,7 @@ import {
 } from "./adapter";
 import {
   buildProjectModelContext,
+  buildProjectModelMessages,
   ProjectContextLimitError,
   projectContextByteLimit,
 } from "./context";
@@ -347,6 +349,43 @@ describe("orchestrator citations, context bounds, schemas, and resolution", () =
     ['{"output":{"kind":"answer","message":"Arrow \\u2192 done","citations":[]}}', "Arrow → done"],
   ] as const)("extractStreamingOutputMessage %#", (raw, expected) => {
     expect(extractStreamingOutputMessage(raw)).toBe(expected);
+    const inc = createStreamingOutputMessageExtractor();
+    let streamed: string | undefined;
+    for (let i = 0; i < raw.length; i += 3) streamed = inc.push(raw.slice(i, i + 3));
+    expect(streamed).toBe(expected);
+  });
+
+  test("buildProjectModelMessages preserves append-only KV-cache prefix across turns", () => {
+    const u1 = mkEntry(1, { actor: "user", kind: "user-message", body: "Design auth" });
+    const a1 = mkEntry(2, { actor: "project-agent", kind: "agent-message", body: "Use sessions" });
+    const u2 = mkEntry(3, { actor: "user", kind: "user-message", body: "Add OIDC" });
+    const a2 = mkEntry(4, { actor: "project-agent", kind: "agent-message", body: "Added OIDC" });
+    const u3 = mkEntry(5, { actor: "user", kind: "user-message", body: "Review limits" });
+    const turn2 = buildProjectModelMessages({
+      prompt: u2.body,
+      inputEntryId: u2.id,
+      history: [u1, a1, u2],
+      projectContext: {
+        project: { id: "p1", name: "Demo", defaultBranch: "main" },
+        relationships: [],
+        projectPulse: { runningWorkers: [{ ticketId: "t1" }], needsYou: [], openTickets: [] },
+      },
+    });
+    const turn3 = buildProjectModelMessages({
+      prompt: u3.body,
+      inputEntryId: u3.id,
+      history: [u1, a1, u2, a2, u3],
+      projectContext: {
+        project: { id: "p1", name: "Demo", defaultBranch: "main" },
+        relationships: [],
+        projectPulse: { runningWorkers: [{ ticketId: "t2" }], needsYou: [], openTickets: [] },
+      },
+    });
+    expect(turn2[0]).toEqual(turn3[0]);
+    expect(turn2[1]).toEqual(turn3[1]);
+    expect(turn2[0]?.content).not.toContain("projectPulse");
+    expect(turn2.at(-1)?.content).toContain("t1");
+    expect(turn3.at(-1)?.content).toContain("t2");
   });
 
   test("context projection enforces byte bounds and preserves pinned entries", () => {

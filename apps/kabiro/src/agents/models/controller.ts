@@ -589,14 +589,23 @@ export function createModelsController(
     ...(row.discoveredModels?.length ? { discoveredModels: [...row.discoveredModels] } : {}),
   });
 
+  const resolvedSecrets = new Map<string, StoredModelConnection>();
   async function resolveConnection(connectionID: string): Promise<ResolvedModelConnection> {
     const row = await readConnection(database.db, connectionID);
     if (!row?.provider || !row.endpoint || !row.secretKey)
       throw new CommandError("unavailable", "The admitted model connection is unavailable");
     validateModelEndpoint({ provider: row.provider, endpoint: row.endpoint }, endpointOrigins);
-    const stored = await secrets.read(row.secretKey);
-    if (!stored)
-      throw new CommandError("unavailable", "The admitted model credential is unavailable");
+    let stored = resolvedSecrets.get(row.secretKey);
+    if (!stored) {
+      stored = await secrets.read(row.secretKey);
+      if (!stored)
+        throw new CommandError("unavailable", "The admitted model credential is unavailable");
+      if (resolvedSecrets.size >= 64) {
+        const oldest = resolvedSecrets.keys().next().value;
+        if (oldest !== undefined) resolvedSecrets.delete(oldest);
+      }
+      resolvedSecrets.set(row.secretKey, stored);
+    }
     return { provider: stored.provider, baseURL: row.endpoint, apiKey: stored.apiKey };
   }
 

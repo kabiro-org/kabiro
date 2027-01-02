@@ -107,3 +107,70 @@ export function buildProjectModelContext(input: {
   const json = JSON.stringify(data);
   return { envelope: data as Record<string, unknown>, bytes: Buffer.byteLength(json), json };
 }
+
+export type ProjectModelMessage =
+  | { readonly role: "user"; readonly content: string }
+  | { readonly role: "assistant"; readonly content: string };
+
+function splitStableProject(raw: unknown): {
+  stable: unknown;
+  pulse: unknown;
+} {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !("projectPulse" in raw)) {
+    return { stable: raw ?? null, pulse: undefined };
+  }
+  const { projectPulse, ...rest } = raw as Record<string, unknown>;
+  return { stable: rest, pulse: projectPulse };
+}
+
+/**
+ * Formats conversation history as append-only user/assistant messages so immutable
+ * project metadata and earlier turns stay byte-identical across turns (enabling
+ * provider KV-cache prefix hits), while volatile state (projectPulse, currentInput)
+ * lives strictly in the final user turn.
+ */
+export function buildProjectModelMessages(input: {
+  prompt: string;
+  history: ConversationEntry[];
+  inputEntryId?: string;
+  projectContext?: unknown;
+  ticketContext?: unknown;
+}): ProjectModelMessage[] {
+  const { envelope, bytes, json } = buildProjectModelContext(input);
+  if (bytes > projectContextByteLimit) throw new ProjectContextLimitError();
+  const conversation = Array.isArray(envelope["conversation"])
+    ? (envelope["conversation"] as Array<ReturnType<typeof projectEntry>>)
+    : [];
+  if (conversation.length === 0) return [{ role: "user", content: json }];
+
+  const { stable, pulse } = splitStableProject(envelope["frozenProject"]);
+  const messages: Array<
+    { role: "user"; content: string } | { role: "assistant"; content: string }
+  > = [];
+  const push = (role: "user" | "assistant", chunk: string) => {
+    const prev = messages.at(-1);
+    if (prev && prev.role === role) prev.content = `${prev.content}\n${chunk}`;
+    else if (role === "user") messages.push({ role: "user", content: chunk });
+    else messages.push({ role: "assistant", content: chunk });
+  };
+  if (stable !== null) {
+    push("user", JSON.stringify({ frozenProject: stable }));
+  } else if (conversation[0]?.actor === "project-agent") {
+    push("user", JSON.stringify({ frozenProject: null }));
+  }
+  for (const entry of conversation) {
+    const role: "user" | "assistant" = entry.actor === "project-agent" ? "assistant" : "user";
+    push(role, JSON.stringify(entry));
+  }
+  const tail = JSON.stringify({
+    ...(pulse !== undefined ? { projectPulse: pulse } : {}),
+    frozenTicket: envelope["frozenTicket"] ?? null,
+    ...(envelope["frozenContext"] !== undefined
+      ? { frozenContext: envelope["frozenContext"] }
+      : {}),
+    omittedBackgroundEntries: envelope["omittedBackgroundEntries"] ?? 0,
+    currentInput: envelope["currentInput"],
+  });
+  push("user", tail);
+  return messages;
+}

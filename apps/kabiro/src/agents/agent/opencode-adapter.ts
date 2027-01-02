@@ -177,28 +177,42 @@ async function ensureOpenCodeSession(
 ): Promise<boolean> {
   const signal = options.signal ?? AbortSignal.timeout(30_000);
   const tryUpdate = async () => {
+    let existing: Awaited<ReturnType<OpenCodeClient["session"]["get"]>>;
     try {
-      await client.session.get({ sessionID: options.sessionID }, { signal });
+      existing = await client.session.get({ sessionID: options.sessionID }, { signal });
     } catch (cause) {
       if (sessionMissing(cause, options.sessionID)) return false;
       throw cause;
     }
-    await client.session.update(
-      { sessionID: options.sessionID, title: options.title, permissions: options.permissions },
-      { signal },
-    );
-    await client.session.switchModel(
-      {
-        sessionID: options.sessionID,
-        model: {
-          providerID: "kabiro",
-          id: options.modelID,
-          ...(options.variant && { variant: options.variant }),
-        },
-      },
-      { signal },
-    );
-    await client.session.switchAgent({ sessionID: options.sessionID, agent: "build" }, { signal });
+    const needModel =
+      existing.model?.providerID !== "kabiro" ||
+      existing.model?.id !== options.modelID ||
+      (existing.model?.variant ?? undefined) !== options.variant;
+    const needAgent = existing.agent !== "build";
+    await Promise.all([
+      client.session.update(
+        { sessionID: options.sessionID, title: options.title, permissions: options.permissions },
+        { signal },
+      ),
+      ...(needModel
+        ? [
+            client.session.switchModel(
+              {
+                sessionID: options.sessionID,
+                model: {
+                  providerID: "kabiro",
+                  id: options.modelID,
+                  ...(options.variant && { variant: options.variant }),
+                },
+              },
+              { signal },
+            ),
+          ]
+        : []),
+      ...(needAgent
+        ? [client.session.switchAgent({ sessionID: options.sessionID, agent: "build" }, { signal })]
+        : []),
+    ]);
     return true;
   };
   if (options.hasSession && (await tryUpdate())) return false;
@@ -340,6 +354,11 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
   let closed = false;
   const lifecycle = new AbortController();
   const messages = createLiveTTLCache<Awaited<ReturnType<OpenCodeClient["message"]["list"]>>>();
+  const parentSessions = new Map<string, string | null>();
+  const clearParentSessions = (attemptID: string) => {
+    const prefix = `${attemptID}:`;
+    for (const key of parentSessions.keys()) if (key.startsWith(prefix)) parentSessions.delete(key);
+  };
   const active = new Map<
     string,
     { controller: AbortController; listeners: Set<(event: OpenCodeEvent) => void> }
@@ -373,7 +392,7 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
   ) => {
     const page = await messages.get(
       `${attemptID}:${sessionID}:${beforeCursor ?? "latest"}`,
-      180,
+      80,
       () =>
         client(attemptID).message.list(
           {
@@ -575,7 +594,17 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
       for (let id: string | undefined = sessionID; id && !seen.has(id); ) {
         if (roots.includes(id)) return id;
         seen.add(id);
-        id = (await client(attemptID).session.get({ sessionID: id }, t())).parentID;
+        const cacheKey: string = `${attemptID}:${id}`;
+        if (parentSessions.has(cacheKey)) {
+          id = parentSessions.get(cacheKey) ?? undefined;
+          continue;
+        }
+        const parentID: string | undefined = (
+          await client(attemptID).session.get({ sessionID: id }, t())
+        ).parentID;
+        if (parentSessions.size >= 1024) parentSessions.clear();
+        parentSessions.set(cacheKey, parentID ?? null);
+        id = parentID;
       }
       return null;
     },
@@ -592,6 +621,7 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
         const controller = new AbortController();
         const listeners = new Set<(event: OpenCodeEvent) => void>();
         const emit = (event: OpenCodeEvent) => {
+          if (event.type === "kabiro.disconnected") clearParentSessions(attemptID);
           invalidate(
             attemptID,
             typeof event.data?.["sessionID"] === "string" ? event.data["sessionID"] : undefined,
@@ -629,6 +659,7 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
       closed = true;
       lifecycle.abort();
       messages.clear();
+      parentSessions.clear();
       for (const follower of followers.values()) follower.controller.abort();
       followers.clear();
       for (const [id, src] of active) stopSource(id, src);
@@ -660,7 +691,7 @@ export function createOpenCodeSessions(client: (attemptID: string) => OpenCodeCl
           timer = setTimeout(() => {
             timer = undefined;
             if (!signal.aborted) options.onNotify();
-          }, 500);
+          }, 80);
       });
       const native = client(attemptID);
       const observe = async () => {

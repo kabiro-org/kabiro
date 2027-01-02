@@ -609,7 +609,7 @@ export async function recordRelayUsage(
     });
     return true;
   });
-  if (inserted) await notifyUsage(db, op.projectID);
+  if (inserted) void notifyUsage(db, op.projectID).catch(() => {});
 }
 
 export async function prepareOpenCodeUsage(

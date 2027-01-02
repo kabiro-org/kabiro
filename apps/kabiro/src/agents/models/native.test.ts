@@ -316,6 +316,54 @@ test.each([
   },
 );
 
+test.each([false, true] as const)(
+  "resolveConnection caches immutable secretKey and reloads on key rotation=%s",
+  async (rotate) => {
+    const connectionID = "01994a7d-0000-7000-8000-000000000010";
+    let secretKey = `models/${connectionID}/01994a7d-0000-7000-8000-000000000001`;
+    let secretReads = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [
+              {
+                id: connectionID,
+                provider: "openai",
+                endpoint: "https://api.openai.com/v1",
+                secretKey,
+                version: 1,
+                discoveredModels: [],
+              },
+            ],
+          }),
+        }),
+      }),
+    };
+    const ctrl = createModelsController({ db } as never, {
+      secrets: {
+        configured: true,
+        read: async (key) => {
+          secretReads++;
+          return {
+            connectionID,
+            provider: "openai",
+            endpoint: "https://api.openai.com/v1",
+            apiKey: key.endsWith("2") ? "sk-rotated" : "sk-initial",
+          };
+        },
+        create: async () => {},
+      },
+    });
+    const first = await ctrl.resolveConnection(connectionID);
+    if (rotate) secretKey = `models/${connectionID}/01994a7d-0000-7000-8000-000000000002`;
+    const second = await ctrl.resolveConnection(connectionID);
+    expect(first.apiKey).toBe("sk-initial");
+    expect(second.apiKey).toBe(rotate ? "sk-rotated" : "sk-initial");
+    expect(secretReads).toBe(rotate ? 2 : 1);
+  },
+);
+
 test.each([
   [null, 200],
   [["01994a7d-0000-7000-8000-000000000010"], 200],

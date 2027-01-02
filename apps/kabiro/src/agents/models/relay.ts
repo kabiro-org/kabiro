@@ -359,26 +359,30 @@ async function admitAndResolveRelay(
   const connectionID = target.modelConnection
     ? modelConnectionReference.parse(target.modelConnection).connectionID
     : null;
-  try {
-    await assertConnectionAllowedIn(database.db, projectID, connectionID);
-  } catch (error) {
-    if (error instanceof CommandError && error.code === "forbidden")
-      return { ok: false as const, response: json({ error: error.message }, 403) };
-    throw error;
-  }
-  const parsed = await readModelRequest(request);
+  const [allowedOutcome, parsed, resolvedOutcome] = await Promise.all([
+    assertConnectionAllowedIn(database.db, projectID, connectionID).then(
+      () => ({ ok: true as const }),
+      (error) => {
+        if (error instanceof CommandError && error.code === "forbidden")
+          return { ok: false as const, response: json({ error: error.message }, 403) };
+        throw error;
+      },
+    ),
+    readModelRequest(request),
+    (async () => {
+      if (!connectionID) return { ...fallbackConnection, provider: fallbackProvider };
+      const r = await models.resolveConnection(connectionID);
+      return { ...r, provider: (r.provider || "openai") as ModelProvider };
+    })().then(
+      (value) => ({ ok: true as const, value }),
+      (cause) => {
+        reportFailure("Relay connection resolution failed")(cause);
+        return { ok: false as const };
+      },
+    ),
+  ]);
+  if (!allowedOutcome.ok) return allowedOutcome;
   if (!parsed.ok) return { ok: false as const, response: parsed.response };
-  const resolvedOutcome = await (async () => {
-    if (!connectionID) return { ...fallbackConnection, provider: fallbackProvider };
-    const r = await models.resolveConnection(connectionID);
-    return { ...r, provider: (r.provider || "openai") as ModelProvider };
-  })().then(
-    (value) => ({ ok: true as const, value }),
-    (cause) => {
-      reportFailure("Relay connection resolution failed")(cause);
-      return { ok: false as const };
-    },
-  );
   if (!resolvedOutcome.ok)
     return { ok: false as const, response: json({ error: "Model provider is unavailable" }, 502) };
   const resolved = resolvedOutcome.value;

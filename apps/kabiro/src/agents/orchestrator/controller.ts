@@ -435,10 +435,14 @@ export function createProjectAgentController(
       throw abort.signal.reason;
   };
 
+  const ensureAuthorized = (trusted: boolean, userId: string, projectId: string) =>
+    trusted ? Promise.resolve() : projectAuthorityIn(database.db, userId, projectId);
+
   async function admitRespondAndView(
     request: ProjectTurnRequest,
     userID: string,
     observer?: ProjectResponseObserver,
+    trustedAuthority = false,
   ) {
     const checkOpen = () => {
       if (closed) throw new CommandError("unavailable", "Orchestrator is shutting down");
@@ -446,7 +450,7 @@ export function createProjectAgentController(
     checkOpen();
     const running = activeRuns.byCommand(request.commandId);
     if (running) {
-      await projectAuthorityIn(database.db, request.createdBy, request.projectId);
+      await ensureAuthorized(trustedAuthority, request.createdBy, request.projectId);
       if (running.projectId !== request.projectId || running.userId !== request.createdBy)
         throw new CommandError("conflict", "This command belongs to another conversation");
       observer?.admitted(running.id);
@@ -466,7 +470,7 @@ export function createProjectAgentController(
       throw new CommandError("conflict", "Another turn is already active for this conversation");
 
     checkOpen();
-    await projectAuthorityIn(database.db, request.createdBy, request.projectId);
+    await ensureAuthorized(trustedAuthority, request.createdBy, request.projectId);
     const existingConv = request.createNew
       ? undefined
       : await findConversation(
@@ -634,7 +638,24 @@ export function createProjectAgentController(
       signal: AbortSignal,
     ) {
       return streamConversation(userId, projectId, signal, (observer) =>
-        this.message({ ...input, projectId, userId, observer }),
+        admitRespondAndView(
+          {
+            kind: "project-message",
+            commandId: input.commandId,
+            projectId,
+            ticketId: input.ticketId ?? null,
+            ...(input.conversationId && { conversationId: input.conversationId }),
+            ...(input.createNew && { createNew: true }),
+            createdBy: userId,
+            text: input.text,
+            ...(input.contextItems?.length && { contextItems: input.contextItems }),
+            ...(input.intent && { intent: input.intent }),
+            ...(input.locale && { locale: input.locale }),
+          },
+          userId,
+          observer,
+          true,
+        ),
       );
     },
     async answer(input: ProjectAnswerInput) {
@@ -663,7 +684,22 @@ export function createProjectAgentController(
       signal: AbortSignal,
     ) {
       return streamConversation(userId, projectId, signal, (observer) =>
-        this.answer({ ...input, projectId, userId, observer }),
+        admitRespondAndView(
+          {
+            kind: "project-answer",
+            commandId: input.commandId,
+            projectId,
+            ticketId: input.ticketId ?? null,
+            ...(input.conversationId && { conversationId: input.conversationId }),
+            createdBy: userId,
+            questionEntryId: input.questionEntryId,
+            answer: input.answer,
+            ...(input.locale && { locale: input.locale }),
+          },
+          userId,
+          observer,
+          true,
+        ),
       );
     },
     async stop(input: ProjectTurnScopeInput) {

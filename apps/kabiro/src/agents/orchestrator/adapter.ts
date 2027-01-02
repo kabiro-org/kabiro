@@ -29,11 +29,7 @@ import type { ConversationEntry } from "../conversations/api";
 import type { ResolvedModelConnection } from "../models/api";
 import { createNativeModel } from "../models/native";
 import { invokedSkills, nativeSkillId } from "../skills/api";
-import {
-  buildProjectModelContext,
-  ProjectContextLimitError,
-  projectContextByteLimit,
-} from "./context";
+import { buildProjectModelMessages } from "./context";
 import {
   projectReadInput,
   projectSearchInput,
@@ -463,46 +459,113 @@ const JSON_ESCAPES: Readonly<Record<string, string>> = {
   f: "\f",
 };
 
-function readJsonString(raw: string, openQuote: number): [string, number] {
-  let out = "";
-  for (let i = openQuote + 1; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === '"') return [out, i];
-    if (ch !== "\\") {
-      out += ch;
-      continue;
+export function createStreamingOutputMessageExtractor() {
+  type Phase = "scan" | "string" | "after-key" | "value" | "done";
+  const st = {
+    phase: "scan" as Phase,
+    depth: 0,
+    escaped: false,
+    unicode: "",
+    keyBuf: "",
+    out: "",
+    hasValue: false,
+  };
+
+  const reset = () => {
+    st.phase = "scan";
+    st.depth = 0;
+    st.escaped = false;
+    st.unicode = "";
+    st.keyBuf = "";
+    st.out = "";
+    st.hasValue = false;
+  };
+
+  const decodeChar = (ch: string): string | null => {
+    if (st.unicode.length > 0) {
+      st.unicode += ch;
+      if (st.unicode.length < 5) return null;
+      const code = Number.parseInt(st.unicode.slice(1), 16);
+      st.unicode = "";
+      return Number.isNaN(code) ? null : String.fromCharCode(code);
     }
-    const esc = raw[++i];
-    if (!esc) break;
-    if (esc !== "u") {
-      out += JSON_ESCAPES[esc] ?? esc;
-      continue;
+    if (st.escaped) {
+      st.escaped = false;
+      if (ch === "u") {
+        st.unicode = "u";
+        return null;
+      }
+      return JSON_ESCAPES[ch] ?? ch;
     }
-    if (i + 4 >= raw.length) break;
-    const code = Number.parseInt(raw.slice(i + 1, i + 5), 16);
-    if (Number.isNaN(code)) break;
-    out += String.fromCharCode(code);
-    i += 4;
-  }
-  return [out, raw.length];
+    if (ch === "\\") {
+      st.escaped = true;
+      return null;
+    }
+    return ch;
+  };
+
+  const stepScan = (ch: string) => {
+    if (ch === "{" || ch === "[") st.depth++;
+    else if (ch === "}" || ch === "]") st.depth = Math.max(0, st.depth - 1);
+    else if (ch === '"') {
+      st.phase = "string";
+      st.keyBuf = "";
+      st.escaped = false;
+      st.unicode = "";
+    }
+  };
+
+  const stepString = (ch: string) => {
+    if (!st.escaped && st.unicode.length === 0 && ch === '"') {
+      st.phase = st.depth === 2 && st.keyBuf === "message" ? "after-key" : "scan";
+      return;
+    }
+    const decoded = decodeChar(ch);
+    if (decoded !== null && st.depth === 2 && st.keyBuf.length <= 8) st.keyBuf += decoded;
+  };
+
+  const stepAfterKey = (ch: string) => {
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") return;
+    if (ch === ":") {
+      st.keyBuf = ":";
+      return;
+    }
+    if (st.keyBuf === ":" && ch === '"') {
+      st.phase = "value";
+      st.hasValue = true;
+      st.escaped = false;
+      st.unicode = "";
+      return;
+    }
+    st.phase = "scan";
+    stepScan(ch);
+  };
+
+  const stepValue = (ch: string) => {
+    if (!st.escaped && st.unicode.length === 0 && ch === '"') {
+      st.phase = "done";
+      return;
+    }
+    const decoded = decodeChar(ch);
+    if (decoded !== null) st.out += decoded;
+  };
+
+  const push = (chunk: string): string | undefined => {
+    for (let i = 0; i < chunk.length && st.phase !== "done"; i++) {
+      const ch = chunk[i] as string;
+      if (st.phase === "scan") stepScan(ch);
+      else if (st.phase === "string") stepString(ch);
+      else if (st.phase === "after-key") stepAfterKey(ch);
+      else stepValue(ch);
+    }
+    return st.hasValue ? st.out : undefined;
+  };
+
+  return { push, reset };
 }
 
 export function extractStreamingOutputMessage(raw: string): string | undefined {
-  let depth = 0;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === "{" || ch === "[") depth++;
-    else if (ch === "}" || ch === "]") depth = Math.max(0, depth - 1);
-    else if (ch === '"') {
-      const [str, end] = readJsonString(raw, i);
-      i = end;
-      if (depth !== 2 || str !== "message") continue;
-      const rest = raw.slice(end + 1);
-      const colon = rest.match(/^\s*:\s*"/);
-      if (colon) return readJsonString(raw, end + colon[0].length)[0];
-    }
-  }
-  return undefined;
+  return createStreamingOutputMessageExtractor().push(raw);
 }
 
 function describeLookupKey(key: string): string {
@@ -534,9 +597,7 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
   input.signal.throwIfAborted();
   await Promise.resolve();
   input.signal.throwIfAborted();
-  const { envelope } = buildProjectModelContext(input);
-  const context = JSON.stringify(envelope);
-  if (Buffer.byteLength(context) > projectContextByteLimit) throw new ProjectContextLimitError();
+  const messages = buildProjectModelMessages(input);
 
   let completedLookups = 0;
   const steps: string[] = [];
@@ -577,11 +638,11 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
     progress("guidance");
     const guidance = collectSkillGuidance(input, eligible, explicit);
     progress("thinking");
-    let [streamedJson, lastStreamed] = ["", ""];
+    const extractor = createStreamingOutputMessageExtractor();
+    let lastStreamed = "";
     const onDelta = (text: string) => {
       if (!input.answerText) return;
-      streamedJson += text;
-      const partial = extractStreamingOutputMessage(streamedJson);
+      const partial = extractor.push(text);
       if (partial && partial.length > lastStreamed.length) {
         lastStreamed = partial;
         input.answerText(partial);
@@ -591,9 +652,10 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
       {
         model: createNativeModel(input.connection, input.modelId),
         system: buildInstructions(input, explicit, guidance),
-        prompt: context,
+        messages,
         tools: buildProjectTools(input, eligible, bounded),
         schema: projectAgentProviderOutputFor(input.requirementsInterview),
+        cache: "auto",
         until: ({ steps }) => steps.length >= 20,
         ...(input.cacheAffinity && { affinity: input.cacheAffinity }),
       },
@@ -608,7 +670,8 @@ export async function generateProjectResponse(input: ProjectResponseInput) {
           break;
         case "tool-call":
         case "tool-input-error":
-          [streamedJson, lastStreamed] = ["", ""];
+          extractor.reset();
+          lastStreamed = "";
           break;
         case "step-finish":
           await usage.onStepFinish(event);
