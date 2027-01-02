@@ -4,7 +4,13 @@ import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { workspace, workspaceCodingSession } from "#db/schema";
 import { resolveActorEgressRules, runtimeConnectorToken } from "#domain/runtime";
 import { requireStoppedAgentInputsIn } from "../../agents/agent/api";
-import { reserveComputeSlot } from "../../platform/usage/policy";
+import {
+  captureComputeRevision,
+  observeActiveActor,
+  reserveComputeSlot,
+  trackActiveActor,
+  untrackActiveActor,
+} from "../../platform/usage/policy";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
@@ -106,21 +112,56 @@ function workspaceActor(row: WorkspaceSummaryRow, actor: NativeActor | null) {
   return actor;
 }
 
+function isActiveActorState(actor: NativeActor | null) {
+  return Boolean(
+    actor &&
+      [
+        "ACTOR_STATE_CREATING",
+        "ACTOR_STATE_STARTING",
+        "ACTOR_STATE_RUNNING",
+        "ACTOR_STATE_RESUMING",
+        "ACTOR_STATE_SUSPENDING",
+      ].includes(actor.status.state),
+  );
+}
+
+function trackWorkspaceActor(row: WorkspaceSummaryRow, actor: NativeActor | null) {
+  if (isActiveActorState(actor)) trackActiveActor(row.projectID, row.atespace, row.actorName);
+  else untrackActiveActor(row.atespace, row.actorName);
+}
+
+function observeWorkspaceActor(
+  row: WorkspaceSummaryRow,
+  actor: NativeActor | null,
+  observedAt: number,
+) {
+  observeActiveActor(
+    row.projectID,
+    row.atespace,
+    row.actorName,
+    isActiveActorState(actor),
+    observedAt,
+  );
+}
+
 async function readWorkspaceActor(
   row: WorkspaceActorRow,
   client: Pick<SubstrateControl, "getActor">,
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
+  const observedAt = captureComputeRevision();
   const deadline = AbortSignal.timeout(PASSIVE_RPC_TIMEOUT_MS);
   try {
-    return workspaceActor(
+    const actor = workspaceActor(
       row,
       await client.getActor(refOfActor(row), {
         signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
         timeoutMs: PASSIVE_RPC_TIMEOUT_MS,
       }),
     );
+    observeWorkspaceActor(row, actor, observedAt);
+    return actor;
   } catch (cause) {
     if (!row.actorUID && cause instanceof SubstrateRPCError && cause.code === "PermissionDenied")
       return null;
@@ -187,6 +228,7 @@ export async function observeWorkspaceComputes(
   const configuration = configuredSubstrateInstallation();
   const client =
     control ?? (configuration ? cachedPersistentControl(configuration.connection) : null);
+  const observedAt = captureComputeRevision();
   const deadline = AbortSignal.timeout(PASSIVE_RPC_TIMEOUT_MS);
   const observationSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const actorsByAtespace = new Map<string, Map<string, NativeActor> | undefined>();
@@ -211,6 +253,7 @@ export async function observeWorkspaceComputes(
       } catch {
         observed = undefined;
       }
+      if (observed !== undefined) observeWorkspaceActor(row, observed, observedAt);
       return [row.id, toRuntimeAttempt(row, observed)];
     }),
   );
@@ -301,11 +344,14 @@ export function createNativeActorLifecycle(
       );
     },
     async suspend(ref: { atespace: string; name: string }) {
-      return observed(await trackNativeOperation(editor.suspendActor(ref)));
+      const actor = observed(await trackNativeOperation(editor.suspendActor(ref)));
+      untrackActiveActor(ref.atespace, ref.name);
+      return actor;
     },
     async destroy(ref: { atespace: string; name: string }) {
       if (!(await trackNativeOperation(editor.deleteActor(ref, { throwOnError: true }))))
         throw new Error("Substrate Actor deletion was not confirmed");
+      untrackActiveActor(ref.atespace, ref.name);
       return true;
     },
   };
@@ -375,6 +421,7 @@ export function createActorLifecycle(deps: {
       if (row.ticketID) await requireStoppedAgentInputsIn(db, row.id);
       await clearPersonalAdmissionsIn(db, row);
       if (await readActor(row)) await native.suspend(refOfActor(row));
+      untrackActiveActor(row.atespace, row.actorName);
       forgetEgress(row);
     } else {
       await native.destroy(refOfActor(row));
@@ -448,11 +495,12 @@ export function createActorLifecycle(deps: {
     await ensureEgress(row, actor.metadata.uid, configuration);
     const slot =
       actor.status.state === "ACTOR_STATE_SUSPENDED"
-        ? await reserveComputeSlot(db, row.projectID, editor, row.actorName)
+        ? await reserveComputeSlot(db, row.projectID, row.actorName)
         : null;
     let activated: NativeActor;
     try {
       activated = await native.activate(refOfActor(row), actor);
+      trackWorkspaceActor(row, activated);
     } finally {
       slot?.release();
     }
@@ -521,13 +569,14 @@ export function createActorLifecycle(deps: {
             "unavailable",
             "ActorTemplate is required to create this Workspace.",
           );
-        const slot = await reserveComputeSlot(db, row.projectID, editor, row.actorName);
+        const slot = await reserveComputeSlot(db, row.projectID, row.actorName);
         try {
           actor = await native.create(
             refOfActor(row),
             template,
             configuration.workerSelector ?? substrateActorSelector(secret, row.id),
           );
+          trackWorkspaceActor(row, actor);
         } finally {
           slot.release();
         }

@@ -15,7 +15,7 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { extractRelayUsage, mergeUsageCounters, recordRelayUsage } from "../../platform/usage/api";
 import { reserveTokenUsageIn, TokenQuotaError } from "../../platform/usage/policy";
 import { CommandError } from "../../shared/command-error";
-import { timingSafeEqualString } from "../active-runs";
+import { activeRuns, timingSafeEqualString } from "../active-runs";
 import type { createOpenCodeSessions } from "../agent/opencode-adapter";
 import { assertConnectionAllowedIn, createModelsController, readModelEnv } from "./controller";
 import { providerAuthHeaders } from "./native";
@@ -35,6 +35,7 @@ type RelayTarget = {
   runID?: string | undefined;
   ticketID?: string | null | undefined;
   userID?: string | undefined;
+  rootSessionID?: string | undefined;
 };
 
 function safeProviderError(raw: string, status: number, label?: string): string {
@@ -334,6 +335,7 @@ async function resolveWorkspaceRelayTarget(
     modelLabel: modelId,
     runID: active.id,
     ticketID: ws.ticketId,
+    rootSessionID: root ?? undefined,
   };
 }
 
@@ -359,15 +361,7 @@ async function admitAndResolveRelay(
   const connectionID = target.modelConnection
     ? modelConnectionReference.parse(target.modelConnection).connectionID
     : null;
-  const [allowedOutcome, parsed, resolvedOutcome] = await Promise.all([
-    assertConnectionAllowedIn(database.db, projectID, connectionID).then(
-      () => ({ ok: true as const }),
-      (error) => {
-        if (error instanceof CommandError && error.code === "forbidden")
-          return { ok: false as const, response: json({ error: error.message }, 403) };
-        throw error;
-      },
-    ),
+  const [parsed, resolvedOutcome] = await Promise.all([
     readModelRequest(request),
     (async () => {
       if (!connectionID) return { ...fallbackConnection, provider: fallbackProvider };
@@ -381,7 +375,6 @@ async function admitAndResolveRelay(
       },
     ),
   ]);
-  if (!allowedOutcome.ok) return allowedOutcome;
   if (!parsed.ok) return { ok: false as const, response: parsed.response };
   if (!resolvedOutcome.ok)
     return { ok: false as const, response: json({ error: "Model provider is unavailable" }, 502) };
@@ -420,6 +413,8 @@ async function executeRelay(
   suffix: string,
   target: RelayTarget,
   projectID: string,
+  authorized: () => boolean,
+  authoritySignal: AbortSignal,
 ): Promise<Response> {
   const requestStartedAt = new Date();
   const googleModel = GOOGLE_RELAY_SUFFIX.exec(suffix)?.[1] ?? null;
@@ -436,6 +431,7 @@ async function executeRelay(
   const { payload, resolved, lease, modelName } = prepared;
   let streaming = false;
   try {
+    if (!authorized()) return json({ error: "No active Build authority for model inference" }, 403);
     if (!resolved.baseURL || !resolved.apiKey)
       return json({ error: "Kabiro model relay is not configured" }, 503);
 
@@ -470,7 +466,7 @@ async function executeRelay(
           "content-type": "application/json",
         },
         body,
-        signal: AbortSignal.any([request.signal, headerDeadline.signal]),
+        signal: AbortSignal.any([request.signal, authoritySignal, headerDeadline.signal]),
         redirect: "error",
       },
     )
@@ -515,7 +511,7 @@ async function executeRelay(
               counters,
             ),
           lease.release,
-          request.signal,
+          AbortSignal.any([request.signal, authoritySignal]),
         )
       : response.body;
     const result = new Response(responseBody, {
@@ -541,16 +537,80 @@ export function createModelRelay(
   isWorkspaceActive?: (workspaceID: string) => boolean,
 ) {
   const models = modelsOverride ?? createModelsController(database);
-  return async (request: Request, attemptID: string, suffix: string) => {
-    if (request.headers.has("origin"))
-      return json({ error: "Browser-origin model relay requests are not permitted" }, 403);
+  type Grant = {
+    projectID: string;
+    target: RelayTarget;
+    trackedRun: boolean;
+    abort: AbortController;
+  };
+  const grants = new Map<string, Map<string, Grant>>();
+  const binding = new Map<string, Promise<Grant | Response>>();
+  let revision = 0;
+  const revokeMatching = (matches: (workspaceID: string, grant: Grant) => boolean) => {
+    revision++;
+    for (const [workspaceID, sessions] of grants) {
+      for (const grant of sessions.values()) {
+        if (!matches(workspaceID, grant)) continue;
+        grant.abort.abort();
+      }
+    }
+  };
+  const isLive = (grant: Grant, workspaceID: string) => {
+    if (grant.abort.signal.aborted || (isWorkspaceActive && !isWorkspaceActive(workspaceID)))
+      return false;
+    if (!grant.trackedRun) return true;
+    const run = grant.target.runID ? activeRuns.get(grant.target.runID) : undefined;
+    return Boolean(run && !run.abort.signal.aborted);
+  };
+  // Only an authorized command can replace a root's previous admission and its child grants.
+  const admitSession = (workspaceID: string, sessionID: string, runID: string) => {
+    revision++;
+    const workspaceGrants = grants.get(workspaceID);
+    for (const [id, grant] of workspaceGrants ?? [])
+      if (id === sessionID || grant.target.rootSessionID === sessionID) {
+        if (grant.target.runID === runID && !grant.abort.signal.aborted) continue;
+        grant.abort.abort();
+        workspaceGrants?.delete(id);
+      }
+    if (!workspaceGrants?.size) grants.delete(workspaceID);
+  };
+  const installGrant = (
+    attemptID: string,
+    nativeSessionID: string,
+    projectID: string,
+    kind: "personal" | "ticket",
+    target: RelayTarget,
+    admittedRevision: number,
+  ): Grant | Response => {
+    const revokedRun = [...(grants.get(attemptID)?.values() ?? [])].some(
+      (grant) => grant.abort.signal.aborted && grant.target.runID === target.runID,
+    );
     if (
-      request.method !== "POST" ||
-      (!["chat/completions", "responses", "messages"].includes(suffix) &&
-        !GOOGLE_RELAY_SUFFIX.test(suffix))
+      revision !== admittedRevision ||
+      revokedRun ||
+      (isWorkspaceActive && !isWorkspaceActive(attemptID))
     )
-      return new Response("Not found", { status: 404 });
-
+      return json({ error: "No active Build authority for model inference" }, 403);
+    const workspaceGrants = grants.get(attemptID) ?? new Map<string, Grant>();
+    const installed = workspaceGrants.get(nativeSessionID);
+    if (installed && !installed.abort.signal.aborted && installed.target.runID === target.runID)
+      return installed;
+    installed?.abort.abort();
+    const grant: Grant = {
+      projectID,
+      target,
+      trackedRun: kind === "ticket",
+      abort: new AbortController(),
+    };
+    workspaceGrants.set(nativeSessionID, grant);
+    grants.set(attemptID, workspaceGrants);
+    return grant;
+  };
+  const resolveBind = async (
+    attemptID: string,
+    nativeSessionID: string,
+    admittedRevision: number,
+  ): Promise<Grant | Response> => {
     const [ws] = await database.db
       .select({
         id: workspace.id,
@@ -562,42 +622,115 @@ export function createModelRelay(
       })
       .from(workspace)
       .where(eq(workspace.id, attemptID));
-    const token = ws ? runtimeModelToken(secret, attemptID, 1) : "";
-    if (
-      !ws ||
-      (ws.kind !== "personal" && ws.kind !== "ticket") ||
-      (!timingSafeEqualString(request.headers.get("authorization"), `Bearer ${token}`) &&
-        !timingSafeEqualString(request.headers.get("x-api-key"), token))
-    )
+    if (!ws || (ws.kind !== "personal" && ws.kind !== "ticket"))
       return new Response("Unauthorized", { status: 401 });
-    if (!ws.actorUid || (isWorkspaceActive && !isWorkspaceActive(attemptID)))
-      return json({ error: "Workspace Actor is not active" }, 403);
-
-    const nativeSessionID = request.headers.get("x-opencode-session-id");
-    if (!nativeSessionID)
-      return json({ error: "Native OpenCode session identity is required" }, 403);
+    if (!ws.actorUid) return json({ error: "Workspace Actor is not active" }, 403);
     const target = await resolveWorkspaceRelayTarget(
       database,
-      {
-        id: ws.id,
-        kind: ws.kind,
-        ticketId: ws.ticketId,
-        projectId: ws.projectId,
-        ownerUserId: ws.ownerUserId,
-      },
+      { ...ws, kind: ws.kind },
       attemptID,
       nativeSessionID,
       sessions,
     );
     if (target instanceof Response) return target;
+    try {
+      await assertConnectionAllowedIn(
+        database.db,
+        ws.projectId,
+        target.modelConnection?.connectionID ?? null,
+      );
+    } catch (error) {
+      if (error instanceof CommandError && error.code === "forbidden")
+        return json({ error: error.message }, 403);
+      throw error;
+    }
+    return installGrant(
+      attemptID,
+      nativeSessionID,
+      ws.projectId,
+      ws.kind,
+      target,
+      admittedRevision,
+    );
+  };
+  const bind = (attemptID: string, nativeSessionID: string): Promise<Grant | Response> => {
+    const admittedRevision = revision;
+    const bindKey = `${attemptID}\0${nativeSessionID}\0${admittedRevision}`;
+    const inflight = binding.get(bindKey);
+    if (inflight) return inflight;
+    const pending = resolveBind(attemptID, nativeSessionID, admittedRevision).finally(() => {
+      if (binding.get(bindKey) === pending) binding.delete(bindKey);
+    });
+    binding.set(bindKey, pending);
+    return pending;
+  };
+  const relay = async (request: Request, attemptID: string, suffix: string) => {
+    if (request.headers.has("origin"))
+      return json({ error: "Browser-origin model relay requests are not permitted" }, 403);
+    if (
+      request.method !== "POST" ||
+      (!["chat/completions", "responses", "messages"].includes(suffix) &&
+        !GOOGLE_RELAY_SUFFIX.test(suffix))
+    )
+      return new Response("Not found", { status: 404 });
+
+    const token = runtimeModelToken(secret, attemptID, 1);
+    if (
+      !timingSafeEqualString(request.headers.get("authorization"), `Bearer ${token}`) &&
+      !timingSafeEqualString(request.headers.get("x-api-key"), token)
+    )
+      return new Response("Unauthorized", { status: 401 });
+    if (isWorkspaceActive && !isWorkspaceActive(attemptID))
+      return json({ error: "Workspace Actor is not active" }, 403);
+    const nativeSessionID = request.headers.get("x-opencode-session-id");
+    if (!nativeSessionID)
+      return json({ error: "Native OpenCode session identity is required" }, 403);
+    const existing = grants.get(attemptID)?.get(nativeSessionID);
+    const admittedRun = existing?.target.ticketID
+      ? activeRuns.byChange(existing.target.ticketID)
+      : undefined;
+    if (
+      existing?.trackedRun &&
+      admittedRun?.attemptId === attemptID &&
+      admittedRun.id !== existing.target.runID
+    ) {
+      admitSession(attemptID, existing.target.rootSessionID ?? nativeSessionID, admittedRun.id);
+    }
+    const grant =
+      grants.get(attemptID)?.get(nativeSessionID) ?? (await bind(attemptID, nativeSessionID));
+    if (grant instanceof Response) return grant;
+    if (!isLive(grant, attemptID)) {
+      grant.abort.abort();
+      return json({ error: "No active Build authority for model inference" }, 403);
+    }
     return executeRelay(
       database,
       models,
       fallbackConnection,
       request,
       suffix,
-      target,
-      ws.projectId,
+      grant.target,
+      grant.projectID,
+      () => isLive(grant, attemptID),
+      grant.abort.signal,
     );
   };
+  return Object.assign(relay, {
+    admitSession,
+    revokeWorkspace: (workspaceID: string) => revokeMatching((id) => id === workspaceID),
+    revokeProject: (projectID: string) =>
+      revokeMatching((_id, grant) => grant.projectID === projectID),
+    revokeSession: (workspaceID: string, sessionID: string, runID?: string) =>
+      revokeMatching(
+        (id, grant) =>
+          id === workspaceID &&
+          grant.target.rootSessionID === sessionID &&
+          (!runID || grant.target.runID === runID),
+      ),
+    revokeUser: (userID: string) => revokeMatching((_id, grant) => grant.target.userID === userID),
+    revokeProjectUser: (projectID: string, userID: string) =>
+      revokeMatching(
+        (_id, grant) => grant.projectID === projectID && grant.target.userID === userID,
+      ),
+  });
 }

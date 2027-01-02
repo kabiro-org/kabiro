@@ -39,6 +39,8 @@ type BrowserSession = {
   attemptID: string;
   agentSessionID: string;
   ownerID: string;
+  projectID?: string;
+  userID?: string | undefined;
   state: "active" | "closed";
   app?: string;
   pagePath?: string;
@@ -126,10 +128,16 @@ export function createBuildBrowserController(
   const sessions = new Map<string, BrowserSession>();
   const closing = new Map<string, Promise<void>>();
   const closed = createBoundedSet(512);
+  let revision = 0;
   let stopping = false;
   let shutdown: Promise<void> | undefined;
   const checkOpen = () => {
     if (stopping) throw new CommandError("unavailable", "Browser is shutting down");
+  };
+  const checkAdmission = (admittedRevision: number, signal?: AbortSignal) => {
+    checkOpen();
+    if (revision !== admittedRevision || signal?.aborted)
+      throw new CommandError("forbidden", "Browser authority was revoked");
   };
   const personalTurn = async (turnID: string, attemptID: string) => {
     if (turnID !== attemptID) return;
@@ -138,6 +146,7 @@ export function createBuildBrowserController(
         sessionID: workspaceCodingSession.opencodeSessionId,
         spec: workspace.spec,
         userID: workspace.ownerUserId,
+        projectID: workspace.projectId,
       })
       .from(workspaceCodingSession)
       .innerJoin(workspace, eq(workspace.id, workspaceCodingSession.workspaceId))
@@ -166,13 +175,8 @@ export function createBuildBrowserController(
       )
     )
       return null;
-    const personal = await personalTurn(turnID, attemptID);
-    if (!personal) return null;
-    if (stopping || closed.has(id) || sessions.get(id)?.state === "closed") return null;
-    const session =
-      sessions.get(id) ?? makeSession(id, turnID, attemptID, attemptID, personal.sessionID);
-    sessions.set(id, session);
-    return { session };
+    const session = sessions.get(id);
+    return session?.attemptID === attemptID && session.state === "active" ? { session } : null;
   };
 
   const runNativeOp = (
@@ -225,8 +229,19 @@ export function createBuildBrowserController(
   }
 
   const closeMatching = async (pred: (s: BrowserSession) => boolean) => {
-    const ids = [...sessions.values()].filter(pred).map((s) => s.id);
+    const matches = [...sessions.values()].filter(pred);
+    for (const session of matches) {
+      session.state = "closed";
+      closed.add(session.id);
+    }
+    const ids = matches.map((s) => s.id);
     await runBounded(ids, 4, (id) => closeSession(id));
+  };
+  const revokeMatching = (pred: (s: BrowserSession) => boolean) => {
+    revision++;
+    for (const session of sessions.values())
+      if (pred(session)) activeRuns.get(session.turnID)?.abort.abort();
+    return closeMatching(pred);
   };
 
   async function runToolCall(
@@ -265,6 +280,7 @@ export function createBuildBrowserController(
   return {
     async prepare(turnID: string) {
       checkOpen();
+      const admittedRevision = revision;
       const id = sessionIdForTurn(turnID);
       const run = activeRuns.get(turnID);
       if (!run) {
@@ -275,7 +291,7 @@ export function createBuildBrowserController(
             "Personal Coding has no declared Apps available for browser inspection",
           );
         await closing.get(id);
-        checkOpen();
+        checkAdmission(admittedRevision);
         if (sessions.get(id)?.state === "closed") {
           await closeSession(id);
           if (sessions.has(id))
@@ -283,6 +299,8 @@ export function createBuildBrowserController(
         }
         closed.delete(id);
         const session = sessions.get(id) ?? makeSession(id, turnID, turnID, turnID, row.sessionID);
+        session.projectID = row.projectID;
+        session.userID = row.userID ?? undefined;
         sessions.set(id, session);
         return {
           sessionID: id,
@@ -294,7 +312,7 @@ export function createBuildBrowserController(
           runtimeBearer: runtimeBuildBrowserToken(secret, turnID),
         };
       }
-      if (!run?.changeId || !run.attemptId || !run.sessionId || closed.has(id))
+      if (!run.changeId || !run.attemptId || !run.sessionId || closed.has(id))
         throw new CommandError("conflict", "Browser requires the current admitted Build execution");
       const [ws] = await database.db
         .select({ id: workspace.id })
@@ -303,8 +321,10 @@ export function createBuildBrowserController(
         .limit(1);
       if (!ws)
         throw new CommandError("conflict", "Browser requires the current admitted Build execution");
-      checkOpen();
+      checkAdmission(admittedRevision, run.abort.signal);
       const session = makeSession(id, turnID, run.changeId, ws.id, run.sessionId);
+      session.projectID = run.projectId;
+      session.userID = run.userId;
       sessions.set(id, session);
       return {
         sessionID: session.id,
@@ -329,27 +349,28 @@ export function createBuildBrowserController(
       if (purpose !== "facade" && closed.has(id)) return null;
       if (
         !run.changeId ||
+        run.abort.signal.aborted ||
         !run.sessionId ||
         run.attemptId !== attemptID ||
-        activeRuns.byChange(run.changeId)?.id !== turnID ||
         !timingSafeEqualString(
           authorization,
           `Bearer ${runtimeBuildBrowserToken(secret, attemptID, 1)}`,
         )
       )
         return null;
-      const [ws] = await database.db
-        .select({ id: workspace.id })
-        .from(workspace)
-        .where(and(eq(workspace.id, attemptID), eq(workspace.ticketId, run.changeId)))
-        .limit(1);
-      if (!ws || stopping) return null;
       const existing = sessions.get(id);
-      if (existing) return { session: existing };
-      const state: "active" | "closed" = closed.has(id) ? "closed" : "active";
-      const session = makeSession(id, run.id, run.changeId, attemptID, run.sessionId, state);
-      if (state === "active") sessions.set(id, session);
-      return { session };
+      if (existing?.attemptID === attemptID && existing.state === "active")
+        return { session: existing };
+      if (!closed.has(id)) {
+        const session = makeSession(id, run.id, run.changeId, attemptID, run.sessionId);
+        session.projectID = run.projectId;
+        session.userID = run.userId;
+        sessions.set(id, session);
+        return { session };
+      }
+      // The facade can finalize a closed turn; it cannot recreate browser authority.
+      if (purpose !== "facade" || !closed.has(id)) return null;
+      return { session: makeSession(id, run.id, run.changeId, attemptID, run.sessionId, "closed") };
     },
     async call(
       session: BrowserSession,
@@ -389,6 +410,10 @@ export function createBuildBrowserController(
     },
     closeTurn: (turnID: string) => closeSession(sessionIdForTurn(turnID)),
     closeChange: (changeID: string) => closeMatching((s) => s.changeID === changeID),
+    revokeWorkspace: (workspaceID: string) => revokeMatching((s) => s.attemptID === workspaceID),
+    revokeUser: (userID: string) => revokeMatching((s) => s.userID === userID),
+    revokeProjectUser: (projectID: string, userID: string) =>
+      revokeMatching((s) => s.projectID === projectID && s.userID === userID),
     async recover(attemptID?: string) {
       await closeMatching((s) =>
         attemptID === undefined ? true : s.attemptID === attemptID && s.state === "closed",

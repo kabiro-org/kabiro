@@ -123,7 +123,7 @@ test.each([
       },
       async ensureActorEgressPolicy() { calls.push("egress"); },
       async resumeActor() { calls.push("resume"); return actor; },
-      async deleteActor() { calls.push("delete-actor"); await Promise.resolve(); calls.push("actor-deleted"); if (${cleanupFailure}) throw Error("cleanup"); },
+      async deleteActor() { calls.push("delete-actor"); await Promise.resolve(); calls.push("actor-deleted"); if (${cleanupFailure}) throw Error("cleanup"); return true; },
       async deleteActorTemplate() { calls.push("delete-template"); },
     };
     mock.module(${JSON.stringify(new URL("./substrate-config.ts", import.meta.url).pathname)}, () => ({
@@ -138,6 +138,8 @@ test.each([
     }));
     mock.module(${JSON.stringify(new URL("../../platform/usage/policy.ts", import.meta.url).pathname)}, () => ({
       async reserveComputeSlot() { calls.push("reserve"); let done = false; return { effective: { computeTier: "small", egressHosts: [] }, release() { if (!done) { done = true; released++; calls.push("release"); } } }; },
+      trackActiveActor() { calls.push("track"); },
+      untrackActiveActor() { calls.push("untrack"); },
     }));
     mock.module(${JSON.stringify(new URL("../../platform/server/failure-log.ts", import.meta.url).pathname)}, () => ({ reportFailure: label => error => reports.push(label) }));
     mock.module(${JSON.stringify(new URL("./demand.ts", import.meta.url).pathname)}, () => ({
@@ -148,8 +150,12 @@ test.each([
     try { await executeKanikoWorkImageBuild({ db: {}, projectID: "project", buildID: "12345678-1234-1234-1234-123456789abc", kanikoImage: "gcr.io/kaniko-project/executor@sha256:" + "a".repeat(64), archiveURL: "https://forge.example/archive.tar.gz", destination: { registryRoot: "https://forge.example", repository: "forge.example/project/work", tag: "commit" }, registryCredentials: { username: "user", password: "password" }, dockerfilePath: ".kabiro/work.Dockerfile", egressHosts: [] }, abort.signal); } catch (error) { failure = error; }
     assert.equal(!failure, ${succeeds});
     assert.equal(released, 1); assert.equal(tracked, 1);
-    assert.ok(calls.indexOf("release") < calls.indexOf("egress"));
     assert.ok(calls.indexOf("egress") < calls.indexOf("resume"));
+    if (${JSON.stringify(state)} !== "aborted") {
+      assert.ok(calls.indexOf("resume") < calls.lastIndexOf("track"));
+      assert.ok(calls.lastIndexOf("track") < calls.indexOf("release"));
+    }
+    if (!${cleanupFailure}) assert.ok(calls.includes("untrack"));
     assert.ok(calls.indexOf("actor-deleted") < calls.indexOf("delete-template"));
     assert.equal(waits.length, ${state === "aborted" ? 0 : Math.min(errors, 3)});
     if (waits.length) assert.deepEqual(waits, [1500, 2250, 3375].slice(0, waits.length));

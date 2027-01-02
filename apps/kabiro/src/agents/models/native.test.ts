@@ -19,6 +19,28 @@ import { usageMonthPeriodKey } from "../../platform/usage/journal";
 import { modelRoleConnectionInput } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
 import { createModelRelay } from "./relay";
+import { activeRuns } from "../active-runs";
+
+function startRelayRun(id: string, runID = id) {
+  expect(
+    activeRuns.start({
+      id: runID,
+      commandId: id,
+      kind: "build",
+      projectId: id,
+      ticketId: id,
+      conversationId: null,
+      changeId: id,
+      userId: id,
+      modelId: "primary",
+      skillRevisionIds: [],
+      attemptId: id,
+      sessionId: "root",
+      abort: new AbortController(),
+      startedAt: Date.now(),
+    }),
+  ).toBe(true);
+}
 
 test.each(["planning", "build", "subagent"] as const)("low reasoning role %s", (role) => {
   expect(
@@ -275,6 +297,7 @@ test.each([
       },
     });
     const logs = spyOn(console, "error").mockImplementation(() => {});
+    startRelayRun(id);
     try {
       const relay = createModelRelay(
         { db } as never,
@@ -309,7 +332,27 @@ test.each([
       expect(
         logs.mock.calls.some((call) => String(call[0]).includes("Relay usage accounting failed")),
       ).toBe(accountingFails);
+      if (!blocked && !accountingFails) {
+        const request = () =>
+          new Request("http://kabiro.test/relay", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${runtimeModelToken("secret", id, 1)}`,
+              "x-opencode-session-id": sessionID,
+            },
+            body: JSON.stringify({ model: "primary" }),
+          });
+        activeRuns.finish(id);
+        expect((await relay(request(), id, "responses")).status).toBe(403);
+        admission.id = crypto.randomUUID();
+        startRelayRun(id, admission.id);
+        const nextTurn = await relay(request(), id, "responses");
+        expect(nextTurn.status).toBe(200);
+        await nextTurn.text();
+        activeRuns.finish(admission.id);
+      }
     } finally {
+      activeRuns.finish(id);
       logs.mockRestore();
       server.stop(true);
     }
@@ -412,6 +455,7 @@ test.each([
         return Response.json({ ok: true });
       },
     });
+    startRelayRun(id);
     try {
       const relay = createModelRelay(
         { db } as never,
@@ -442,6 +486,7 @@ test.each([
       expect(upstreamHits).toBe(expectedStatus === 200 ? 1 : 0);
       await response.text();
     } finally {
+      activeRuns.finish(id);
       server.stop(true);
     }
   },
@@ -472,6 +517,21 @@ test.each([
     403,
   ],
   ["mismatched personal owner", "personal", "actor-1", true, null, "developer", false, 403],
+  ["user revocation", "personal", "actor-1", true, null, "developer", true, 200],
+  ["membership revocation", "personal", "actor-1", true, null, "developer", true, 200],
+  ["session revocation", "personal", "actor-1", true, null, "developer", true, 200],
+  ["workspace revocation", "personal", "actor-1", true, null, "developer", true, 200],
+  ["pending request revocation", "personal", "actor-1", true, null, "developer", true, 200],
+  [
+    "concurrent first request revocation",
+    "personal",
+    "actor-1",
+    true,
+    null,
+    "developer",
+    true,
+    403,
+  ],
   [
     "active developer personal workspace",
     "personal",
@@ -496,10 +556,14 @@ test.each([
       modelConnection: { connectionID: id },
       skillRevisionIds: [],
     };
+    let providerWait: { entered: () => void; release: Promise<void> } | undefined;
+    let authorityReads = 0;
     const db = {
       select: () => ({
         from: (table: unknown) => {
           const resolve = async () => {
+            if (table === workspace || table === workspaceCodingSession || table === authUser)
+              authorityReads++;
             if (table === workspace)
               return [
                 {
@@ -536,16 +600,16 @@ test.each([
         "secret",
         undefined,
         {
-          resolveConnection: async () => ({
-            provider: "openai",
-            baseURL: server.url.origin,
-            apiKey: "key",
-          }),
+          resolveConnection: async () => {
+            providerWait?.entered();
+            if (providerWait) await providerWait.release;
+            return { provider: "openai", baseURL: server.url.origin, apiKey: "key" };
+          },
         } as never,
         { root: async () => "root" },
         () => hubActive,
       );
-      const response = await relay(
+      const makeRequest = () =>
         new Request("http://kabiro.test/relay", {
           method: "POST",
           headers: {
@@ -553,13 +617,63 @@ test.each([
             "x-opencode-session-id": "root",
           },
           body: JSON.stringify({ model: "primary" }),
-        }),
-        id,
-        "responses",
-      );
+        });
+      if (_label === "concurrent first request revocation") {
+        let enteredCount = 0;
+        const bothEntered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        providerWait = {
+          entered: () => {
+            if (++enteredCount === 2) bothEntered.resolve();
+          },
+          release: release.promise,
+        };
+        const first = relay(makeRequest(), id, "responses");
+        const second = relay(makeRequest(), id, "responses");
+        await bothEntered.promise;
+        relay.revokeUser(id);
+        release.resolve();
+        const responses = await Promise.all([first, second]);
+        expect(responses.map((res) => res.status)).toEqual([403, 403]);
+        expect(upstreamHits).toBe(0);
+        return;
+      }
+      const response = await relay(makeRequest(), id, "responses");
       expect(response.status).toBe(expectedStatus);
       expect(upstreamHits).toBe(expectedStatus === 200 ? 1 : 0);
       await response.text();
+      if (expectedStatus === 200) {
+        const reads = authorityReads;
+        const request = () =>
+          new Request("http://kabiro.test/relay", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${runtimeModelToken("secret", id, 1)}`,
+              "x-opencode-session-id": "root",
+            },
+            body: JSON.stringify({ model: "primary" }),
+          });
+        const repeated = await relay(request(), id, "responses");
+        expect(repeated.status).toBe(200);
+        await repeated.text();
+        expect(authorityReads).toBe(reads);
+        if (_label === "pending request revocation") {
+          const entered = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          providerWait = { entered: () => entered.resolve(), release: release.promise };
+          const pending = relay(request(), id, "responses");
+          await entered.promise;
+          relay.revokeUser(id);
+          release.resolve();
+          expect((await pending).status).toBe(403);
+        } else if (_label === "user revocation") relay.revokeUser(id);
+        else if (_label === "membership revocation") relay.revokeProjectUser(id, id);
+        else if (_label === "session revocation") relay.revokeSession(id, "root");
+        else relay.revokeWorkspace(id);
+        expect((await relay(request(), id, "responses")).status).toBe(403);
+        expect(authorityReads).toBe(reads);
+        expect(upstreamHits).toBe(2);
+      }
     } finally {
       server.stop(true);
     }

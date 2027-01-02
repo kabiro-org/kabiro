@@ -173,7 +173,28 @@ test.each(["active", "closing"])("browser close awaits %s sessions", async (stat
     from: () => query,
     innerJoin: () => query,
     where: () => query,
-    limit: async () => [{ sessionID: "session", userID: "user", spec: {} }],
+    limit: async () => [
+      {
+        sessionID: "session",
+        userID: "user",
+        projectID: "project",
+        spec: {
+          systemContract: {
+            version: 1,
+            primaryApp: "web",
+            apps: [
+              {
+                id: "web",
+                label: "Web",
+                command: ["bun", "run", "dev"],
+                port: 3000,
+                healthPath: "/",
+              },
+            ],
+          },
+        },
+      },
+    ],
   };
   const browser = createBuildBrowserController({ db: { select: () => query } } as never, "secret", {
     connectorURL: "http://kabiro.internal",
@@ -189,6 +210,7 @@ test.each(["active", "closing"])("browser close awaits %s sessions", async (stat
       await recovered.promise;
     },
   });
+  await browser.prepare("workspace");
   const token = `Bearer ${runtimeBuildBrowserToken("secret", "workspace", 1)}`;
   expect(await browser.authorizeRuntime("workspace", "workspace", token)).not.toBeNull();
   const prior = state === "closing" ? browser.closeTurn("workspace") : undefined;

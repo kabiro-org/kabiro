@@ -49,6 +49,7 @@ export function timingSafeEqualString(candidate: string | null, expected: string
 }
 
 const live = new Map<string, ActiveRun>();
+const changes = new Map<string, ActiveRun>();
 const recentOutcomes = new Map<string, TurnObservation>();
 const MAX_OUTCOMES = 200;
 
@@ -64,7 +65,7 @@ export const activeRuns = {
   get: (id: string) => live.get(id),
   all: () => [...live.values()],
   hasAny: () => live.size > 0,
-  byChange: (changeId: string) => [...live.values()].find((r) => r.changeId === changeId),
+  byChange: (changeId: string) => changes.get(changeId),
   byConversation: (conversationId: string) =>
     [...live.values()].find((r) => r.conversationId === conversationId && r.changeId === null),
   byCommand: (commandId: string) => [...live.values()].find((r) => r.commandId === commandId),
@@ -74,9 +75,12 @@ export const activeRuns = {
     const key = scopeKey(run);
     for (const r of live.values()) if (scopeKey(r) === key) return false;
     live.set(run.id, run);
+    if (run.changeId) changes.set(run.changeId, run);
     return true;
   },
   finish(id: string, outcome?: { scope: string; observation: TurnObservation }) {
+    const run = live.get(id);
+    if (run?.changeId && changes.get(run.changeId) === run) changes.delete(run.changeId);
     live.delete(id);
     if (!outcome) return;
     recentOutcomes.delete(outcome.scope);
@@ -96,6 +100,6 @@ export const activeRuns = {
     }
   },
   clearProject(projectId: string) {
-    for (const [id, r] of live) if (r.projectId === projectId) live.delete(id);
+    for (const [id, r] of live) if (r.projectId === projectId) activeRuns.finish(id);
   },
 };

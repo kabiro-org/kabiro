@@ -9,7 +9,6 @@ import {
   usageOperation,
   usagePeriodTotal,
   verification as verificationTable,
-  workspace,
 } from "#db/schema";
 import { resolveModelPricing, usdToMicroUsd } from "#domain/pricing";
 import {
@@ -24,13 +23,8 @@ import {
   type UsageSummaryRow,
   usageMonth,
 } from "#domain/usage";
-import {
-  cachedPersistentControl,
-  configuredSubstrateInstallation,
-  projectAtespaceName,
-} from "../../coding/runtime/substrate-config";
+import { projectAtespaceName } from "../../coding/runtime/substrate-config";
 import { CommandError } from "../../shared/command-error";
-import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
 import { monthlyScopeKey, seedMonthlyPeriodBucketsIn, usageMonthPeriodKey } from "./journal";
@@ -73,18 +67,16 @@ const ZERO_QUOTA: QuotaTotals = { tokens: 0n, costMicroUsd: 0n };
 function createAdmissionLedger() {
   return {
     queue: createKeyedQueue(),
+    computeActors: new Map<string | symbol, ComputeEntry>(),
+    projectComputeCounts: new Map<string, number>(),
+    actorModifiedAt: new Map<string, number>(),
+    computeRevision: 0,
+    prunedBeforeRevision: 0,
     tokens: new Set<{
       projectID: string | null;
       runID?: string | null | undefined;
       totals: QuotaTotals;
     }>(),
-    computeLeases: new Set<{
-      projectID: string;
-      atespace: string;
-      actorName?: string | undefined;
-    }>(),
-    // Builds have no Workspace row: retain their discovery scope until inventory is empty.
-    actorAtespaces: new Set<string>(),
   };
 }
 const admission = createAdmissionLedger();
@@ -551,108 +543,123 @@ export async function policyIn(sql: DbExecutor, projectID: string | null) {
   };
 }
 
-async function checkComputeSlot(
-  sql: DbExecutor,
-  projectID: string | null,
-  policy: PolicySnapshot,
-  control?: Pick<ReturnType<typeof cachedPersistentControl>, "listActors">,
-) {
-  const kLim = policy.kabiro.sandboxes;
-  const pLim = projectID ? policy.effective.sandboxes : null;
-  if (kLim === null && pLim === null) return policy.effective;
-  const projectOnly = kLim === null && projectID !== null;
-  const rows = await sql
-    .selectDistinct({ atespace: workspace.atespace, projectID: workspace.projectId })
-    .from(workspace)
-    .where(
-      projectOnly
-        ? and(isNotNull(workspace.actorUid), eq(workspace.projectId, projectID))
-        : isNotNull(workspace.actorUid),
-    );
-  const projectSpace = projectID ? projectAtespaceName(projectID) : null;
-  const projectSpaces = new Set(
-    rows.filter((row) => row.projectID === projectID).map((row) => row.atespace),
+// Each live Actor or in-flight named admission occupies exactly one slot.
+type ComputeEntry = { projectID: string; atespace: string; active: boolean; leases: number };
+const actorKey = (atespace: string, actorName: string) => `${atespace}\0${actorName}`;
+function addComputeEntry(key: string | symbol, projectID: string, atespace: string) {
+  const entry = { projectID, atespace, active: false, leases: 0 };
+  admission.computeActors.set(key, entry);
+  admission.projectComputeCounts.set(
+    projectID,
+    (admission.projectComputeCounts.get(projectID) ?? 0) + 1,
   );
-  if (projectSpace) projectSpaces.add(projectSpace);
-  const spaces = projectOnly
-    ? [...projectSpaces]
-    : [
-        ...new Set([
-          ...rows.map((row) => row.atespace),
-          ...(projectSpace ? [projectSpace] : []),
-          ...[...admission.computeLeases].map((lease) => lease.atespace),
-          ...admission.actorAtespaces,
-        ]),
-      ];
-  const installation = configuredSubstrateInstallation();
-  const native =
-    control ?? (installation ? cachedPersistentControl(installation.connection) : null);
-  if (!native) throw new CommandError("unavailable", "Substrate compute status is unavailable.");
-  let kUsed = 0;
-  let pUsed = 0;
-  const activeActorKeys = new Set<string>();
-  const leasedAtespaces = new Set([...admission.computeLeases].map((lease) => lease.atespace));
-  await runBounded(spaces, 8, async (atespace) => {
-    const actors = await native.listActors(atespace).catch((cause) => {
-      // A first-time atespace may not exist yet; all other inventory failures fail closed.
-      if (cause instanceof Error && "code" in cause && cause.code === "NotFound") return [];
-      throw cause;
-    });
-    const active = actors.filter((actor) =>
-      [
-        "ACTOR_STATE_CREATING",
-        "ACTOR_STATE_STARTING",
-        "ACTOR_STATE_RUNNING",
-        "ACTOR_STATE_RESUMING",
-        "ACTOR_STATE_SUSPENDING",
-      ].includes(actor.status.state),
-    );
-    for (const actor of active) activeActorKeys.add(`${atespace}/${actor.metadata.name}`);
-    const used = active.length;
-    kUsed += used;
-    if (projectSpaces.has(atespace)) pUsed += used;
-    if (!used && !leasedAtespaces.has(atespace)) admission.actorAtespaces.delete(atespace);
-  });
-  for (const lease of admission.computeLeases) {
-    if (lease.actorName && activeActorKeys.has(`${lease.atespace}/${lease.actorName}`)) continue;
-    kUsed += 1;
-    if (lease.projectID === projectID || projectSpaces.has(lease.atespace)) pUsed += 1;
+  return entry;
+}
+function removeComputeEntry(key: string | symbol, entry: ComputeEntry) {
+  if (entry.active || entry.leases || admission.computeActors.get(key) !== entry) return;
+  admission.computeActors.delete(key);
+  const count = (admission.projectComputeCounts.get(entry.projectID) ?? 0) - 1;
+  if (count) admission.projectComputeCounts.set(entry.projectID, count);
+  else admission.projectComputeCounts.delete(entry.projectID);
+}
+function markActorModified(key: string) {
+  const next = ++admission.computeRevision;
+  if (admission.actorModifiedAt.size >= 4096 && !admission.actorModifiedAt.has(key)) {
+    for (const existing of admission.actorModifiedAt.keys()) {
+      if (!admission.computeActors.has(existing)) admission.actorModifiedAt.delete(existing);
+    }
+    admission.prunedBeforeRevision = next - 1;
   }
-  if ((kLim !== null && kUsed + 1 > kLim) || (pLim !== null && pUsed + 1 > pLim))
-    throw new ComputeCapacityError();
-  return policy.effective;
+  admission.actorModifiedAt.set(key, next);
+}
+export function captureComputeRevision() {
+  return admission.computeRevision;
+}
+export function observeActiveActor(
+  projectID: string,
+  atespace: string,
+  actorName: string,
+  active: boolean,
+  observedAt: number,
+) {
+  const key = actorKey(atespace, actorName);
+  const modifiedAt = admission.actorModifiedAt.get(key) ?? admission.prunedBeforeRevision;
+  if (modifiedAt > observedAt) return;
+  const entry = admission.computeActors.get(key);
+  if (entry?.leases) return;
+  if (active) {
+    (entry ?? addComputeEntry(key, projectID, atespace)).active = true;
+  } else if (entry) {
+    entry.active = false;
+    removeComputeEntry(key, entry);
+  }
+}
+export function trackActiveActor(projectID: string, atespace: string, actorName: string) {
+  const key = actorKey(atespace, actorName);
+  markActorModified(key);
+  const entry = admission.computeActors.get(key) ?? addComputeEntry(key, projectID, atespace);
+  entry.active = true;
+}
+export function untrackActiveActor(atespace: string, actorName: string) {
+  const key = actorKey(atespace, actorName);
+  markActorModified(key);
+  const entry = admission.computeActors.get(key);
+  if (!entry) return;
+  entry.active = false;
+  removeComputeEntry(key, entry);
+}
+export function syncProjectActors(
+  projectID: string,
+  atespace: string,
+  activeActorNames: readonly string[],
+) {
+  const activeKeys = new Set(activeActorNames.map((name) => actorKey(atespace, name)));
+  for (const [key, entry] of admission.computeActors) {
+    if (entry.projectID !== projectID || entry.atespace !== atespace || !entry.active) continue;
+    if (typeof key === "string" && !activeKeys.has(key)) {
+      markActorModified(key);
+      entry.active = false;
+      removeComputeEntry(key, entry);
+    }
+  }
+  for (const name of activeActorNames) trackActiveActor(projectID, atespace, name);
+}
+export function resetComputeLedgerForTests() {
+  admission.computeActors.clear();
+  admission.projectComputeCounts.clear();
+  admission.actorModifiedAt.clear();
+  admission.computeRevision = 0;
+  admission.prunedBeforeRevision = 0;
 }
 
-export async function reserveComputeSlot(
-  sql: DbExecutor,
-  projectID: string,
-  control?: Pick<ReturnType<typeof cachedPersistentControl>, "listActors">,
-  actorName?: string,
-) {
+export async function reserveComputeSlot(sql: DbExecutor, projectID: string, actorName?: string) {
   const policy = await policyIn(sql, projectID);
-  const kLim = policy.kabiro.sandboxes;
-  const pLim = policy.effective.sandboxes;
-  const register = () => {
-    const atespace = projectAtespaceName(projectID);
-    const lease = { projectID, atespace, actorName };
-    admission.computeLeases.add(lease);
-    admission.actorAtespaces.add(atespace);
-    let released = false;
-    return {
-      effective: policy.effective,
-      release: () => {
-        if (released) return;
-        released = true;
-        admission.computeLeases.delete(lease);
-      },
-    };
+  const atespace = projectAtespaceName(projectID);
+  const key = actorName ? actorKey(atespace, actorName) : Symbol();
+  const existing = admission.computeActors.get(key);
+  const additional = existing ? 0 : 1;
+  // No await between checking and registering: no network-I/O mutex is needed.
+  if (
+    (policy.kabiro.sandboxes !== null &&
+      admission.computeActors.size + additional > policy.kabiro.sandboxes) ||
+    (policy.effective.sandboxes !== null &&
+      (admission.projectComputeCounts.get(projectID) ?? 0) + additional >
+        policy.effective.sandboxes)
+  )
+    throw new ComputeCapacityError();
+  if (typeof key === "string") markActorModified(key);
+  const entry = existing ?? addComputeEntry(key, projectID, atespace);
+  entry.leases++;
+  let released = false;
+  return {
+    effective: policy.effective,
+    release: () => {
+      if (released) return;
+      released = true;
+      entry.leases--;
+      removeComputeEntry(key, entry);
+    },
   };
-  if (kLim === null && pLim === null) return register();
-  const lockKey = kLim !== null ? "compute:global" : `compute:project:${projectID}`;
-  return admission.queue.run(lockKey, async () => {
-    await checkComputeSlot(sql, projectID, policy, control);
-    return register();
-  });
 }
 
 function toPolicySettingsView(input: {

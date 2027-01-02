@@ -242,10 +242,6 @@ test(
             const ok = await relay(req(media), owned.attemptID, "responses");
             expect([ok.status, ok.headers.get("x-secret-header")]).toEqual([200, null]);
             activeRuns.finish(prepared.run.id);
-            await db.db
-              .update(ticket)
-              .set({ codingAdmission: null })
-              .where(eq(ticket.id, owned.changeID));
             expect((await relay(req(), owned.attemptID, "responses")).status).toBe(403);
             const personalID = uid();
             await db.db.insert(workspace).values({
@@ -295,10 +291,7 @@ test(
               await result.text();
             }
             expect(relayedModels.slice(-2)).toEqual(["personal-one", "personal-two"]);
-            await db.db
-              .update(workspace)
-              .set({ actorUid: null })
-              .where(eq(workspace.id, personalID));
+            relay.revokeWorkspace(personalID);
             const revoked = await relay(
               new Request("http://kabiro.invalid/internal/model", {
                 method: "POST",

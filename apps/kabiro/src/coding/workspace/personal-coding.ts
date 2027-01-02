@@ -26,6 +26,7 @@ import {
 import { extractOpenCodeTodos } from "../../agents/agent/message-projection";
 import { openCodePromptId } from "../../agents/agent/view";
 import type { createModelsController } from "../../agents/models/api";
+import type { createModelRelay } from "../../agents/models/relay";
 import {
   createSkillController,
   nativeInputSkills,
@@ -319,6 +320,7 @@ export function createPersonalCoding(
   sharedSessions?: ReturnType<typeof createOpenCodeSessions>,
   onShipped?: (ticketID: string) => void,
   browser?: Pick<ReturnType<typeof createBuildBrowserController>, "prepare" | "closeTurn">,
+  relay?: Pick<ReturnType<typeof createModelRelay>, "admitSession" | "revokeSession">,
 ) {
   const { db } = database;
   const sess = workspaceCodingSession;
@@ -761,6 +763,7 @@ export function createPersonalCoding(
     previous?: CodingAdmission | null,
   ) {
     browserConnection.track(t.workspaceID);
+    relay?.admitSession(t.workspaceID, sessionID, admission.id);
     return nativeSessions.execute(t.attemptID, sessionID, inputID(admission), {
       signal: observing.signal,
       ...(dispatch && { dispatch }),
@@ -768,6 +771,7 @@ export function createPersonalCoding(
       onError: reportFailure("Personal Coding observation is unavailable"),
       onObservationError: reportFailure("Personal Coding observation is unavailable"),
       release: async (rejected?: boolean) => {
+        relay?.revokeSession(t.workspaceID, sessionID, admission.id);
         gitStatusCache.delete(t.workspaceID);
         if (!rejected) await archiveSessionTranscript(t.workspaceID, rowID, sessionID);
         await db
@@ -994,6 +998,7 @@ export function createPersonalCoding(
         ? await requireSession(wsID, options.sessionId)
         : (await loadSessions(wsID))[0];
       if (!session) return buildView(t);
+      relay?.revokeSession(wsID, session.opencodeSessionId, session.admission?.id);
       if (
         isReady(t) &&
         (await nativeSessions.interrupt(t.attemptID, session.opencodeSessionId)) === "unconfirmed"
@@ -1064,6 +1069,7 @@ export function createPersonalCoding(
       const t = await requireReady(wsID, userID, "Workspace must be awake to delete this session.");
       const session = await requireSession(wsID, input.sessionId);
       await nativeSessions.remove(t.attemptID, session.opencodeSessionId);
+      relay?.revokeSession(wsID, session.opencodeSessionId);
       await db.delete(sess).where(eq(sess.id, session.id));
       await browserConnection.closeIdle(wsID);
       return notifyAndRead(t);

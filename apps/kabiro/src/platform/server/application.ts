@@ -123,6 +123,12 @@ async function createKabiroCore() {
     }
   });
   runtimeHub.onConnectivityChange((workspaceID, event) => {
+    if (event === "disconnected") {
+      relayModel.revokeWorkspace(workspaceID);
+      void buildBrowserController
+        .revokeWorkspace(workspaceID)
+        .catch(reportFailure("Browser runtime revocation failed"));
+    }
     if (
       (event !== "connected" && event !== "disconnected") ||
       !z.uuid().safeParse(workspaceID).success
@@ -160,6 +166,10 @@ async function createKabiroCore() {
 
   const runtimeAccess = createRuntimeAccess(database, (m) => runtimeHub.revokeAccess(m));
   const revokeUserSessions = (uid: string) => {
+    relayModel.revokeUser(uid);
+    void buildBrowserController
+      .revokeUser(uid)
+      .catch(reportFailure("Browser user revocation failed"));
     runtimeAccess.revokeUser(uid);
     runtimeHub.revokeSession({ userID: uid });
     void notifyInvalidation(database.db, { kind: "auth", userId: uid }).catch(() => {});
@@ -237,16 +247,10 @@ async function createKabiroCore() {
     stopAgent: (cid) => agentController.stop(cid),
     revokeConversations: (uid, allowed) => projectAgentController.revokeUser(uid, allowed),
   });
-  const workspaceSubmission = createWorkspaceSubmission(
-    database,
-    runtimeHub,
-    forgeClient,
-    { username: owner, password: token },
-    {
-      protect: (id, writers) =>
-        protectChange(id, writers, "Forge writing authority is not configured"),
-    },
-  );
+  const workspaceSubmission = createWorkspaceSubmission(database, runtimeHub, forgeClient, {
+    username: owner,
+    password: token,
+  });
   const workspaceSSHGateway = createWorkspaceSSHGateway({
     database,
     sshKeys: userSSHKeys,
@@ -274,6 +278,14 @@ async function createKabiroCore() {
   });
   const openCodeSessions = createOpenCodeSessions((id) =>
     createAttemptOpenCodeClient(runtimeHub, id),
+  );
+  const relayModel = createModelRelay(
+    database,
+    runtimeSecret,
+    undefined,
+    models,
+    openCodeSessions,
+    (id) => runtimeHub.hasAuthority(id),
   );
   const agentController = createAgentController(
     database,
@@ -492,12 +504,21 @@ async function createKabiroCore() {
     systemTopology: systemTopologyController,
     tickets: ticketService,
     usage: createUsagePolicy(database),
-    models,
+    models: {
+      ...models,
+      async setProject(...args: Parameters<typeof models.setProject>) {
+        const result = await models.setProject(...args);
+        relayModel.revokeProject(args[0]);
+        return result;
+      },
+    },
     environments: environmentController,
     access: createAccessService({
       database,
       identity: kabiroAuth,
       async revokeMember(projectID, userID) {
+        relayModel.revokeProjectUser(projectID, userID);
+        await buildBrowserController.revokeProjectUser(projectID, userID);
         await runtimeAccess.revokeMember(projectID, userID);
         runtimeHub.revokeSession({ projectID, userID });
         await workspaceSources.revokeMember(projectID, userID);
@@ -562,6 +583,7 @@ async function createKabiroCore() {
         openCodeSessions,
         reconcileDelivery,
         buildBrowserController,
+        relayModel,
       ),
     },
     knowledge: knowledgeController,
@@ -585,14 +607,7 @@ async function createKabiroCore() {
     runtimeSecret,
     environmentSecrets,
     runtimeHub,
-    relayModel: createModelRelay(
-      database,
-      runtimeSecret,
-      undefined,
-      models,
-      openCodeSessions,
-      (id) => runtimeHub.hasAuthority(id),
-    ),
+    relayModel,
     reviewMedia,
     reviewMediaRoutes: createReviewMediaRoutes(reviewMedia),
     attachmentRoutes: createAttachmentRoutes(attachmentStore),

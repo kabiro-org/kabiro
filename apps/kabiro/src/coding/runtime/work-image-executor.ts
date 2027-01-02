@@ -5,7 +5,11 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { readBoundedRequestBody } from "../../platform/server/http";
 import type { WorkImageBuildExecutionContext } from "../../platform/setup/controller";
 import { renderKanikoBuildActorTemplate } from "../../platform/setup/work-image";
-import { reserveComputeSlot } from "../../platform/usage/policy";
+import {
+  reserveComputeSlot,
+  trackActiveActor,
+  untrackActiveActor,
+} from "../../platform/usage/policy";
 import { CommandError } from "../../shared/command-error";
 import { createNativeActorLifecycle } from "./actor-lifecycle";
 import { waitForRuntimeCondition } from "./demand";
@@ -106,6 +110,7 @@ async function awaitKanikoBuildOutcome(input: {
         if (input.getSettled()) return "done";
         pollSignal.throwIfAborted();
         if (cause instanceof SubstrateRPCError && cause.code === "NotFound") {
+          untrackActiveActor(input.ref.atespace, input.ref.name);
           throw new CommandError(
             "unavailable",
             "Kaniko work-image build Actor disappeared before completion.",
@@ -120,6 +125,17 @@ async function awaitKanikoBuildOutcome(input: {
         return "wait";
       }
       if (input.getSettled()) return "done";
+      if (
+        !actor ||
+        [
+          "ACTOR_STATE_SUCCEEDED",
+          "ACTOR_STATE_STOPPED",
+          "ACTOR_STATE_CRASHED",
+          "ACTOR_STATE_FAILED",
+          "ACTOR_STATE_SUSPENDED",
+        ].includes(actor.status.state)
+      )
+        untrackActiveActor(input.ref.atespace, input.ref.name);
       return evaluateKanikoActorState(actor, input.isDigestPublished);
     },
   });
@@ -232,7 +248,7 @@ export function createWorkImageExecutor(runtimeSecret?: string) {
 
     signal?.throwIfAborted();
     const actorName = `work-image-${ctx.buildID.replaceAll("-", "").slice(0, 24)}`;
-    const slot = await reserveComputeSlot(ctx.db, ctx.projectID, editor, actorName);
+    const slot = await reserveComputeSlot(ctx.db, ctx.projectID, actorName);
     let slotReleased = false;
     const releaseSlot = () => {
       if (slotReleased) return;
@@ -323,15 +339,24 @@ export function createWorkImageExecutor(runtimeSecret?: string) {
       try {
         try {
           signal?.throwIfAborted();
-          await native.create(ref, template, installation.workerSelector, signal);
+          const created = await native.create(ref, template, installation.workerSelector, signal);
+          if (
+            [
+              "ACTOR_STATE_CREATING",
+              "ACTOR_STATE_STARTING",
+              "ACTOR_STATE_RUNNING",
+              "ACTOR_STATE_RESUMING",
+              "ACTOR_STATE_SUSPENDING",
+            ].includes(created.status.state)
+          )
+            trackActiveActor(ctx.projectID, atespace, ref.name);
+          // CreateActor provisions suspended; keep the lease through resume.
+          await editor.ensureActorEgressPolicy(ref, egressRules, { signal });
+          await resumeKanikoActor(editor, ref, signal);
+          trackActiveActor(ctx.projectID, atespace, ref.name);
         } finally {
           releaseSlot();
         }
-        // The policy RPC targets an existing Actor; apply immediately after CreateActor,
-        // then resume because Substrate CreateActor always provisions Actors suspended.
-        await editor.ensureActorEgressPolicy(ref, egressRules, { signal });
-        await resumeKanikoActor(editor, ref, signal);
-
         return await awaitKanikoBuildOutcome({
           buildID: ctx.buildID,
           editor,
@@ -345,6 +370,9 @@ export function createWorkImageExecutor(runtimeSecret?: string) {
       } finally {
         await editor
           .deleteActor(ref)
+          .then((deleted) => {
+            if (deleted) untrackActiveActor(atespace, ref.name);
+          })
           .catch(reportFailure("Kaniko work-image Actor cleanup failed"));
         await editor
           .deleteActorTemplate(template.metadata)

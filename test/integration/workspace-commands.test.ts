@@ -382,7 +382,9 @@ test(
           const sql = database.client;
           const peer = await seedDeveloper(sql, f.projectID, f.userID, { name: "Peer" });
           const [baseSHA, commit, next] = [sha("a"), sha("d"), sha("b")];
-          let [remote, connected, controlWriter, rejectNext] = [baseSHA, true, false, true];
+          let [remote, connected, rejectNext] = [baseSHA, true, true];
+          // Branch creation already grants Kabiro push authority on the protected branch.
+          const branchWriters = new Set(["kabiro-control"]);
           const calls: string[] = [];
           const service = createWorkspaceSubmission(
             f.database,
@@ -405,7 +407,8 @@ test(
                 if (rejectNext && input.action === "git-prepare-commit")
                   throw Error("workspace has no changes to commit");
                 if (input.action === "git-push") {
-                  if (!controlWriter) throw new Error("protected branch denies Kabiro push: 403");
+                  if (!branchWriters.has("kabiro-control"))
+                    throw new Error("protected branch denies Kabiro push: 403");
                   remote = commit;
                   return { remoteSHA: commit };
                 }
@@ -414,12 +417,6 @@ test(
             },
             { getBranch: async () => ({ name: "branch", headSha: remote }) },
             { username: "kabiro-control", password: "fixture-not-retained" },
-            {
-              protect: async () => {
-                controlWriter = true;
-                calls.push("control-writer-confirmed");
-              },
-            },
           );
           const submitInput = (message = "Submit") => ({
             requestID: uid(),
@@ -434,6 +431,16 @@ test(
               status: 409,
             });
             rejectNext = false;
+            remote = next;
+            calls.length = 0;
+            await expect(service.submit(peer, submitInput())).rejects.toMatchObject({
+              code: "conflict",
+              status: 409,
+              message: "Ticket branch changed outside this submission. Nothing was force-pushed.",
+            });
+            expect(calls).toEqual(["workspace-git", "git-prepare-commit"]);
+            expect(remote).toBe(next);
+            remote = baseSHA;
             calls.length = 0;
             const req = submitInput("Submit reviewed shared source");
             const result = await service.submit(peer, req);
@@ -442,12 +449,7 @@ test(
               commitSHA: commit,
               submittedBy: peer,
             });
-            expect(calls).toEqual([
-              "workspace-git",
-              "git-prepare-commit",
-              "control-writer-confirmed",
-              "git-push",
-            ]);
+            expect(calls).toEqual(["workspace-git", "git-prepare-commit", "git-push"]);
             connected = false;
             await expect(service.submit(peer, req)).rejects.toMatchObject({
               code: "conflict",

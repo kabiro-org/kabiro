@@ -33,8 +33,7 @@ export function createWorkspaceSubmission(
   database: ReturnType<typeof createDatabase>,
   hub: Pick<RuntimeHub, "parentOperation" | "connected">,
   forge: Pick<ReturnType<typeof createForgejoClient>, "getBranch">,
-  credentials: { username: string; password: string },
-  writing: { protect(changeID: string, writers: readonly string[]): Promise<void> },
+  _credentials: { username: string; password: string },
 ) {
   const pending = new Set<Promise<unknown>>();
   const committedListeners = new Set<(changeID: string) => void>();
@@ -107,7 +106,6 @@ export function createWorkspaceSubmission(
         "conflict",
         "Ticket branch changed outside this submission. Nothing was force-pushed.",
       );
-    await writing.protect(saved.ticketID, [credentials.username]);
     return "push";
   }
 

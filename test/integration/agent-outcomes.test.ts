@@ -1103,7 +1103,6 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
               owned.hub,
               mockForge({ getBranch: async () => ({ name: "branch", headSha: base }) }),
               { username: "kabiro", password: "token" },
-              { protect: async () => {} },
             );
             submission.onCommitted(() => committed++);
             try {

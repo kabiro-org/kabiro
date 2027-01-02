@@ -9,7 +9,11 @@ import { computeTierResources } from "#domain/usage";
 import { timingSafeEqualString } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
 import { policyIn } from "../../platform/usage/api";
-import { reserveComputeSlot } from "../../platform/usage/policy";
+import {
+  reserveComputeSlot,
+  trackActiveActor,
+  untrackActiveActor,
+} from "../../platform/usage/policy";
 import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
 import { createNativeActorLifecycle } from "./actor-lifecycle";
@@ -225,6 +229,23 @@ export function createSubstrateBrowsers(
   >();
   const control = options.call ?? cachedPersistentControl(installation.connection);
   const actors = createNativeActorLifecycle(control, control, installation);
+  const trackActor = (
+    projectID: string,
+    ref: { atespace: string; name: string },
+    actor: NativeActor,
+  ) => {
+    if (
+      [
+        "ACTOR_STATE_CREATING",
+        "ACTOR_STATE_STARTING",
+        "ACTOR_STATE_RUNNING",
+        "ACTOR_STATE_RESUMING",
+        "ACTOR_STATE_SUSPENDING",
+      ].includes(actor.status.state)
+    )
+      trackActiveActor(projectID, ref.atespace, ref.name);
+    else untrackActiveActor(ref.atespace, ref.name);
+  };
   const connect = options.connect ?? connectSubstrateBrowser;
   const token = (id: string) =>
     createHmac("sha256", secret).update(`kabiro-native-browser-v2:${id}`).digest("hex");
@@ -274,6 +295,7 @@ export function createSubstrateBrowsers(
     const inUse = [...connections.values()].some((c) => c.actorName === target.name);
     const completed = !inUse && (await actors.destroy(target));
     if (completed) {
+      untrackActiveActor(target.atespace, target.name);
       provisionedActors.delete(sessionId);
       await notifyRuntimeAttemptById(database.db, attemptID);
     } else if (throwOnIncomplete)
@@ -309,6 +331,7 @@ export function createSubstrateBrowsers(
       await locked(sessionId, async () => {
         if ([...connections.values()].some((connection) => connection.actorName === name)) return;
         await actors.destroy({ atespace, name });
+        untrackActiveActor(atespace, name);
         provisionedActors.delete(sessionId);
       });
     });
@@ -403,12 +426,13 @@ export function createSubstrateBrowsers(
           };
           const retained = await control.getActor(ref, { signal });
           const slot = !retained
-            ? await reserveComputeSlot(database.db, projectID, control, actorName)
+            ? await reserveComputeSlot(database.db, projectID, actorName)
             : null;
           let created: NativeActor;
           try {
             signal?.throwIfAborted();
             created = retained ?? (await actors.create(ref, template, actorSelector));
+            trackActor(projectID, ref, created);
           } finally {
             slot?.release();
           }
@@ -424,11 +448,12 @@ export function createSubstrateBrowsers(
           );
           const resumeSlot =
             created.status.state === "ACTOR_STATE_SUSPENDED"
-              ? await reserveComputeSlot(database.db, projectID, control, actorName)
+              ? await reserveComputeSlot(database.db, projectID, actorName)
               : null;
           let actor: NativeActor;
           try {
             actor = await actors.activate(ref, created);
+            trackActor(projectID, ref, actor);
           } finally {
             resumeSlot?.release();
           }

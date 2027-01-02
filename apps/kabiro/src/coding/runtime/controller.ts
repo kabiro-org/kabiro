@@ -51,6 +51,7 @@ import {
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { policyIn } from "../../platform/usage/api";
+import { syncProjectActors, untrackActiveActor } from "../../platform/usage/policy";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { withRuntimeSingleflight } from "../../shared/singleflight";
@@ -75,7 +76,11 @@ import {
   substrateInstallationConfiguration,
   substrateStagingOwner,
 } from "./substrate-config";
-import { SUBSTRATE_CONTROL_DEFAULTS, type SubstrateControl } from "./substrate-control";
+import {
+  PASSIVE_RPC_TIMEOUT_MS,
+  SUBSTRATE_CONTROL_DEFAULTS,
+  type SubstrateControl,
+} from "./substrate-control";
 import {
   declaredAppName,
   type ProjectConfigurationReader,
@@ -1057,8 +1062,46 @@ export function createRuntimeController(
 
   const api = {
     async recover() {
+      // Seed every project once before accepting admissions, including Actors
+      // without Workspace rows (work-image builds and native Browsers).
+      const projects = await database.db.select({ id: project.id }).from(project);
+      const orphanedWorkImages: Array<{ atespace: string; name: string }> = [];
+      await runBounded(projects, 8, async ({ id }) => {
+        const atespace = projectAtespaceName(id);
+        const listed = await editor
+          .listActors(atespace, { timeoutMs: PASSIVE_RPC_TIMEOUT_MS })
+          .catch((cause) => {
+            if (cause instanceof Error && "code" in cause && cause.code === "NotFound") return [];
+            throw cause;
+          });
+        const activeNames = listed
+          .filter((actor) =>
+            [
+              "ACTOR_STATE_CREATING",
+              "ACTOR_STATE_STARTING",
+              "ACTOR_STATE_RUNNING",
+              "ACTOR_STATE_RESUMING",
+              "ACTOR_STATE_SUSPENDING",
+            ].includes(actor.status.state),
+          )
+          .map((actor) => actor.metadata.name);
+        syncProjectActors(id, atespace, activeNames);
+        for (const actor of listed) {
+          if (/^work-image-[a-f0-9]{24}$/.test(actor.metadata.name))
+            orphanedWorkImages.push({ atespace, name: actor.metadata.name });
+        }
+      });
       return () => {
         void (async () => {
+          await runBounded(orphanedWorkImages, 4, async (ref) => {
+            try {
+              if (await editor.deleteActor(ref, { throwOnError: true }))
+                untrackActiveActor(ref.atespace, ref.name);
+              await editor.deleteActorTemplate(ref).catch(() => {});
+            } catch (cause) {
+              reportFailure("Native runtime recovery skipped an orphaned work-image build")(cause);
+            }
+          });
           const rows = await database.db
             .select({
               ...WORKSPACE_COLUMNS,

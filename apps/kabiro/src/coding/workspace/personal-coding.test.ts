@@ -405,6 +405,7 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
       const record = {
         sessionID: OC_SESSION_ID,
         userID: USER_ID,
+        projectID: PROJECT_ID,
         spec: {
           systemContract:
             scenario === "no-apps"
@@ -431,9 +432,13 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
         limit: async () =>
           activeSessions.length ? [{ ...record, sessionID: activeSessions[0] }] : [],
       };
+      let authorityReads = 0;
       const database = {
         db: {
-          select: () => query,
+          select: () => {
+            authorityReads++;
+            return query;
+          },
           update: () => ({ set: () => ({ where: () => ({ returning: async () => [] }) }) }),
         },
       } as unknown as Database;
@@ -462,14 +467,18 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
           (await browser.authorizeRuntime(WORKSPACE_ID, turnID, bearer))?.session.agentSessionID,
         ).toBe(OC_SESSION_ID);
         const first = (await browser.authorizeRuntime(WORKSPACE_ID, turnID, bearer))?.session;
+        expect(authorityReads).toBe(1);
         if (first) first.app = "web";
         activeSessions = [scenario === "queued" ? OC_SESSION_ID : "ses_second"];
         expect(await browser.prepare(turnID)).toEqual(grant);
         expect((await browser.authorizeRuntime(WORKSPACE_ID, turnID, bearer))?.session).toBe(first);
         expect(first?.app).toBe("web");
+        expect(authorityReads).toBe(2);
         expect(await browser.authorizeRuntime(WORKSPACE_ID, "other-turn", bearer)).toBeNull();
-        activeSessions = [];
+        if (scenario === "queued") await browser.revokeUser(USER_ID);
+        else await browser.revokeProjectUser(PROJECT_ID, USER_ID);
         expect(await browser.authorizeRuntime(WORKSPACE_ID, turnID, bearer)).toBeNull();
+        expect(authorityReads).toBe(2);
         await browser.closeTurn(turnID);
         expect(closed).toEqual([turnID]);
         expect(await browser.authorizeRuntime(WORKSPACE_ID, turnID, bearer, "facade")).toBeNull();
@@ -479,8 +488,7 @@ describe("personal coding schemas, permissions, forms, state & ship", () => {
         expect(
           (await browser.authorizeRuntime(WORKSPACE_ID, turnID, bearer))?.session.agentSessionID,
         ).toBe("ses_third");
-        activeSessions = [];
-        await browser.closeTurn(turnID);
+        await browser.revokeWorkspace(WORKSPACE_ID);
         expect(await browser.authorizeRuntime(WORKSPACE_ID, turnID, bearer, "facade")).toBeNull();
       } finally {
         browser.close();

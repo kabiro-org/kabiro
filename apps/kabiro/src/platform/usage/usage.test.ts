@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { usagePeriodTotal } from "#db/schema";
 import {
+  observeWorkspaceCompute,
+  observeWorkspaceComputes,
+  type WorkspaceActorRow,
+} from "../../coding/runtime/actor-lifecycle";
+import {
   createModelUsage,
   extractRelayUsage,
   recordRelayUsage,
@@ -13,8 +18,12 @@ import {
   createUsagePolicy,
   monthLocalBounds,
   reserveComputeSlot,
+  resetComputeLedgerForTests,
   reserveTokenUsageIn,
+  syncProjectActors,
+  trackActiveActor,
   TokenQuotaError,
+  untrackActiveActor,
 } from "./policy";
 
 test.each([0, 1, 3])(
@@ -48,7 +57,6 @@ test.each([0, 1, 3])(
 function admissionDatabase(
   global: Record<string, unknown>,
   project: Record<string, unknown> = {},
-  spaces: string[] = [],
   costMicroUsd = "0",
 ) {
   return {
@@ -61,9 +69,6 @@ function admissionDatabase(
               ? [{ payload: { policy: global } }]
               : [{ executionPolicy: { policy: project } }],
       }),
-    }),
-    selectDistinct: () => ({
-      from: () => ({ where: async () => spaces.map((atespace) => ({ atespace })) }),
     }),
   } as unknown as Parameters<typeof reserveTokenUsageIn>[0];
 }
@@ -78,7 +83,7 @@ test.each([
 ] as const)(
   "in-flight %s reservation holds the last allowance until release",
   async (_label, global, project, runID) => {
-    const db = admissionDatabase(global, project, [], _label.includes("USD") ? "9999" : "0");
+    const db = admissionDatabase(global, project, _label.includes("USD") ? "9999" : "0");
     const options = { runID, provider: "openai", model: "gpt-5-nano", estimatedInputTokens: 1 };
     const outcomes = await Promise.allSettled([
       reserveTokenUsageIn(db, "project", options),
@@ -105,57 +110,41 @@ test.each([
 );
 
 test.each(["global", "project"] as const)(
-  "%s compute reservation serializes the last slot and inventories unique atespaces",
+  "competing %s compute admissions cannot oversubscribe the last slot",
   async (scope) => {
+    resetComputeLedgerForTests();
     const db = admissionDatabase(
       scope === "global" ? { sandboxes: 1 } : {},
       scope === "project" ? { sandboxes: 1 } : {},
-      ["proj-project", "proj-project"],
     );
-    const calls: string[] = [];
-    const control = {
-      listActors: async (space: string) => {
-        calls.push(space);
-        return [];
-      },
-    };
     const outcomes = await Promise.allSettled([
-      reserveComputeSlot(db, "project", control),
-      reserveComputeSlot(db, "project", control),
+      reserveComputeSlot(db, "project", "actor-a"),
+      reserveComputeSlot(db, scope === "global" ? "other" : "project", "actor-b"),
     ]);
     expect(outcomes.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     expect(outcomes.find((result) => result.status === "rejected")?.reason).toBeInstanceOf(
       ComputeCapacityError,
     );
-    expect(calls).toEqual(["proj-project", "proj-project"]);
     for (const outcome of outcomes)
       if (outcome.status === "fulfilled") {
         outcome.value.release();
         outcome.value.release();
       }
-    const next = await reserveComputeSlot(db, "project", control);
+    const next = await reserveComputeSlot(db, "project", "retry-after-failure");
     next.release();
   },
 );
 
 test.each(["kaniko", "first-workspace"])(
-  "global admission sees %s atespace before workspace actorUid persistence",
+  "global admission counts %s before workspace persistence",
   async (kind) => {
     const db = admissionDatabase({ sandboxes: 1 });
-    const calls: string[] = [];
-    const control = {
-      listActors: async (space: string) => {
-        calls.push(space);
-        return [];
-      },
-    };
-    const lease = await reserveComputeSlot(db, kind, control);
+    resetComputeLedgerForTests();
+    const lease = await reserveComputeSlot(db, kind, kind);
     try {
-      await expect(reserveComputeSlot(db, "other", control)).rejects.toBeInstanceOf(
+      await expect(reserveComputeSlot(db, "other", "other")).rejects.toBeInstanceOf(
         ComputeCapacityError,
       );
-      expect(calls.filter((space) => space === `proj-${kind.replaceAll("-", "")}`)).toHaveLength(2);
-      expect(calls).toContain("proj-other");
     } finally {
       lease.release();
     }
@@ -163,46 +152,35 @@ test.each(["kaniko", "first-workspace"])(
 );
 
 test.each(["kaniko", "first-workspace"])(
-  "global inventory retains %s discovery after CreateActor lease release",
+  "tracking %s before releasing its lease keeps capacity occupied until destroy",
   async (kind) => {
     const db = admissionDatabase({ sandboxes: 1 });
-    let running = false;
-    const control = {
-      listActors: async (space: string) =>
-        running && space === `proj-${kind.replaceAll("-", "")}`
-          ? ([{ metadata: { name: kind }, status: { state: "ACTOR_STATE_RUNNING" } }] as never)
-          : [],
-    };
-    const lease = await reserveComputeSlot(db, kind, control);
-    running = true;
+    resetComputeLedgerForTests();
+    const atespace = `proj-${kind.replaceAll("-", "")}`;
+    const lease = await reserveComputeSlot(db, kind, kind);
+    trackActiveActor(kind, atespace, kind);
     lease.release();
     try {
-      await expect(reserveComputeSlot(db, "other", control)).rejects.toBeInstanceOf(
+      await expect(reserveComputeSlot(db, "other", "other")).rejects.toBeInstanceOf(
         ComputeCapacityError,
       );
     } finally {
-      running = false;
+      untrackActiveActor(atespace, kind);
     }
-    const next = await reserveComputeSlot(db, "other", control);
+    const next = await reserveComputeSlot(db, "other", "other");
     next.release();
   },
 );
 
-test("compute reservation does not double-count an actor already visible in inventory", async () => {
-  const db = admissionDatabase({ sandboxes: 2 }, {}, []);
-  let visible = false;
-  const control = {
-    listActors: async (space: string) =>
-      visible && space === "proj-projecta"
-        ? ([{ metadata: { name: "ws-a" }, status: { state: "ACTOR_STATE_CREATING" } }] as never)
-        : [],
-  };
-  const leaseA = await reserveComputeSlot(db, "project-a", control, "ws-a");
-  visible = true;
+test("tracking an in-flight actor does not double-count its lease", async () => {
+  resetComputeLedgerForTests();
+  const db = admissionDatabase({ sandboxes: 2 });
+  const leaseA = await reserveComputeSlot(db, "project-a", "ws-a");
+  trackActiveActor("project-a", "proj-projecta", "ws-a");
   try {
-    const leaseB = await reserveComputeSlot(db, "project-b", control, "ws-b");
+    const leaseB = await reserveComputeSlot(db, "project-b", "ws-b");
     try {
-      await expect(reserveComputeSlot(db, "project-c", control, "ws-c")).rejects.toBeInstanceOf(
+      await expect(reserveComputeSlot(db, "project-c", "ws-c")).rejects.toBeInstanceOf(
         ComputeCapacityError,
       );
     } finally {
@@ -210,8 +188,200 @@ test("compute reservation does not double-count an actor already visible in inve
     }
   } finally {
     leaseA.release();
+    untrackActiveActor("proj-projecta", "ws-a");
   }
 });
+
+test.each(["global", "project"] as const)(
+  "%s active Actors consume capacity and suspend frees it",
+  async (scope) => {
+    resetComputeLedgerForTests();
+    const db = admissionDatabase(
+      scope === "global" ? { sandboxes: 1 } : {},
+      scope === "project" ? { sandboxes: 1 } : {},
+    );
+    trackActiveActor("project", "proj-project", "active");
+    trackActiveActor("project", "proj-project", "active");
+    const retained = await reserveComputeSlot(db, "project", "active");
+    retained.release();
+    await expect(reserveComputeSlot(db, "project", "new")).rejects.toBeInstanceOf(
+      ComputeCapacityError,
+    );
+    untrackActiveActor("proj-project", "active");
+    untrackActiveActor("proj-project", "active");
+    const resumed = await reserveComputeSlot(db, "project", "active");
+    trackActiveActor("project", "proj-project", "active");
+    resumed.release();
+    await expect(reserveComputeSlot(db, "project", "new")).rejects.toBeInstanceOf(
+      ComputeCapacityError,
+    );
+    untrackActiveActor("proj-project", "active");
+    const next = await reserveComputeSlot(db, "project", "new");
+    next.release();
+  },
+);
+
+test("project limits do not count another project's Actors", async () => {
+  resetComputeLedgerForTests();
+  const db = admissionDatabase({}, { sandboxes: 1 });
+  trackActiveActor("other", "proj-other", "active");
+  const slot = await reserveComputeSlot(db, "project", "active");
+  slot.release();
+  untrackActiveActor("proj-other", "active");
+});
+
+test("startup synchronization seeds active Actors and preserves in-flight admissions", async () => {
+  resetComputeLedgerForTests();
+  const db = admissionDatabase({ sandboxes: 2 });
+  const pending = await reserveComputeSlot(db, "project", "pending");
+  syncProjectActors("project", "proj-project", ["recovered", "recovered"]);
+  await expect(reserveComputeSlot(db, "other", "new")).rejects.toBeInstanceOf(ComputeCapacityError);
+  syncProjectActors("project", "proj-project", []);
+  const next = await reserveComputeSlot(db, "other", "new");
+  await expect(reserveComputeSlot(db, "other", "third")).rejects.toBeInstanceOf(
+    ComputeCapacityError,
+  );
+  pending.release();
+  next.release();
+});
+
+test.each([false, true])("leases for the same Actor share a slot (active=%s)", async (active) => {
+  resetComputeLedgerForTests();
+  const db = admissionDatabase({ sandboxes: 1 });
+  if (active) trackActiveActor("project", "proj-project", "actor");
+  const [first, second] = await Promise.all([
+    reserveComputeSlot(db, "project", "actor"),
+    reserveComputeSlot(db, "project", "actor"),
+  ]);
+  first.release();
+  untrackActiveActor("proj-project", "actor");
+  await expect(reserveComputeSlot(db, "other", "other")).rejects.toBeInstanceOf(
+    ComputeCapacityError,
+  );
+  second.release();
+  const next = await reserveComputeSlot(db, "other", "other");
+  next.release();
+});
+
+test.each([false, true])(
+  "unnamed reservations consume distinct slots (capped=%s)",
+  async (capped) => {
+    resetComputeLedgerForTests();
+    const first = await reserveComputeSlot(
+      admissionDatabase(capped ? { sandboxes: 1 } : {}),
+      "project",
+    );
+    await expect(
+      reserveComputeSlot(admissionDatabase({ sandboxes: 1 }), "project"),
+    ).rejects.toBeInstanceOf(ComputeCapacityError);
+    first.release();
+    const next = await reserveComputeSlot(admissionDatabase({ sandboxes: 1 }), "project");
+    next.release();
+  },
+);
+
+test.each([
+  "ACTOR_STATE_SUSPENDED",
+  "ACTOR_STATE_STOPPED",
+  "ACTOR_STATE_SUCCEEDED",
+  "ACTOR_STATE_CRASHED",
+  "ACTOR_STATE_FAILED",
+  null,
+])("confirmed terminal/missing Actor observations free capacity (%s)", async (state) => {
+  resetComputeLedgerForTests();
+  const db = admissionDatabase({ sandboxes: 1 });
+  const row = {
+    id: "workspace",
+    projectID: "project",
+    atespace: "proj-project",
+    actorName: "actor",
+    actorUID: "uid",
+    kind: "personal",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  } as WorkspaceActorRow;
+  const actor = state ? { metadata: { name: "actor", uid: "uid" }, status: { state } } : null;
+  for (const batched of [false, true]) {
+    trackActiveActor("project", "proj-project", "actor");
+    if (batched)
+      await observeWorkspaceComputes([row], {
+        listActors: async () => (actor ? [actor] : []) as never,
+      });
+    else await observeWorkspaceCompute(row, { getActor: async () => actor as never });
+    const next = await reserveComputeSlot(db, "other", "new");
+    next.release();
+  }
+});
+
+test("failed observations do not free an active Actor's capacity", async () => {
+  resetComputeLedgerForTests();
+  const db = admissionDatabase({ sandboxes: 1 });
+  const row = {
+    id: "workspace",
+    projectID: "project",
+    atespace: "proj-project",
+    actorName: "actor",
+    kind: "personal",
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  } as WorkspaceActorRow;
+  trackActiveActor("project", "proj-project", "actor");
+  await observeWorkspaceCompute(row, {
+    getActor: async () => {
+      throw new Error("unavailable");
+    },
+  });
+  await expect(reserveComputeSlot(db, "other", "new")).rejects.toBeInstanceOf(ComputeCapacityError);
+  untrackActiveActor("proj-project", "actor");
+});
+
+test.each([
+  ["stale suspended after resume", "ACTOR_STATE_SUSPENDED", true],
+  ["stale running after suspend", "ACTOR_STATE_RUNNING", false],
+] as const)(
+  "stale passive observation cannot overwrite newer lifecycle transition: %s",
+  async (_label, observedState, trackedAfterStart) => {
+    resetComputeLedgerForTests();
+    const db = admissionDatabase({ sandboxes: 1 });
+    const row = {
+      id: "workspace",
+      projectID: "project",
+      atespace: "proj-project",
+      actorName: "actor",
+      actorUID: "uid",
+      kind: "personal",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as WorkspaceActorRow;
+    if (!trackedAfterStart) trackActiveActor("project", "proj-project", "actor");
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const pending = observeWorkspaceCompute(row, {
+      getActor: async () => {
+        entered.resolve();
+        await release.promise;
+        return {
+          metadata: { name: "actor", uid: "uid" },
+          status: { state: observedState },
+        } as never;
+      },
+    });
+    await entered.promise;
+    if (trackedAfterStart) trackActiveActor("project", "proj-project", "actor");
+    else untrackActiveActor("proj-project", "actor");
+    release.resolve();
+    await pending;
+    if (trackedAfterStart) {
+      await expect(reserveComputeSlot(db, "other", "new")).rejects.toBeInstanceOf(
+        ComputeCapacityError,
+      );
+      untrackActiveActor("proj-project", "actor");
+    } else {
+      const next = await reserveComputeSlot(db, "other", "new");
+      next.release();
+    }
+  },
+);
 
 test.each(["tokens", "priced USD"])(
   "reservation rejects an estimated input floor larger than the remaining %s allowance",
@@ -219,7 +389,6 @@ test.each(["tokens", "priced USD"])(
     const db = admissionDatabase(
       kind === "tokens" ? { monthlyTokens: 1 } : { monthlyUsd: 0.01 },
       {},
-      [],
       kind === "tokens" ? "0" : "9999",
     );
     await expect(
