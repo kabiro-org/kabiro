@@ -65,7 +65,12 @@ export function createDeveloperIDERuntime(
       : {
           workspaceID,
           kind: row.kind,
-          state: row.state === "ready" && !hub.connected(workspaceID) ? "reconnecting" : row.state,
+          state:
+            row.state === "ready" && !hub.sourceConnected(workspaceID)
+              ? hub.connected(workspaceID)
+                ? "starting"
+                : "reconnecting"
+              : row.state,
           failure: row.failure,
           writerState: activeCodingTurn ? ("agent" as const) : ("human" as const),
           canWrite: !activeCodingTurn,
@@ -75,11 +80,21 @@ export function createDeveloperIDERuntime(
           ...(environmentDrift?.drifted ? { environmentDrift } : {}),
         };
 
-  async function resolveContext(workspaceID: string, userID: string, write = false) {
+  async function resolveContext(
+    workspaceID: string,
+    userID: string,
+    write = false,
+    options?: { skipDrift?: boolean },
+  ) {
     const row = await resolveAuthorizedWorkspaceIn(database.db, { workspaceID, userID }, { write });
+    const sourceReady = row.available && hub.sourceConnected(workspaceID);
     const [compute, environmentDrift] = await Promise.all([
-      runtimes.get ? runtimes.get(workspaceID) : readWorkspaceCompute(database.db, workspaceID),
-      row.available && runtimes.detectEnvironmentDrift
+      sourceReady
+        ? Promise.resolve({ state: "ready" as const, failure: null })
+        : runtimes.get
+          ? runtimes.get(workspaceID)
+          : readWorkspaceCompute(database.db, workspaceID),
+      !options?.skipDrift && row.available && runtimes.detectEnvironmentDrift
         ? runtimes.detectEnvironmentDrift(workspaceID).catch(() => null)
         : Promise.resolve(null),
     ]);
@@ -100,7 +115,7 @@ export function createDeveloperIDERuntime(
       { workspaceID: wsID, userID },
       { write },
     );
-    if (!row.available || !hub.connected(wsID))
+    if (!row.available || !hub.sourceConnected(wsID))
       throw new CommandError(
         "conflict",
         "This Runtime Attempt is not connected. Reopen the selected Workspace to resume compute.",
@@ -185,7 +200,7 @@ export function createDeveloperIDERuntime(
     if (req.method !== "POST") return new Response(null, { status: 405 });
     if (sub === "rebuild") return handleRebuild(wsID, req, userID);
     await ensureReady(wsID, userID, { sourceOnly: true, signal: req.signal });
-    return json((await resolveContext(wsID, userID)).context, 202);
+    return json((await resolveContext(wsID, userID, false, { skipDrift: true })).context, 202);
   }
 
   type SessionDeadline = { readonly sessionID?: string; readonly expiresAtMs?: number };

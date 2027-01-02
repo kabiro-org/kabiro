@@ -19,7 +19,8 @@ export type KnowledgeDatabase = ReturnType<typeof createDatabase>;
 export type RepositoryReader = Pick<
   ReturnType<typeof createForgejoClient>,
   "getDefaultBranch" | "listFiles" | "getFileInfo"
->;
+> &
+  Partial<Pick<ReturnType<typeof createForgejoClient>, "getArchiveFiles">>;
 
 export const repositoryTitle = (path: string) =>
   path
@@ -115,6 +116,7 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
     contentInflight.set(key, p);
     return p;
   };
+  const cacheArchive = createAsyncCache<Map<string, string> | null>(4);
 
   async function inventory(projectID: string, commitSha?: string) {
     const [value] = await database.db
@@ -221,6 +223,15 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
         plannedBytes += f.size;
         candidates.push(f);
       }
+      const getArchive = reader.getArchiveFiles;
+      const archive =
+        getArchive && candidates.length > 4
+          ? await cacheArchive(`${cur.project.repositoryURL}:${cur.commitSha}`, () =>
+              getArchive(cur.project.repository, cur.commitSha, {
+                maxFileBytes: MAX_GREP_FILE_BYTES,
+              }).catch(() => null),
+            )
+          : null;
       const matches: Array<{ path: string; line: number; preview: string }> = [];
       let searchedFiles = 0;
       await runBounded(candidates, 8, async (entry) => {
@@ -229,10 +240,14 @@ export function createKnowledgeRepository(database: KnowledgeDatabase, reader: R
           return;
         }
         searchedFiles += 1;
-        const content = await readBlob(cur, entry.path, entry.sha, {
-          maxBytes: MAX_GREP_FILE_BYTES,
-          rejectNull: true,
-        }).catch(() => null);
+        const fromArchive = archive?.get(entry.path);
+        const content =
+          fromArchive !== undefined
+            ? fromArchive
+            : await readBlob(cur, entry.path, entry.sha, {
+                maxBytes: MAX_GREP_FILE_BYTES,
+                rejectNull: true,
+              }).catch(() => null);
         if (!content) return;
         const found = collectLineMatches(
           entry.path,

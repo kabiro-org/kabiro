@@ -250,6 +250,16 @@ export function runtimeWorkspaceURL(
     (!target.appChannel || proj?.state === "ready");
   if (!active && !attachedURL && !canPrewarm) return undefined;
   const url = previewRuntimeURL(target, true);
+  if (
+    !previewsLoaded &&
+    active &&
+    workspaceID &&
+    target.appChannel &&
+    !/^app-port-\d+$/.test(target.appChannel) &&
+    !runtime &&
+    !proj
+  )
+    return url;
   const avail = (s: string | undefined) =>
     s === "ready" ||
     s === "paused" ||

@@ -1,3 +1,4 @@
+import { gunzipSync } from "node:zlib";
 import type { RepositoryMirror } from "#domain/project";
 import type {
   ActionRunState,
@@ -27,7 +28,7 @@ import {
 
 export { ForgeConflictError, ForgeHttpError, isTransientForgeError, VERIFICATION_WORKFLOW_PATH };
 
-async function boundedDiff(response: Response): Promise<string | undefined> {
+async function boundedBytes(response: Response, maxBytes: number): Promise<Uint8Array | undefined> {
   if (!response.body) return undefined;
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -35,9 +36,9 @@ async function boundedDiff(response: Response): Promise<string | undefined> {
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) return Buffer.concat(chunks, bytes).toString("utf8");
+      if (done) return Buffer.concat(chunks, bytes);
       bytes += value.byteLength;
-      if (bytes > 4 * 1024 * 1024) {
+      if (bytes > maxBytes) {
         await reader.cancel();
         return undefined;
       }
@@ -46,6 +47,84 @@ async function boundedDiff(response: Response): Promise<string | undefined> {
   } finally {
     reader.releaseLock();
   }
+}
+
+async function boundedDiff(response: Response): Promise<string | undefined> {
+  const raw = await boundedBytes(response, 4 * 1024 * 1024);
+  return raw ? Buffer.from(raw).toString("utf8") : undefined;
+}
+
+const readTarString = (buf: Uint8Array, start: number, len: number) => {
+  let end = start;
+  const stop = Math.min(buf.byteLength, start + len);
+  while (end < stop && buf[end] !== 0) end++;
+  return Buffer.from(buf.subarray(start, end)).toString("utf8");
+};
+
+function parsePaxPath(data: Uint8Array): string | null {
+  for (const line of Buffer.from(data).toString("utf8").split("\n")) {
+    const sp = line.indexOf(" ");
+    if (sp >= 0 && line.slice(sp + 1).startsWith("path=")) return line.slice(sp + 6);
+  }
+  return null;
+}
+
+function normalizeArchiveRelPath(rawName: string): string | null {
+  const slash = rawName.indexOf("/");
+  const rel = (slash >= 0 ? rawName.slice(slash + 1) : rawName).replace(/^\/+/, "");
+  return !rel || hasInvalidRelativePath(rel) ? null : rel;
+}
+
+function readTarEntryName(hdr: Uint8Array, override: string | null): string {
+  if (override !== null) return override;
+  const prefix = readTarString(hdr, 345, 155);
+  const name = readTarString(hdr, 0, 100);
+  return prefix ? `${prefix}/${name}` : name;
+}
+
+function parseTarGzFiles(
+  gz: Uint8Array,
+  maxFileBytes: number,
+  maxExtractedBytes: number,
+): Map<string, string> | null {
+  let tar: Uint8Array;
+  try {
+    tar = gunzipSync(gz, { maxOutputLength: maxExtractedBytes * 2 });
+  } catch {
+    return null;
+  }
+  const files = new Map<string, string>();
+  let offset = 0;
+  let extractedBytes = 0;
+  let nextPath: string | null = null;
+  while (offset + 512 <= tar.byteLength) {
+    const hdr = tar.subarray(offset, offset + 512);
+    if (hdr.every((b) => b === 0)) break;
+    const sizeText = readTarString(hdr, 124, 12).trim();
+    const size = sizeText ? Number.parseInt(sizeText, 8) : 0;
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + size;
+    if (!Number.isFinite(size) || size < 0 || dataEnd > tar.byteLength) return null;
+    offset = dataStart + Math.ceil(size / 512) * 512;
+    const typeFlag = hdr[156] ?? 0;
+    if (typeFlag === 76 || typeFlag === 120) {
+      nextPath =
+        typeFlag === 76
+          ? readTarString(tar, dataStart, size).replace(/\0+$/, "")
+          : parsePaxPath(tar.subarray(dataStart, dataEnd));
+      continue;
+    }
+    const rawName = readTarEntryName(hdr, nextPath);
+    nextPath = null;
+    if ((typeFlag !== 0 && typeFlag !== 48) || size > maxFileBytes) continue;
+    const rel = normalizeArchiveRelPath(rawName);
+    const slice = tar.subarray(dataStart, dataEnd);
+    if (!rel || slice.includes(0)) continue;
+    extractedBytes += slice.byteLength;
+    if (extractedBytes > maxExtractedBytes) return null;
+    files.set(rel, Buffer.from(slice).toString("utf8"));
+  }
+  return files;
 }
 
 type BranchRes = { name: string; commit: { id: string } };
@@ -279,6 +358,81 @@ export function createForgejoClient(options: ForgeClientOptions) {
     ).id;
 
   const mirrorInit = () => ({ signal: AbortSignal.timeout(180_000) });
+
+  const needsUnifiedDiffFallback = (files: readonly PrFileRes[]) =>
+    files.some(
+      (f) =>
+        (f.changes == null || Math.max((f.additions ?? 0) + (f.deletions ?? 0), f.changes) > 0) &&
+        !(typeof f.patch === "string" && f.patch.length > 0),
+    );
+
+  const loadPullRequestFiles = async (
+    repo: ForgeRepository,
+    prNum: number,
+    includePatches: boolean,
+  ): Promise<CachedPrFiles> => {
+    const collected: PrFileRes[] = [];
+    for (let page = 1; page <= 3; page++) {
+      const items = await transport.json<PrFileRes[]>(
+        repositoryPath(repo, `/pulls/${prNum}/files?limit=50&page=${page}`),
+      );
+      const list = Array.isArray(items) ? items : [];
+      collected.push(...list);
+      if (collected.length > MAX_PR_FILES || list.length < 50) break;
+    }
+    const trimmed = collected.slice(0, MAX_PR_FILES);
+    let fallback = new Map<string, string>();
+    if (includePatches && needsUnifiedDiffFallback(trimmed)) {
+      const res = await nullOnNotFound(() =>
+        transport.response(repositoryPath(repo, `/pulls/${prNum}.diff`), {
+          headers: { accept: "text/plain" },
+        }),
+      ).catch(() => null);
+      const raw = res ? await boundedDiff(res) : undefined;
+      if (raw !== undefined) fallback = splitUnifiedDiff(raw);
+    }
+    return {
+      files: trimmed.map((f) => {
+        const item = toPrFile(f, includePatches ? fallback.get(f.filename) : undefined);
+        return includePatches ? item : { ...item, patch: "" };
+      }),
+      truncated: collected.length > MAX_PR_FILES,
+    };
+  };
+
+  type CachedPrFiles = { files: PullRequestFile[]; truncated: boolean };
+  const MAX_DIFF_CACHE_BYTES = 16 << 20;
+  const MAX_DIFF_CACHE_ENTRIES = 32;
+  const prDiffCache = new Map<string, { value: CachedPrFiles; bytes: number }>();
+  const prDiffInflight = new Map<string, Promise<CachedPrFiles | null>>();
+  let prDiffCacheBytes = 0;
+
+  const touchDiffCache = (key: string): CachedPrFiles | undefined => {
+    const hit = prDiffCache.get(key);
+    if (!hit) return undefined;
+    prDiffCache.delete(key);
+    prDiffCache.set(key, hit);
+    return hit.value;
+  };
+  const putDiffCache = (key: string, value: CachedPrFiles) => {
+    let bytes = 0;
+    for (const f of value.files) bytes += f.filename.length + f.patch.length + 128;
+    if (bytes > MAX_DIFF_CACHE_BYTES) return;
+    const prev = prDiffCache.get(key);
+    if (prev) {
+      prDiffCacheBytes -= prev.bytes;
+      prDiffCache.delete(key);
+    }
+    prDiffCache.set(key, { value, bytes });
+    prDiffCacheBytes += bytes;
+    while (prDiffCache.size > MAX_DIFF_CACHE_ENTRIES || prDiffCacheBytes > MAX_DIFF_CACHE_BYTES) {
+      const oldest = prDiffCache.keys().next().value;
+      if (oldest === undefined) break;
+      const entry = prDiffCache.get(oldest);
+      prDiffCache.delete(oldest);
+      if (entry) prDiffCacheBytes -= entry.bytes;
+    }
+  };
 
   return {
     ...createForgejoDiagnostics(transport, options.token),
@@ -527,46 +681,55 @@ export function createForgejoClient(options: ForgeClientOptions) {
     listPullRequestFiles: (
       repo: ForgeRepository,
       prNum: number,
-      options?: { includePatches?: boolean | undefined },
-    ) =>
-      nullOnNotFound(async () => {
-        const includePatches = options?.includePatches !== false;
-        const collected: PrFileRes[] = [];
-        for (let page = 1; page <= 3; page++) {
-          const items = await transport.json<PrFileRes[]>(
-            repositoryPath(repo, `/pulls/${prNum}/files?limit=50&page=${page}`),
-          );
-          const list = Array.isArray(items) ? items : [];
-          collected.push(...list);
-          if (collected.length > MAX_PR_FILES || list.length < 50) break;
-        }
-        const trimmed = collected.slice(0, MAX_PR_FILES);
-        let fallback = new Map<string, string>();
-        if (
-          includePatches &&
-          trimmed.some(
-            (f) =>
-              (f.changes == null ||
-                Math.max((f.additions ?? 0) + (f.deletions ?? 0), f.changes) > 0) &&
-              !(typeof f.patch === "string" && f.patch.length > 0),
-          )
-        ) {
-          const res = await nullOnNotFound(() =>
-            transport.response(repositoryPath(repo, `/pulls/${prNum}.diff`), {
-              headers: { accept: "text/plain" },
-            }),
-          ).catch(() => null);
-          const raw = res ? await boundedDiff(res) : undefined;
-          if (raw !== undefined) fallback = splitUnifiedDiff(raw);
-        }
-        return {
-          files: trimmed.map((f) => {
-            const item = toPrFile(f, includePatches ? fallback.get(f.filename) : undefined);
-            return includePatches ? item : { ...item, patch: "" };
-          }),
-          truncated: collected.length > MAX_PR_FILES,
-        };
-      }),
+      options?: { includePatches?: boolean | undefined; cacheKey?: string | undefined },
+    ) => {
+      const includePatches = options?.includePatches !== false;
+      const cacheKey =
+        includePatches && options?.cacheKey
+          ? `${repo.owner}/${repo.name}#${prNum}@${options.cacheKey}`
+          : null;
+      if (cacheKey) {
+        const hit = touchDiffCache(cacheKey);
+        if (hit) return Promise.resolve(hit);
+        const pending = prDiffInflight.get(cacheKey);
+        if (pending) return pending;
+      }
+      const load = nullOnNotFound(async () => {
+        const result = await loadPullRequestFiles(repo, prNum, includePatches);
+        if (cacheKey) putDiffCache(cacheKey, result);
+        return result;
+      });
+      if (!cacheKey) return load;
+      const tracked = load.finally(() => {
+        if (prDiffInflight.get(cacheKey) === tracked) prDiffInflight.delete(cacheKey);
+      });
+      prDiffInflight.set(cacheKey, tracked);
+      return tracked;
+    },
+    async getArchiveFiles(
+      repo: ForgeRepository,
+      ref: string,
+      options?: {
+        maxArchiveBytes?: number | undefined;
+        maxFileBytes?: number | undefined;
+        maxExtractedBytes?: number | undefined;
+      },
+    ): Promise<Map<string, string> | null> {
+      const res = await nullOnNotFound(() =>
+        transport.response(repositoryPath(repo, `/archive/${segment(ref)}.tar.gz`)),
+      ).catch(() => null);
+      if (!res?.ok) {
+        await res?.body?.cancel().catch(() => {});
+        return null;
+      }
+      const gz = await boundedBytes(res, options?.maxArchiveBytes ?? 16 << 20);
+      if (!gz) return null;
+      return parseTarGzFiles(
+        gz,
+        options?.maxFileBytes ?? 250_000,
+        options?.maxExtractedBytes ?? 32 << 20,
+      );
+    },
     async ensurePullRequest(input: {
       repository: ForgeRepository;
       baseBranch: string;

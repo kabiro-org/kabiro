@@ -352,6 +352,38 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 		p, err := ReadPorcelainStatus(ctx, ws)
 		return personalGitStatus{Head: p.Head, Branch: p.Branch, Ahead: p.Ahead, Behind: p.Behind, Files: p.Files}, err
 	}
+	if input.Action == "status" {
+		var (
+			wg        sync.WaitGroup
+			porcelain personalGitStatus
+			statusErr error
+			localOnly *int
+			enriched  personalGitStatus
+		)
+		wg.Go(func() { porcelain, statusErr = readStatus() })
+		wg.Go(func() {
+			if refs, rErr := git("for-each-ref", "--count=1", "refs/remotes/"); rErr == nil && strings.TrimSpace(refs) != "" {
+				if out, cErr := git("rev-list", "--count", "--branches", "HEAD", "--not", "--remotes"); cErr == nil {
+					if n, pErr := strconv.Atoi(strings.TrimSpace(out)); pErr == nil && n >= 0 {
+						localOnly = &n
+					}
+				}
+			}
+		})
+		if !input.SkipEnrich {
+			wg.Go(func() { enrichPersonalGitStatus(ctx, ws, &enriched, input.BaseSha) })
+		}
+		wg.Wait()
+		if statusErr != nil {
+			return "", statusErr
+		}
+		porcelain.LocalOnlyCommits = localOnly
+		porcelain.Branches = enriched.Branches
+		porcelain.Commits = enriched.Commits
+		porcelain.StashCount = enriched.StashCount
+		porcelain.BaseFiles = enriched.BaseFiles
+		return marshalJSONString(porcelain)
+	}
 	var status personalGitStatus
 	if input.Action != "show" && input.Action != "commit-files" && input.Action != "stage" && input.Action != "unstage" &&
 		!(input.Action == "diff" && (input.Scope == "staged" || input.Scope == "base")) {
@@ -361,14 +393,6 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 	}
 	headMatches := protocol.ValidCommitSHA(input.ExpectedHead) && status.Head == input.ExpectedHead
 	switch input.Action {
-	case "status":
-		if refs, rErr := git("for-each-ref", "--count=1", "refs/remotes/"); rErr == nil && strings.TrimSpace(refs) != "" {
-			if out, cErr := git("rev-list", "--count", "--branches", "HEAD", "--not", "--remotes"); cErr == nil {
-				if n, pErr := strconv.Atoi(strings.TrimSpace(out)); pErr == nil && n >= 0 {
-					status.LocalOnlyCommits = &n
-				}
-			}
-		}
 	case "commit-files":
 		if !protocol.ValidCommitSHA(input.Ref) {
 			return "", errors.New("Invalid Git revision")
@@ -578,13 +602,23 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 	default:
 		return "", errors.New("Unsupported Workspace Git action")
 	}
-	if input.Action != "status" {
-		if status, err = readStatus(); err != nil {
-			return "", err
-		}
-	}
+	var (
+		wg        sync.WaitGroup
+		postErr   error
+		postState personalGitStatus
+		enriched  personalGitStatus
+	)
+	wg.Go(func() { postState, postErr = readStatus() })
 	if !input.SkipEnrich {
-		enrichPersonalGitStatus(ctx, ws, &status, input.BaseSha)
+		wg.Go(func() { enrichPersonalGitStatus(ctx, ws, &enriched, input.BaseSha) })
 	}
-	return marshalJSONString(status)
+	wg.Wait()
+	if postErr != nil {
+		return "", postErr
+	}
+	postState.Branches = enriched.Branches
+	postState.Commits = enriched.Commits
+	postState.StashCount = enriched.StashCount
+	postState.BaseFiles = enriched.BaseFiles
+	return marshalJSONString(postState)
 }

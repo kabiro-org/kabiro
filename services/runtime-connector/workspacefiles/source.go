@@ -87,6 +87,8 @@ func Open(checkout string) (*Source, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	// Best-effort cleanup of any detached trash left by a prior crash.
+	_ = parent.RemoveAll(".kabiro-trash")
 	return &Source{dir: checkout, root: root, parent: parent, ctx: ctx, cancel: cancel}, nil
 }
 
@@ -536,21 +538,39 @@ func (s *Source) Delete(name string, recursive bool) error {
 	if IsCompanionPath(name) {
 		return ErrReadOnly
 	}
-	s.writes.Lock()
-	defer s.writes.Unlock()
 	if name == "" || !validPath(name) {
 		return ErrPath
 	}
-	if err := rejectIntermediateSymlinks(s.root, name); err != nil {
-		return err
-	}
-	if recursive {
-		if _, err := s.statPath(name); err != nil {
+	if !recursive {
+		s.writes.Lock()
+		defer s.writes.Unlock()
+		if err := rejectIntermediateSymlinks(s.root, name); err != nil {
 			return err
 		}
-		return mapRootErr(s.root.RemoveAll(name))
+		return mapRootErr(s.root.Remove(name))
 	}
-	return mapRootErr(s.root.Remove(name))
+	s.writes.Lock()
+	if err := rejectIntermediateSymlinks(s.root, name); err != nil {
+		s.writes.Unlock()
+		return err
+	}
+	if _, err := s.statPath(name); err != nil {
+		s.writes.Unlock()
+		return err
+	}
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err == nil {
+		_ = s.parent.Mkdir(".kabiro-trash", 0o700)
+		detached := path.Join(".kabiro-trash", fmt.Sprintf("%x", rnd))
+		srcRel := path.Join(filepath.Base(s.dir), name)
+		if s.parent.Rename(srcRel, detached) == nil {
+			s.writes.Unlock()
+			return mapRootErr(s.parent.RemoveAll(detached))
+		}
+	}
+	err := mapRootErr(s.root.RemoveAll(name))
+	s.writes.Unlock()
+	return err
 }
 
 // FilesAt keeps companion indexing explicit; Files still indexes only project.

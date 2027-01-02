@@ -232,13 +232,189 @@ func mapLanguageURIs(value any, convert func(string) (string, error), dropFailed
 	return value, nil
 }
 
+type warmKey struct {
+	lang, workspaceID string
+}
+
+const maxPendingLSPRequests = 1024
+
+type pendingClientReq struct {
+	gen     uint64
+	origID  any
+	origKey string
+}
+
 type languageSession struct {
 	command           *exec.Cmd
 	input             io.WriteCloser
 	workspaceID, root string
+	lang              string
 	queue             *procutil.WriteQueue[any]
+	wsMu              sync.Mutex
 	ws                *protocol.SafeWS
+	wsGen             uint64
+	stateMu           sync.Mutex
+	clientGen         uint64
+	nextWireSeq       uint64
+	pendingReqs       map[string]pendingClientReq
+	origToWire        map[string]string
+	initReqID         any
+	initResult        any
+	hasInitResult     bool
+	initializedSent   bool
+	openURIs          map[string]struct{}
+	dead              chan struct{}
 	stopOnce          sync.Once
+}
+
+func jsonIDKey(id any) string {
+	return fmt.Sprintf("%T:%v", id, id)
+}
+
+func isSyntheticWireID(id string) bool {
+	if len(id) < 4 || id[0] != 'k' {
+		return false
+	}
+	colon := strings.IndexByte(id, ':')
+	return colon > 1 && colon < len(id)-1
+}
+
+func (s *languageSession) getWS() *protocol.SafeWS {
+	s.wsMu.Lock()
+	defer s.wsMu.Unlock()
+	return s.ws
+}
+
+func (s *languageSession) getWSForGen(gen uint64) *protocol.SafeWS {
+	s.wsMu.Lock()
+	defer s.wsMu.Unlock()
+	if s.wsGen != gen {
+		return nil
+	}
+	return s.ws
+}
+
+func (s *languageSession) setWS(gen uint64, ws *protocol.SafeWS) {
+	s.wsMu.Lock()
+	s.wsGen = gen
+	s.ws = ws
+	s.wsMu.Unlock()
+}
+
+func (s *languageSession) nextClientGen() uint64 {
+	s.stateMu.Lock()
+	s.clientGen++
+	gen := s.clientGen
+	s.stateMu.Unlock()
+	return gen
+}
+
+func (s *languageSession) registerClientReq(gen uint64, origID any) (string, bool) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if len(s.pendingReqs) >= maxPendingLSPRequests {
+		return "", false
+	}
+	if s.pendingReqs == nil {
+		s.pendingReqs = map[string]pendingClientReq{}
+		s.origToWire = map[string]string{}
+	}
+	s.nextWireSeq++
+	wireID := fmt.Sprintf("k%d:%d", gen, s.nextWireSeq)
+	origKey := jsonIDKey(origID)
+	s.pendingReqs[wireID] = pendingClientReq{gen: gen, origID: origID, origKey: origKey}
+	s.origToWire[origKey] = wireID
+	return wireID, true
+}
+
+func (s *languageSession) lookupCancelWireID(gen uint64, origID any) (string, bool) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	wireID, ok := s.origToWire[jsonIDKey(origID)]
+	if !ok {
+		return "", false
+	}
+	req, exists := s.pendingReqs[wireID]
+	if !exists || req.gen != gen {
+		return "", false
+	}
+	return wireID, true
+}
+
+func (s *languageSession) resolveServerResponseID(wireID any) (origID any, reqGen uint64, drop bool) {
+	key, ok := wireID.(string)
+	if !ok {
+		return wireID, 0, false
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	req, found := s.pendingReqs[key]
+	if !found {
+		// Drop responses carrying retired/unknown synthetic wire IDs.
+		return wireID, 0, isSyntheticWireID(key)
+	}
+	delete(s.pendingReqs, key)
+	if s.origToWire[req.origKey] == key {
+		delete(s.origToWire, req.origKey)
+	}
+	if req.gen != s.clientGen {
+		return nil, 0, true
+	}
+	return req.origID, req.gen, false
+}
+
+func (s *languageSession) cancelPendingForGen(gen uint64) []string {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	var stale []string
+	for wireID, req := range s.pendingReqs {
+		if req.gen == gen {
+			stale = append(stale, wireID)
+			delete(s.pendingReqs, wireID)
+			if s.origToWire[req.origKey] == wireID {
+				delete(s.origToWire, req.origKey)
+			}
+		}
+	}
+	return stale
+}
+
+func (s *languageSession) recordOpenURI(uri string) {
+	s.stateMu.Lock()
+	if s.openURIs == nil {
+		s.openURIs = map[string]struct{}{}
+	}
+	s.openURIs[uri] = struct{}{}
+	s.stateMu.Unlock()
+}
+
+func (s *languageSession) recordCloseURI(uri string) {
+	s.stateMu.Lock()
+	delete(s.openURIs, uri)
+	s.stateMu.Unlock()
+}
+
+func (s *languageSession) takeOpenURIs() []string {
+	s.stateMu.Lock()
+	uris := make([]string, 0, len(s.openURIs))
+	for uri := range s.openURIs {
+		uris = append(uris, uri)
+	}
+	clear(s.openURIs)
+	s.stateMu.Unlock()
+	return uris
+}
+
+func (s *languageSession) isAlive() bool {
+	if s.dead == nil {
+		return false
+	}
+	select {
+	case <-s.dead:
+		return false
+	default:
+		return true
+	}
 }
 
 type Manager struct {
@@ -246,13 +422,19 @@ type Manager struct {
 	assignment protocol.Assignment
 	mutex      sync.Mutex
 	sessions   map[*languageSession]*websocket.Conn
+	warm       map[warmKey]*languageSession
 	readers    sync.WaitGroup
 	stopping   bool
 	starting   int
 }
 
 func NewManager(ctx context.Context, a protocol.Assignment) *Manager {
-	return &Manager{ctx: ctx, assignment: a, sessions: map[*languageSession]*websocket.Conn{}}
+	return &Manager{
+		ctx:        ctx,
+		assignment: a,
+		sessions:   map[*languageSession]*websocket.Conn{},
+		warm:       map[warmKey]*languageSession{},
+	}
 }
 
 func (m *Manager) AvailableLanguages() []string {
@@ -273,20 +455,105 @@ func (m *Manager) AvailableLanguages() []string {
 	return available
 }
 
+func (m *Manager) takeWarmSession(lang, workspaceID string) *languageSession {
+	key := warmKey{lang: lang, workspaceID: workspaceID}
+	m.mutex.Lock()
+	sess := m.warm[key]
+	if sess != nil {
+		delete(m.warm, key)
+	}
+	m.mutex.Unlock()
+	if sess != nil && !sess.isAlive() {
+		m.closeSession(sess)
+		return nil
+	}
+	return sess
+}
+
+func (m *Manager) evictOneWarmLocked() *languageSession {
+	for k, s := range m.warm {
+		delete(m.warm, k)
+		return s
+	}
+	return nil
+}
+
+func (m *Manager) parkOrCloseSession(s *languageSession, conn *websocket.Conn, gen uint64) {
+	s.setWS(0, nil)
+	s.stateMu.Lock()
+	canPark := s.hasInitResult && s.initializedSent
+	s.stateMu.Unlock()
+	if !canPark || !s.isAlive() || m.ctx.Err() != nil {
+		m.closeSession(s)
+		return
+	}
+	for _, wireID := range s.cancelPendingForGen(gen) {
+		if s.queue.Enqueue(map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "$/cancelRequest",
+			"params":  map[string]any{"id": wireID},
+		}) != nil {
+			m.closeSession(s)
+			return
+		}
+	}
+	for _, uri := range s.takeOpenURIs() {
+		if s.queue.Enqueue(map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "textDocument/didClose",
+			"params":  map[string]any{"textDocument": map[string]any{"uri": uri}},
+		}) != nil {
+			m.closeSession(s)
+			return
+		}
+	}
+	var replaced *languageSession
+	m.mutex.Lock()
+	if m.stopping || m.ctx.Err() != nil {
+		m.mutex.Unlock()
+		m.closeSession(s)
+		return
+	}
+	if m.sessions[s] == conn {
+		delete(m.sessions, s)
+	}
+	key := warmKey{lang: s.lang, workspaceID: s.workspaceID}
+	replaced = m.warm[key]
+	m.warm[key] = s
+	m.mutex.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+	if replaced != nil && replaced != s {
+		m.closeSession(replaced)
+	}
+}
+
 func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, workspaceID string) {
 	if !m.assignment.Interactive || !protocol.ChannelPattern.MatchString(lang) || !protocol.IdentityPattern.MatchString(workspaceID) {
 		http.Error(w, "Language tools are unavailable for this Workspace.", http.StatusForbidden)
 		return
 	}
+	reused := m.takeWarmSession(lang, workspaceID)
+	var evicted *languageSession
 	m.mutex.Lock()
 	if m.stopping || m.ctx.Err() != nil || len(m.sessions)+m.starting >= 6 {
 		m.mutex.Unlock()
+		if reused != nil {
+			m.closeSession(reused)
+		}
 		http.Error(w, "Language tools are at capacity.", http.StatusServiceUnavailable)
 		return
+	}
+	if reused == nil && len(m.sessions)+m.starting+len(m.warm) >= 6 {
+		evicted = m.evictOneWarmLocked()
 	}
 	m.starting++
 	m.readers.Add(1)
 	m.mutex.Unlock()
+	if evicted != nil {
+		m.closeSession(evicted)
+	}
 	reserved := true
 	defer func() {
 		m.mutex.Lock()
@@ -296,53 +563,78 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 		m.mutex.Unlock()
 		m.readers.Done()
 	}()
-	cmd, err := nativeLanguageCommand(m.ctx, m.assignment, NativeToolsRoot, NativeBunRoot, lang)
-	if err != nil {
-		http.Error(w, "Language tools are unavailable in this Project.", http.StatusServiceUnavailable)
-		return
-	}
-	input, errIn := cmd.StdinPipe()
-	output, errOut := cmd.StdoutPipe()
-	if errIn != nil || errOut != nil || cmd.Start() != nil {
-		if input != nil {
-			_ = input.Close()
+
+	var (
+		sess   *languageSession
+		output io.ReadCloser
+	)
+	if reused != nil {
+		sess = reused
+	} else {
+		cmd, err := nativeLanguageCommand(m.ctx, m.assignment, NativeToolsRoot, NativeBunRoot, lang)
+		if err != nil {
+			http.Error(w, "Language tools are unavailable in this Project.", http.StatusServiceUnavailable)
+			return
 		}
-		if output != nil {
-			_ = output.Close()
+		input, errIn := cmd.StdinPipe()
+		var errOut error
+		output, errOut = cmd.StdoutPipe()
+		if errIn != nil || errOut != nil || cmd.Start() != nil {
+			if input != nil {
+				_ = input.Close()
+			}
+			if output != nil {
+				_ = output.Close()
+			}
+			http.Error(w, "Language tools could not start in this Project.", http.StatusServiceUnavailable)
+			return
 		}
-		http.Error(w, "Language tools could not start in this Project.", http.StatusServiceUnavailable)
-		return
+		sess = &languageSession{
+			command: cmd, input: input, workspaceID: workspaceID, root: m.assignment.WorkspaceFolder, lang: lang,
+			queue: procutil.NewWriteQueue[any](128), dead: make(chan struct{}),
+		}
 	}
-	abortCmd := func() { _ = input.Close(); _ = output.Close(); procutil.StopAssignedProcess(cmd); _ = cmd.Wait() }
+	abortNew := func() {
+		if reused != nil {
+			m.closeSession(sess)
+			return
+		}
+		_ = sess.input.Close()
+		_ = output.Close()
+		procutil.StopAssignedProcess(sess.command)
+		_ = sess.command.Wait()
+	}
 	conn, err := protocol.WSUpgrader.Upgrade(w, r, nil)
 	if err != nil {
-		abortCmd()
+		abortNew()
 		return
 	}
 	conn.SetReadLimit(maxLanguageClientBytes)
 	_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(90 * time.Second)) })
 	_ = conn.SetCompressionLevel(flate.BestSpeed)
-	sess := &languageSession{
-		command: cmd, input: input, workspaceID: workspaceID, root: m.assignment.WorkspaceFolder,
-		queue: procutil.NewWriteQueue[any](128), ws: &protocol.SafeWS{Conn: conn, Timeout: 10 * time.Second},
-	}
+	safeWS := &protocol.SafeWS{Conn: conn, Timeout: 10 * time.Second}
+	clientGen := sess.nextClientGen()
+	sess.setWS(clientGen, safeWS)
+
 	m.mutex.Lock()
 	if m.stopping || m.ctx.Err() != nil {
 		m.mutex.Unlock()
 		_ = conn.Close()
-		abortCmd()
+		abortNew()
 		return
 	}
 	m.starting--
 	reserved = false
 	m.sessions[sess] = conn
 	pingDone := make(chan struct{})
-	m.readers.Go(func() { m.read(sess, output) })
-	m.readers.Go(func() { m.writeLoop(sess) })
-	m.readers.Go(func() { sess.ws.PingLoop(m.ctx, pingDone, 30*time.Second, func() { m.closeSession(sess) }) })
+	if reused == nil {
+		m.readers.Go(func() { m.read(sess, output) })
+		m.readers.Go(func() { m.writeLoop(sess) })
+	}
+	m.readers.Go(func() { safeWS.PingLoop(m.ctx, pingDone, 30*time.Second, func() { _ = conn.Close() }) })
 	m.mutex.Unlock()
-	defer func() { close(pingDone); m.closeSession(sess) }()
+	defer func() { close(pingDone); m.parkOrCloseSession(sess, conn, clientGen) }()
 
 	for {
 		mt, body, err := conn.ReadMessage()
@@ -354,7 +646,22 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 		if len(body) > maxLanguageClientBytes || mt != websocket.TextMessage || json.Unmarshal(body, &value) != nil || value["jsonrpc"] != "2.0" {
 			return
 		}
-		if value["method"] == "initialize" {
+		method, _ := value["method"].(string)
+		if method == "initialize" {
+			sess.stateMu.Lock()
+			hasCached := sess.hasInitResult
+			cachedResult := sess.initResult
+			sess.stateMu.Unlock()
+			if hasCached {
+				if id, hasID := value["id"]; hasID {
+					if encoded, mErr := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": cachedResult}); mErr == nil {
+						if safeWS.Write(websocket.TextMessage, encoded) != nil {
+							return
+						}
+					}
+				}
+				continue
+			}
 			params, ok := value["params"].(map[string]any)
 			if !ok {
 				return
@@ -371,10 +678,66 @@ func (m *Manager) ServeWebSocket(w http.ResponseWriter, r *http.Request, lang, w
 					params["initializationOptions"].(map[string]any)["vue"] = map[string]any{"hybridMode": false}
 				}
 			}
+		} else if method == "initialized" {
+			sess.stateMu.Lock()
+			alreadyInitialized := sess.initializedSent
+			sess.stateMu.Unlock()
+			if alreadyInitialized {
+				continue
+			}
+		} else if method == "$/cancelRequest" {
+			params, ok := value["params"].(map[string]any)
+			if !ok {
+				continue
+			}
+			origID, hasID := params["id"]
+			if !hasID {
+				continue
+			}
+			wireID, ok := sess.lookupCancelWireID(clientGen, origID)
+			if !ok {
+				continue
+			}
+			params["id"] = wireID
+		}
+		if origID, hasID := value["id"]; hasID && method != "" {
+			wireID, ok := sess.registerClientReq(clientGen, origID)
+			if !ok {
+				return
+			}
+			value["id"] = wireID
+			if method == "initialize" {
+				sess.stateMu.Lock()
+				sess.initReqID = wireID
+				sess.stateMu.Unlock()
+			}
 		}
 		mapped, err := mapLanguageURIs(value, func(raw string) (string, error) { return workspaceToFileURI(sess.workspaceID, sess.root, raw) }, false)
-		if err != nil || sess.queue.Enqueue(mapped) != nil {
+		if err != nil {
 			return
+		}
+		if method == "textDocument/didOpen" || method == "textDocument/didClose" {
+			if mObj, ok := mapped.(map[string]any); ok {
+				if params, ok := mObj["params"].(map[string]any); ok {
+					if td, ok := params["textDocument"].(map[string]any); ok {
+						if uri, ok := td["uri"].(string); ok && uri != "" {
+							if method == "textDocument/didOpen" {
+								sess.recordOpenURI(uri)
+							} else {
+								sess.recordCloseURI(uri)
+							}
+						}
+					}
+				}
+			}
+		}
+		if sess.queue.Enqueue(mapped) != nil {
+			return
+		}
+		if method == "initialized" {
+			sess.stateMu.Lock()
+			sess.initializedSent = true
+			sess.stateMu.Unlock()
 		}
 	}
 }
@@ -389,7 +752,14 @@ func (m *Manager) writeLoop(s *languageSession) {
 }
 
 func (m *Manager) read(s *languageSession, output io.ReadCloser) {
-	defer func() { _ = output.Close(); _ = s.command.Wait(); m.closeSession(s) }()
+	defer func() {
+		if s.dead != nil {
+			close(s.dead)
+		}
+		_ = output.Close()
+		_ = s.command.Wait()
+		m.closeSession(s)
+	}()
 	reader := bufio.NewReaderSize(output, 8<<10)
 	for {
 		body, err := readLanguageMessage(reader)
@@ -397,6 +767,7 @@ func (m *Manager) read(s *languageSession, output io.ReadCloser) {
 		if err != nil || json.Unmarshal(body, &value) != nil {
 			return
 		}
+		var targetGen uint64
 		if method, ok := value["method"].(string); ok {
 			if id, req := value["id"]; req {
 				resp := map[string]any{"jsonrpc": "2.0", "id": id}
@@ -416,6 +787,21 @@ func (m *Manager) read(s *languageSession, output io.ReadCloser) {
 			if method != "textDocument/publishDiagnostics" {
 				continue
 			}
+		} else if id, hasID := value["id"]; hasID {
+			if _, hasErr := value["error"]; !hasErr {
+				s.stateMu.Lock()
+				if !s.hasInitResult && s.initReqID != nil && fmt.Sprint(s.initReqID) == fmt.Sprint(id) {
+					s.initResult = value["result"]
+					s.hasInitResult = true
+				}
+				s.stateMu.Unlock()
+			}
+			origID, reqGen, drop := s.resolveServerResponseID(id)
+			if drop {
+				continue
+			}
+			targetGen = reqGen
+			value["id"] = origID
 		}
 		mapped, err := mapLanguageURIs(value, func(raw string) (string, error) { return fileToWorkspaceURI(s.workspaceID, s.root, raw) }, true)
 		encoded, mErr := json.Marshal(mapped)
@@ -428,8 +814,17 @@ func (m *Manager) read(s *languageSession, output io.ReadCloser) {
 				return
 			}
 		}
-		if m.ctx.Err() != nil || s.ws.Write(websocket.TextMessage, encoded) != nil {
+		if m.ctx.Err() != nil {
 			return
+		}
+		var ws *protocol.SafeWS
+		if targetGen != 0 {
+			ws = s.getWSForGen(targetGen)
+		} else {
+			ws = s.getWS()
+		}
+		if ws != nil {
+			_ = ws.Write(websocket.TextMessage, encoded)
 		}
 	}
 }
@@ -468,7 +863,12 @@ func (m *Manager) closeSession(s *languageSession) {
 	m.mutex.Lock()
 	conn := m.sessions[s]
 	delete(m.sessions, s)
+	key := warmKey{lang: s.lang, workspaceID: s.workspaceID}
+	if m.warm[key] == s {
+		delete(m.warm, key)
+	}
 	m.mutex.Unlock()
+	s.setWS(0, nil)
 	if conn != nil {
 		_ = conn.Close()
 	}
@@ -485,6 +885,10 @@ func (m *Manager) CloseAll() {
 	m.mutex.Lock()
 	m.stopping = true
 	list := slices.Collect(maps.Keys(m.sessions))
+	for _, s := range m.warm {
+		list = append(list, s)
+	}
+	clear(m.warm)
 	m.mutex.Unlock()
 	for _, s := range list {
 		m.closeSession(s)

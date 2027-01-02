@@ -167,3 +167,74 @@ func TestLanguageFramingURIsInitConfigBackpressureAndNativeCommand(t *testing.T)
 		testutil.Check(t, rec.Code == tc.wantStatus, tc, rec.Code)
 	}
 }
+
+func TestLanguageWarmSessionReuseAndCleanup(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	var buf bytes.Buffer
+	var mu sync.Mutex
+	gotDidClose := make(chan struct{})
+	signalDidClose := sync.OnceFunc(func() { close(gotDidClose) })
+	closed := make(chan struct{})
+	m := NewManager(t.Context(), testutil.ValidAssignment())
+	s := &languageSession{
+		command:       exec.Command("unused"),
+		workspaceID:   "workspace-a",
+		root:          "/workspace",
+		lang:          "typescript",
+		input:         &blockedIn{pw, func() {}, sync.OnceFunc(func() { close(closed) })},
+		queue:         procutil.NewWriteQueue[any](16),
+		dead:          make(chan struct{}),
+		hasInitResult: true,
+		initResult:    map[string]any{"capabilities": map[string]any{"textDocumentSync": 2}},
+	}
+	s.recordOpenURI("file:///workspace/app.ts")
+	go func() {
+		tmp := make([]byte, 4096)
+		for {
+			n, err := pr.Read(tmp)
+			if n > 0 {
+				mu.Lock()
+				buf.Write(tmp[:n])
+				if strings.Contains(buf.String(), "textDocument/didClose") {
+					signalDidClose()
+				}
+				mu.Unlock()
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	m.readers.Go(func() { m.writeLoop(s) })
+	m.sessions[s] = nil
+	s.initializedSent = true
+	gen1 := s.nextClientGen()
+	staleWireID, ok := s.registerClientReq(gen1, 1)
+	testutil.Check(t, ok && staleWireID != "", "register gen1 req")
+	cancelWireID, cancelOK := s.lookupCancelWireID(gen1, 1)
+	testutil.Check(t, cancelOK && cancelWireID == staleWireID, "cancel lookup must map to wire ID")
+	m.parkOrCloseSession(s, nil, gen1)
+	testutil.AwaitSig(t, gotDidClose, time.Second, "didClose written on park")
+	reused := m.takeWarmSession("typescript", "workspace-a")
+	testutil.Check(t, reused == s && len(reused.pendingReqs) == 0 && len(reused.origToWire) == 0, "warm session should retire pending maps on park")
+	_, staleCancelOK := reused.lookupCancelWireID(gen1, 1)
+	testutil.Check(t, !staleCancelOK, "retired request must not match cancel lookup")
+	gen2 := reused.nextClientGen()
+	ws2 := &protocol.SafeWS{}
+	reused.setWS(gen2, ws2)
+	testutil.Check(t, reused.getWSForGen(gen1) == nil && reused.getWSForGen(gen2) == ws2, "WS selection must be bound to generation")
+	freshWireID, ok2 := reused.registerClientReq(gen2, 1)
+	testutil.Check(t, ok2 && freshWireID != staleWireID, "register gen2 req")
+	_, _, staleDrop := reused.resolveServerResponseID(staleWireID)
+	origID, freshGen, freshDrop := reused.resolveServerResponseID(freshWireID)
+	testutil.Check(t, staleDrop, "late response for retired synthetic wire ID must be dropped")
+	testutil.Check(t, !freshDrop && freshGen == gen2 && origID == 1, "fresh response must restore original ID and target gen2")
+	m.parkOrCloseSession(reused, nil, gen2)
+	m.CloseAll()
+	testutil.AwaitSig(t, closed, time.Second, "close warm session")
+	mu.Lock()
+	written := buf.String()
+	mu.Unlock()
+	testutil.Check(t, strings.Contains(written, "textDocument/didClose") && strings.Contains(written, "file:///workspace/app.ts") && strings.Contains(written, "$/cancelRequest"), written)
+}

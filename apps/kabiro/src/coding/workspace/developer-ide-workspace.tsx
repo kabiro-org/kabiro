@@ -279,6 +279,7 @@ function WorkspaceIDESession(
       )
         return ctx;
       setEnsuredBoot(true);
+      if (props.active && props.allowed && !props.monaco) props.onEnsureMonaco();
       return c.ensureRuntime(signal);
     },
     fallbackError: "Workspace is unavailable.",
@@ -711,6 +712,18 @@ function WorkspaceIDESession(
       await openFile(firstChanged.path, false, { openDiff: firstChanged.status !== "??" });
   }
 
+  const canPreloadMonaco = () => {
+    const st = runtimeCtx()?.state;
+    return (
+      props.active &&
+      props.allowed &&
+      (st === "ready" || st === "starting" || st === "paused" || st === "reconnecting")
+    );
+  };
+  createChangeEffect(canPreloadMonaco, (shouldLoad) => {
+    if (shouldLoad && !props.monaco) props.onEnsureMonaco();
+  });
+
   createChangeEffect(isReady, (ready) => {
     if (!ready) return;
     if (props.active && props.allowed && !props.monaco) props.onEnsureMonaco();
@@ -718,6 +731,36 @@ function WorkspaceIDESession(
     setState((s) => {
       s.refreshToken += 1;
     });
+    if (
+      !untrack(tabsRestored) &&
+      !untrack(savedTabsChecked) &&
+      !props.navigation &&
+      !state.tabs.length
+    ) {
+      const saved = readJSON<{ openTabs?: string[]; primaryPath?: string }>(
+        `${TABS_PREFIX}${c.workspaceID}`,
+        {},
+      );
+      const toRestore = (saved.openTabs ?? [])
+        .filter((p) => typeof p === "string" && p.length > 0)
+        .slice(0, 12);
+      if (toRestore.length) {
+        setSavedTabsChecked(true);
+        earlyRestoredPaths = new Set(toRestore);
+        const active =
+          saved.primaryPath && toRestore.includes(saved.primaryPath)
+            ? saved.primaryPath
+            : (toRestore[0] as string);
+        setState((s) => {
+          s.tabs = toRestore.map((p) => makeFileTab(p, p !== active));
+          s.primaryTabIds = [...toRestore];
+          s.primaryTabId = active;
+          s.focusedPane = "primary";
+        });
+        setTabsRestored(true);
+        void fetchFileTab(active);
+      }
+    }
     const bridge: IDECompanionBridge = {
       activeFile: activeContextFile,
       workspaceFiles: allFiles,
@@ -751,12 +794,44 @@ function WorkspaceIDESession(
   });
 
   const [savedTabsChecked, setSavedTabsChecked] = createSignal(false);
+  let earlyRestoredPaths: Set<string> | undefined;
+
+  const pruneMissingEarlyTabs = (files: readonly string[], truncated: boolean) => {
+    if (!earlyRestoredPaths) return false;
+    const early = earlyRestoredPaths;
+    earlyRestoredPaths = undefined;
+    if (truncated) return true;
+    const existing = new Set(files);
+    const missing = new Set(
+      state.tabs
+        .filter((tab) => tab.kind === "file" && early.has(tab.path) && !existing.has(tab.path))
+        .map((tab) => tab.id),
+    );
+    if (!missing.size) return true;
+    for (const id of missing) {
+      clearPathTimers(id);
+      docs.delete(id);
+      disposeWorkspaceModel(props.monaco, c.workspaceID, id);
+    }
+    setState((s) => {
+      s.tabs = s.tabs.filter((tab) => !missing.has(tab.id));
+      s.primaryTabIds = s.primaryTabIds.filter((id) => !missing.has(id));
+      s.secondaryTabIds = s.secondaryTabIds.filter((id) => !missing.has(id));
+      if (s.primaryTabId && missing.has(s.primaryTabId)) s.primaryTabId = s.primaryTabIds[0];
+      if (s.secondaryTabId && missing.has(s.secondaryTabId))
+        s.secondaryTabId = s.secondaryTabIds[0];
+    });
+    if (state.tabs.length === 0) setTabsRestored(false);
+    else if (state.primaryTabId) void ensureTabLoaded(state.primaryTabId);
+    return true;
+  };
 
   createChangeEffect(
     () => filesRead.data(),
     (listed) => {
       if (!listed) return;
       void loadPackageScripts(listed.files);
+      if (pruneMissingEarlyTabs(listed.files, listed.truncated)) return;
       if (untrack(tabsRestored) || untrack(savedTabsChecked)) return;
       setSavedTabsChecked(true);
       if (props.navigation || state.tabs.length) {

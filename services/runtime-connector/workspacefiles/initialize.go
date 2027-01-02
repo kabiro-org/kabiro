@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 
 	"kabiro.dev/services/runtime-connector/internal/gitops"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
@@ -81,12 +82,36 @@ func InitializeActor(ctx context.Context, parent string, in Initialization) erro
 	if err := pruneCompanions(parent, in.Companions); err != nil {
 		return err
 	}
-	for _, c := range in.Companions {
-		if err := initializeCompanion(ctx, parent, in.WorkspaceID, c); err != nil {
-			return err
+	if len(in.Companions) <= 1 {
+		for _, c := range in.Companions {
+			if err := initializeCompanion(ctx, parent, in.WorkspaceID, c); err != nil {
+				return err
+			}
 		}
+		return nil
 	}
-	return nil
+	compCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sem := make(chan struct{}, 4)
+	var (
+		wg       sync.WaitGroup
+		firstErr error
+		errOnce  sync.Once
+	)
+	for _, c := range in.Companions {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			if err := initializeCompanion(compCtx, parent, in.WorkspaceID, c); err != nil {
+				errOnce.Do(func() {
+					firstErr = err
+					cancel()
+				})
+			}
+		})
+	}
+	wg.Wait()
+	return firstErr
 }
 
 func initializePrimary(ctx context.Context, parent string, in Initialization) error {
@@ -111,9 +136,14 @@ func initializePrimary(ctx context.Context, parent string, in Initialization) er
 	if os.MkdirAll(staging, 0700) != nil || os.RemoveAll(checkout) != nil {
 		return errors.New("source initialization staging is unavailable")
 	}
-	args := []string{"clone", "--no-checkout", "--no-hardlinks", "--single-branch", "-c", "kabiro.repositoryIdentity=" + in.ProjectID}
+	args := []string{
+		"clone", "--no-checkout", "--no-hardlinks", "--single-branch",
+		"-c", "kabiro.repositoryIdentity=" + in.ProjectID,
+		"-c", "core.untrackedCache=true",
+		"-c", "index.version=4",
+	}
 	if in.Shallow {
-		args = append(args, "--depth", "1")
+		args = append(args, "--depth", "1", "--no-tags")
 	}
 	if in.Branch != "" {
 		args = append(args, "--branch", in.Branch)

@@ -1,7 +1,6 @@
-import { createMemo, createSignal, For, Loading, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
-import { definePanel } from "../../app/ui/feedback";
 import { Icon, IconBox } from "../../app/ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import { resolvedTheme, setThemePreference } from "../../app/ui/theme";
@@ -13,16 +12,13 @@ import { rpc } from "../../platform/rpc/client";
 import { createWorkspaceTabChannel } from "../../shared/browser-storage";
 import { createChangeEffect } from "../../shared/change-effect";
 import { IDEIconBtn } from "../ide/ide-chrome";
+import { RuntimePreviewPane } from "../runtime/runtime-workspace-preview";
 import {
   closedPreviewPort,
   formatPreviewElementPrompt,
   type PreviewPaneTarget,
   previewRuntimeURL,
 } from "../runtime/runtime-workspace-state";
-
-const RuntimePreviewPane = definePanel(
-  async () => (await import("../runtime/runtime-workspace-preview")).RuntimePreviewPane,
-);
 
 const openExternal = (url: string) => window.open(url, "_blank", "noopener,noreferrer");
 
@@ -249,61 +245,59 @@ export function StandalonePreviewShell(props: {
           }
         />
         <div class="workspace-view-body runtime-pane-body flex min-h-0 min-w-0 flex-1 flex-col [&>.runtime-workspace-tab]:flex [&>.runtime-workspace-tab]:min-h-0 [&>.runtime-workspace-tab]:min-w-0 [&>.runtime-workspace-tab]:flex-1 [&>.runtime-workspace-tab[hidden]]:hidden">
-          <Loading fallback={null}>
-            <RuntimePreviewPane
-              projectID={props.projectID}
-              preview={activeTarget()}
-              active={true}
-              prewarm={false}
-              attempts={attempts()}
-              previews={previews()}
-              previewsLoaded={Boolean(lifecycleQuery.data())}
-              pending={lifecycleQuery.loading() && !lifecycleQuery.data()}
-              userID={props.userID}
-              canDevelop={props.allowed}
-              onViewLogsInIDE={(process) => {
-                const ws = workspaceID();
-                if (!ws || !tabChannel) return void notify.info(t("workspace.previewNoCodingTab"));
-                void tabChannel
-                  .sendWithAck({
-                    kind: "open-service-logs",
-                    requestId: crypto.randomUUID(),
-                    projectId: props.projectID,
-                    workspaceId: ws,
-                    ...(process ? { process } : {}),
-                  })
-                  .then((ack) => {
-                    if (!ack) notify.info(t("workspace.previewNoCodingTab"));
-                  });
-              }}
-              onPickElementForAgent={
-                props.allowed
-                  ? (picked) => {
-                      const ws = workspaceID();
-                      if (!ws || !tabChannel) return;
-                      void tabChannel
-                        .sendWithAck({
-                          kind: "preview-element-picked",
-                          requestId: crypto.randomUUID(),
-                          projectId: props.projectID,
-                          workspaceId: ws,
-                          prompt: formatPreviewElementPrompt(picked),
-                        })
-                        .then((ack) =>
-                          ack
-                            ? notify.success(t("workspace.previewSentToCoding"))
-                            : notify.info(t("workspace.previewNoCodingTab")),
-                        );
-                    }
-                  : undefined
-              }
-              onOpenTicket={(tid) =>
-                openExternal(
-                  `/projects/${encodeURIComponent(props.projectID)}/tickets/${encodeURIComponent(tid)}`,
-                )
-              }
-            />
-          </Loading>
+          <RuntimePreviewPane
+            projectID={props.projectID}
+            preview={activeTarget()}
+            active={true}
+            prewarm={false}
+            attempts={attempts()}
+            previews={previews()}
+            previewsLoaded={Boolean(lifecycleQuery.data())}
+            pending={lifecycleQuery.loading() && !lifecycleQuery.data()}
+            userID={props.userID}
+            canDevelop={props.allowed}
+            onViewLogsInIDE={(process) => {
+              const ws = workspaceID();
+              if (!ws || !tabChannel) return void notify.info(t("workspace.previewNoCodingTab"));
+              void tabChannel
+                .sendWithAck({
+                  kind: "open-service-logs",
+                  requestId: crypto.randomUUID(),
+                  projectId: props.projectID,
+                  workspaceId: ws,
+                  ...(process ? { process } : {}),
+                })
+                .then((ack) => {
+                  if (!ack) notify.info(t("workspace.previewNoCodingTab"));
+                });
+            }}
+            onPickElementForAgent={
+              props.allowed
+                ? (picked) => {
+                    const ws = workspaceID();
+                    if (!ws || !tabChannel) return;
+                    void tabChannel
+                      .sendWithAck({
+                        kind: "preview-element-picked",
+                        requestId: crypto.randomUUID(),
+                        projectId: props.projectID,
+                        workspaceId: ws,
+                        prompt: formatPreviewElementPrompt(picked),
+                      })
+                      .then((ack) =>
+                        ack
+                          ? notify.success(t("workspace.previewSentToCoding"))
+                          : notify.info(t("workspace.previewNoCodingTab")),
+                      );
+                  }
+                : undefined
+            }
+            onOpenTicket={(tid) =>
+              openExternal(
+                `/projects/${encodeURIComponent(props.projectID)}/tickets/${encodeURIComponent(tid)}`,
+              )
+            }
+          />
         </div>
       </section>
       <KabiroToastHost />

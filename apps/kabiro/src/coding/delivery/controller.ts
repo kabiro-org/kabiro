@@ -871,6 +871,7 @@ export function createDeliveryController(
           projectID: T.projectId,
           branchName: T.branchName,
           prNumber: T.prNumber,
+          baseSHA: T.baseSha,
           commitSHA: T.headSha,
           repositoryURL: project.repositoryUrl,
           defaultBranch: project.defaultBranch,
@@ -891,8 +892,10 @@ export function createDeliveryController(
         : await forge.getPullRequest(repo, row.defaultBranch, row.branchName);
       const requestedPaths = options?.paths ? new Set(options.paths) : null;
       const includePatches = requestedPaths === null || requestedPaths.size > 0;
+      const cacheKey =
+        row.baseSHA && row.commitSHA ? `${row.baseSHA}..${row.commitSHA}` : undefined;
       const listed = pr?.number
-        ? await forge.listPullRequestFiles(repo, pr.number, { includePatches })
+        ? await forge.listPullRequestFiles(repo, pr.number, { includePatches, cacheKey })
         : null;
       const rawFiles = listed?.files ?? [];
       const files = rawFiles.map((file, index) => {
